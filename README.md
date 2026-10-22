@@ -158,10 +158,9 @@ Per-format availability is a compile-time build gate, queried at runtime via
 | JPEG XL | `CEYX_ENABLE_JXL` |
 | HEIC / AVIF | Only if the bundled libheif carries an encoder for that codec |
 
-A missing symbol (older dylib) throws `CeyxEncodeUnavailableException`; a symbol that
-exists but whose codec was excluded from this platform's build returns
-`CeyxEncodeErrorCode.unsupported` instead. The two are deliberately distinct so a host
-app can tell "this build can never do it" from "ask again after checking `supports()`".
+Every encode symbol is a mandatory lookup, so a library missing one fails when the
+bindings are constructed. A codec excluded from this platform's build returns
+`CeyxEncodeErrorCode.unsupported`; `supports()` reports that ahead of time.
 
 ## Camera coverage
 
@@ -371,12 +370,11 @@ must match field-for-field; that pairing is what "byte-exact struct" means in pr
 `rgba_data` now always points at a buffer the *caller* supplied — the library never
 allocates full-resolution RGBA output on any path (see "Caller-owned buffers" below).
 
-**Guarded symbol lookup.** Every native entry point is looked up inside `try`/`catch`, and
-the corresponding capability getter reports `false` rather than throwing when a dylib
-lacks the symbol. This cuts both ways:
+**Mandatory symbol lookup.** Every native entry point the Dart bindings use is looked up
+unconditionally, so a library missing any of them fails when the bindings are
+constructed. A library that cannot load at all makes the decode pool fail its jobs with
+`CeyxPoolUnavailableException`.
 
-- **Genuinely optional capability.** The generic-RAW entry `raw_decode_and_process` is
-  absent on dylibs built without RAW support, so `rawDecodeAvailable` gates it correctly.
 - **Legacy symbol, kept only for old-dylib tests.** `dng_decode_and_process`,
   `dng_decode_and_process_sized` and the debug counter `dng_debug_pool_checked_out` are
   entries every current dylib has deleted; they stay lookup-guarded only so the
@@ -384,7 +382,7 @@ lacks the symbol. This cuts both ways:
   capability getter named after one of these legacy symbols answers "no" on every current
   build even though the feature it used to gate (sized decoding, RAW decoding) works fine
   through the current entry point — the actual availability check is re-pointed at
-  `ceyx_decode_into_buffer`/`decodeIntoBufferAvailable` instead of the deleted symbol.
+  `ceyx_decode_into_buffer` instead of the deleted symbol.
 
 **Caller-owned buffers, zero-copy on success.** The native decode-into entries
 (`ceyx_decode_into_buffer` family) write RGBA output into a buffer the Dart side supplies
@@ -716,14 +714,14 @@ surface, grouped by area:
 
 - **RAW decode**: `DngDecoderService`, `DngImage`, `DngErrorCode`, `DngDecodeException`,
   the routing helpers (`DecodeRoute`, `decodeRouteForPath`, `kSupportedDecodeExtensions`),
-  the generic-RAW error types (`RawErrorCode`, `RawDecodeException`,
-  `RawUnavailableException`) and the diagnostic enums (`RawDiagnostics`, `RawFrontend`,
+  the generic-RAW error types (`RawErrorCode`, `RawDecodeException`) and the
+  diagnostic enums (`RawDiagnostics`, `RawFrontend`,
   `RawDecoderBackend`, `RawGpuBackend`, `RawSampleModel`).
 - **Still decode**: `CeyxStillDecoderService`, `CeyxStillImage`, `CeyxStillProbe` and
   `CeyxStillErrorCode`/`CeyxStillDecodeException`/`CeyxStillUnavailableException` for
   HEIC/AVIF/WebP/JPEG XL.
 - **Encode**: `CeyxEncodeService`, `CeyxImageFormat`, `CeyxEncodeErrorCode`,
-  `CeyxEncodeException`/`CeyxEncodeUnavailableException`.
+  `CeyxEncodeException`.
 - **Buffer/decode pool**: `CeyxNativeBufferPool`, `CeyxNativeBuffer` and
   `CeyxPoolShrinkPolicy`, plus `CeyxDecodePool` and its job/outcome types. These are
   exported so a host can inspect or override the shrink schedule, not because a host must
@@ -753,7 +751,7 @@ Future<void> decodeOneFile(String filePath) async {
 `DngDecoderService.decode(filePath)` is the synchronous, genuinely zero-copy variant for
 callers already off the UI isolate. It dispatches to the DNG or generic-RAW native entry
 point via `decodeRouteForPath`, and throws `DngDecodeException` (DNG route) or
-`RawDecodeException` / `RawUnavailableException` (generic route) on failure.
+`RawDecodeException` (generic route) on failure.
 
 ## Testing and QA tooling
 
