@@ -345,7 +345,7 @@ at runtime. Generators live in `native/generators/` and are wired up in
 
 | Generator | Produces | Role |
 |---|---|---|
-| `DngDemosaicWarpGenerator.cpp` | `DngDemosaicWarp` | DNG Stage 3, fused demosaic + warp; `strict_float` / `fast_codegen` schedule options |
+| `DngDemosaicWarpGenerator.cpp` | `DngDemosaicWarp` | DNG Stage 3, fused demosaic + warp |
 | `DngDemosaicGenerator.cpp` | `DngDemosaicBilinear` | DNG bilinear demosaic fallback |
 | `RectilinearWarpGenerator.cpp` | `RectilinearWarp` | Standalone lens-warp fallback |
 | `DngOpcodePolynomialGenerator.cpp`, `DngOpcodePolynomial3Generator.cpp` | Stage 2 opcode kernels | OpcodeList2 `MapPolynomial` on GPU |
@@ -353,9 +353,6 @@ at runtime. Generators live in `native/generators/` and are wired up in
 | `RawBayerDemosaicGenerator.cpp` | generic Bayer kernel | fused normalize + bilinear demosaic |
 | `RawXTransDemosaicGenerator.cpp` | generic X-Trans kernel | fused normalize + 6×6 demosaic |
 | `RawLinearRgbNormalizeGenerator.cpp` | generic linear-RGB kernel | normalize only |
-
-A `research/` subtree holds diagnostics-only variants gated behind `DNG_DIAGNOSTIC_BUILD`;
-they are not part of the production kernel set.
 
 ## FFI bridge and zero-copy design
 

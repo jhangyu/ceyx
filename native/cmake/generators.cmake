@@ -131,17 +131,6 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_demosaic_warp_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_demosaic_warp_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # Research & diagnostic generators (only built if DNG_DIAGNOSTIC_BUILD=ON)
-    if(DNG_DIAGNOSTIC_BUILD)
-        add_executable(rectilinear_warp_strict_float_generator ${GEN_DIR}/research/RectilinearWarpStrictFloatGenerator.cpp)
-        target_include_directories(rectilinear_warp_strict_float_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-        target_link_libraries(rectilinear_warp_strict_float_generator PRIVATE Halide::Generator ZLIB::ZLIB)
-
-        add_executable(rectilinear_warp_debug_generator ${GEN_DIR}/research/RectilinearWarpDebugGenerator.cpp)
-        target_include_directories(rectilinear_warp_debug_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-        target_link_libraries(rectilinear_warp_debug_generator PRIVATE Halide::Generator ZLIB::ZLIB)
-    endif()
-
     add_executable(dng_render_generator ${GEN_DIR}/DngRenderGenerator.cpp)
     target_include_directories(dng_render_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)

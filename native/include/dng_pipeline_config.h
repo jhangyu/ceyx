@@ -52,11 +52,7 @@
 //              design, since that helper isn't exported via a header).
 //   3. ResearchConfig:
 //        Deprecated / experimental flags retained for A/B parity research.
-//        Do NOT consult in production paths; default builds compile these out
-//        unless their dedicated diagnostic CMake option is enabled.
-//        The src/research/ generators (RectilinearWarpStrictFloatGenerator /
-//        RectilinearWarpDebugGenerator) and their opt-in CMake option/target
-//        are retained for standalone A/B research only.
+//        Do NOT consult in production paths; builds compile these out.
 //
 // Notes:
 //   * Diagnostic and Research envs are intentionally NOT loaded by

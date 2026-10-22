@@ -107,11 +107,6 @@ message(STATUS "Halide AOT lib extension: ${DNG_AOT_LIB_EXT}; Stage4 split kerne
 # DNG_STAGE4_SPLIT_KERNEL=1 exactly when this variable is ON -- the same
 # variable that selects the linked Stage4 archives in cmake/ffi.cmake and
 # cmake/tests.cmake. C++ must not re-derive it from platform macros.
-if(DNG_FORCE_VULKAN AND NOT DNG_STAGE4_SPLIT_KERNEL)
-    message(FATAL_ERROR
-        "DNG_FORCE_VULKAN requires a Vulkan AOT target: configure with "
-        "-DDNG_AOT_TARGET_OVERRIDE=<...vulkan...> (current AOT_TARGET=${AOT_TARGET})")
-endif()
 if(DNG_STAGE4_SPLIT_KERNEL)
     add_compile_definitions(DNG_STAGE4_SPLIT_KERNEL=1)
 endif()
@@ -328,7 +323,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normali
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp.h
-    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime$<$<BOOL:${DNG_DEMOSAIC_WARP_STRICT_FLOAT}>:-strict_float> fast_codegen=$<IF:$<BOOL:${DNG_DEMOSAIC_WARP_FAST_CODEGEN}>,true,false>
+    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS dng_demosaic_warp_generator
     COMMENT "Generating Halide AOT Stage3 Demosaic+Warp..."
 )

@@ -675,7 +675,7 @@ def i_win_configure(ctx: Ctx, jr: JobRow, step) -> int:
     zlib = (jr.workspace / "zlib-install").as_posix()
     argv = ["cmake", "-S", "native", "-B", WIN_BUILD_DIR, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl",
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DDNG_DIAGNOSTIC_BUILD=OFF", "-DDNG_VK_PIPELINE_CACHE=OFF",
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DDNG_VK_PIPELINE_CACHE=OFF",
             f"-DDNG_ZLIB_ROOT={zlib}", f"-DZLIB_ROOT={zlib}", "-DZLIB_USE_STATIC_LIBS=ON"]
     rc = stream(argv, jr.workspace, env=jr.env, tee=jr.workspace / "configure.log")
     emit(f"CONFIGURE_RC={rc}")

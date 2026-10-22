@@ -15,10 +15,8 @@
  * exactly (kRed, kGreen, kBlue). If the phase is ignored or mismapped, the R
  * and B (or R and G) channels come back with the wrong constants.
  *
- * Both implementations are covered: the Halide AOT kernel
- * (demosaic_bilinear_halide_aot, which is what production runs) and the CPU
- * reference (demosaic_pattern_bilinear, which is the Stage3 PSNR baseline).
- * get_cfa_pattern's phase -> color-key expansion is checked too.
+ * Covered: the Halide AOT kernel (demosaic_bilinear_halide_aot, which is what
+ * production runs) and the CFA phase resolver.
  *
  * No DNG file is needed. Output contract: one "[CFA PHASE] ... PASS|FAIL"
  * line per case plus a final "[CFA PHASE] ALL PASS" marker; exit 0 only when
@@ -102,37 +100,6 @@ bool checkOutput(const char* impl, const Phase& phase,
     return true;
 }
 
-bool checkPatternExpansion(const Phase& phase) {
-    int pattern[4] = {-1, -1, -1, -1};
-    get_cfa_pattern(pattern, phase.red_x, phase.red_y);
-
-    int expected[4];
-    for (int row = 0; row < 2; ++row) {
-        for (int col = 0; col < 2; ++col) {
-            int color = 1;  // green
-            if (row == phase.red_y && col == phase.red_x) {
-                color = 0;  // red
-            } else if (row != phase.red_y && col != phase.red_x) {
-                color = 2;  // blue
-            }
-            expected[row * 2 + col] = color;
-        }
-    }
-
-    for (int i = 0; i < 4; ++i) {
-        if (pattern[i] != expected[i]) {
-            std::printf("[CFA PHASE] %s / get_cfa_pattern -> FAIL: "
-                        "got {%d,%d,%d,%d}, want {%d,%d,%d,%d}\n",
-                        phase.name, pattern[0], pattern[1], pattern[2],
-                        pattern[3], expected[0], expected[1], expected[2],
-                        expected[3]);
-            return false;
-        }
-    }
-    std::printf("[CFA PHASE] %s / get_cfa_pattern -> PASS\n", phase.name);
-    return true;
-}
-
 // Resolver coverage (2026-08-16 review, S1). The rest of this file hands
 // literal phases to the kernels, so nothing here exercised
 // dng_resolve_cfa_phase() itself — and RGGB/BGGR, the only two phases we have
@@ -186,11 +153,6 @@ int main() {
     for (const Phase& phase : kPhases) {
         const std::vector<uint16_t> src = makeMosaic(phase);
 
-        std::vector<uint16_t> cpuOut(outElems, 0);
-        demosaic_pattern_bilinear(src.data(), kWidth, kHeight, cpuOut.data(),
-                                  phase.red_x, phase.red_y);
-        allPass = checkOutput("cpu-reference", phase, cpuOut) && allPass;
-
         std::vector<uint16_t> aotOut(outElems, 0);
         if (!demosaic_bilinear_halide_aot(src.data(), kWidth, kHeight,
                                           aotOut.data(), phase.red_x,
@@ -202,7 +164,6 @@ int main() {
             allPass = checkOutput("halide-aot", phase, aotOut) && allPass;
         }
 
-        allPass = checkPatternExpansion(phase) && allPass;
         allPass = checkResolver(phase) && allPass;
     }
 

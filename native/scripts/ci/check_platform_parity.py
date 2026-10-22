@@ -21,7 +21,7 @@ from run import run as _run  # noqa: E402
 
 NATIVE_GUARD = re.compile(
     r"^\s*#\s*(?:if|elif|ifdef|ifndef)\b.*\b(?:__APPLE__|_WIN32|_WIN64|__ANDROID__"
-    r"|__linux__|DNG_FORCE_VULKAN|TARGET_OS_[A-Z_]+)\b")
+    r"|__linux__|TARGET_OS_[A-Z_]+)\b")
 DART_GUARD = re.compile(
     r"Platform\.is(?:Windows|MacOS|Linux|Android|IOS|Fuchsia)\b"
     r"|defaultTargetPlatform|kIsWeb|dart\.library\.")

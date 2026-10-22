@@ -46,7 +46,7 @@
 // statics in this TU would already be gone, and locking a destroyed std::mutex
 // aborts.
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 
 #include <atomic>
 #include <cstdio>
@@ -248,7 +248,7 @@ int halide_metal_command_buffer_completion_handler(
 
 }  // extern "C"
 
-#else  // not (__APPLE__ && !DNG_FORCE_VULKAN)
+#else  // not (__APPLE__)
 
 extern "C" const char *ceyx_gpu_timing_marker() {
   return "ceyx_gpu_timing_probe_v1_disabled";

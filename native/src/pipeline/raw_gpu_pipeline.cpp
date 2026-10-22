@@ -48,7 +48,7 @@
 #include "raw_timing_log.h"
 #include "raw_xtrans_demosaic.h"
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
 #endif
@@ -77,7 +77,7 @@ std::atomic<uint64_t> g_fused_xtrans_render_count{0};
 // raw_fused_linear_rgb_render_count()'s comment in raw_gpu_pipeline.h.
 std::atomic<uint64_t> g_fused_linear_rgb_render_count{0};
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 using ObjectiveCSendNewBufferNoCopy = void* (*)(void*, SEL, void*, unsigned long,
                                                 unsigned long, void*);
 using ObjectiveCSendReleaseNoArgument = void (*)(void*, SEL);
@@ -85,7 +85,7 @@ using ObjectiveCSendReleaseNoArgument = void (*)(void*, SEL);
 // same constant raw_persistent_device_arena.cpp uses for its own regions
 // (plan §3.1 "Storage mode").
 constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
 
 // C2 (plan §4.2.2, §4.3): wraps the CALLER's own RGBA destination memory as an
 // MTLBuffer via newBufferWithBytesNoCopy:length:options:deallocator:, so
@@ -102,7 +102,7 @@ constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
 class CallerDestinationMetalBufferWrap {
  public:
     CallerDestinationMetalBufferWrap(uint8_t* dst, size_t byte_count) {
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
         if (dst == nullptr || byte_count == 0) return;
         if ((reinterpret_cast<uintptr_t>(dst) % ceyx::kRawDeviceArenaAlignmentBytes) != 0 ||
             (byte_count % ceyx::kRawDeviceArenaAlignmentBytes) != 0) {
@@ -122,7 +122,7 @@ class CallerDestinationMetalBufferWrap {
     }
 
     ~CallerDestinationMetalBufferWrap() {
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
         if (buffer_ != nullptr) {
             reinterpret_cast<ObjectiveCSendReleaseNoArgument>(objc_msgSend)(
                 buffer_, sel_registerName("release"));
@@ -134,7 +134,7 @@ class CallerDestinationMetalBufferWrap {
     CallerDestinationMetalBufferWrap& operator=(const CallerDestinationMetalBufferWrap&) = delete;
 
     void* get() const {
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
         return buffer_;
 #else
         return nullptr;
@@ -142,7 +142,7 @@ class CallerDestinationMetalBufferWrap {
     }
 
  private:
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     void* buffer_ = nullptr;
 #endif
 };

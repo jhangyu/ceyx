@@ -6,14 +6,11 @@
 // this file covers all three. There is no CPU fallback route
 // in the pipeline (dng_pipeline.cpp requireGpuBackend), so a platform that
 // falls through to kUnsupported cannot decode at all.
-// DNG_FORCE_VULKAN (F-R3-1 MoltenVK arbitration, default OFF): route Apple to
-// the Vulkan interface instead of Metal so a Vulkan AOT build can run over
-// MoltenVK. OFF keeps the committed Apple=Metal binding unchanged.
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 #include "HalideRuntimeMetal.h"
 #include "dng_metal_context.h"  // R1-T2: ceyx strong override of the weak Halide Metal context hooks
 #include "render_parameter_upload_cache.h"
-#elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__) || defined(DNG_FORCE_VULKAN)
+#elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
 #include "HalideRuntimeVulkan.h"
 // Not declared in any public Halide v21.0.0 header; both are extern "C" WEAK
 // definitions in the Vulkan runtime linked on every Vulkan leg.
@@ -32,9 +29,9 @@ GpuBackend resolve_backend() {
         if (env[0] == 'v' || env[0] == 'V') return GpuBackend::kVulkan;
         return GpuBackend::kUnsupported;
     }
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     return GpuBackend::kMetal;
-#elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__) || defined(DNG_FORCE_VULKAN)
+#elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
     return GpuBackend::kVulkan;
 #else
     return GpuBackend::kUnsupported;
@@ -50,11 +47,11 @@ GpuBackend cached_backend() {
 
 const halide_device_interface_t* dng_halide_gpu_device_interface() {
     switch (cached_backend()) {
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     case GpuBackend::kMetal:
         return halide_metal_device_interface();
 #endif
-#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__) || defined(DNG_FORCE_VULKAN)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
     case GpuBackend::kVulkan:
         return halide_vulkan_device_interface();
 #endif
@@ -78,7 +75,7 @@ const char* dng_halide_gpu_backend_name() {
 
 DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
     switch (cached_backend()) {
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     case GpuBackend::kMetal:
         if (ceyx::metal_shared_device_handle() == nullptr) {
             return DngDeviceReleaseResult::kSkippedUninitialized;
@@ -91,7 +88,7 @@ DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
         ceyx::render_parameter_cache_release_all_lanes();
         return DngDeviceReleaseResult::kReleased;
 #endif
-#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__) || defined(DNG_FORCE_VULKAN)
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
     case GpuBackend::kVulkan:
         // Unguarded, the release call creates a Vulkan instance and device in a
         // process that never used the GPU.

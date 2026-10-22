@@ -83,7 +83,7 @@
 #ifndef DNG_METAL_API_GATE_H
 #define DNG_METAL_API_GATE_H
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 
 #include <atomic>
 #include <cstdlib>
@@ -234,6 +234,6 @@ inline void metal_api_gate_enter() {}
 inline void metal_api_gate_exit() {}
 }  // namespace ceyx
 
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
 
 #endif  // DNG_METAL_API_GATE_H
