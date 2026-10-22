@@ -209,7 +209,7 @@ class ExpectedAdditionsLedgerTests(unittest.TestCase):
         self.assertIn("+1 SHELL_ALLOWLIST_SIZE=106", deltas)
 
     def test_expected_addition_report_lines_names_both_entries(self):
-        # SUBJECT MOVED, not obsolete: Phase 2 deleted the retired shell-prohibition guard
+        # SUBJECT MOVED, not obsolete: Phase 2 deleted the former shell-prohibition guard
         # and with it the SHELL_ALLOWLIST_SIZE / SHELL_PROHIBITION_RESULT
         # ledger pair. The nativetests leg still carries exactly TWO entries
         # -- the alias-table pair -- so "the report names BOTH entries" is

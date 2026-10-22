@@ -1,7 +1,7 @@
 """Windows PE inspection: export table, import table, machine architecture.
 
 Task #8 (R4): the inspection half of the Windows HEIF dist port, moved out of
-the retired Windows HEIF shell script lines 191-333 into the Python
+the former Windows HEIF shell script (lines 191-333) into the Python
 carrier. Split from the build orchestration (``win_heif_dist.py``) because
 every function here is either a pure string predicate or a single
 ``run.run()`` call, which makes the whole module unit-testable from macOS --

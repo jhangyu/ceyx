@@ -72,7 +72,7 @@ jobs:
       # MUST run BEFORE actions/checkout. Git for Windows ships
       # core.autocrlf=true in the system gitconfig, so a checkout done before
       # this step writes native/patches/**/*.patch into the workspace with CRLF
-      # line endings. the retired LibRaw fetch shell script then clones LibRaw/RawSpeed3 into
+      # line endings. deps/fetch_libraw.py then clones LibRaw/RawSpeed3 into
       # fresh LF worktrees, and `git apply` compares a CRLF patch against LF
       # source and fails on every hunk.
       #
@@ -83,7 +83,7 @@ jobs:
       # been checked out as CRLF, which guaranteed the mismatch instead of
       # preventing it.
       #
-      # Verified mechanically, not assumed — native/scripts/tmp/the retired line-ending probe script
+      # Verified mechanically, not assumed — a one-off line-ending probe script (since removed)
       # reconstructs the pristine RawSpeed3 file and forward-applies patch 01
       # three ways: LF patch -> LF tree RC=0, CRLF patch -> LF tree RC=1 (the
       # runner's state), LF patch -> CRLF tree RC=1. Log:
@@ -209,7 +209,7 @@ jobs:
           key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
       # Round 3 (2026-09-01 contract item 11 / ENTRY-POINT RULE): this was
-      # the last remaining call site of the retired Halide fetch shell script (linux/macos/
+      # the last remaining call site of the former Halide fetch shell script (linux/macos/
       # android already called the Python replacement); the .sh is now
       # DELETED (frozen-transcription tests in
       # native/scripts/deps/tests/test_fetch_halide.py guard the pins that used to
@@ -239,7 +239,7 @@ jobs:
       # job, deliberately not here — by the time this step runs it is already
       # too late to change how the patch files were written to disk.
       #
-      # Round 3: last remaining call site of the retired LibRaw fetch shell script, now
+      # Round 3: last remaining call site of the former LibRaw fetch shell script, now
       # DELETED (see the Halide fetch step above for the same migration and
       # native/scripts/deps/tests/test_fetch_libraw.py for the frozen-pin guard).
       - name: Fetch vendored LibRaw + RawSpeed3 + LibRaw-cmake
@@ -247,10 +247,10 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 native/scripts/build_deps.py fetch libraw
 
-      # the retired LibRaw fetch shell script discards git apply's actual error (`2>/dev/null` on
-      # its --check probe) and prints only "FAILED to apply <name>", which is
+      # The former LibRaw fetch shell script discarded git apply's actual error (`2>/dev/null` on
+      # its --check probe) and printed only "FAILED to apply <name>", which is
       # what made run 33169091228 cost a whole round to diagnose. This step runs
-      # only on failure and recovers the real error: the script exits before
+      # only on failure and recovers the real error: deps/fetch_libraw.py exits before
       # strip_git(), so the clone and its .git are still on disk.
       - name: Diagnose LibRaw patch failure (on failure only)
         if: failure()

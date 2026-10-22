@@ -2,7 +2,7 @@
 
 These diffs are rooted at the **LibRaw** tree
 (`native/third_party/libraw/`), not at RawSpeed3. They are applied
-by `the retired LibRaw fetch shell script` after LibRaw's own `RawSpeed3/patches/*.patch`
+by the former LibRaw fetch shell script after LibRaw's own `RawSpeed3/patches/*.patch`
 set and before the `.git` directories are stripped.
 
 Numbering continues from LibRaw's own set (01-05) so a patch number is globally

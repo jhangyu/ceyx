@@ -19,8 +19,8 @@ jobs:
     #     Halide distribution, and Stage 2 (NDK cross-compile) runs the same
     #     way on any host OS.
     #   - Stage 1 needs the HOST Halide v21 distribution matching the
-    #     runner's OS/arch. the retired Halide fetch shell script's OS_NAME
-    #     case explicitly supports Linux hosts (both the arm64 and the x86_64
+    #     runner's OS/arch. native/scripts/deps/fetch_halide.py's host-OS
+    #     mapping explicitly supports Linux hosts (both the arm64 and the x86_64
     #     Halide host distributions),
     #     so an Ubuntu host is not blocked on the Halide side.
     #   - The Stage 2 NDK toolchain is pinned via nttld/setup-ndk below
@@ -89,7 +89,7 @@ jobs:
       # feature to route around the missing vendor tree: that would drop the
       # generic RAW frontend from the shipped binary, not just fix CI.
       - name: Cache vendored LibRaw + RawSpeed3 + LibRaw-cmake (pinned revisions)
-        # Cached like Halide: the retired LibRaw fetch shell script does three git clones from
+        # Cached like Halide: native/scripts/deps/fetch_libraw.py does three git clones from
         # public GitHub plus patch application, all deterministic given the
         # pinned revisions in the script and the project-authored patch sets
         # applied on top, so a cache hit reproduces byte-identical output.

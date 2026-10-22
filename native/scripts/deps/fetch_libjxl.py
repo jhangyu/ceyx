@@ -1,5 +1,5 @@
 """Fetch/build the macOS/Linux static libjxl distribution -- Python port of
-the retired libjxl fetch shell script.
+The former libjxl fetch shell script.
 
 Migration ruling (2026-09-01, contract item 11 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``). Exposed as
@@ -14,7 +14,7 @@ not a tarball SHA-256): it is identical on this platform, only the archive
 suffix (``.a`` vs ``.lib``) and toolchain differ.
 
 Every flag/lib name below is TRANSCRIBED VERBATIM from
-`the retired libjxl fetch shell script` -- a divergence found is a real bug, not a style
+the former libjxl fetch shell script -- a divergence found is a real bug, not a style
 choice.
 
 NO SHELL, ANYWHERE: external tools run through :mod:`deps.run` as argv
@@ -50,7 +50,7 @@ JXL_NEEDED_SUBMODULES = win_jxl_dist.JXL_NEEDED_SUBMODULES
 # libjxl_cms.a is required, not optional: libjxl.a references
 # JxlGetDefaultCms (undefined `U` in libjxl.a, defined `T` only in
 # libjxl_cms.a) -- an encode/decode consumer linking libjxl.a without
-# libjxl_cms.a fails at link time (the retired libjxl fetch shell script:46-49).
+# libjxl_cms.a fails at link time (the former libjxl fetch shell script, lines 46-49).
 REQUIRED_LIBS = (
     "libjxl.a",
     "libjxl_cms.a",
@@ -99,7 +99,7 @@ def _log(message: str) -> None:
 def resolve_arch(host_machine: Optional[str] = None) -> str:
     """``${CEYX_JXL_ARCH:-$(uname -m)}`` -- CEYX_JXL_ARCH lets
     macos_build.yml's cross-arch matrix request the OTHER arch's dist on a
-    single-arch runner (mirrors DNG_HEIF_ARCH/the retired Unix HEIF shell script)."""
+    single-arch runner (mirrors DNG_HEIF_ARCH/the former Unix HEIF shell script)."""
     return os.environ.get("CEYX_JXL_ARCH") or (host_machine or platform_module.machine())
 
 
@@ -233,7 +233,7 @@ def vendor_licenses(src: Path, dist: Path) -> None:
 
 def build(dist: Optional[Path] = None, *, arch: Optional[str] = None, force: bool = False) -> Path:
     """Build the whole macOS/Linux static libjxl dist. Mirrors
-    the retired libjxl fetch shell script's ordering: clone -> compute pins -> skip if
+    The former libjxl fetch shell script's ordering: clone -> compute pins -> skip if
     current -> configure/build/install -> assert -> strip -> vendor
     licenses -> stamp."""
     native_dir = Path(__file__).resolve().parents[2]

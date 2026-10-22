@@ -1,5 +1,5 @@
 """Unix HEIF assembly tests -- Plan D3 round 4, the port of
-the retired Unix HEIF shell script.
+The former Unix HEIF shell script.
 
 The point of this file is that EVERY assertion the shell script made is
 demonstrated RED here, against the real manifest where the data comes from
@@ -424,7 +424,7 @@ def test_windows_is_rejected_with_a_pointer_to_the_right_script() -> None:
     with pytest.raises(heif.HeifError) as exc:
         heif.build(REAL, "windows", "x86_64", Path("/dist"))
     # A-T4: the remediation pointer names the module that OWNS the Windows dist
-    # today. It used to name the retired Windows HEIF shell script, which no longer exists
+    # today. It used to name the former Windows HEIF shell script, which no longer exists
     # in the tree (that recipe moved into deps/win_heif_dist.py), so the old
     # assertion pinned a dead path -- a remediation message naming a file that
     # is not there is the documented-but-false claim this repo has been bitten

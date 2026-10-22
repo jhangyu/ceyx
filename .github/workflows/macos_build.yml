@@ -66,8 +66,8 @@ jobs:
     #     That file now verifies the probed libjpeg.a with `lipo -archs` and
     #     falls back to building the vendored libjpeg-turbo from source for the
     #     target arch when the archive does not contain it.
-    #   * libheif/libde265 — the retired Unix HEIF shell script used to hard-pin
-    #     -DCMAKE_OSX_ARCHITECTURES=arm64. It now honours DNG_HEIF_ARCH and
+    #   * libheif/libde265 — the former Unix HEIF shell script used to hard-pin
+    #     -DCMAKE_OSX_ARCHITECTURES=arm64. deps/heif.py now honours DNG_HEIF_ARCH and
     #     records the arch in its version stamp, so an arm64 dist is not
     #     mistaken for an x86_64 one.
     # The remaining vendored dependencies of the x86_64 link were checked and
@@ -101,7 +101,7 @@ jobs:
             # Directory holding the produced dylib, and the directory to cache.
             dylib_dir: native/build
             build_cache_path: native/build
-            # the retired Unix HEIF shell script writes the HOST-arch dist here and a
+            # deps/heif.py writes the HOST-arch dist here and a
             # cross-arch dist to heif-dist-<arch>; heif.cmake searches both.
             heif_dist_dir: native/third_party/heif-dist
           - runner: macos-14
@@ -193,7 +193,7 @@ jobs:
           echo "D6_LAYER1_RC=${D6_LAYER1_RC}"
           exit "${D6_LAYER1_RC}"
 
-      # nasm/yasm are required by the retired Unix HEIF shell script's aom build: aom's x86_64
+      # nasm/yasm are required by the aom build in deps/heif.py: aom's x86_64
       # codepath is hand-written assembly (unlike the arm64 codepath, which is
       # NEON intrinsics compiled by the C compiler), and its cmake configure
       # hard-fails ("Unable to find assembler") without an assembler on PATH.
@@ -238,7 +238,7 @@ jobs:
 
       # Configure fails without this (cmake/tests.cmake requires LibRaw
       # unless DNG_ENABLE_GENERIC_RAW=OFF, which we will not disable just to
-      # skip a fetch step — see the retired LibRaw fetch shell script for what it vendors).
+      # skip a fetch step — see deps/fetch_libraw.py for what it vendors).
       # Cached like the Halide distribution: the script is idempotent (each
       # component checks a .vendor-rev sidecar and skips its clone when the
       # pinned revision already matches), so restoring third_party/libraw and
@@ -269,7 +269,7 @@ jobs:
       # has no committed/vcpkg alternative) so this leg can prove ENABLED=1
       # after the product build below, not just attempt it.
       #
-      # CEYX_JXL_ARCH mirrors DNG_HEIF_ARCH/the retired Unix HEIF shell script's arch-suffixed
+      # CEYX_JXL_ARCH mirrors DNG_HEIF_ARCH's arch-suffixed
       # dist convention (native/cmake/jxl.cmake's WIN32/APPLE hint search):
       # matrix.arch_tag equals the host arch on the native leg (unsuffixed
       # dist) and differs on the cross leg (arch-suffixed dist), exactly what
@@ -292,7 +292,7 @@ jobs:
       # absent, so this step is load-bearing, not best-effort.
       #
       # D5 leg 2 (2026-08-31): libde265 now comes from here too, via the
-      # manifest's `de265` feature, and the retired Unix HEIF shell script COPIES it out of this
+      # manifest's `de265` feature, and deps/heif.py COPIES it out of this
       # prefix instead of building it. That is why this block runs BEFORE the
       # HEIF dist step below rather than after it.
       #
@@ -357,7 +357,7 @@ jobs:
       # (and kvazaar) from source, which is minutes of runner time per job.
       #
       # R4 (2026-08-31): the dist is now produced by the Python carrier
-      # (native/scripts/build_deps.py, the port of the retired Unix HEIF shell script), so the
+      # (native/scripts/build_deps.py, which replaced the former Unix HEIF shell script), so the
       # cache key hashes the carrier and the MANIFEST it reads its versions,
       # hashes and cmake options from — not the retired shell script. Missing
       # native/deps/manifest.toml from this key would be the exact defect the

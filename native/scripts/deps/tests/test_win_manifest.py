@@ -7,8 +7,8 @@ tests encode the two things that must hold REGARDLESS of what the golden
 currently contains.
 
 Background: the Windows libheif overlay was originally transcribed from
-the retired round-6 Windows build script (the full-capability script on ci/ci-green-round6) rather
-than from the retired Windows HEIF shell script @ ci/round3, the decode-only script this
+The former round-6 Windows build script (the full-capability script on ci/ci-green-round6) rather
+than from the former Windows HEIF shell script @ ci/round3, the decode-only script this
 branch actually ships. The render therefore asked for a kvazaar HEVC encoder
 and an aom AV1 codec that this branch never builds -- and, worse, that on
 Windows it *cannot* build, since [component.aom] has no `source.windows` and

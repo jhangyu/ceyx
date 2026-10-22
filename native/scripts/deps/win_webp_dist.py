@@ -1,22 +1,22 @@
 """Windows libwebp dist assembly -- the Python port of
-the retired Windows libwebp shell script.
+The former Windows libwebp shell script.
 
 Migration ruling (2026-09-01, contract item 11 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``): the Windows
 libwebp dist build MIGRATES into this carrier module, exposed as
-``build_deps.py build webp-stack``. `the retired Windows libwebp shell script` was
+``build_deps.py build webp-stack``. The former Windows libwebp shell script was
 DELETED (round 3) once the carrier-built dist was proven green on a
 Windows runner; its transcription test is frozen in
 ``test_win_webp_dist.py``.
 
 WEBP_VERSION below MUST equal ``native/vcpkg/vcpkg.json``'s libwebp override
-("version": "1.6.0") -- see `the retired Windows libwebp shell script`'s own header
+("version": "1.6.0") -- see the former Windows libwebp shell script's own header
 comment for why: that manifest is what macOS/Linux resolve libwebp from,
 and a Windows dist at a different version would be a silent behavioural
 fork nothing would catch.
 
 Every pin/flag/required-file value below is TRANSCRIBED VERBATIM from
-`the retired Windows libwebp shell script` -- a divergence found here is a real bug
+The former Windows libwebp shell script -- a divergence found here is a real bug
 in one of the two copies, not a style choice, and must be reported rather
 than silently reconciled.
 
@@ -103,7 +103,7 @@ def _log(message: str) -> None:
 
 def compute_want_pins(*, arch: str) -> str:
     """Byte-compatible with a ``.pins`` file written by
-    the retired Windows libwebp shell script (for ``arch="x86_64"``)."""
+    The former Windows libwebp shell script (for ``arch="x86_64"``)."""
     return f"libwebp={WEBP_VERSION}:{WEBP_SHA256} platform=windows-{arch} archives=webp+mux+demux+sharpyuv"
 
 

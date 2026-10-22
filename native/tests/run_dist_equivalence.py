@@ -29,7 +29,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
        element for element, order included).
        Expected: 22 combos, 22 PASS.
   L1B  Transcription check against the LEGACY SHELL SCRIPT
-       (the retired Unix HEIF shell script). L1A alone is
+       (the former Unix HEIF shell script). L1A alone is
        self-consistency -- golden files and renderer are both ours -- so it
        cannot detect a mis-transcription made when the goldens were first
        written. L1B compares the rendered argv against the flags literally
@@ -62,7 +62,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
             exist is a FAIL, never a pass: otherwise a typo'd path would be
             blessed as "nothing to compare".
          2. the worktree file, if present (pre-D9 clones, reverts).
-         3. `git show <--legacy-tag>: the retired Unix HEIF shell script`.
+         3. `git show <--legacy-tag>:native/scripts/<the former Unix HEIF shell script>`.
             A MISSING TAG IS A FAIL. The rollback tag is an AC2
             deliverable; losing it is a real regression and deserves red,
             not a shrug.
@@ -78,7 +78,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
        - libde265 and aom on macOS/Linux: acquired from the vcpkg registry;
          we author no argv for them, so there is nothing to diff against
          the shell script. SKIP, printed explicitly.
-       - Windows: the retired Windows HEIF shell script was reduced to a delegating
+       - Windows: the former Windows HEIF shell script was reduced to a delegating
          shim in round 4, so it no longer contains argv to transcribe.
          SKIP, printed explicitly. (Windows argv is still covered by L1A,
          which is the point of a pure renderer.)

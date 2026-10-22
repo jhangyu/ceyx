@@ -7,7 +7,7 @@ are asserted there by the module itself. What is proven here is the logic
 that would otherwise only be debugged one 90-minute CI round at a time:
 pin-string derivation, the stamp fast path, the static-lib layout
 assertion, the frozen transcription fidelity against the now-deleted
-`the retired Windows libjxl shell script` (see
+the former Windows libjxl shell script (see
 ``TestFrozenTranscriptionMatchesTheDeletedShellScript``), and the cmake
 argv shape.
 """
@@ -36,7 +36,7 @@ def _dist_with(files: dict, root: Path) -> Path:
 
 
 class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
-    """the retired Windows libjxl shell script was DELETED in the same commit set as
+    """The former Windows libjxl shell script was DELETED in the same commit set as
     this freeze (round 2 task #6 closeout, 2026-09-01 contract item 10 /
     ENTRY-POINT RULE): the carrier-built dist was proven green on a real
     Windows CI leg (run https://github.com/jhangyu/ceyx/actions/runs/33421023420,
@@ -47,9 +47,9 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     sibling.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last
-    revision of `the retired Windows libjxl shell script` at commit
+    revision of the former Windows libjxl shell script at commit
     d125df8e830b9c7e98541b34fff42ab694abde2b (``git show
-    d125df8e830b9c7e98541b34fff42ab694abde2b: the retired Windows libjxl shell script``
+    d125df8e830b9c7e98541b34fff42ab694abde2b:<native/scripts path of the former Windows libjxl shell script>``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to ``win_jxl_dist.py`` is exactly as much
     a red flag as a live-diff mismatch against the .sh would have been.
@@ -138,7 +138,7 @@ class TestCmakeConfigureArgs(unittest.TestCase):
 class TestWantPins(unittest.TestCase):
     def test_format_matches_the_shell_script_byte_for_byte(self) -> None:
         """Compatibility with a .pins written by
-        the retired Windows libjxl shell script is what makes the shell->Python
+        the former Windows libjxl shell script is what makes the shell->Python
         switchover a no-op for an already-built tree instead of a forced
         rebuild."""
         pins = win_jxl_dist.compute_want_pins("deadbeef", "-1234 third_party/highway", arch="x86_64")

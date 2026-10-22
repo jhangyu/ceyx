@@ -6,16 +6,16 @@
 # ROUND 2 (D1 remaining components, D11, D10's manifest half): libwebp,
 # libjxl, LibRaw/RawSpeed3 (patched) and Halide are added below by M1.
 # Values are TRANSCRIBED VERBATIM from:
-#   - the retired libwebp fetch shell script    (macOS/Linux only -- see note
+#   - the former libwebp fetch shell script    (macOS/Linux only -- see note
 #     on [component.libwebp] below; no live Windows acquisition script exists
 #     today, only a historically-built committed dist, PROVENANCE.md at
 #     native/third_party/libwebp-dist-windows/PROVENANCE.md)
-#   - the retired libjxl fetch shell script     (macOS/Linux only; Windows uses
+#   - the former libjxl fetch shell script     (macOS/Linux only; Windows uses
 #     a committed dist per native/cmake/jxl.cmake, no live fetch script)
-#   - the retired LibRaw fetch shell script     (all platforms; D10, the patch
+#   - the former LibRaw fetch shell script     (all platforms; D10, the patch
 #     APPLIER, is M3's file; this manifest only declares the patches DATA per
 #     spec §4.5, which is D1's job)
-#   - the retired Halide fetch shell script (all platforms; download-only,
+#   - the former Halide fetch shell script (all platforms; download-only,
 #     no cmake configure step, so no `[component.halide.cmake]` block exists)
 # No version, hash, URL, revision or CMake option value has been changed from
 # these scripts. Where a script does not cover a platform (libwebp/libjxl on
@@ -24,9 +24,9 @@
 #
 # Schema: docs/logs/2026-08-30/Spec_build_rewrite.md §4.2-4.4. Values below
 # are TRANSCRIBED VERBATIM from:
-#   - the retired Unix HEIF shell script                          (macOS/Linux)
-#   - the retired round-6 Windows build script                     (Windows;
-#     `git show ci/ci-green-round6:the retired Windows HEIF shell script`,
+#   - the former Unix HEIF shell script                          (macOS/Linux)
+#   - the former round-6 Windows build script                     (Windows;
+#     `git show ci/ci-green-round6:<the Windows HEIF shell script path>`,
 #     read-only scratch dump, not a build artefact)
 # No version, hash, URL or CMake option value has been changed. Where the two
 # source scripts disagree, that would be reported as a finding rather than
@@ -123,8 +123,8 @@ path_keys = ["CMAKE_INSTALL_PREFIX"]
 
   [component.kvazaar.cmake.macos]
   # F2 fix (round-1 review): CMAKE_POSITION_INDEPENDENT_CODE is Unix-only --
-  # it comes from the retired Unix HEIF shell script's STATIC_DEP_ARGS (K15), which
-  # the retired round-6 Windows build script's own STATIC_DEP_ARGS (lines 168-177) does NOT
+  # it comes from the former Unix HEIF shell script's STATIC_DEP_ARGS (K15), which
+  # the former round-6 Windows build script's own STATIC_DEP_ARGS (lines 168-177) does NOT
   # include. It was wrongly placed in cmake.base, which rendered it into the
   # Windows argv (a carrier-neutral-migration violation, not merely a stray
   # key). Lives in macos/linux overlays only, exactly as the two source
@@ -214,8 +214,8 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.libde265.source.default]
   # D5 LEG 2 LANDED for macOS/Linux (2026-08-31). `migration_pending` is gone
-  # because the migration is no longer pending: the retired Unix HEIF shell script's
-  # build_libde265() no longer builds anything -- it COPIES the vcpkg-installed
+  # because the migration is no longer pending: build_libde265()
+  # in deps/heif.py no longer builds anything -- it COPIES the vcpkg-installed
   # dylib out of $CEYX_VCPKG_PREFIX into the dist and hard-fails when that
   # prefix is absent. The pin is the overlay port's own `version` field
   # (native/vcpkg/ports/libde265/vcpkg.json), which selects the exact source
@@ -224,7 +224,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # versions database entirely).
   #
   # `source.windows` below is UNCHANGED and keeps its durable `feature` reason:
-  # the retired Windows HEIF shell script still builds libde265 from source there,
+  # deps/win_heif_dist.py still builds libde265 from source there,
   # permanently, for the three blockers it records.
   kind    = "registry"
   version = "1.1.1"
@@ -235,7 +235,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # pre-D5 source build downloaded, and they let a reviewer confirm the overlay
   # port pins the SAME upstream release (its portfile's SHA-512 covers identical
   # bytes) rather than take it on trust. One live use survives: assemble() in
-  # the retired Unix HEIF shell script still fetches and verifies this tarball to vendor the
+  # assemble() in deps/heif.py still fetches and verifies this tarball to vendor the
   # LGPL-3 licence file, which the copied dylib does not carry.
   historical_url    = "https://github.com/strukturag/libde265/releases/download/v{version}/libde265-{version}.tar.gz"
   historical_sha256 = "fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219"
@@ -324,7 +324,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   CMAKE_MSVC_RUNTIME_LIBRARY   = "MultiThreaded"
   # K13/N16: CMAKE_C_FLAGS/CXX_FLAGS REPLACE (never append to) CMake's own
   # MSVC defaults, so -DWIN32/-D_WINDOWS/-EHsc/-GR are restored by hand here,
-  # exactly as the retired Windows HEIF shell script does. Losing them silently disables
+  # exactly as the former Windows HEIF shell script did. Losing them silently disables
   # C++ exceptions/RTTI with no build error -- only a much later runtime
   # failure (N16). ENABLE_DECODER=OFF here gates ONLY the dec265 CLI tool
   # subdirectory, not the decode library itself (see the source script's own
@@ -332,7 +332,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # -- wait: base sets ENABLE_DECODER=ON, and the Windows override below sets
   # it OFF, which is an intentional additive OVERRIDE (permitted; §4.2 rule 1
   # forbids deletion, not override) transcribed verbatim from
-  # the retired Windows HEIF shell script:293 (ENABLE_DECODER=OFF on Windows only).
+  # the former Windows HEIF shell script, line 293 (ENABLE_DECODER=OFF on Windows only).
   ENABLE_DECODER  = "OFF"
   # /clang:-msse4.1 via arch_map.toml: x86 only (libde265's own HAVE_X86
   # probe skips the SSE sources on an arm64 target).
@@ -360,7 +360,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.aom.source.default]
   # D5 LEG 3 LANDED (2026-08-31), in its own commit containing nothing else.
-  # the retired Unix HEIF shell script's build_aom() no longer builds anything: it copies
+  # build_aom() in deps/heif.py no longer builds anything: it copies
   # lib/libaom.a and include/aom out of $CEYX_VCPKG_PREFIX and hard-fails when
   # that prefix is absent.
   #
@@ -423,7 +423,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.aom.cmake.macos]
   # F2 fix (round-1 review): CMAKE_POSITION_INDEPENDENT_CODE is Unix-only
-  # (the retired Unix HEIF shell script's STATIC_DEP_ARGS, K15); the retired round-6 Windows build script's own
+  # (the former Unix HEIF shell script's STATIC_DEP_ARGS, K15); the former round-6 Windows build script's own
   # STATIC_DEP_ARGS (lines 168-177) does not pass it. Wrongly in cmake.base
   # previously, which rendered it into the Windows argv.
   CMAKE_POSITION_INDEPENDENT_CODE = "ON"
@@ -614,14 +614,14 @@ path_list_keys = ["CMAKE_IGNORE_PREFIX_PATH"]
   CMAKE_MSVC_RUNTIME_LIBRARY   = "MultiThreaded"
   # TRANSCRIPTION SOURCE CORRECTED 2026-08-31 (R4 Task #8, lead's ruling
   # "BLOCKER A -- OPTION 1"). This overlay was originally transcribed from
-  # the retired round-6 Windows build script (the 663-line full-capability script on branch
+  # The former round-6 Windows build script (the 663-line full-capability script on branch
   # ci/ci-green-round6). That is the WRONG source for this branch: the Windows
-  # script actually shipped here, the retired Windows HEIF shell script @ ci/round3,
+  # script actually shipped here, the former Windows HEIF shell script @ ci/round3,
   # builds a DECODE-ONLY dist -- libde265 + libheif and nothing else.
   #
   # The defect was caught mechanically, not by reading: rendering this
   # component for windows/x86_64 emitted WITH_KVAZAAR=ON / WITH_AOM_*=ON while
-  # the retired Windows HEIF shell script:164,168,169 pass all three OFF. As rendered
+  # the former Windows HEIF shell script passed all three OFF (lines 164,168,169). As rendered
   # before the fix, the Windows configure was also UNSATISFIABLE: it demanded
   # {dist}/lib/aom.lib, yet [component.aom] deliberately has no
   # `source.windows` block and its comment forbids inventing one -- so no
@@ -630,7 +630,7 @@ path_list_keys = ["CMAKE_IGNORE_PREFIX_PATH"]
   # UN-PARKED 2026-08-31 by docs/logs/2026-08-31/spec-windows-codec-full-green.md
   # (in-scope item 1), which is the product-scope ruling the previous
   # comment said was required. The history is kept, not deleted: these three
-  # flags were transcribed OFF from the retired Windows HEIF shell script @ci/round3 (a
+  # flags were transcribed OFF from the former Windows HEIF shell script @ci/round3 (a
   # decode-only script) under the lead's 2026-08-31 "OPTION 1" ruling, and the
   # surrounding KVAZAAR_LIBRARY / AOM_LIBRARY / -DKVZ_STATIC_LIB keys were
   # deliberately kept inert so that un-parking would be a pure flag flip. It is.
@@ -694,7 +694,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # pins it to exactly 1.6.0 via `overrides` (N30 — never the floating
   # baseline), the overlay triplets install it as a STATIC archive, and
   # native/cmake/encode.cmake resolves it with find_package(WebP CONFIG),
-  # failing the configure hard if it is absent. the retired libwebp fetch shell script, which
+  # failing the configure hard if it is absent. The former libwebp fetch shell script, which
   # this block was transcribed from, is deleted in the same commit.
   #
   # `version` above (1.6.0) is what the registry resolves to; the schema
@@ -704,16 +704,16 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   version = "1.6.0"
   reason  = "supplied by vcpkg at exactly 1.6.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline abb6dda5cc32914d2e64d7d72b974dc301d1fc8a); Spec_build_rewrite.md §3.2 resolves this component to registry with no version change needed, and D5 landed that wiring on macOS/Linux -- Windows continues to use the committed dist described below, which no script in this repo has ever produced"
   # The self-built acquisition data is retained as HISTORY, not as an
-  # instruction: these are the exact bytes the retired libwebp fetch shell script downloaded, and
+  # instruction: these are the exact bytes the former libwebp fetch shell script downloaded, and
   # keeping them is what lets a reviewer confirm the registry build is the same
   # upstream release rather than take it on trust. Nothing reads them now that
   # `kind` is "registry".
   historical_url    = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-{version}.tar.gz"
   historical_sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
-  # No `source.windows` override: the retired libwebp fetch shell script has no Windows branch.
+  # No `source.windows` override: the former libwebp fetch shell script has no Windows branch.
   # The committed native/third_party/libwebp-dist-windows/ dist was built
   # once, by hand, by a since-deleted script
-  # (the retired Windows libwebp shell script, per its own PROVENANCE.md:3-8) run on a
+  # (the former Windows libwebp shell script, per its own PROVENANCE.md:3-8) run on a
   # windows-latest GitHub Actions runner and is not reproduced by any script
   # in this repo today -- there is nothing live to transcribe for Windows, so
   # no `source.windows` block is fabricated here (red line: do not invent a
@@ -739,10 +739,10 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
 
   [component.libwebp.cmake.base]
-  # Transcribed from the retired libwebp fetch shell script:90-104. CMAKE_POSITION_INDEPENDENT_CODE
+  # Transcribed from the former libwebp fetch shell script, lines 90-104. CMAKE_POSITION_INDEPENDENT_CODE
   # is unconditional here (unlike kvazaar/aom's F2 Unix-only placement) because
   # the source script passes it unconditionally, outside its Darwin-only
-  # CMAKE_OSX_ARGS block (the retired libwebp fetch shell script:82-94).
+  # CMAKE_OSX_ARGS block (the former libwebp fetch shell script, lines 82-94).
   CMAKE_BUILD_TYPE                = "Release"
   CMAKE_INSTALL_PREFIX            = "{dist}"
   CMAKE_POSITION_INDEPENDENT_CODE = "ON"
@@ -794,7 +794,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.libwebp.outputs]
   # WEBP_BUILD_WEBPMUX=OFF disables only the cwebp/dwebp/etc CLI tools; the
-  # mux and demux LIBRARIES are built regardless (the retired libwebp fetch shell script:118-120,
+  # mux and demux LIBRARIES are built regardless (the former libwebp fetch shell script, lines 118-120,
   # verbatim comment preserved -- "not a contract", asserted below).
   static_lib.candidates  = ["lib/libwebp.a", "lib/libwebp.lib"]
   static_lib.required    = true
@@ -808,7 +808,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 # ---------------------------------------------------------------------------
 [component.libjxl]
 role          = "jxl-codec"
-# Note: NOT the plan's stated target v0.11.1 -- the retired libjxl fetch shell script:27-29
+# Note: NOT the plan's stated target v0.11.1 -- the former libjxl fetch shell script, lines 27-29
 # itself documents pinning v0.12.0 instead ("latest stable per GitHub API as
 # of 2026-08-30 ... deviates from the plan's target v0.11.1, which the plan
 # stated no reason to prefer over latest"). Transcribed verbatim, not
@@ -827,12 +827,12 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # Pin mechanism is commit-SHA based, not a tarball SHA-256: upstream has
   # never published a release asset that is a source tarball including the
   # third_party/highway and third_party/brotli submodules the static build
-  # requires (the retired libjxl fetch shell script:6-24, checked across every tag v0.6-v0.12.0
+  # requires (the former libjxl fetch shell script, lines 6-24, checked across every tag v0.6-v0.12.0
   # via the GitHub Releases API). The tag itself is the pin -- `git submodule
   # update --init` at a given tag deterministically resolves the submodule
   # SHAs the superproject recorded for that tag.
   submodules = ["third_party/brotli", "third_party/highway", "third_party/skcms"]
-  # No `source.windows` override: the retired libjxl fetch shell script has no Windows branch;
+  # No `source.windows` override: the former libjxl fetch shell script has no Windows branch;
   # native/cmake/jxl.cmake:40-47 points WIN32 at a committed dist instead
   # (soft-degrades with message(WARNING) if absent, per jxl.cmake:13-18) --
   # nothing live to transcribe for Windows.
@@ -855,12 +855,12 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # JxlGetDefaultCms undefined and only libjxl_cms.a (built because of this
   # flag) defines it -- an encode/decode consumer linking libjxl.a without
   # libjxl_cms.a fails at final link time, not at compile time
-  # (the retired libjxl fetch shell script:46-49; native/cmake/jxl.cmake:61-65 verbatim).
+  # (the former libjxl fetch shell script, lines 46-49; native/cmake/jxl.cmake:61-65 verbatim).
   JPEGXL_ENABLE_SKCMS              = "ON"
   JPEGXL_ENABLE_JNI                = "OFF"
   # FORCE_SYSTEM_*=OFF pins highway and brotli to the bundled submodule
   # copies recorded by `submodules` above -- a system copy would make that
-  # pin a half-truth (the retired libjxl fetch shell script:127-129 verbatim).
+  # pin a half-truth (the former libjxl fetch shell script, lines 127-129 verbatim).
   JPEGXL_FORCE_SYSTEM_BROTLI       = "OFF"
   JPEGXL_FORCE_SYSTEM_HWY          = "OFF"
 
@@ -885,7 +885,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.libjxl.outputs]
   # libjxl_cms.a is REQUIRED (see JPEGXL_ENABLE_SKCMS comment above), not
-  # merely "the archive that happens to exist" (the retired libjxl fetch shell script:46-50).
+  # merely "the archive that happens to exist" (the former libjxl fetch shell script, lines 46-50).
   static_lib.candidates       = ["lib/libjxl.a"]
   static_lib.required         = true
   cms_lib.candidates          = ["lib/libjxl_cms.a"]
@@ -915,7 +915,7 @@ licence = "LGPL-2.1-only"
 licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
 # No `cmake` block: LibRaw is add_subdirectory'd via the vendored
 # LibRaw-cmake overlay directly into the main native build
-# (the retired LibRaw fetch shell script:16-19), not built as a standalone `cmake --install`
+# (the former LibRaw fetch shell script, lines 16-19), not built as a standalone `cmake --install`
 # dist the way the HEIF stack and libwebp/libjxl are -- there is no separate
 # configure argv for render.py to produce here.
 
@@ -943,7 +943,7 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
 
   # Overlay REPLACES LibRaw's own in-tree RawSpeed3 patch directory wholesale
   # (not a merge): a patch dropped as upstream-fixed must stay dropped, never
-  # resurrected by LibRaw's next re-clone (the retired LibRaw fetch shell script:72-91, spec
+  # resurrected by LibRaw's next re-clone (the former LibRaw fetch shell script, lines 72-91, spec
   # §4.5 R-P5). Applied FIRST (list order is apply order, spec §4.5 R-P1).
   [[component.libraw.patches]]
   set  = "rawspeed3"
@@ -953,7 +953,7 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
   why  = "a patch dropped as upstream-fixed must stay dropped; merging would resurrect it (fetch_libraw_dist.sh:82-84)"
 
   # Applied AFTER the RawSpeed3 overlay above, rooted at the LibRaw tree
-  # (the retired LibRaw fetch shell script:129-145). Each patch's forward/reverse
+  # (the former LibRaw fetch shell script, lines 129-145). Each patch's forward/reverse
   # apply-detection is D10/M3's applier (patches.py), not this manifest's
   # concern -- this block only declares WHAT to apply and in WHAT ORDER
   # (spec §4.5).
@@ -974,26 +974,26 @@ version = "21.0.0"
 linkage = "n/a (prebuilt binary distribution, download-only)"
 licence = "MIT"
 licence_files = ["LICENSE.txt"]
-# No `cmake` block and no `path_keys`: the retired Halide fetch shell script has no
+# No `cmake` block and no `path_keys`: the former Halide fetch shell script has no
 # configure/build step at all -- it downloads a prebuilt archive and extracts
-# it (the retired Halide fetch shell script:71-96). Nothing for render.py to produce.
+# it (the former Halide fetch shell script, lines 71-96). Nothing for render.py to produce.
 
   [component.halide.source.default]
   kind   = "tarball"
   reason = "downgrade: OD-9 ruled self-built -- the vcpkg Halide port is 18.0.0, three major versions below our pinned v21.0.0 (verified 2026-08-30), and native/third_party/halide/VERSION's own abi_notes warn 'schedule changes break AOT artifacts; bump requires full regen' -- a downgrade here would invalidate every AOT artefact in the decode pipeline, not merely ship an older tool"
-  # Same build commit backs every platform/arch asset (the retired Halide fetch shell script:23-26,
+  # Same build commit backs every platform/arch asset (the former Halide fetch shell script, lines 23-26,
   # "all share the same b629c80... build commit, so the ABI matches the pinned
   # version"), so this is the one hash-like pin recorded per component, not
   # per asset.
   commit = "b629c80de18f1534ec71fddd8b567aa7027a0876"
-  # No published SHA-256 for these release assets -- the retired Halide fetch shell script
+  # No published SHA-256 for these release assets -- the former Halide fetch shell script
   # itself performs no hash verification (verbatim gap, not introduced here;
   # flagged for D4/D6, not silently "fixed" by inventing a hash this manifest
   # cannot independently verify).
   url_template = "https://github.com/halide/Halide/releases/download/v{version}/Halide-{version}-{halide_platform}-{commit}.{ext}"
 
     # platform.arch -> {halide_platform, ext} asset-name components, verbatim
-    # from the retired Halide fetch shell script's case statement (:30-60). Windows is
+    # from the former Halide fetch shell script's case statement (:30-60). Windows is
     # included because, unlike libwebp/libjxl, Halide DOES run through this
     # fetch script on the Windows runner today (windows_build.yml:150) --
     # MSYS/Git-Bash's `uname` there reports "MINGW*"/x86_64, which the script's
@@ -1008,6 +1008,6 @@ licence_files = ["LICENSE.txt"]
 
   [component.halide.outputs]
   # Windows ships an import library (Halide.lib); POSIX hosts a static
-  # archive (the retired Halide fetch shell script:65-69 verbatim).
+  # archive (the former Halide fetch shell script, lines 65-69 verbatim).
   static_lib.candidates = ["lib/libHalide.a", "lib/Halide.lib"]
   static_lib.required   = true

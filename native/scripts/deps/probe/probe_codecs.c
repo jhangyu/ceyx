@@ -2,7 +2,7 @@
  *
  * Spec: docs/logs/2026-08-30/Spec_build_rewrite.md §5.6. This file is the
  * real-file replacement for the probe that used to live inline in a bash
- * heredoc (the retired Windows HEIF shell script(round6):555-584, no longer present in
+ * heredoc (the former Windows HEIF shell script at round6, lines 555-584, no longer present in
  * that script -- it moves here as a compilable, reviewable, no-shell-quoting
  * source file per Plan D4).
  *

@@ -38,7 +38,7 @@ preview_out.jpg
 native/compile_commands.json
 
 # Vendored Halide v21 binary distribution (~540MB)
-# Fetch after clone: the retired Halide fetch shell script
+# Fetch after clone: python3 native/scripts/build_deps.py fetch halide
 native/third_party/halide/
 
 # DNG SDK non-build artifacts (only source/*.cpp,*.h needed)
@@ -96,7 +96,7 @@ native/third_party/heif-dist-*/
 !native/third_party/heif-dist-windows-arm64/
 
 # Vendored libwebp encode distribution (static, built by
-# the retired libwebp fetch shell script). Same policy as the HEIF dist above:
+# the former libwebp fetch shell script). Same policy as the HEIF dist above:
 # fetched and built, never tracked; PROVENANCE.md IS tracked.
 native/third_party/libwebp-dist/*
 !native/third_party/libwebp-dist/PROVENANCE.md
@@ -114,7 +114,7 @@ native/third_party/libwebp-dist-*/
 !native/third_party/libwebp-dist-android-arm64-v8a/
 
 # Vendored static libjxl distribution (+ bundled highway, brotli; built by
-# the retired libjxl fetch shell script). Same policy as the HEIF/libwebp dists
+# the former libjxl fetch shell script). Same policy as the HEIF/libwebp dists
 # above: fetched and built, never tracked; PROVENANCE.md IS tracked.
 native/third_party/libjxl-dist/*
 !native/third_party/libjxl-dist/PROVENANCE.md
