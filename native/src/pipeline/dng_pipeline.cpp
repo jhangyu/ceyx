@@ -943,8 +943,7 @@ bool runHalideStage3ForBayer(dng_host &host,
 
   if (!fused) {
     const auto demosaicStart = Clock::now();
-    // Separate GPU path: call the AOT entry directly so failure propagates
-    // instead of using demosaic_bilinear_halide()'s CPU reference fallback.
+    // Separate GPU path: the AOT call fails hard, with no CPU fallback.
     if (!demosaic_bilinear_halide_aot(stage2Ptr, static_cast<int>(width),
                                       static_cast<int>(height), stage3Ptr,
                                       cfaRedX, cfaRedY)) {

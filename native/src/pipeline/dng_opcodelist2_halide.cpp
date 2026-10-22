@@ -525,84 +525,6 @@ bool run_polynomial_kernel(dng_host &host,
     return true;
 }
 
-// W8/L-6 self-check: the single-plane strided-wrap gather (above) isn't
-// exercised by the current lossy/lossless fixtures — they always route
-// through the 3-consecutive-opcode batched3 path. This verifies the
-// strided-wrap src_buf produces the same result as a reference scalar Horner
-// evaluation for a synthetic non-contiguous plane (col_step > 1, row_step
-// wider than width*col_step, i.e. embedded in larger padded/interleaved
-// memory), so the change is proven correct even without fixture coverage.
-// Opt-in only (DNG_OL2_SELFTEST=1); never runs on the production/matrix
-// hot path.
-// `sdk_host` is spelled out because this function's body already uses `host`
-// for the synthetic padded source image it builds.
-void ol2_selftest_strided_gather(dng_host &sdk_host) {
-    static std::once_flag once;
-    std::call_once(once, [&sdk_host]() {
-        const char *v = std::getenv("DNG_OL2_SELFTEST");
-        if (!(v && v[0] != '0' && v[0] != '\0')) {
-            return;
-        }
-        constexpr int32_t width = 17;
-        constexpr int32_t height = 13;
-        constexpr int32_t col_step = 5;    // simulates an interleaved plane
-        constexpr int32_t row_step = 131;  // > width*col_step: padded rows
-        constexpr float pixel_range = 65535.0f;
-        const double coeff[9] = {1000.0, 0.5, 0, 0, 0, 0, 0, 0, 0};
-
-        std::vector<uint16_t> host(static_cast<size_t>(row_step) * height, 0);
-        for (int32_t y = 0; y < height; ++y) {
-            for (int32_t x = 0; x < width; ++x) {
-                host[static_cast<size_t>(y) * row_step +
-                     static_cast<size_t>(x) * col_step] =
-                    static_cast<uint16_t>((y * 37 + x * 101) % 60000);
-            }
-        }
-
-        // Reference: same Horner(degree=1) + clamp + round formula as
-        // DngOpcodePolynomialGenerator::generate().
-        std::vector<uint16_t> expected(static_cast<size_t>(width) * height);
-        for (int32_t y = 0; y < height; ++y) {
-            for (int32_t x = 0; x < width; ++x) {
-                const uint16_t src_val =
-                    host[static_cast<size_t>(y) * row_step +
-                         static_cast<size_t>(x) * col_step];
-                const float x_norm = static_cast<float>(src_val) / pixel_range;
-                float y_val = static_cast<float>(coeff[0]) +
-                              x_norm * static_cast<float>(coeff[1]);
-                y_val = std::min(1.0f, std::max(0.0f, y_val));
-                expected[static_cast<size_t>(y) * width + x] =
-                    static_cast<uint16_t>(y_val * pixel_range + 0.5f);
-            }
-        }
-
-        std::vector<uint16_t> actual_host = host;
-        const bool dispatched = run_polynomial_kernel(
-            sdk_host, actual_host.data(), width, height, col_step, row_step,
-            /*degree=*/1, coeff, pixel_range, /*timing=*/nullptr);
-
-        bool ok = dispatched;
-        for (int32_t y = 0; ok && y < height; ++y) {
-            for (int32_t x = 0; x < width; ++x) {
-                const uint16_t got =
-                    actual_host[static_cast<size_t>(y) * row_step +
-                                static_cast<size_t>(x) * col_step];
-                const uint16_t want = expected[static_cast<size_t>(y) * width + x];
-                if (got != want) {
-                    std::fprintf(stderr,
-                                 "[OL2SelfTest] FAIL at (%d,%d) got=%u want=%u\n",
-                                 x, y, static_cast<unsigned>(got),
-                                 static_cast<unsigned>(want));
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        std::fprintf(stderr, "[OL2SelfTest] strided_gather %s\n",
-                     ok ? "PASS" : "FAIL");
-    });
-}
-
 bool run_polynomial3_kernel(dng_host &host,
                             uint16_t *base,
                             int32_t width,
@@ -1099,7 +1021,6 @@ uint32_t halide_try_dispatch_opcode2_batch(dng_host &host,
     if (!stage2_opcodelist2_halide_enabled()) {
         return 0;
     }
-    ol2_selftest_strided_gather(host);  // W8/L-6: opt-in, no-op unless DNG_OL2_SELFTEST=1
     halide_stage2_ol2_clear_device_handoff(host);
     if (start_index + 2 >= list.Count()) {
         return 0;

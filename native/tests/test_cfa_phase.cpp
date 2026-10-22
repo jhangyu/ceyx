@@ -16,9 +16,8 @@
  * and B (or R and G) channels come back with the wrong constants.
  *
  * Both implementations are covered: the Halide AOT kernel
- * (demosaic_bilinear_halide_aot, which is what production runs) and the CPU
- * reference (demosaic_pattern_bilinear, which is the Stage3 PSNR baseline).
- * get_cfa_pattern's phase -> color-key expansion is checked too.
+ * (demosaic_bilinear_halide_aot, which is what production runs) and a
+ * file-local CPU reference (demosaicPatternBilinear below).
  *
  * No DNG file is needed. Output contract: one "[CFA PHASE] ... PASS|FAIL"
  * line per case plus a final "[CFA PHASE] ALL PASS" marker; exit 0 only when
@@ -74,6 +73,77 @@ std::vector<uint16_t> makeMosaic(const Phase& phase) {
     return src;
 }
 
+// Phase-parameterized CPU bilinear reference (red at column parity red_x, row
+// parity red_y) with CFA-aware 2x2 edge repeat.
+int mapRepeatCoord(int coord, int size) {
+    constexpr int kRepeat = 2;
+    if (coord < 0) {
+        return ((coord % kRepeat) + kRepeat) % kRepeat;
+    }
+    if (coord >= size) {
+        const int start = size - kRepeat;
+        return start + (((coord - start) % kRepeat) + kRepeat) % kRepeat;
+    }
+    return coord;
+}
+
+uint16_t averageOfTwo(uint16_t a, uint16_t b) {
+    return static_cast<uint16_t>((static_cast<uint32_t>(a) + b + 1u) >> 1);
+}
+
+uint16_t averageOfFour(uint16_t a, uint16_t b, uint16_t c, uint16_t d) {
+    return static_cast<uint16_t>(
+        (static_cast<uint32_t>(a) + b + c + d + 2u) >> 2);
+}
+
+void demosaicPatternBilinear(const uint16_t* input, int width, int height,
+                             uint16_t* output, int red_x, int red_y) {
+    auto sample = [&](int x, int y) {
+        return input[mapRepeatCoord(y, height) * width +
+                     mapRepeatCoord(x, width)];
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const bool redRow = (y & 1) == red_y;
+            const bool redCol = (x & 1) == red_x;
+            const uint16_t c = sample(x, y);
+            const uint16_t n = sample(x, y - 1);
+            const uint16_t s = sample(x, y + 1);
+            const uint16_t w = sample(x - 1, y);
+            const uint16_t e = sample(x + 1, y);
+            const uint16_t nw = sample(x - 1, y - 1);
+            const uint16_t ne = sample(x + 1, y - 1);
+            const uint16_t sw = sample(x - 1, y + 1);
+            const uint16_t se = sample(x + 1, y + 1);
+            uint16_t r;
+            uint16_t g;
+            uint16_t b;
+            if (redRow && redCol) {
+                r = c;
+                g = averageOfFour(n, s, w, e);
+                b = averageOfFour(nw, ne, sw, se);
+            } else if (!redRow && !redCol) {
+                r = averageOfFour(nw, ne, sw, se);
+                g = averageOfFour(n, s, w, e);
+                b = c;
+            } else if (redRow) {
+                r = averageOfTwo(w, e);
+                g = c;
+                b = averageOfTwo(n, s);
+            } else {
+                r = averageOfTwo(n, s);
+                g = c;
+                b = averageOfTwo(w, e);
+            }
+            const size_t base =
+                (static_cast<size_t>(y) * static_cast<size_t>(width) + x) * 3;
+            output[base + 0] = r;
+            output[base + 1] = g;
+            output[base + 2] = b;
+        }
+    }
+}
+
 // Every output pixel of a constant-per-channel mosaic must reconstruct the
 // exact constants. Reports the first mismatch so a failure is diagnosable.
 bool checkOutput(const char* impl, const Phase& phase,
@@ -99,37 +169,6 @@ bool checkOutput(const char* impl, const Phase& phase,
     }
     std::printf("[CFA PHASE] %s / %s (red_x=%d red_y=%d) -> PASS\n",
                 phase.name, impl, phase.red_x, phase.red_y);
-    return true;
-}
-
-bool checkPatternExpansion(const Phase& phase) {
-    int pattern[4] = {-1, -1, -1, -1};
-    get_cfa_pattern(pattern, phase.red_x, phase.red_y);
-
-    int expected[4];
-    for (int row = 0; row < 2; ++row) {
-        for (int col = 0; col < 2; ++col) {
-            int color = 1;  // green
-            if (row == phase.red_y && col == phase.red_x) {
-                color = 0;  // red
-            } else if (row != phase.red_y && col != phase.red_x) {
-                color = 2;  // blue
-            }
-            expected[row * 2 + col] = color;
-        }
-    }
-
-    for (int i = 0; i < 4; ++i) {
-        if (pattern[i] != expected[i]) {
-            std::printf("[CFA PHASE] %s / get_cfa_pattern -> FAIL: "
-                        "got {%d,%d,%d,%d}, want {%d,%d,%d,%d}\n",
-                        phase.name, pattern[0], pattern[1], pattern[2],
-                        pattern[3], expected[0], expected[1], expected[2],
-                        expected[3]);
-            return false;
-        }
-    }
-    std::printf("[CFA PHASE] %s / get_cfa_pattern -> PASS\n", phase.name);
     return true;
 }
 
@@ -187,8 +226,8 @@ int main() {
         const std::vector<uint16_t> src = makeMosaic(phase);
 
         std::vector<uint16_t> cpuOut(outElems, 0);
-        demosaic_pattern_bilinear(src.data(), kWidth, kHeight, cpuOut.data(),
-                                  phase.red_x, phase.red_y);
+        demosaicPatternBilinear(src.data(), kWidth, kHeight, cpuOut.data(),
+                             phase.red_x, phase.red_y);
         allPass = checkOutput("cpu-reference", phase, cpuOut) && allPass;
 
         std::vector<uint16_t> aotOut(outElems, 0);
@@ -202,7 +241,6 @@ int main() {
             allPass = checkOutput("halide-aot", phase, aotOut) && allPass;
         }
 
-        allPass = checkPatternExpansion(phase) && allPass;
         allPass = checkResolver(phase) && allPass;
     }
 

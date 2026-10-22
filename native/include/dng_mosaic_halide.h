@@ -30,37 +30,6 @@ extern "C" {
  */
 
 /**
- * Bilinear demosaic for Bayer CFA pattern.
- *
- * @param input: 16-bit grayscale CFA image (width * height pixels)
- * @param width: image width
- * @param height: image height
- * @param output: 16-bit RGB output buffer (width * height * 3 pixels)
- * @param red_x, red_y: CFA phase (see convention note above)
- */
-void demosaic_bilinear_halide(const uint16_t* input,
-                              int width,
-                              int height,
-                              uint16_t* output,
-                              int red_x,
-                              int red_y);
-
-/**
- * CPU reference bilinear demosaic for Bayer CFA pattern.
- *
- * This is retained as a deterministic fallback/reference path. The default
- * demosaic_bilinear_halide entry uses the Halide AOT implementation
- * unconditionally; the historical DNG_DEMOSAIC_AOT runtime switch was
- * retired in commit 49d8111 (env-switch sweep) and is no longer consulted.
- */
-void demosaic_pattern_bilinear(const uint16_t* input,
-                               int width,
-                               int height,
-                               uint16_t* output,
-                               int red_x,
-                               int red_y);
-
-/**
  * Halide AOT bilinear demosaic entry.
  *
  * @return 1 on success, 0 on failure.
@@ -71,33 +40,6 @@ int demosaic_bilinear_halide_aot(const uint16_t* input,
                                  uint16_t* output,
                                  int red_x,
                                  int red_y);
-
-/**
- * Compatibility entry for the Stage3 bilinear demosaic call site.
- *
- * @param input: 16-bit grayscale CFA image
- * @param width: image width
- * @param height: image height
- * @param output: 16-bit RGB output buffer
- *
- * This dispatches to the bilinear Halide AOT implementation by default, with
- * CPU bilinear fallback when AOT is disabled or unavailable.
- */
-void demosaic_bilinear_compat(const uint16_t* input,
-                              int width,
-                              int height,
-                              uint16_t* output,
-                              int red_x,
-                              int red_y);
-
-/**
- * Expand a CFA phase into the 2x2 Bayer color-key pattern.
- *
- * @param pattern: out, 4 values in row-major order (pattern[row * 2 + col]),
- *                 0=R, 1=G, 2=B (DNG SDK ColorKeyCode)
- * @param red_x, red_y: CFA phase (see convention note above)
- */
-void get_cfa_pattern(int pattern[4], int red_x, int red_y);
 
 #ifdef __cplusplus
 }
