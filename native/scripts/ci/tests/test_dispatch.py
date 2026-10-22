@@ -577,7 +577,7 @@ class TestMinRuntimeDispatchGeneralised(unittest.TestCase):
         # macOS is the only permanent exclusion left (no DT_NEEDED-shaped
         # step in its YAML at all), so macOS is what this test now isolates:
         # rejected with RC 2 via a named `::error::`, never a silent pass and
-        # never the old generic "has no handler for this invocation" message.
+        # never the generic fallthrough "has no handler for this invocation" message.
         # `--arch` is supplied because macOS trips ci.py's
         # `_enforce_arch_requirement` FIRST and would exit 2 through argparse
         # instead of through the gate under test -- two different RC-2s, and

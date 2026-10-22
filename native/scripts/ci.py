@@ -1108,8 +1108,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "build-zlib":
         # `build-zlib` was declared in the frozen CLI-surface docstring and
         # its subparser since WI-1/push-1 but had NO dispatch branch until
-        # now -- it silently fell through to the former not-implemented placeholder (loud rc=2, but a
-        # static reader who only checks "does a subparser/docstring entry
+        # now -- it silently fell through to the former not-implemented
+        # placeholder (loud rc=2, but a static reader who only checks
+        # "does a subparser/docstring entry
         # exist" would wrongly conclude this command was already wired).
         # Module owner: impl-15 (zlib_build.py, push 8, `windows_toolchain`
         # sibling) -- `build_zlib(version: str) -> int`, `--version`
