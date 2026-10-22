@@ -31,7 +31,7 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     These values are FROZEN LITERALS, copied (not retyped) from the last
     revision of the former Halide fetch shell script at commit
     7d786775a9797fee98e441b7ab1721a0a04c0ad7 (``git show
-    7d786775a9797fee98e441b7ab1721a0a04c0ad7:<native/scripts path of the former Halide fetch shell script>``
+    7d786775a9797fee98e441b7ab1721a0a04c0ad7:native/scripts/fetch_halide_v21_dist.sh``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to fetch_halide.py is exactly as much a
     red flag as a live-diff mismatch against the .sh would have been.

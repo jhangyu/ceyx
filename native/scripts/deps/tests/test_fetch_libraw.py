@@ -28,7 +28,7 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     These values are FROZEN LITERALS, copied (not retyped) from the last
     revision of the former LibRaw fetch shell script at commit
     07596ef604badbc2037342d078d60242c511f2e4 (``git show
-    07596ef604badbc2037342d078d60242c511f2e4:<native/scripts path of the former LibRaw fetch shell script>``
+    07596ef604badbc2037342d078d60242c511f2e4:native/scripts/fetch_libraw_dist.sh``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to fetch_libraw.py is exactly as much a
     red flag as a live-diff mismatch against the .sh would have been.

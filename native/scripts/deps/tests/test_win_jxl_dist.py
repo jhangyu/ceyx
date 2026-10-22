@@ -49,7 +49,7 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     These values are FROZEN LITERALS, copied (not retyped) from the last
     revision of the former Windows libjxl shell script at commit
     d125df8e830b9c7e98541b34fff42ab694abde2b (``git show
-    d125df8e830b9c7e98541b34fff42ab694abde2b:<native/scripts path of the former Windows libjxl shell script>``
+    d125df8e830b9c7e98541b34fff42ab694abde2b:native/scripts/build_libjxl_dist_windows.sh``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to ``win_jxl_dist.py`` is exactly as much
     a red flag as a live-diff mismatch against the .sh would have been.
