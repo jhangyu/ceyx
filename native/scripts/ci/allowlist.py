@@ -34,15 +34,12 @@ guard's own ALLOWED-count emission are the only counts anyone should read):
     implementation and reported to the leader, not silently absorbed into
     the first generic reason.
 
-`GRANDFATHERED_SHELL_FILES` starts from Q6 (`fetch_symbol_absent_fixtures.sh`,
-inside the very package this campaign declares Python-only) and, per the
-SAME "grandfather what already exists rather than let a check invent new
-scope creep" principle, is extended by three more pre-existing TRACKED shell
-files discovered when Rule 2 was first run against this repo: none of the
-three is CI-consumed by any of the workflow files the guard scans, none is
-under `native/scripts/ci/`, and none is part of this campaign's migration
-surface. Like Q6's own file, none is deleted (deletion needs a user ruling,
-out of scope) or rewritten (also out of scope).
+`GRANDFATHERED_SHELL_FILES`, per the "grandfather what already exists
+rather than let a check invent new scope creep" principle, lists the
+pre-existing TRACKED shell files discovered when Rule 2 was first run
+against this repo: none is CI-consumed by any of the workflow files the
+guard scans, none is under `native/scripts/ci/`, and none is part of this
+campaign's migration surface. None is rewritten (out of scope).
 """
 
 from __future__ import annotations
@@ -102,12 +99,10 @@ MUST_STAY: tuple = (
     Entry('windows_build.yml', 'Diagnose build failure (on failure only)', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
 )
 
-# Q6 (the ci/ package's own pre-existing fixture fetcher) plus three more
-# pre-existing tracked shell files discovered by WI-4's first real Rule-2
+# Pre-existing tracked shell files discovered by WI-4's first real Rule-2
 # run (see module docstring). Exact repo-relative path only -- no
 # *additional* .sh/.bat/.ps1/.cmd file may join this list.
 GRANDFATHERED_SHELL_FILES: tuple = (
-    "native/scripts/ci/fetch_symbol_absent_fixtures.sh",
     "native/halide_runtime_fork/scripts/fetch_halide_v21_runtime.sh",
     "native/tests/data/make_h1_fixtures.sh",
     "plugin/tool/run_prod_shape_probe.sh",

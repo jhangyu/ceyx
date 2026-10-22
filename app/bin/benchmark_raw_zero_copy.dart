@@ -77,9 +77,6 @@ Future<void> main(List<String> args) async {
 
   final service = DngDecoderService();
   service.initialize();
-  if (!service.rawDecodeAvailable) {
-    _fail('raw symbols missing from the loaded dylib');
-  }
 
   print('--- Benchmarking generic RAW route ---');
   print('Loading: $path');
@@ -137,8 +134,6 @@ Future<void> main(List<String> args) async {
       '[POOL GC] live_addresses=$checkedOut after ${gcSw.elapsedMilliseconds}ms '
       '(informational: NativeFinalizer runs only on GC)',
     );
-  } on RawUnavailableException catch (e) {
-    _fail('raw symbols missing from the loaded dylib: $e');
   } on RawDecodeException catch (e) {
     _fail('RAW decode failed: $e');
   } on DngDecodeException catch (e) {

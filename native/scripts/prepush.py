@@ -1016,9 +1016,8 @@ HOST_UNSUPPORTED: dict = {
         **{f"plugin-test:{name}": Unsupported(
             "macos-dylib-fixture", _MACOS_DYLIB_FIXTURE, must=(_DYLIB_FAILURE,), allowed=(_DYLIB_FAILURE,))
            for name in ("decode_failure_error_code_test.dart", "dng_image_native_address_test.dart",
-                        "dng_sized_decode_active_test.dart", "dng_sized_decode_fallback_test.dart",
-                        "encode_service_test.dart", "raw_decode_service_test.dart", "raw_symbol_absent_test.dart",
-                        "retired_symbols_absent_test.dart", "wp10_decode_into_buffer_symbol_absent_test.dart")},
+                        "dng_sized_decode_active_test.dart", "encode_service_test.dart",
+                        "raw_decode_service_test.dart", "retired_symbols_absent_test.dart")},
     },
 }
 
