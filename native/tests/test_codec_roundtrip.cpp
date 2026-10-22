@@ -15,6 +15,7 @@
 
 #include "ceyx_encode_api.h"
 #include "ceyx_still_api.h"
+#include "test_output_directory.h"
 
 static int g_failures = 0;
 
@@ -384,7 +385,7 @@ static void FtypCompatibleBrandSniffCase(const char *avif_path,
 }
 
 int main(int argc, char **argv) {
-  const std::string d = (argc > 1) ? argv[1] : std::string(".");
+  const std::string d = resolveTestOutputDirectory(argc > 1 ? argv[1] : nullptr, "test_codec_roundtrip");
   check_eq(ceyx_encode_supports(kCeyxFormatWebp), 1, "supports WebP encode");
   check_eq(ceyx_still_decode_supports(kCeyxFormatWebp), 1, "supports WebP decode");
 
