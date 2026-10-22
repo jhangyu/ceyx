@@ -6,7 +6,6 @@ using namespace Halide;
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
     // Keep algorithm identical; reduce codegen pressure via simpler scheduling.
-    GeneratorParam<bool> fast_codegen{"fast_codegen", true};
     // Phase 8.1.6 D-1: when true, skip polynomial src_x/src_y derivation and
     // read pre-computed base_x/base_y/frac_x_idx/frac_y_idx from input buffers
     // (host CPU computes them in double precision). This eliminates Metal
@@ -102,33 +101,17 @@ public:
 
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            if (fast_codegen) {
-                // Simpler schedule reduces compile-time pressure on Metal codegen.
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
-            } else {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-                   .unroll(c);
-            }
+            // Simpler schedule reduces compile-time pressure on Metal codegen.
+            dst.bound(c, 0, 3)
+               .reorder(c, x, y)
+               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
         } else {
             Var yo("yo"), yi("yi");
-            if (fast_codegen) {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .split(y, yo, yi, 32)
-                   .parallel(yo)
-                   .vectorize(x, 4);
-            } else {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .split(y, yo, yi, 32)
-                   .parallel(yo)
-                   .vectorize(x, 8)
-                   .unroll(c);
-            }
+            dst.bound(c, 0, 3)
+               .reorder(c, x, y)
+               .split(y, yo, yi, 32)
+               .parallel(yo)
+               .vectorize(x, 4);
         }
     }
 };

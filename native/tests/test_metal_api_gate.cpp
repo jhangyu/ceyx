@@ -76,9 +76,9 @@ int launch_once() {
 }  // namespace
 
 int main() {
-#if !defined(__APPLE__) || defined(DNG_FORCE_VULKAN)
+#if !defined(__APPLE__)
     // Whole-harness skip: nothing executed -> exit 2 (incomplete), never 0.
-    test_report::reportSkip("MetalApiGate", "metal-api-gate", "non-apple-or-force-vulkan-build");
+    test_report::reportSkip("MetalApiGate", "metal-api-gate", "non-apple-build");
     return test_report::finish("MetalApiGate");
 #else
     // Marker check first: prove this binary contains the code under test.

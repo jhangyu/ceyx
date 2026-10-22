@@ -118,7 +118,7 @@
 // the control build passes it in CMAKE_CXX_FLAGS on a private build dir. With it
 // defined this TU compiles to nothing and Halide's weak definitions win, i.e.
 // stock upstream behaviour.
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN) && !defined(CEYX_COPY_LOCK_DISABLED)
+#if defined(__APPLE__) && !defined(CEYX_COPY_LOCK_DISABLED)
 
 #include "dng_copy_lock.h"
 
@@ -290,4 +290,4 @@ int halide_buffer_copy(void *user_context, struct halide_buffer_t *src,
 
 }  // extern "C"
 
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN && !CEYX_COPY_LOCK_DISABLED
+#endif  // __APPLE__ && !CEYX_COPY_LOCK_DISABLED

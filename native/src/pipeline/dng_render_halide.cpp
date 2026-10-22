@@ -95,7 +95,7 @@
 #endif
 #include "dng_resample.h"
 #include "render_parameter_upload_cache.h"
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 // Plan §5.3 (C3): wrap cached MTLBuffers onto the twelve Stage4 param
 // buffers. Same guard dng_metal_context.cpp:53 uses for its Metal-only body.
 #include "HalideRuntimeMetal.h"
@@ -899,7 +899,7 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
                : 0;
 }
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 // C2 (plan §4.2.2, §8.2 hazard 5): RAII wrapper for the CALLER-supplied
 // destination MTLBuffer. The arena regions have RawDeviceArenaRegionBinding;
 // the caller-wrapped destination has no arena object, so it needs its own guard
@@ -980,7 +980,7 @@ struct CallerDestinationMetalBufferBinding {
 
     explicit operator bool() const { return bound; }
 };
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
 
 bool runRenderStage4HalideAot(const uint16_t* src,
                               int src_w,
@@ -1922,7 +1922,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // Declared AFTER dst_rgba_buf so both guards destruct BEFORE it — the
     // Buffer destructor must never see a device handle it does not own.
     bool destination_is_caller_wrapped = false;
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
     // T12: REFUSED under yuv420, on every backend (see the format comment at
     // the top of this function). halide_metal_wrap_buffer takes no offset, so
@@ -1986,7 +1986,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // (caller MTLBuffer wrap → arena region → today's behaviour), and the same
     // declaration-order rule (guards destruct before dst_buf).
     bool destination_is_caller_wrapped = false;
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
     // T12: REFUSED under yuv420, on every backend (see the format comment at
     // the top of this function). halide_metal_wrap_buffer takes no offset, so
@@ -2038,7 +2038,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // wrapped", falling through to today's unconditional set_host_dirty().
     ceyx::RenderParameterUploadCache* param_cache =
         ceyx::render_parameter_cache_for_current_lane();
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
     // RAII: cached MTLBuffers are owned by the cache, not by these per-call
     // Buffer objects, so every buffer this call wrapped must be detached
     // (not device-freed) on every return path below (kernel failure,
@@ -2959,7 +2959,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // same condition that declares the binding at all: off Metal
         // `destination_is_caller_wrapped` is always false, so this block is
         // unreachable there, but it must still COMPILE there.
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
         if (dst_caller_binding) dst_caller_binding->note_gpu_work_retired();
 #endif
         // Nothing owes a copy-back: the device and host bytes are the same
@@ -3039,7 +3039,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         }
         // R4-T3 (S1): see the split arm — the wait happened here, so the
         // binding destructor's fallback wait is not repeated.
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
         if (dst_caller_binding) dst_caller_binding->note_gpu_work_retired();
 #endif
         dst_buf.raw_buffer()->set_device_dirty(false);

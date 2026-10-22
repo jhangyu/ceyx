@@ -110,7 +110,7 @@ enum class ZeroCopyCapabilityOverrideState : int {
 // AC1 null-device-at-first-decode failure. It is never a lock-across-GPU-work:
 // the pool mutex covers device creation and the state read only.
 //
-// On non-Metal builds (non-Apple, or DNG_FORCE_VULKAN) this is defined to
+// On non-Metal builds (non-Apple) this is defined to
 // return false unconditionally, so call sites need no `#if` (plan §4.6).
 bool zero_copy_path_is_enabled();
 

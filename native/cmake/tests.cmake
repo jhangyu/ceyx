@@ -253,7 +253,7 @@ target_link_libraries(test_slot_config dng_decoder_native)
 # two scalar arguments provide.
 # (Block authored by impl-copylock-opus; applied by lead-r1-opus, tests.cmake
 # being a lead-serialised shared file this round.)
-if(APPLE AND NOT DNG_FORCE_VULKAN)
+if(APPLE)
     add_executable(test_metal_api_gate tests/test_metal_api_gate.cpp
         src/pipeline/dng_metal_context.cpp
         src/pipeline/dng_copy_lock.cpp)
@@ -446,8 +446,8 @@ target_include_directories(test_decode PRIVATE
 ceyx_link_pipeline_static(test_decode)
 
 # 2026-08-16 CFA phase: all-four-Bayer-phases unit check on a synthetic
-# mosaic. Covers both the Halide AOT kernel and the CPU reference demosaic
-# plus get_cfa_pattern's phase expansion. No DNG fixture required.
+# mosaic. Covers the Halide AOT kernel against a file-local CPU reference demosaic.
+# No DNG fixture required.
 add_executable(test_cfa_phase tests/test_cfa_phase.cpp
     src/pipeline/dng_mosaic_halide.cpp)
 target_include_directories(test_cfa_phase PRIVATE

@@ -4,7 +4,7 @@
 // §3.1-§3.4).
 //
 // PLATFORM SHAPE: the Metal body below is guarded by
-// `#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)`, exactly as
+// `#if defined(__APPLE__)`, exactly as
 // dng_metal_context.cpp and render_parameter_upload_cache.cpp are. Every other
 // target compiles the portable stub at the bottom, where
 // raw_persistent_device_arena_for_current_lane() returns nullptr and every call
@@ -225,7 +225,7 @@ RawDeviceArenaRegionBinding::~RawDeviceArenaRegionBinding() {
 
 }  // namespace ceyx
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -815,7 +815,7 @@ size_t raw_persistent_device_arena_resident_lane_count() { return 0; }
 
 }  // namespace ceyx
 
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
 
 namespace ceyx {
 

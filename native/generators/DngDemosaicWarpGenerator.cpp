@@ -5,8 +5,6 @@ using namespace Halide;
 
 class DngDemosaicWarp : public Halide::Generator<DngDemosaicWarp> {
 public:
-    GeneratorParam<bool> fast_codegen{"fast_codegen", true};
-
     Input<Buffer<uint16_t>> src{"src", 2};      // x, y Bayer CFA
     Input<Buffer<float>> rad{"rad", 2};         // coeff, plane
     Input<Buffer<float>> tan{"tan", 2};         // coeff, plane
@@ -103,16 +101,9 @@ public:
                     .align_bounds(y, 8, 0)
                     .gpu_tile(x, y, dxo, dyo, dxi, dyi, 8, 8)
                     .unroll(c);
-            if (fast_codegen) {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
-            } else {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-                   .unroll(c);
-            }
+            dst.bound(c, 0, 3)
+               .reorder(c, x, y)
+               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
         } else {
             demosaic.compute_root()
                     .bound(c, 0, 3)

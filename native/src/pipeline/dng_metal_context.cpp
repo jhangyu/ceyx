@@ -50,7 +50,7 @@
 //     thread has joined (R1-T3 mandatory carry-forward). It must never crash
 //     and must never be handed a queue belonging to another key.
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 
 #include "dng_metal_context.h"
 #include "dng_pipeline_config.h"
@@ -552,10 +552,10 @@ extern "C" int halide_metal_release_context(void *user_context) {
   return 0;
 }
 
-#else  // !(__APPLE__ && !DNG_FORCE_VULKAN)
+#else  // !(__APPLE__)
 
 // ---------------------------------------------------------------------------
-// Non-Metal builds (non-Apple, or DNG_FORCE_VULKAN). Plan §4.6: the C2
+// Non-Metal builds (non-Apple). Plan §4.6: the C2
 // capability gate must still have a definition here, returning "fallback"
 // unconditionally, so that raw_gpu_pipeline.cpp contains NO `#if` — the branch
 // is a runtime bool on every platform and AC4's "both paths identical output"
@@ -592,7 +592,7 @@ extern "C" const char *ceyx_zero_copy_capability_marker(void) {
   return "ceyx_zero_copy_capability_v1";
 }
 
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
 
 // ---------------------------------------------------------------------------
 // C2 counters (plan §4.5). OUTSIDE the platform guard on purpose: the increment

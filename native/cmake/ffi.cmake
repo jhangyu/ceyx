@@ -63,9 +63,8 @@ if(APPLE)
     # only in that TU's #if guard. pipeline.cmake's GLOB_RECURSE already picks the
     # file up on every platform and CMake de-duplicates identical absolute source
     # paths within a target, so this line documents scope and guarantees the TU is
-    # present on Apple; it never causes a second compile. On non-Apple (and on
-    # Apple with DNG_FORCE_VULKAN) the TU's guard makes it an empty object file,
-    # so Vulkan platforms are bit-for-bit untouched.
+    # present on Apple; it never causes a second compile. On non-Apple the TU's guard makes it
+    # an empty object file, so Vulkan platforms are bit-for-bit untouched.
     target_sources(dng_decoder_native PRIVATE
         ${SRC_DIR}/pipeline/dng_metal_context.cpp)
 

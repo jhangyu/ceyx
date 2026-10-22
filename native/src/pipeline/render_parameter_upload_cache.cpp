@@ -3,7 +3,7 @@
 // references (docs/logs/2026-09-11/plan-gpu-copy-elimination.md §5).
 //
 // PLATFORM SHAPE: the Metal body below is guarded by
-// `#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)`, exactly as
+// `#if defined(__APPLE__)`, exactly as
 // dng_metal_context.cpp is. Every other target compiles the portable stub at
 // the bottom of this file, where render_parameter_cache_for_current_lane()
 // returns nullptr and every call site keeps today's behaviour. The counters
@@ -59,7 +59,7 @@ uint64_t render_parameter_cache_hits() {
 
 }  // namespace ceyx
 
-#if defined(__APPLE__) && !defined(DNG_FORCE_VULKAN)
+#if defined(__APPLE__)
 
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -280,4 +280,4 @@ void render_parameter_cache_release_all_lanes() {}
 
 }  // namespace ceyx
 
-#endif  // __APPLE__ && !DNG_FORCE_VULKAN
+#endif  // __APPLE__
