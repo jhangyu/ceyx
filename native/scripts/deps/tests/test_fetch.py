@@ -1,7 +1,7 @@
 """Unit tests for native/scripts/deps/fetch.py (D3 round 1, A3.3).
 
-Run with: python3 -m pytest native/scripts/deps/test_fetch.py -v
-(or python3 native/scripts/deps/test_fetch.py to run standalone via unittest).
+Run with: python3 -m pytest native/scripts/deps/tests/test_fetch.py -v
+(or python3 native/scripts/deps/tests/test_fetch.py to run standalone via unittest).
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import fetch as fetch_module  # noqa: E402
 

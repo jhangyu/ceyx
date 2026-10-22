@@ -5,7 +5,7 @@ Owned in push 2 by WI-4 (this push's guard WI). Per D2/the ratchet ruling
 this starts at the FULL set of run-step bodies that are not yet a single
 `python3 native/scripts/ci.py <command>` line, across EVERY workflow file
 under `.github/workflows/*.yml` -- NOT just the four "leg" workflows plus
-build.yml the work-package table names. Rule 1 (since-deleted check_shell_prohibition.py)
+build.yml the work-package table names. Rule 1 (the former shell-prohibition guard)
 scans every workflow file with no exceptions, so the six `*_dist_*.yml`
 workflows (heif/jxl/webp x android/windows) are in MUST_STAY too, even
 though no named WI currently owns migrating them.
@@ -33,16 +33,6 @@ guard's own ALLOWED-count emission are the only counts anyone should read):
     named migrating WI at all yet -- a gap surfaced during WI-4
     implementation and reported to the leader, not silently absorbed into
     the first generic reason.
-
-`GRANDFATHERED_SHELL_FILES` starts from Q6 (`fetch_symbol_absent_fixtures.sh`,
-inside the very package this campaign declares Python-only) and, per the
-SAME "grandfather what already exists rather than let a check invent new
-scope creep" principle, is extended by three more pre-existing TRACKED shell
-files discovered when Rule 2 was first run against this repo: none of the
-three is CI-consumed by any of the workflow files the guard scans, none is
-under `native/scripts/ci/`, and none is part of this campaign's migration
-surface. Like Q6's own file, none is deleted (deletion needs a user ruling,
-out of scope) or rewritten (also out of scope).
 """
 
 from __future__ import annotations
@@ -100,17 +90,6 @@ MUST_STAY: tuple = (
     Entry('windows_build.yml', 'Diagnose configure failure (on failure only)', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
     Entry('windows_build.yml', 'Build dng_decoder_native', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
     Entry('windows_build.yml', 'Diagnose build failure (on failure only)', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
-)
-
-# Q6 (the ci/ package's own pre-existing fixture fetcher) plus three more
-# pre-existing tracked shell files discovered by WI-4's first real Rule-2
-# run (see module docstring). Exact repo-relative path only -- no
-# *additional* .sh/.bat/.ps1/.cmd file may join this list.
-GRANDFATHERED_SHELL_FILES: tuple = (
-    "native/scripts/ci/fetch_symbol_absent_fixtures.sh",
-    "native/halide_runtime_fork/scripts/fetch_halide_v21_runtime.sh",
-    "native/tests/data/make_h1_fixtures.sh",
-    "plugin/tool/run_prod_shape_probe.sh",
 )
 
 # Deliberately a LITERAL, never `len(MUST_STAY)`. `len(X) != len(X)` is

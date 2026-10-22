@@ -72,23 +72,21 @@ export 'src/raw_route.dart'
         kSupportedDecodeExtensions;
 
 export 'src/raw_error_codes.dart'
-    show RawErrorCode, RawDecodeException, RawUnavailableException;
+    show RawErrorCode, RawDecodeException;
 
 export 'src/encode_bindings.dart' show CeyxEncodeErrorCode;
 
 export 'src/encode_service.dart'
-    show CeyxEncodeService, CeyxEncodeException, CeyxEncodeUnavailableException;
+    show CeyxEncodeService, CeyxEncodeException;
 
 export 'src/codec_format.dart'
     show
         CeyxImageFormat,
         CeyxOutputFormat,
-        CeyxFormatUnsupportedException,
         ceyxOutputFormatByteCount;
 
-// mem8 T14: the SINGLE yuv420 -> RGBA8 upconvert binding (SR-11) and the
-// sentinel the R-J exception reports when no library could be opened at all.
-export 'src/dng_bindings.dart' show ceyxYuv420ToRgba8, kCeyxNoLibraryLoaded;
+// mem8 T14: the SINGLE yuv420 -> RGBA8 upconvert binding (SR-11).
+export 'src/dng_bindings.dart' show ceyxYuv420ToRgba8;
 
 // M4.3 (fork A2): the one physical-memory source for host apps.
 export 'src/system_memory.dart'

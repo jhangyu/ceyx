@@ -201,7 +201,7 @@ jobs:
         shell: bash
         run: python3 native/scripts/ci.py vcpkg export-prefix --prefix "$RUNNER_TEMP/vcpkg-installed/$VCPKG_TRIPLET" --github-env "$GITHUB_ENV"
 
-      # R4: built by the PYTHON CARRIER, not by build_heif_dist_windows.sh.
+      # R4: built by the PYTHON CARRIER, not by the former Windows HEIF shell script.
       #
       # `shell: pwsh` rather than bash is the substantive change here, not a
       # style preference -- PRESERVED across the WI-29/WI-37 migration for

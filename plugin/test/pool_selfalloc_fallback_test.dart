@@ -38,7 +38,7 @@ void selfAllocPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -118,7 +118,7 @@ void main() {
   setUp(() {
     freed.clear();
     CeyxNativeBufferPool.debugFreeHook = freed.add;
-    CeyxDecodePool.debugDecodeIntoAvailable = true;
+    CeyxDecodePool.debugLibraryLoads = true;
   });
 
   tearDown(() async {
@@ -126,7 +126,7 @@ void main() {
     CeyxDecodePool.nativeBufferPool.debugDisposeIdle();
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
     CeyxNativeBufferPool.debugFreeHook = null;
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
   });
 
   /// The single assertion every degradation path shares: the photo opened, and

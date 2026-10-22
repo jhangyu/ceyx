@@ -1,5 +1,5 @@
 """Unix (macOS + Linux) HEIF distribution assembly, ported from
-``native/scripts/fetch_heif_deps.sh``.
+The former Unix HEIF shell script.
 
 Produces an ENCODE-ENABLED, dynamically linked (libheif/libde265)
 distribution under ``native/third_party/heif-dist[-<arch>]/``. Idempotent.
@@ -52,7 +52,7 @@ WHAT DELIBERATELY DIFFERS:
   ``sysctl``/``nproc`` branch, and extraction from stdlib ``tarfile``
   instead of ``tar`` -- see :mod:`deps.execute`.
 
-Windows is NOT handled here: ``build_heif_dist_windows.sh`` keeps building
+Windows is NOT handled here: ``win_heif_dist.py`` builds
 libde265 from source for the three durable blockers recorded in
 ``native/deps/manifest.toml [component.libde265.source.windows]``.
 """
@@ -129,7 +129,7 @@ _PLATFORM_TRAITS = {
 _KVAZAAR_LIB = "lib/libkvazaar.a"
 _AOM_LIB = "lib/libaom.a"
 
-# Symbol assertions, ported one-for-one from fetch_heif_deps.sh's assemble().
+# Symbol assertions, ported one-for-one from the former Unix HEIF shell script's assemble().
 # (symbol, human explanation of what its absence means).
 _REQUIRED_HEIF_SYMBOLS = (
     ("heif_decode_image", "libheif exports no heif_decode_image"),
@@ -285,7 +285,7 @@ def android_pin_string(loaded: dict[str, Any], arch: str, ndk: Optional[str]) ->
 def want_pins(loaded: dict[str, Any], arch: str) -> str:
     """Reproduce the shell script's ``WANT_PINS`` string EXACTLY, from the
     manifest rather than from restated constants. Byte-compatible with a
-    ``.pins`` file written by fetch_heif_deps.sh."""
+    ``.pins`` file written by the former Unix HEIF shell script."""
     heif = _component(loaded, "libheif")
     de265 = _component(loaded, "libde265")
     kvazaar = _component(loaded, "kvazaar")

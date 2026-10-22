@@ -581,18 +581,12 @@ int32_t ceyx_yuv420_to_rgba8(const uint8_t *src, size_t src_capacity,
 /* FAILURE ENCODING FOR A STALE DYLIB (T12.0 clause 3 / R-J).             */
 /*                                                                        */
 /* A library predating this contract does not EXPORT the five symbols     */
-/* above. The guarded Dart lookup therefore finds nothing, and the        */
-/* binding raises a HARD TYPED FAILURE (CeyxFormatUnsupportedException,   */
-/* plugin/lib/src/codec_format.dart) at submit time -- NEVER a null, and  */
-/* NEVER a silent rgba8 fallback, which would hand the caller 4 B/px      */
-/* bytes it is about to interpret as 1.5 B/px. There is no C-side error   */
-/* code for this condition, because the condition is "the symbol is       */
-/* absent", which no C call can report.                                   */
-/*                                                                        */
-/* The exception carries EXACTLY THREE fields (T12.0.2): the requested    */
-/* format, the missing symbol, and the ABSOLUTE PATH OF THE LIBRARY       */
-/* ACTUALLY LOADED. A fourth (the expected pin digest) is ruled out: it   */
-/* is already authoritative in Halcyon's scripts/ceyx_release_pin.json.   */
+/* above. The Dart bindings look every symbol up unconditionally, so such */
+/* a library fails when the bindings are constructed -- NEVER a silent    */
+/* rgba8 fallback, which would hand the caller 4 B/px bytes it is about   */
+/* to interpret as 1.5 B/px. There is no C-side error code for this       */
+/* condition, because the condition is "the symbol is absent", which no  */
+/* C call can report.                                                     */
 /* ===================================================================== */
 
 #ifdef __cplusplus

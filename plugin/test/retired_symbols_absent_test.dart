@@ -8,12 +8,8 @@ import 'support/native_fixtures.dart';
 /// that campaign deleted from the native decode API must never reappear in
 /// the dylib ceyx ships, and the replacement entry points must stay present.
 ///
-/// UNCONDITIONAL by design — no old-dylib fixture required. The other
-/// symbol-absence suites in this directory (raw_symbol_absent_test.dart,
-/// wp10_decode_into_buffer_symbol_absent_test.dart) assert Dart-side
-/// GRACEFUL DEGRADATION when a guarded lookup is missing, which genuinely
-/// needs a dylib that predates the pair under test. This suite asserts a
-/// simpler, permanent structural property against whatever dylib is
+/// UNCONDITIONAL by design — no old-dylib fixture required. This suite
+/// asserts a permanent structural property against whatever dylib is
 /// currently shipped — no fixture needed, so it can never silently skip.
 ///
 /// flutter test runs with cwd == package root (plugin/), so the path below
@@ -34,6 +30,13 @@ void main() {
     'dng_rgba_output_checked_out_count',
     'dng_debug_pool_checked_out',
     'raw_decode_and_process',
+    // Round-2 tech-debt removals: the HEIF C ABI wrapper and the explicit
+    // pipeline-cache save entry.
+    'heif_probe',
+    'heif_decode_rgba',
+    'heif_release',
+    'heif_error_name',
+    'dng_decoder_save_pipeline_cache',
   ];
 
   // Symbols that must stay present — proves a failure above is a genuine

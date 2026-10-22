@@ -131,7 +131,7 @@ class CheckExpectedAdditionsTests(unittest.TestCase):
         check_alias_table_convention.py -- it must not be run twice.
 
         The SUBJECT of this test moved rather than disappearing: Phase 2
-        deleted `check_shell_prohibition.py`, which used to be the map's
+        deleted the former shell-prohibition guard, which used to be the map's
         one-script/two-keys shape. `check_alias_table_convention.py` has
         exactly that shape today (derive: group
         `cea._KEY_TO_PRODUCER_SCRIPT` by its (script, argv) value), so the
@@ -175,7 +175,7 @@ class CheckExpectedAdditionsTests(unittest.TestCase):
         self.assertEqual(call_count["n"], 1, "shared producer must be cached, not re-run per ledger entry")
 
     def test_current_real_ledger_matches_current_real_producer(self):
-        """Integration-shaped unit test: runs the REAL check_shell_prohibition.py
+        """Integration-shaped unit test: runs the REAL former shell-prohibition guard
         as a bare subprocess (via run.run, no mocking) and confirms today's
         actual ledger entries are not already stale."""
         rc, out, err = _run_captured(cea.main)
@@ -238,7 +238,7 @@ class CheckExpectedAdditionsTests(unittest.TestCase):
     # `_KEY_TO_PRODUCER_SCRIPT`. If it were, emptying the map would make the
     # binding test iterate nothing and pass vacuously -- the first false-green
     # shape pre-registered in tmp/verify/wi53/f3-PREREG.md §2 (V1).
-    # Was 2 while `check_shell_prohibition.py` was the map's second producer.
+    # Was 2 while the former shell-prohibition guard was the map's second producer.
     # Phase 2 deleted that script and both of its ledger keys, leaving ONE
     # distinct (script, argv) invocation. Lowering this literal is exactly
     # the "update it deliberately" the assertion below demands -- it is not a
@@ -259,7 +259,7 @@ class CheckExpectedAdditionsTests(unittest.TestCase):
         WHAT WI-53 CHANGED AND WHY IT WAS NOT COSMETIC: the predecessor
         (`test_alias_table_argv_matches_build_yml`) hardcoded the key
         `"TABLE_COUNT"` and scanned only `build.yml`, so the map's OTHER
-        producer -- the `check_shell_prohibition.py` pair -- had no argv
+        producer -- the former shell-prohibition guard pair -- had no argv
         binding at all. That blindness was demonstrated mechanically before
         it was fixed: perturbing the map side and perturbing `build.yml`'s
         real `run:` line each left the full 9-test suite GREEN

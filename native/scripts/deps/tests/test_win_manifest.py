@@ -7,8 +7,8 @@ tests encode the two things that must hold REGARDLESS of what the golden
 currently contains.
 
 Background: the Windows libheif overlay was originally transcribed from
-win_build_round6.sh (the full-capability script on ci/ci-green-round6) rather
-than from build_heif_dist_windows.sh @ ci/round3, the decode-only script this
+The former round-6 Windows build script (the full-capability script on ci/ci-green-round6) rather
+than from the former Windows HEIF shell script @ ci/round3, the decode-only script this
 branch actually ships. The render therefore asked for a kvazaar HEVC encoder
 and an aom AV1 codec that this branch never builds -- and, worse, that on
 Windows it *cannot* build, since [component.aom] has no `source.windows` and
@@ -19,10 +19,6 @@ GENERAL form of that defect rather than a check for those three flag values:
 it fails for any future codec switched ON for Windows without a corresponding
 Windows acquisition, which is the actual bug class. The specific decode-only
 assertion is kept alongside it to pin the lead's OPTION 1 ruling.
-
-Named ``win_manifest_test.py`` (pytest discovers ``*_test.py``) to stay inside
-the ``deps/win_*`` file-ownership boundary for this round -- the shared
-``tests/test_manifest.py`` belongs to another owner.
 """
 from __future__ import annotations
 
@@ -30,11 +26,11 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import manifest, render  # noqa: E402
 
-VCPKG_JSON_PATH = Path(__file__).resolve().parents[2] / "vcpkg" / "vcpkg.json"
+VCPKG_JSON_PATH = Path(__file__).resolve().parents[3] / "vcpkg" / "vcpkg.json"
 
 
 def _vcpkg_dependency_names(vcpkg_json_path: Path = VCPKG_JSON_PATH) -> set[str]:

@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Imported through the PACKAGE (`deps.`), never flat: a flat `import
 # win_heif_dist` sends its dependencies down their direct-execution fallback

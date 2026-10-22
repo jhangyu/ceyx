@@ -33,7 +33,7 @@ void pooledProbeWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -70,14 +70,12 @@ void pooledProbeWorker(List<Object?> bootstrap) {
 
 void main() {
   setUp(() {
-    CeyxDecodePool.debugYuv420Available = true;
     CeyxDecodePool.debugNativeFree =
         (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
   });
 
   tearDown(() {
-    CeyxDecodePool.debugYuv420Available = null;
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
     CeyxDecodePool.debugNativeFree = null;
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
   });
@@ -89,7 +87,7 @@ void main() {
     int height,
     CeyxOutputFormat format,
   ) {
-    CeyxDecodePool.debugDecodeIntoAvailable = true;
+    CeyxDecodePool.debugLibraryLoads = true;
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 2);
     final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
     addTearDown(pool.dispose);
@@ -140,7 +138,7 @@ void main() {
       // that silent substitution at submit; this is the same rule one step
       // later, at dispatch, which is the first point the missing slot is
       // knowable.
-      CeyxDecodePool.debugDecodeIntoAvailable = false;
+      CeyxDecodePool.debugLibraryLoads = false;
       final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
       addTearDown(pool.dispose);
 
@@ -161,10 +159,10 @@ void main() {
   );
 
   test('TC-1364: an rgba8 decode with no destination buffer still works', () {
-    // The guard must be format-scoped, not route-scoped: the degraded route
-    // is the normal one for rgba8 on any library without the decode-into
-    // pair, and breaking it would take every such build offline.
-    CeyxDecodePool.debugDecodeIntoAvailable = false;
+    // The guard must be format-scoped, not route-scoped: the no-slot route
+    // is the normal one for rgba8 when the probe answers no extent, and
+    // breaking it would take those decodes offline.
+    CeyxDecodePool.debugLibraryLoads = false;
     final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
     addTearDown(pool.dispose);
 

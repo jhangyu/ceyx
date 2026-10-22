@@ -91,16 +91,12 @@ class CeyxGpuShutdown {
   }
 
   static void _release() {
-    final CeyxNativeReleaseGpuDart? fn;
+    final CeyxNativeReleaseGpuDart fn;
     try {
       fn =
           debugReleaseOverride ?? DngNativeBindings.load().ceyxNativeReleaseGpu;
     } catch (error) {
       logger('[CeyxExit] release=skipped reason=library-unavailable ($error)');
-      return;
-    }
-    if (fn == null) {
-      logger('[CeyxExit] release=skipped reason=symbol-absent');
       return;
     }
     _released = true;

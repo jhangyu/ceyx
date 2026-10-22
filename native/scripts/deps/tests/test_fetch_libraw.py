@@ -1,5 +1,5 @@
 """Tests for fetch_libraw.py -- all runnable on macOS/Linux without network,
-mirroring win_jxl_dist_test.py's TestTranscriptionMatchesTheShellScript
+mirroring test_win_jxl_dist.py's TestTranscriptionMatchesTheShellScript
 pattern.
 """
 from __future__ import annotations
@@ -10,23 +10,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import fetch_libraw  # noqa: E402
 
 
 class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
-    """fetch_libraw_dist.sh was DELETED in the same commit set as this
+    """The former LibRaw fetch shell script was DELETED in the same commit set as this
     freeze (round 3, task #8 / 2026-09-01 contract item 11 / ENTRY-POINT
     RULE): windows_build.yml's last remaining call site was rewired to
     ``build_deps.py fetch libraw`` (linux_build.yml, macos_build.yml and
     android_build.yml already called the Python replacement), so the .sh
     had zero remaining consumers. Same pattern as
-    win_jxl_dist_test.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
+    test_win_jxl_dist.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
     and test_fetch_halide.py's sibling freeze.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last
-    revision of fetch_libraw_dist.sh at commit
+    revision of the former LibRaw fetch shell script at commit
     07596ef604badbc2037342d078d60242c511f2e4 (``git show
     07596ef604badbc2037342d078d60242c511f2e4:native/scripts/fetch_libraw_dist.sh``
     recovers the full original text). A value changing here without a

@@ -52,7 +52,6 @@ def test_check_fails_on_stale_extra_entry(tmp_path):
         [[symbol]]
         name       = "ceyx_totally_fake_symbol_wi13"
         platforms  = "all"
-        group      = ""
         source     = ""
         dart_sites = []
         """
@@ -95,7 +94,6 @@ def test_absent_platforms_field_is_rejected(tmp_path):
         """
         [[symbol]]
         name       = "ceyx_missing_platforms_field"
-        group      = ""
         source     = ""
         dart_sites = []
         """
@@ -112,37 +110,14 @@ def test_absent_platforms_field_is_rejected(tmp_path):
         _ = rec["platforms"]
 
 
-def test_every_guarded_symbol_has_a_non_empty_group():
-    """S-G3 structural invariant: a symbol found inside a try/catch cluster
-    must never carry an empty group id."""
+def test_records_carry_no_group_field():
+    """Every lookup is mandatory, so the manifest schema has no group."""
     records, _ = gem.scan()
-    # The known guarded clusters in today's dng_bindings.dart / siblings --
-    # every one of these must have a non-empty group.
-    guarded = [
-        "dng_decode_configure_slots",
-        "ceyx_probe_output_size",
-        "ceyx_decode_into_buffer_oriented",
-        "ceyx_pool_aligned_alloc",
-        "ceyx_still_decode_supports",
-        "ceyx_encode_jpeg_rgba8",
-        "ceyx_encode_rgba8",
-    ]
-    for name in guarded:
-        assert records[name]["group"], f"{name} is inside a try/catch but has no group"
-
-
-def test_ungrouped_symbols_are_the_unguarded_module_level_lookups():
-    """Lookups outside any try/catch (constructed unconditionally) must
-    keep an empty group -- non-empty would falsely mark them guarded."""
-    records, _ = gem.scan()
-    unguarded = [
-        "dng_decoder_warmup_for_size",
-        "dng_free_result",
-        "dng_extract_preview_jpeg",
-        "dng_free_buffer",
-    ]
-    for name in unguarded:
-        assert records[name]["group"] == "", f"{name} should be unguarded"
+    assert "dng_free_result" in records
+    assert "ceyx_yuv420_to_rgba8" in records
+    for name, rec in records.items():
+        assert "group" not in rec, name
+    assert "group" not in gem.render_toml(records)
 
 
 def test_manifest_is_current_check_mode_passes():

@@ -32,7 +32,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     return;
   }
   if (nativeSlotTarget > 0) {
-    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget]);
+    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
   }
   final jobs = ReceivePort();
   jobs.listen((Object? message) {
@@ -46,7 +46,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     // RangeError inside the worker isolate and kill it (errorsAreFatal) — the
     // pool would then report a respawn instead of a slot ack.
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -94,50 +94,6 @@ void fakePoolWorker(List<Object?> bootstrap) {
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// R4 item 1: stands in for a dylib that predates the configurable slot cap,
-/// where `DngDecoderService.configureNativeSlots` returns -1. Proves the pool
-/// logs the divergence and keeps the worker alive.
-void unsupportedSlotsWorker(List<Object?> bootstrap) {
-  final poolPort = bootstrap[0] as SendPort;
-  final nativeSlotTarget = bootstrap.length > 3 ? bootstrap[3] as int : 0;
-  if (nativeSlotTarget > 0) {
-    poolPort.send(<Object?>[kMsgSlotsAck, -1]);
-  }
-  final jobs = ReceivePort();
-  jobs.listen((Object? message) {
-    final msg = message as List<Object?>;
-    if (msg[0] == kMsgShutdown) {
-      jobs.close();
-      return;
-    }
-    if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, -1]);
-      return;
-    }
-    final requestId = msg[1] as int;
-    final type = CeyxPoolJobType.values[msg[2] as int];
-    if (type == CeyxPoolJobType.probe) {
-      poolPort.send(<Object?>[
-        kMsgResult,
-        requestId,
-        TransferableTypedData.fromList([Uint8List.fromList([1, 2, 3])]),
-      ]);
-    } else {
-      final buf = calloc<Uint8>(2 * 2 * 4);
-      poolPort.send(<Object?>[
-        kMsgResult,
-        requestId,
-        buf.address,
-        2,
-        2,
-        1.0,
-        2.0,
-      ]);
-    }
-  });
-  poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
-}
-
 /// Boots immediately for workers 0 and 1 but stalls worker 2's boot ack by
 /// [_staggeredBootDelay] — models a worker spawned right before a width
 /// change that is still booting when the change happens, so it carries the
@@ -152,7 +108,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
 
   void boot() {
     if (nativeSlotTarget > 0) {
-      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget]);
+      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
     }
     final jobs = ReceivePort();
     jobs.listen((Object? message) {
@@ -162,7 +118,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
         return;
       }
       if (msg[0] == kMsgConfigSlots) {
-        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
         return;
       }
       final requestId = msg[1] as int;
@@ -321,7 +277,7 @@ void orientationWirePoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -376,7 +332,7 @@ void orientationContractPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -453,7 +409,7 @@ void resizeThenSwappedPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -592,11 +548,18 @@ void main() {
     // spy (and restore this default via `addTearDown`) to observe frees.
     CeyxDecodePool.debugNativeFree =
         (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
+    // The fake workers below never load the native library, so the route
+    // decision must not either: without this, a host where the real library
+    // IS reachable (DNG_NATIVE_BUILD_DIR set) sends every decode down the
+    // pooled probe-then-decode route the fakes do not model. Groups that test
+    // the pooled route opt in with `true` in their own setUp.
+    CeyxDecodePool.debugLibraryLoads = false;
   });
 
   tearDown(() async {
     await pool.dispose();
     CeyxDecodePool.logger = (_) {};
+    CeyxDecodePool.debugLibraryLoads = null;
   });
 
   test(
@@ -766,6 +729,15 @@ void main() {
       pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker, maxRespawns: 1);
       await Future.wait([pool.decode('a.dng'), pool.decode('b.dng')]);
       expect(pool.workerCount, equals(2));
+      // DEFLAKE: both decodes can finish on worker 0 while worker 1 is still
+      // booting (the pool spawns one worker at a time). Its later ready line
+      // would then satisfy the survivor wait below before the respawned
+      // survivor is ready, and the capped pool fails the busy job. Wait until
+      // BOTH original workers have reported ready before taking the baseline.
+      await waitUntilTrue(
+        () => logLines.where((l) => l.contains('|ready|')).length >= 2,
+        reason: 'both original workers to report ready',
+      );
       final readyBeforeCrashes =
           logLines.where((l) => l.contains('|ready|')).length;
 
@@ -1009,24 +981,6 @@ void main() {
       isFalse,
       reason: 'nothing on the Dart path may narrow the user request',
     );
-  });
-
-  test('TC-959: an unsupported library is logged loudly, not silently', () async {
-    // The pinned dylib predates the configurable cap, so -1 is the EXPECTED
-    // answer until the pin bump. It must be visible rather than absorbed.
-    pool = CeyxDecodePool(width: 2, entryPoint: unsupportedSlotsWorker);
-    await pool.decode('a.dng');
-    pool.width = 4;
-    await pool.decode('b.dng');
-
-    expect(pool.lastNativeSlotEffective, equals(-1));
-    expect(
-      logLines.any((l) => l.contains('SLOT_CONFIG_UNSUPPORTED')),
-      isTrue,
-    );
-    // The worker must survive the ack; an unhandled message would have killed
-    // it through the `default:` arm of the pool's message switch.
-    expect(pool.workerCount, greaterThan(0));
   });
 
   test(
@@ -1326,7 +1280,7 @@ void main() {
   // ---------------------------------------------------------------------
   // Native-rotation spec Task 4: orientation threading on the job/result
   // wire (AC-4.1..AC-4.5). `orientationWirePoolWorker` puts the pool on the
-  // POOLED route (via the static `nativeBufferPool`/`debugDecodeIntoAvailable`
+  // POOLED route (via the static `nativeBufferPool`/`debugLibraryLoads`
   // seams already used by pool_route_activation_test.dart) so the job
   // message actually carries a slot and reaches the widened index-8 branch
   // in `_dispatch`.
@@ -1334,13 +1288,13 @@ void main() {
   group('native-rotation Task 4: orientation wire threading', () {
     setUp(() {
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 4);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
+      CeyxDecodePool.debugLibraryLoads = true;
     });
 
     tearDown(() {
       CeyxDecodePool.nativeBufferPool.debugDisposeIdle();
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
-      CeyxDecodePool.debugDecodeIntoAvailable = null;
+      CeyxDecodePool.debugLibraryLoads = null;
     });
 
     test(

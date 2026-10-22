@@ -81,50 +81,9 @@ void main() {
   });
 
   test(
-    'memoized unavailability short-circuits without spawning a worker isolate',
-    () async {
-      CeyxEncodeService.resetAvailabilityCacheForTesting();
-      addTearDown(CeyxEncodeService.resetAvailabilityCacheForTesting);
-
-      const probePath = '/nonexistent/only-for-this-test.dylib';
-      CeyxEncodeService.debugMarkUnavailableForTesting(probePath);
-      final before = CeyxEncodeService.debugIsolateSpawnCount;
-
-      final service = CeyxEncodeService(libraryPath: probePath);
-      await expectLater(
-        service.encodeJpegNative(
-          redFrame(),
-          width: 2,
-          height: 2,
-          quality: 80,
-        ),
-        throwsA(isA<CeyxEncodeUnavailableException>()),
-      );
-      await expectLater(
-        service.encodeWebpNative(
-          redFrame(),
-          width: 2,
-          height: 2,
-          quality: 80,
-        ),
-        throwsA(isA<CeyxEncodeUnavailableException>()),
-      );
-
-      expect(
-        CeyxEncodeService.debugIsolateSpawnCount,
-        equals(before),
-        reason:
-            'a memoized-unavailable libraryPath must not spawn a worker '
-            'isolate to re-probe',
-      );
-    },
-  );
-
-  test(
     'repeated calls against the real dylib each spawn a worker isolate and '
     'return equivalent, independently valid results',
     () async {
-      CeyxEncodeService.resetAvailabilityCacheForTesting();
       final service = CeyxEncodeService(libraryPath: dylibPath);
       final before = CeyxEncodeService.debugIsolateSpawnCount;
 
@@ -263,50 +222,4 @@ void main() {
     );
   });
 
-  test(
-    'encodeJpegFromNativeRgba memoizes unavailability and short-circuits '
-    'without touching the pool',
-    () async {
-      CeyxEncodeService.resetAvailabilityCacheForTesting();
-      addTearDown(CeyxEncodeService.resetAvailabilityCacheForTesting);
-
-      const probePath = '/nonexistent/only-for-this-test-wp3a.dylib';
-      CeyxEncodeService.debugMarkUnavailableForTesting(probePath);
-      final serviceSpawnBefore = CeyxEncodeService.debugIsolateSpawnCount;
-      final poolSpawnBefore = CeyxDecodePool.shared.debugIsolateSpawnCount;
-
-      final service = CeyxEncodeService(libraryPath: probePath);
-      await expectLater(
-        service.encodeJpegFromNativeRgba(
-          rgbaAddress: 0xDEAD,
-          width: 4,
-          height: 4,
-          quality: 70,
-        ),
-        throwsA(isA<CeyxEncodeUnavailableException>()),
-      );
-      // A second call must short-circuit from the memo too.
-      await expectLater(
-        service.encodeJpegFromNativeRgba(
-          rgbaAddress: 0xDEAD,
-          width: 4,
-          height: 4,
-          quality: 70,
-        ),
-        throwsA(isA<CeyxEncodeUnavailableException>()),
-      );
-
-      expect(
-        CeyxEncodeService.debugIsolateSpawnCount,
-        equals(serviceSpawnBefore),
-      );
-      expect(
-        CeyxDecodePool.shared.debugIsolateSpawnCount,
-        equals(poolSpawnBefore),
-        reason:
-            'a memoized-unavailable libraryPath must not touch the pool at '
-            'all, let alone spawn a worker',
-      );
-    },
-  );
 }

@@ -40,7 +40,7 @@ void sequentialDecodeWedgeWorkerEntryPoint(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -81,7 +81,7 @@ void main() {
     await pool.dispose();
     bufferPool.debugDisposeIdle();
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
   });
 
   /// Drives [sequentialDecodeCount] decodes one after another, releasing each
@@ -107,7 +107,7 @@ void main() {
     'twenty four sequential decodes complete on the pooled route without '
     'exhausting the eight slot buffer pool',
     () async {
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
+      CeyxDecodePool.debugLibraryLoads = true;
       pool = CeyxDecodePool(
         width: 1,
         entryPoint: sequentialDecodeWedgeWorkerEntryPoint,
@@ -133,7 +133,7 @@ void main() {
       // No decode-into entry, so no slot is ever acquired and every decode
       // takes the sink. This is the executable form of the S2.4 proof: the
       // sink occupies no slot, which is the structural reason it cannot wedge.
-      CeyxDecodePool.debugDecodeIntoAvailable = false;
+      CeyxDecodePool.debugLibraryLoads = false;
       pool = CeyxDecodePool(
         width: 1,
         entryPoint: sequentialDecodeWedgeWorkerEntryPoint,

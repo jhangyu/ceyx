@@ -1,7 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
 
-import 'package:ceyx/src/dng_bindings.dart';
 import 'package:ceyx/src/dng_decoder_service.dart';
 import 'package:ceyx/src/native_buffer_pool.dart';
 import 'package:ffi/ffi.dart' show malloc;
@@ -51,13 +50,6 @@ void main() {
       skipReason =
           'reason: sample corpus missing ($dngPath / $arwPath)';
       return;
-    }
-    final bindings = DngNativeBindings.fromPath(dylibPath);
-    if (!bindings.decodeIntoBufferAvailable) {
-      skip = true;
-      skipReason =
-          'reason: dylib at $dylibPath does not export the WP10 pair — '
-          'point CEYX_WP10_DYLIB at a build that includes Task 15';
     }
   });
 

@@ -6,7 +6,7 @@ This is deliberately demonstrated red as part of the test itself
 (TestLintCatchesViolations) so the check is proven to actually fire,
 per spec §5's "each lint demonstrated red" convention applied to D3.
 
-Run with: python3 -m pytest native/scripts/deps/test_no_shell_lint.py -v
+Run with: python3 -m pytest native/scripts/deps/tests/test_no_shell_lint.py -v
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from typing import List
 
-SCRIPTS_ROOT = Path(__file__).resolve().parents[1]  # native/scripts/
+SCRIPTS_ROOT = Path(__file__).resolve().parents[2]  # native/scripts/
 
 
 def _iter_python_files(root: Path):

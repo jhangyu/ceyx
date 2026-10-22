@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:ceyx/ceyx.dart';
+import 'package:ceyx/src/dng_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// mem8 T2 (SR-1) — the plugin half of the arena idle release.
@@ -88,14 +89,22 @@ void main() {
   );
 
   test(
-    'TC-1311 (A2): an absent symbol is tolerated — zero calls, one skip, '
+    'TC-1311 (A2): an unloadable library is tolerated — zero calls, one skip, '
     'no throw',
     () async {
-      // Override null AND bindings override null: the dylib-predates-T1 case.
+      // No override, and a loader that always fails: the "library cannot
+      // load" state, forced so it holds whether or not DNG_NATIVE_BUILD_DIR
+      // points at a real library.
       CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null;
       CeyxNativeBufferPool.debugNativeBindingsOverride = null;
+      CeyxNativeBufferPool.debugNativeBindingsLoader =
+          () => throw StateError('test: library unloadable');
       CeyxNativeBufferPool.debugResetNativeBindingsCache();
-      addTearDown(CeyxNativeBufferPool.debugResetNativeBindingsCache);
+      addTearDown(() {
+        CeyxNativeBufferPool.debugNativeBindingsLoader =
+            DngNativeBindings.load;
+        CeyxNativeBufferPool.debugResetNativeBindingsCache();
+      });
       final scheduler = _FakeTimerScheduler();
       final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
       addTearDown(pool.debugDisposeIdle);
@@ -110,10 +119,6 @@ void main() {
       policy.onQuiescenceChanged(true);
       fakeNow = fakeNow.add(const Duration(seconds: 5));
 
-      // The whole point: this must not throw. `ceyx_native_idle_shrink` is an
-      // OPTIMISATION — a dylib without it means "no idle shrink", and the app
-      // is still fully correct. (mem8 T14's yuv420 entry is load-bearing for
-      // correctness and takes the opposite rule.)
       expect(scheduler.fireLast, returnsNormally);
 
       expect(pool.debugShrinkEvents, 1);

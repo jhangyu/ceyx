@@ -1,5 +1,5 @@
 """Fetch the vendored Halide v21.0.0 binary distribution -- Python port of
-``native/scripts/fetch_halide_v21_dist.sh``.
+The former Halide fetch shell script.
 
 Migration ruling (2026-09-01, contract item 11 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``): every CI fetch
@@ -7,7 +7,7 @@ script MIGRATES into a ``build_deps.py`` subcommand. Exposed as
 ``build_deps.py fetch halide``.
 
 All pins (version, release commit, asset naming) are TRANSCRIBED VERBATIM
-from ``fetch_halide_v21_dist.sh`` -- a divergence found here is a real bug,
+from the former Halide fetch shell script -- a divergence found here is a real bug,
 not a style choice, and must be reported rather than silently reconciled.
 
 No external ``curl``/``tar``/``unzip`` process: downloads go through
@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
 
 HALIDE_VERSION = "21.0.0"
 # Every asset name below shares this build commit (verified against the live
-# release listing 2026-08-21, per fetch_halide_v21_dist.sh's own comment) --
+# release listing 2026-08-21, per the former Halide fetch shell script's own comment) --
 # the ABI matches the pinned version in native/third_party/halide/VERSION.
 HALIDE_COMMIT = "b629c80de18f1534ec71fddd8b567aa7027a0876"
 HALIDE_RELEASE_BASE = f"https://github.com/halide/Halide/releases/download/v{HALIDE_VERSION}"

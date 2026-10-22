@@ -1,5 +1,5 @@
 """Tests for fetch_libjxl.py -- all runnable on macOS/Linux without network
-or a real libjxl checkout, mirroring win_jxl_dist_test.py's
+or a real libjxl checkout, mirroring test_win_jxl_dist.py's
 TestTranscriptionMatchesTheShellScript pattern.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import fetch_libjxl, win_jxl_dist  # noqa: E402
 
@@ -38,7 +38,7 @@ class TestSharesPinsWithWindowsCarrier(unittest.TestCase):
 
 
 class TestFrozenPinsMatchTheDeletedShellScript(unittest.TestCase):
-    """fetch_libjxl_dist.sh was DELETED in the same commit set as this
+    """The former libjxl fetch shell script was DELETED in the same commit set as this
     module (2026-09-01 contract item 11 / ENTRY-POINT RULE): it had zero
     remaining consumers once every workflow call site was rewired to
     ``build_deps.py fetch libjxl``, and windows_build.yml never called it in
@@ -49,7 +49,7 @@ class TestFrozenPinsMatchTheDeletedShellScript(unittest.TestCase):
     to mechanically diff against.
 
     These values are therefore FROZEN LITERALS, transcribed once at
-    migration time from the last revision of fetch_libjxl_dist.sh (git
+    migration time from the last revision of the former libjxl fetch shell script (git
     history has the original text if a future audit needs to re-diff). A
     value changing here without a corresponding intentional edit is exactly
     as much a red flag as a live-diff mismatch would have been.

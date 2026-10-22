@@ -18,8 +18,7 @@ Usage:
         --platform macos --dump dylib_exports.txt
 
 Output: one `SYMBOL <name> -> PRESENT|MISSING` line per applicable symbol,
-one `GROUP <id> expected_on=<list> -> PASS|ABSENT|PARTIAL` line per guarded
-cluster, then `EXPORTS_RESULT=PASS|FAIL|UNVERIFIED` and
+then `EXPORTS_RESULT=PASS|FAIL|UNVERIFIED` and
 `EXPORTS_CHECKED=<n>`. An empty or unparseable dump is UNVERIFIED with a
 non-zero exit -- a dump this parser does not understand must never read as
 "no missing symbols".
@@ -84,7 +83,6 @@ def _applicable(rec, platform):
 
 def run(manifest_path, platform, dump_text):
     symbols = gem.load_manifest(manifest_path)
-    groups = gem.load_groups(manifest_path)
 
     present = parse_dump(dump_text, platform)
     if present is None:
@@ -99,7 +97,6 @@ def run(manifest_path, platform, dump_text):
 
     ok = True
     checked = 0
-    by_group = {}
 
     for name in sorted(symbols):
         rec = symbols[name]
@@ -108,28 +105,8 @@ def run(manifest_path, platform, dump_text):
         checked += 1
         is_present = name in present
         print(f"SYMBOL {name} -> {'PRESENT' if is_present else 'MISSING'}")
-        group = rec["group"]
-        if group:
-            by_group.setdefault(group, []).append(is_present)
-        elif not is_present:
+        if not is_present:
             ok = False
-
-    for group_id in sorted(by_group):
-        statuses = by_group[group_id]
-        expected_on = groups.get(group_id, KNOWN_PLATFORMS)
-        expects_this_leg = platform in expected_on
-        if all(statuses):
-            verdict = "PASS"
-        elif not any(statuses):
-            verdict = "ABSENT"
-            if expects_this_leg:
-                ok = False
-        else:
-            verdict = "PARTIAL"
-            ok = False  # a guarded cluster must be all-or-nothing; never silent
-        print(
-            f"GROUP {group_id} expected_on={sorted(expected_on)} -> {verdict}"
-        )
 
     print(f"EXPORTS_RESULT={'PASS' if ok else 'FAIL'}")
     print(f"EXPORTS_CHECKED={checked}")

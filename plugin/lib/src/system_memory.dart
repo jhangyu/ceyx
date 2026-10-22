@@ -6,8 +6,8 @@ DngNativeBindings? _bindings;
 bool _attempted = false;
 
 /// Total physical RAM from the ceyx native library -- the same function the
-/// decoder's own recommendation reads -- or null when the library or symbol
-/// is absent or the platform read failed. Synchronous; safe before runApp.
+/// decoder's own recommendation reads -- or null when the library is absent
+/// or the platform read failed. Synchronous; safe before runApp.
 int? ceyxPhysicalMemoryBytes() {
   final override = debugCeyxPhysicalMemoryBytesOverride;
   final int? bytes;
@@ -22,7 +22,7 @@ int? ceyxPhysicalMemoryBytes() {
         _bindings = null;
       }
     }
-    bytes = _bindings?.ceyxPhysicalMemoryBytes?.call();
+    bytes = _bindings?.ceyxPhysicalMemoryBytes();
   }
   return bytes == null || bytes <= 0 ? null : bytes;
 }

@@ -1016,22 +1016,15 @@ HOST_UNSUPPORTED: dict = {
         **{f"plugin-test:{name}": Unsupported(
             "macos-dylib-fixture", _MACOS_DYLIB_FIXTURE, must=(_DYLIB_FAILURE,), allowed=(_DYLIB_FAILURE,))
            for name in ("decode_failure_error_code_test.dart", "dng_image_native_address_test.dart",
-                        "dng_sized_decode_active_test.dart", "dng_sized_decode_fallback_test.dart",
-                        "encode_service_test.dart", "raw_decode_service_test.dart", "raw_symbol_absent_test.dart",
-                        "retired_symbols_absent_test.dart", "wp10_decode_into_buffer_symbol_absent_test.dart")},
+                        "dng_sized_decode_active_test.dart", "encode_service_test.dart",
+                        "raw_decode_service_test.dart", "retired_symbols_absent_test.dart")},
     },
 }
 
 # Single tests quarantined as flaky (lead ruling 2026-10-03, halcyon rules:
 # never retried; a failure is counted under flaky_known with this evidence,
 # any OTHER failing test in the suite stays red). (file, test-name prefix).
-FLAKY_TESTS = {
-    "plugin": {
-        ("decode_pool_test.dart", "TC-942: past the respawn cap"): (
-            "same-day pass+fail at the same commit content: passed in run2.log (head b09202f) and dev4.out, failed in "
-            "run3.log (head 081efe7, no plugin/ change between them) -- timing-dependent respawn-cap test"),
-    },
-}
+FLAKY_TESTS: dict = {}
 
 # Recorded as campaign input; printed on every host, never counted.
 DEFECT_INVENTORY = (

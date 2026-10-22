@@ -6,9 +6,7 @@ import 'package:ceyx/ceyx.dart';
 import 'package:ceyx/src/encode_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Opens the process itself. It exports none of the ceyx symbols, so it is a
-/// stand-in for "a library that predates the 2026-09-20 direct-encode
-/// contract" without needing to build an old dylib.
+/// Opens the process itself. It exports none of the ceyx symbols.
 ffi.DynamicLibrary _emptyLibrary() => ffi.DynamicLibrary.process();
 
 /// Fake pool worker that answers ONLY encode jobs (both the rgba8 4-element
@@ -43,38 +41,15 @@ void _fakeYuv420EncodeWorker(List<Object?> bootstrap) {
 }
 
 void main() {
-  group('CeyxEncodeYuv420Bindings (guarded, independent lookup)', () {
-    test('reports unavailable against a symbol-less library', () {
-      final b = CeyxEncodeYuv420Bindings.fromLibrary(_emptyLibrary());
-      expect(b.available, isFalse);
-    });
-
-    test('constructing never throws', () {
+  test(
+    'CeyxEncodeBindings lookups are mandatory: a symbol-less library throws',
+    () {
       expect(
-        () => CeyxEncodeYuv420Bindings.fromLibrary(_emptyLibrary()),
-        returnsNormally,
+        () => CeyxEncodeBindings.fromLibrary(_emptyLibrary()),
+        throwsArgumentError,
       );
-    });
-
-    test(
-      'the legacy rgba8/webp group is unaffected by the yuv420 class '
-      'existing',
-      () {
-        // The hazard this guards: had ceyx_encode_jpeg_yuv420 been appended
-        // to CeyxEncodeBindings' try/catch group, a dylib WITH rgba8/webp but
-        // WITHOUT yuv420 (every currently pinned build) would report the
-        // legacy encoders unavailable too.
-        final legacy = CeyxEncodeBindings.fromLibrary(_emptyLibrary());
-        final yuv420 = CeyxEncodeYuv420Bindings.fromLibrary(_emptyLibrary());
-        expect(legacy.available, isFalse); // no symbols in this library
-        expect(yuv420.available, isFalse);
-        expect(
-          () => CeyxEncodeBindings.fromLibrary(_emptyLibrary()),
-          returnsNormally,
-        );
-      },
-    );
-  });
+    },
+  );
 
   test('CeyxEncodeErrorCode.badBufferSize mirrors -412', () {
     expect(CeyxEncodeErrorCode.badBufferSize, -412);
@@ -144,9 +119,6 @@ void main() {
   });
 
   group('CeyxEncodeService.encodeJpegFromNativeYuv420', () {
-    setUp(CeyxEncodeService.resetYuv420AvailabilityCacheForTesting);
-    tearDown(CeyxEncodeService.resetYuv420AvailabilityCacheForTesting);
-
     test('rejects a zero srcAddress before touching the pool', () {
       final service = CeyxEncodeService();
       expect(
@@ -160,46 +132,5 @@ void main() {
         throwsA(isA<ArgumentError>()),
       );
     });
-
-    test(
-      'a memoized unavailable outcome fails fast without dispatching to the '
-      'pool',
-      () async {
-        final service = CeyxEncodeService();
-        CeyxEncodeService.debugMarkYuv420UnavailableForTesting(null);
-        await expectLater(
-          service.encodeJpegFromNativeYuv420(
-            srcAddress: 0x4000,
-            srcCapacity: 6,
-            width: 2,
-            height: 2,
-            quality: 80,
-          ),
-          throwsA(isA<CeyxFormatUnsupportedException>()),
-        );
-      },
-    );
-
-    test(
-      'the yuv420 memoization is independent of the rgba8/webp cache',
-      () {
-        CeyxEncodeService.debugMarkYuv420UnavailableForTesting(null);
-        CeyxEncodeService.resetAvailabilityCacheForTesting();
-        // The rgba8 cache reset must not clear the yuv420 cache seeded above,
-        // and vice versa — this is the hazard the two SEPARATE maps exist to
-        // prevent (encode_service.dart:213-219).
-        final service = CeyxEncodeService();
-        expect(
-          () => service.encodeJpegFromNativeYuv420(
-            srcAddress: 0x5000,
-            srcCapacity: 6,
-            width: 2,
-            height: 2,
-            quality: 80,
-          ),
-          throwsA(isA<CeyxFormatUnsupportedException>()),
-        );
-      },
-    );
   });
 }

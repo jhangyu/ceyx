@@ -8,8 +8,8 @@ the committed native/third_party/libwebp-dist-windows tree (headers,
 pkgconfig, cmake, licence and PROVENANCE.md are digest-identical; the five
 ``.lib`` binaries differ -- non-reproducible compiler output across build
 runs, not a logic regression -- see docs/logs for the full finding).
-``build_libwebp_dist_windows.sh`` was then deleted; its transcription test
-is frozen below to literals, same pattern as win_jxl_dist_test.py's
+the former Windows libwebp shell script was then deleted; its transcription test
+is frozen below to literals, same pattern as test_win_jxl_dist.py's
 ``TestFrozenTranscriptionMatchesTheDeletedShellScript``.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import win_pe, win_webp_dist  # noqa: E402
 
@@ -34,13 +34,13 @@ def _dist_with(files: dict, root: Path) -> Path:
 
 
 class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
-    """build_libwebp_dist_windows.sh was DELETED in this commit set (round 3
+    """The former Windows libwebp shell script was DELETED in this commit set (round 3
     task #12 closeout) once the carrier-built dist was proven green on a
     real Windows CI leg (run 33422633434, head
     522e913b4b6178f1c128bf3b48058e88603ad36c).
 
     These values are FROZEN LITERALS, copied (not retyped) from the last
-    revision of ``build_libwebp_dist_windows.sh`` at commit
+    revision of the former Windows libwebp shell script at commit
     d125df8e830b9c7e98541b34fff42ab694abde2b (``git show
     d125df8e830b9c7e98541b34fff42ab694abde2b:native/scripts/build_libwebp_dist_windows.sh``
     recovers the full original text). A value changing here without a

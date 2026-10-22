@@ -29,7 +29,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
        element for element, order included).
        Expected: 22 combos, 22 PASS.
   L1B  Transcription check against the LEGACY SHELL SCRIPT
-       (native/scripts/fetch_heif_deps.sh). L1A alone is
+       (the former Unix HEIF shell script). L1A alone is
        self-consistency -- golden files and renderer are both ours -- so it
        cannot detect a mis-transcription made when the goldens were first
        written. L1B compares the rendered argv against the flags literally
@@ -61,8 +61,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
          1. --legacy-script <path>, when given. A named path that does not
             exist is a FAIL, never a pass: otherwise a typo'd path would be
             blessed as "nothing to compare".
-         2. the worktree file, if present (pre-D9 clones, reverts).
-         3. `git show <--legacy-tag>:native/scripts/fetch_heif_deps.sh`.
+         2. `git show <--legacy-tag>:<_LEGACY_REPO_PATH>`.
             A MISSING TAG IS A FAIL. The rollback tag is an AC2
             deliverable; losing it is a real regression and deserves red,
             not a shrug.
@@ -78,7 +77,7 @@ LAYER 1 -- argv equivalence (pure, runs on any host, covers Windows)
        - libde265 and aom on macOS/Linux: acquired from the vcpkg registry;
          we author no argv for them, so there is nothing to diff against
          the shell script. SKIP, printed explicitly.
-       - Windows: build_heif_dist_windows.sh was reduced to a delegating
+       - Windows: the former Windows HEIF shell script was reduced to a delegating
          shim in round 4, so it no longer contains argv to transcribe.
          SKIP, printed explicitly. (Windows argv is still covered by L1A,
          which is the point of a pure renderer.)
@@ -160,7 +159,6 @@ from deps import manifest as manifest_mod  # noqa: E402
 from deps import render as render_mod  # noqa: E402
 
 _GOLDEN_DIR = _REPO_ROOT / "native" / "scripts" / "deps" / "tests" / "golden"
-_LEGACY_UNIX_SCRIPT = _REPO_ROOT / "native" / "scripts" / "fetch_heif_deps.sh"
 _DEFAULT_BASELINE = _REPO_ROOT / "native" / "third_party" / "heif-dist"
 
 # --- Layer 1 pre-registered combo table (mirrors the manifest's renderable
@@ -192,7 +190,7 @@ _LEGACY_REPO_PATH = "native/scripts/fetch_heif_deps.sh"
 _L1B_SKIPPED = (
     ("libde265", "macos/linux", "vcpkg registry component -- we author no argv (spec 6.1 scope limit)"),
     ("aom", "macos/linux", "vcpkg registry component -- we author no argv (spec 6.1 scope limit)"),
-    ("heif-stack", "windows", "build_heif_dist_windows.sh is a round-4 delegating shim -- no argv to transcribe"),
+    ("heif-stack", "windows", "the former Windows HEIF shell script was a round-4 delegating shim -- no argv to transcribe"),
 )
 
 # --- Layer 3 required per-case execution markers, one profile per consumer.
@@ -441,9 +439,6 @@ def layer1b(
             return
         text = source.read_text(encoding="utf-8")
         provenance = str(source)
-    elif _LEGACY_UNIX_SCRIPT.is_file():
-        text = _LEGACY_UNIX_SCRIPT.read_text(encoding="utf-8")
-        provenance = f"worktree {_LEGACY_UNIX_SCRIPT}"
     else:
         text, provenance = _legacy_text_from_tag(legacy_tag)
         if text is None:
@@ -451,7 +446,7 @@ def layer1b(
                 "L1B",
                 "legacy-source",
                 Verdict.FAIL,
-                f"legacy script absent from the worktree (D9) AND unresolvable "
+                f"legacy script unresolvable "
                 f"from the rollback tag: {provenance}. The AC2 tag "
                 f"{legacy_tag!r} is what keeps this layer live after deletion; "
                 f"losing it is an AC2 regression, so this is red rather than a "
@@ -742,8 +737,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--legacy-tag",
         default=_LEGACY_TAG,
-        help="git tag carrying the pre-D9 legacy script, used when the worktree "
-        "copy is gone. Overridable so the missing-tag FAIL can be demonstrated.",
+        help="git tag carrying the pre-D9 legacy script, used as the baseline source. "
+        "Overridable so the missing-tag FAIL can be demonstrated.",
     )
     parser.add_argument(
         "--consumer-profile",

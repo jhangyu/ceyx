@@ -34,7 +34,7 @@ argv explicitly, never inherited from ``ANDROID_NDK_HOME`` inside
 ``<component>`` is either a manifest component (built generically through
 ``deps.execute``) or the pseudo-component ``heif-stack``, which runs the
 Unix libde265/kvazaar/aom/libheif assembly in ``deps.heif`` -- the port of
-``native/scripts/fetch_heif_deps.sh``. This subcommand shape is an agreed
+the former Unix HEIF shell script. This subcommand shape is an agreed
 interface contract shared with the Windows carrier work; do not change it
 unilaterally.
 
@@ -74,18 +74,18 @@ _ARCH_CHOICES = ("auto", "arm64", "x86_64", "arm64-v8a")
 _ANDROID_ARCH_CHOICES = ("arm64-v8a",)
 
 # Pseudo-component migrating the Windows libjxl dist build off
-# build_libjxl_dist_windows.sh (2026-09-01 contract item 10 / ENTRY-POINT
+# The former Windows libjxl shell script (2026-09-01 contract item 10 / ENTRY-POINT
 # RULE, docs/logs/2026-09-01/contract-windows-codec-round.md). Unlike
 # heif-stack this has no macOS/Linux implementation here: those platforms
 # already build libjxl through the ordinary manifest component ("libjxl",
 # self-built from git via deps/execute.py) and have no shell script or
 # committed dist to migrate away from -- jxl-stack exists purely to give the
-# Windows-only build_libjxl_dist_windows.sh replacement a
+# Windows-only carrier that replaced the former Windows libjxl shell script a
 # `build_deps.py build <name>` home, per the ENTRY-POINT RULE that every
 # migrated capability lands as a build_deps.py subcommand.
 _JXL_STACK_COMPONENT = "jxl-stack"
 
-# Windows-only pseudo-component migrating build_libwebp_dist_windows.sh off
+# Windows-only pseudo-component migrating the former Windows libwebp shell script off
 # the shell script (2026-09-01 contract item 11 / ENTRY-POINT RULE). Same
 # rationale as _JXL_STACK_COMPONENT: no manifest component entry, no
 # macOS/Linux implementation -- those platforms resolve libwebp from
@@ -667,7 +667,7 @@ def _run_build(argv: list) -> int:
                 # unlike heif-stack's --dry-run branch above.
                 print(
                     f"# {_JXL_STACK_COMPONENT} (windows): self-contained git-clone "
-                    f"recipe transcribed from build_libjxl_dist_windows.sh, tag="
+                    f"recipe transcribed from the former Windows libjxl shell script, tag="
                     f"{win_jxl_dist.JXL_TAG} -- not manifest-rendered, no argv preview"
                 )
                 return 0
@@ -708,7 +708,7 @@ def _run_build(argv: list) -> int:
             if args.dry_run:
                 print(
                     f"# {_WEBP_STACK_COMPONENT} (windows): self-contained tarball-fetch "
-                    f"recipe transcribed from build_libwebp_dist_windows.sh, version="
+                    f"recipe transcribed from the former Windows libwebp shell script, version="
                     f"{win_webp_dist.WEBP_VERSION} -- not manifest-rendered, no argv preview"
                 )
                 return 0

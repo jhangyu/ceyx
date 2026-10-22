@@ -41,14 +41,6 @@ void main() {
       return;
     }
     final bindings = DngNativeBindings.fromPath(dylibPath);
-    if (!bindings.poolAlignedAllocatorAvailable) {
-      skip = true;
-      skipReason =
-          'reason: dylib at $dylibPath does not export '
-          'ceyx_pool_aligned_alloc/free — point CEYX_R4_DYLIB at a build '
-          'that includes Round 4';
-      return;
-    }
     CeyxNativeBufferPool.debugNativeBindingsOverride = bindings;
   });
 
@@ -124,7 +116,7 @@ void main() {
       }
       final bindings = DngNativeBindings.fromPath(dylibPath);
       final freedAddresses = <int>[];
-      final realFree = bindings.ceyxPoolAlignedFree!;
+      final realFree = bindings.ceyxPoolAlignedFree;
       CeyxNativeBufferPool.debugFreeHook = (address) {
         freedAddresses.add(address);
         realFree(Pointer<Uint8>.fromAddress(address));
