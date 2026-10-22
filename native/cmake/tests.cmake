@@ -445,9 +445,9 @@ target_include_directories(test_decode PRIVATE
     ${HALIDE_DIR}/include)
 ceyx_link_pipeline_static(test_decode)
 
-# 2026-08-16 CFA phase: all-four-Bayer-phases unit check on a synthetic
-# mosaic. Covers the Halide AOT kernel against a file-local CPU reference demosaic.
-# No DNG fixture required.
+# 2026-08-16 CFA phase unit check on a synthetic mosaic. Checks the Halide AOT
+# kernel and the CFA phase resolver on all four Bayer phases. No DNG fixture
+# required.
 add_executable(test_cfa_phase tests/test_cfa_phase.cpp
     src/pipeline/dng_mosaic_halide.cpp)
 target_include_directories(test_cfa_phase PRIVATE
