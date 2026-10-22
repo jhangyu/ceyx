@@ -32,7 +32,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     return;
   }
   if (nativeSlotTarget > 0) {
-    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget]);
+    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
   }
   final jobs = ReceivePort();
   jobs.listen((Object? message) {
@@ -46,7 +46,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     // RangeError inside the worker isolate and kill it (errorsAreFatal) — the
     // pool would then report a respawn instead of a slot ack.
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -108,7 +108,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
 
   void boot() {
     if (nativeSlotTarget > 0) {
-      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget]);
+      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
     }
     final jobs = ReceivePort();
     jobs.listen((Object? message) {
@@ -118,7 +118,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
         return;
       }
       if (msg[0] == kMsgConfigSlots) {
-        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
         return;
       }
       final requestId = msg[1] as int;
@@ -277,7 +277,7 @@ void orientationWirePoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -332,7 +332,7 @@ void orientationContractPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -409,7 +409,7 @@ void resizeThenSwappedPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -553,13 +553,13 @@ void main() {
     // IS reachable (DNG_NATIVE_BUILD_DIR set) sends every decode down the
     // pooled probe-then-decode route the fakes do not model. Groups that test
     // the pooled route opt in with `true` in their own setUp.
-    CeyxDecodePool.debugDecodeIntoAvailable = false;
+    CeyxDecodePool.debugLibraryLoads = false;
   });
 
   tearDown(() async {
     await pool.dispose();
     CeyxDecodePool.logger = (_) {};
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
   });
 
   test(
@@ -1280,7 +1280,7 @@ void main() {
   // ---------------------------------------------------------------------
   // Native-rotation spec Task 4: orientation threading on the job/result
   // wire (AC-4.1..AC-4.5). `orientationWirePoolWorker` puts the pool on the
-  // POOLED route (via the static `nativeBufferPool`/`debugDecodeIntoAvailable`
+  // POOLED route (via the static `nativeBufferPool`/`debugLibraryLoads`
   // seams already used by pool_route_activation_test.dart) so the job
   // message actually carries a slot and reaches the widened index-8 branch
   // in `_dispatch`.
@@ -1288,13 +1288,13 @@ void main() {
   group('native-rotation Task 4: orientation wire threading', () {
     setUp(() {
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 4);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
+      CeyxDecodePool.debugLibraryLoads = true;
     });
 
     tearDown(() {
       CeyxDecodePool.nativeBufferPool.debugDisposeIdle();
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
-      CeyxDecodePool.debugDecodeIntoAvailable = null;
+      CeyxDecodePool.debugLibraryLoads = null;
     });
 
     test(

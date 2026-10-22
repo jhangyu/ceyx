@@ -309,8 +309,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = true;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
 
       final pool = CeyxDecodePool(width: 1, entryPoint: _dstAddressWorker);
       addTearDown(pool.dispose);
@@ -357,8 +357,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = true;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
 
       final pool = CeyxDecodePool(width: 1, entryPoint: _resizeOnceWorker);
       addTearDown(pool.dispose);
@@ -422,11 +422,11 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
+      CeyxDecodePool.debugLibraryLoads = true;
       CeyxDecodePool.debugNativeFree =
           (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
       addTearDown(() {
-        CeyxDecodePool.debugDecodeIntoAvailable = null;
+        CeyxDecodePool.debugLibraryLoads = null;
         CeyxDecodePool.debugNativeFree = null;
       });
 
@@ -486,8 +486,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = true;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
 
       final pool = CeyxDecodePool(width: 1, entryPoint: _alwaysResizeWorker);
       addTearDown(pool.dispose);
@@ -524,8 +524,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = false;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = false;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
       // The degraded route makes the WORKER own its allocation, exactly as in
       // production; the seam frees it so this test leaks nothing.
       CeyxDecodePool.debugNativeFree =
@@ -568,8 +568,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = true;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
 
       final pool = CeyxDecodePool(
         width: 1,
@@ -610,8 +610,8 @@ void main() {
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
-      addTearDown(() => CeyxDecodePool.debugDecodeIntoAvailable = null);
+      CeyxDecodePool.debugLibraryLoads = true;
+      addTearDown(() => CeyxDecodePool.debugLibraryLoads = null);
 
       final pool = CeyxDecodePool(width: 1, entryPoint: _dstAddressWorker);
       addTearDown(pool.dispose);
@@ -670,11 +670,11 @@ void main() {
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
       // Availability is TRUE: an OFF build still EXPORTS both symbols.
-      CeyxDecodePool.debugDecodeIntoAvailable = true;
+      CeyxDecodePool.debugLibraryLoads = true;
       CeyxDecodePool.debugNativeFree =
           (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
       addTearDown(() {
-        CeyxDecodePool.debugDecodeIntoAvailable = null;
+        CeyxDecodePool.debugLibraryLoads = null;
         CeyxDecodePool.debugNativeFree = null;
       });
 

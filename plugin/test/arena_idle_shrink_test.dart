@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:ceyx/ceyx.dart';
+import 'package:ceyx/src/dng_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// mem8 T2 (SR-1) — the plugin half of the arena idle release.
@@ -84,6 +85,46 @@ void main() {
       expect(pool.debugArenaIdleShrinkCalls, 1);
       expect(pool.debugLastArenaIdleShrinkBytes, 4096);
       expect(pool.debugArenaIdleShrinkSkips, 0);
+    },
+  );
+
+  test(
+    'TC-1311 (A2): an unloadable library is tolerated — zero calls, one skip, '
+    'no throw',
+    () async {
+      // No override, and a loader that always fails: the "library cannot
+      // load" state, forced so it holds whether or not DNG_NATIVE_BUILD_DIR
+      // points at a real library.
+      CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null;
+      CeyxNativeBufferPool.debugNativeBindingsOverride = null;
+      CeyxNativeBufferPool.debugNativeBindingsLoader =
+          () => throw StateError('test: library unloadable');
+      CeyxNativeBufferPool.debugResetNativeBindingsCache();
+      addTearDown(() {
+        CeyxNativeBufferPool.debugNativeBindingsLoader =
+            DngNativeBindings.load;
+        CeyxNativeBufferPool.debugResetNativeBindingsCache();
+      });
+      final scheduler = _FakeTimerScheduler();
+      final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
+      addTearDown(pool.debugDisposeIdle);
+      await fillIdle(pool, 4);
+      final policy = CeyxPoolShrinkPolicy(
+        pool,
+        quietWindow: const Duration(seconds: 5),
+        timerFactory: scheduler.create,
+      );
+      addTearDown(policy.dispose);
+
+      policy.onQuiescenceChanged(true);
+      fakeNow = fakeNow.add(const Duration(seconds: 5));
+
+      expect(scheduler.fireLast, returnsNormally);
+
+      expect(pool.debugShrinkEvents, 1);
+      expect(pool.debugArenaIdleShrinkCalls, 0);
+      expect(pool.debugArenaIdleShrinkSkips, 1);
+      expect(pool.debugLastArenaIdleShrinkBytes, isNull);
     },
   );
 

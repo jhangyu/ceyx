@@ -194,7 +194,7 @@ const String kMsgShutdown = 'shutdown';
 /// instead, so there is no window in which a fresh worker runs at the old cap.
 const String kMsgConfigSlots = 'config_slots';
 
-/// `[kMsgSlotsAck, int effective, int? rec24, int? rec61, int? rec108]`
+/// `[kMsgSlotsAck, int effective, int rec24, int rec61, int rec108]`
 ///
 /// `effective` is the value the native layer actually adopted. The pool logs
 /// any difference from the request, because a silently narrowed cap is the
@@ -404,7 +404,7 @@ class CeyxDecodePool {
   /// cannot decode is signalled by the PROBE returning no extent, which this
   /// pool already caches as "no pooled route".
   @visibleForTesting
-  static bool? debugDecodeIntoAvailable;
+  static bool? debugLibraryLoads;
 
   @visibleForTesting
   void debugSeedSizeCache(
@@ -832,14 +832,14 @@ class CeyxDecodePool {
   /// discovered by the PROBE (which answers no extent) and cached as "no
   /// pooled route", so the slot is never acquired in the first place.
   bool get _pooledRouteEnabled =>
-      debugDecodeIntoAvailable ?? _libraryDecodeInto();
+      debugLibraryLoads ?? _libraryLoads();
 
   /// Whether the native library loads on the pool's isolate, resolved once.
   ///
   /// A failure to open the library is NOT rethrown here (unlike
   /// [_freeBindings], where a missing free symbol would mean a permanent
   /// leak): a library that cannot load leaves the pooled route unreachable.
-  bool _libraryDecodeInto() {
+  bool _libraryLoads() {
     final cached = _libraryLoadsCache;
     if (cached != null) return cached;
     bool resolved;
@@ -1328,8 +1328,8 @@ class CeyxDecodePool {
     // first point the divergence is visible.
     //
     // Scoped to the format, NOT to the route: the no-slot route is the normal
-    // one for rgba8 on any library without the decode-into pair, and it stays
-    // fully supported.
+    // one for rgba8 when the probe answers no extent, and it stays fully
+    // supported.
     if (job.type == CeyxPoolJobType.decode &&
         job.format != CeyxOutputFormat.rgba8 &&
         job.slot == null) {
@@ -1628,15 +1628,13 @@ class CeyxDecodePool {
       // just successfully configured the native cap. It also deliberately does
       // NOT require worker.ready: the bootstrap ack is sent before kMsgReady.
       case kMsgSlotsAck:
-        final effective = raw.length > 1 ? raw[1] as int : -1;
+        final effective = raw[1] as int;
         _lastNativeSlotEffective = effective;
-        if (raw.length > 4) {
-          _nativeRecommendations = <int>[
-            raw[2] as int,
-            raw[3] as int,
-            raw[4] as int,
-          ];
-        }
+        _nativeRecommendations = <int>[
+          raw[2] as int,
+          raw[3] as int,
+          raw[4] as int,
+        ];
         logger(
           'pool|worker=${worker.index}|slots|requested=$_nativeSlotTarget'
           '|effective=$effective',
@@ -2284,7 +2282,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     final r108 = service.nativeRecommendedSlots(
       pixels: service.nativeRecommendationClassPixels(2),
     );
-    return <Object?>[kMsgSlotsAck, effective, r24, r61, r108];
+    return <Object?>[kMsgSlotsAck, effective, r24, r61, r108, 0, 0, 0];
   }
 
   if (nativeSlotTarget > 0) {
@@ -2362,10 +2360,8 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
               : CeyxOutputFormat.rgba8;
           if (dstAddress != 0 && format != CeyxOutputFormat.rgba8) {
             // T14: the format-taking entries. No rgba8 fallback here either
-            // (R-J) — the pool refused this job at submit unless the library
-            // exports them, so reaching this arm without them is a corrupt
-            // build and the service throws rather than producing a layout the
-            // caller will misread.
+            // (R-J): the bindings look them up unconditionally, so a library
+            // without them never got this far.
             try {
               final image = service.decodeIntoPointerFormat(
                 path,

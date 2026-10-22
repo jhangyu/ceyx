@@ -30,6 +30,13 @@ void main() {
     'dng_rgba_output_checked_out_count',
     'dng_debug_pool_checked_out',
     'raw_decode_and_process',
+    // Round-2 tech-debt removals: the HEIF C ABI wrapper and the explicit
+    // pipeline-cache save entry.
+    'heif_probe',
+    'heif_decode_rgba',
+    'heif_release',
+    'heif_error_name',
+    'dng_decoder_save_pipeline_cache',
   ];
 
   // Symbols that must stay present — proves a failure above is a genuine

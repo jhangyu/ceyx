@@ -142,6 +142,12 @@ class CeyxNativeBufferPool {
   @visibleForTesting
   static DngNativeBindings? debugNativeBindingsOverride;
 
+  /// Test-only loader for the resolution below. Lets a test make the library
+  /// UNLOADABLE regardless of what the host's search path finds.
+  @visibleForTesting
+  static DngNativeBindings Function() debugNativeBindingsLoader =
+      DngNativeBindings.load;
+
   static DngNativeBindings? _nativeBindings;
   static bool _nativeBindingsAttempted = false;
 
@@ -156,7 +162,7 @@ class CeyxNativeBufferPool {
     if (_nativeBindingsAttempted) return _nativeBindings;
     _nativeBindingsAttempted = true;
     try {
-      _nativeBindings = DngNativeBindings.load();
+      _nativeBindings = debugNativeBindingsLoader();
     } catch (_) {
       _nativeBindings = null;
     }

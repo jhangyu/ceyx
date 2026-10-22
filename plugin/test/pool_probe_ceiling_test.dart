@@ -28,7 +28,7 @@ void absurdExtentWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -52,12 +52,12 @@ void main() {
     CeyxDecodePool.logger = logs.add;
     CeyxDecodePool.debugNativeFree =
         (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
-    CeyxDecodePool.debugDecodeIntoAvailable = true;
+    CeyxDecodePool.debugLibraryLoads = true;
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 2);
     addTearDown(() {
       CeyxDecodePool.logger = (_) {};
       CeyxDecodePool.debugNativeFree = null;
-      CeyxDecodePool.debugDecodeIntoAvailable = null;
+      CeyxDecodePool.debugLibraryLoads = null;
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
     });
 

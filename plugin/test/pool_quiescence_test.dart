@@ -41,7 +41,7 @@ void main() {
     // uses (decode_pool_test.dart:1342, native_buffer_pool_test.dart,
     // pool_probe_ceiling_test.dart, sequential_decode_wedge_regression_test.dart).
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
   });
 
   test('AC-S2/Q1: a pool that has never run anything, with no buffer pool '
@@ -244,7 +244,7 @@ void main() {
       'and quiescence returns only after the payload is freed', () async {
     final buffers = CeyxNativeBufferPool(maxBuffers: 2);
     CeyxDecodePool.nativeBufferPool = buffers;
-    CeyxDecodePool.debugDecodeIntoAvailable = true;
+    CeyxDecodePool.debugLibraryLoads = true;
     addTearDown(buffers.debugDisposeIdle);
 
     final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);

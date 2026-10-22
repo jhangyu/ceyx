@@ -45,7 +45,7 @@ void poolErrorDeliveryWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -101,11 +101,11 @@ void main() {
     CeyxDecodePool.nativeBufferPool = bufferPool;
     // Force the POOLED route: the slot is what can leak, so the degraded
     // self-allocating route would test the wrong half.
-    CeyxDecodePool.debugDecodeIntoAvailable = true;
+    CeyxDecodePool.debugLibraryLoads = true;
   });
 
   tearDown(() async {
-    CeyxDecodePool.debugDecodeIntoAvailable = null;
+    CeyxDecodePool.debugLibraryLoads = null;
     await pool.dispose();
     bufferPool.debugDisposeIdle();
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
