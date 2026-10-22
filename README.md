@@ -83,7 +83,9 @@ alternatives — each owns a distinct part of the problem:
   metadata parsing, LJPEG tile decompression, and the OpcodeList linearization and
   lens-correction chain.
 - **LibRaw** (`native/third_party/libraw`, gated by `DNG_ENABLE_GENERIC_RAW`) owns the
-  generic RAW route: it opens the file and issues a single `unpack()` call.
+  generic RAW route: it opens the file and issues a single `unpack()` call. Turning the
+  option off removes exports the plugin's bindings require, so the plugin is unusable in
+  such a build, not only RAW decode.
 - **RawSpeed3** (`native/third_party/libraw/RawSpeed3/rawspeed`) is used *inside* that
   LibRaw call as the preferred decoder. Ceyx never calls RawSpeed3 directly.
 
@@ -839,7 +841,7 @@ in `docs/legal/THIRD_PARTY_LICENSES.md`.
 |---|---|---|
 | Adobe DNG SDK | Adobe DNG SDK License Agreement | Compiled from source into the native library |
 | Halide | MIT | Statically linked runtime; distribution fetched by `build_deps.py fetch halide` |
-| LibRaw | LGPL-2.1 (elected; CDDL-1.0 also offered upstream) | Statically linked when `DNG_ENABLE_GENERIC_RAW=ON` |
+| LibRaw | LGPL-2.1 (elected; CDDL-1.0 also offered upstream) | Statically linked when `DNG_ENABLE_GENERIC_RAW=ON` (must stay ON for a working plugin) |
 | RawSpeed3 | LGPL-2.1 | Statically linked into the LibRaw target only |
 | pugixml | MIT | Hash-pinned tarball fetched by RawSpeed3's build |
 | LibRaw-cmake | MIT | Build-time CMake overlay; contributes no shipped source |
