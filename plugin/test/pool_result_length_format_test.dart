@@ -159,9 +159,9 @@ void main() {
   );
 
   test('TC-1364: an rgba8 decode with no destination buffer still works', () {
-    // The guard must be format-scoped, not route-scoped: the degraded route
-    // is the normal one for rgba8 on any library without the decode-into
-    // pair, and breaking it would take every such build offline.
+    // The guard must be format-scoped, not route-scoped: the no-slot route
+    // is the normal one for rgba8 when the probe answers no extent, and
+    // breaking it would take those decodes offline.
     CeyxDecodePool.debugLibraryLoads = false;
     final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
     addTearDown(pool.dispose);

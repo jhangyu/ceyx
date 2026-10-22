@@ -2282,7 +2282,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     final r108 = service.nativeRecommendedSlots(
       pixels: service.nativeRecommendationClassPixels(2),
     );
-    return <Object?>[kMsgSlotsAck, effective, r24, r61, r108, 0, 0, 0];
+    return <Object?>[kMsgSlotsAck, effective, r24, r61, r108];
   }
 
   if (nativeSlotTarget > 0) {
