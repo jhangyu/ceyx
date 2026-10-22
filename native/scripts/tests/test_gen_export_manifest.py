@@ -52,7 +52,6 @@ def test_check_fails_on_stale_extra_entry(tmp_path):
         [[symbol]]
         name       = "ceyx_totally_fake_symbol_wi13"
         platforms  = "all"
-        group      = ""
         source     = ""
         dart_sites = []
         """
@@ -95,7 +94,6 @@ def test_absent_platforms_field_is_rejected(tmp_path):
         """
         [[symbol]]
         name       = "ceyx_missing_platforms_field"
-        group      = ""
         source     = ""
         dart_sites = []
         """
@@ -112,31 +110,14 @@ def test_absent_platforms_field_is_rejected(tmp_path):
         _ = rec["platforms"]
 
 
-def test_every_lookup_is_mandatory():
-    """Every binding lookup is unconditional, so no scanned symbol may carry
-    a guarded-cluster group."""
+def test_records_carry_no_group_field():
+    """Every lookup is mandatory, so the manifest schema has no group."""
     records, _ = gem.scan()
     assert "dng_free_result" in records
     assert "ceyx_yuv420_to_rgba8" in records
     for name, rec in records.items():
-        assert rec["group"] == "", f"{name} should be unguarded"
-
-
-def test_lookup_inside_try_block_gets_a_group(tmp_path, monkeypatch):
-    """S-G3 structural invariant: a lookup inside a try/catch cluster must
-    never carry an empty group id."""
-    (tmp_path / "guarded.dart").write_text(
-        "void f(lib) {\n"
-        "  try {\n"
-        "    lib.lookupFunction<A, B>('ceyx_guarded_symbol');\n"
-        "  } catch (_) {}\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(gem, "SRC_DIR", tmp_path)
-    monkeypatch.setattr(gem, "REPO_ROOT", tmp_path)
-    records, _ = gem.scan()
-    assert records["ceyx_guarded_symbol"]["group"] == "grp_ceyx_guarded_symbol"
+        assert "group" not in rec, name
+    assert "group" not in gem.render_toml(records)
 
 
 def test_manifest_is_current_check_mode_passes():

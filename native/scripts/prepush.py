@@ -1024,13 +1024,7 @@ HOST_UNSUPPORTED: dict = {
 # Single tests quarantined as flaky (lead ruling 2026-10-03, halcyon rules:
 # never retried; a failure is counted under flaky_known with this evidence,
 # any OTHER failing test in the suite stays red). (file, test-name prefix).
-FLAKY_TESTS = {
-    "plugin": {
-        ("decode_pool_test.dart", "TC-942: past the respawn cap"): (
-            "same-day pass+fail at the same commit content: passed in run2.log (head b09202f) and dev4.out, failed in "
-            "run3.log (head 081efe7, no plugin/ change between them) -- timing-dependent respawn-cap test"),
-    },
-}
+FLAKY_TESTS: dict = {}
 
 # Recorded as campaign input; printed on every host, never counted.
 DEFECT_INVENTORY = (

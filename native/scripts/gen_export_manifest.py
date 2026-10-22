@@ -20,11 +20,8 @@ dng_bindings.dart) and `kernel32` (the `GetModuleHandleExW`/
 call site is reported on stderr as `SKIPPED <symbol> (receiver=<expr>)` --
 visible, never silent.
 
-Guarded-optional groups (S-G3): a lookup inside a `try { ... } catch` block
-is part of a guarded-optional cluster and MUST carry a non-empty `group` id
--- an ungrouped entry inside a guarded try would silently enter the manifest
-as mandatory. The group id is derived from the cluster's first symbol.
-Today every lookup is mandatory, so no symbol carries a group.
+Every lookup is mandatory (the bindings never guard a lookup), so every
+scanned symbol must be exported on every leg.
 
 Usage:
     gen_export_manifest.py               # regenerate and overwrite
@@ -40,8 +37,6 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 SRC_DIR = REPO_ROOT / "plugin" / "lib" / "src"
 NATIVE_SRC_DIR = REPO_ROOT / "native" / "src"
 MANIFEST_PATH = REPO_ROOT / "native" / "deps" / "export_manifest.toml"
-
-ALL_PLATFORMS = ["macos", "linux", "windows", "android"]
 
 ALLOWED_RECEIVERS = {"_lib", "lib"}
 
@@ -62,11 +57,6 @@ CALL_RE = re.compile(
     re.DOTALL,
 )
 
-# A guarded cluster: `try { ... } catch`. Every binding file in this repo
-# places the catch clause immediately after the try block's closing brace,
-# with no nested try/catch inside -- verified by inspection of
-# dng_bindings.dart.
-TRY_BLOCK_RE = re.compile(r"try\s*\{(?P<body>.*?)\}\s*catch", re.DOTALL)
 
 
 def _dart_files():
@@ -103,51 +93,21 @@ def scan():
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(REPO_ROOT).as_posix()
 
-        # Map each character offset inside a try-block to that block's group
-        # id, computed from the FIRST allowed-receiver call inside it (a
-        # try block guarding only excluded receivers -- e.g. the dladdr /
-        # GetModuleFileNameW diagnostics helpers, which have their own
-        # try/catch -- yields no group and is simply not a guarded cluster
-        # for manifest purposes).
-        group_spans = []  # list of (start, end, group_id)
-        for try_match in TRY_BLOCK_RE.finditer(text):
-            body = try_match.group("body")
-            body_start = try_match.start("body")
-            first_allowed_name = None
-            for call in CALL_RE.finditer(body):
-                if call.group("receiver") in ALLOWED_RECEIVERS:
-                    first_allowed_name = call.group("name")
-                    break
-            if first_allowed_name is None:
-                continue  # guarded cluster has no ceyx-handle lookups
-            group_id = f"grp_{first_allowed_name}"
-            group_spans.append((body_start, try_match.end("body"), group_id))
-
-        def group_for(offset):
-            for start, end, gid in group_spans:
-                if start <= offset < end:
-                    return gid
-            return ""
-
         for call in CALL_RE.finditer(text):
             receiver = call.group("receiver")
             name = call.group("name")
             if receiver not in ALLOWED_RECEIVERS:
                 skipped.append((name, receiver, rel, call.group("kind")))
                 continue
-            group = group_for(call.start())
             rec = records.get(name)
             if rec is None:
                 rec = {
                     "name": name,
                     "platforms": "all",
-                    "group": group,
                     "source": _find_source(name),
                     "dart_sites": [],
                 }
                 records[name] = rec
-            elif group and not rec["group"]:
-                rec["group"] = group
             if rel not in rec["dart_sites"]:
                 rec["dart_sites"].append(rel)
 
@@ -159,7 +119,6 @@ def _toml_escape(value):
 
 
 def render_toml(records):
-    groups = sorted({rec["group"] for rec in records.values() if rec["group"]})
     lines = [
         "# export_manifest.toml -- GENERATED FILE, do not hand-edit.",
         "#",
@@ -175,28 +134,15 @@ def render_toml(records):
         "# absent field is a schema error, not a default (the",
         "# four-places-drift lesson applies to schemas too).",
         "#",
-        "# `group = \"\"` means mandatory (looked up unconditionally). A",
-        "# non-empty group means the lookup sits inside a guarded try/catch",
-        "# cluster (S-G3); its id is derived from the cluster's first symbol.",
-        "#",
-        "# [[group]] declares, per guarded cluster, which legs are expected",
-        "# to have it (S-G3's expected_on): all four legs --",
-        "# assert_exports.py turns an ABSENT on an expecting leg into a",
-        "# failure, never a silent degrade.",
+        "# Every symbol is a mandatory lookup: assert_exports.py fails a leg",
+        "# whose library is missing any of them.",
         "",
     ]
-    for group_id in groups:
-        lines.append("[[group]]")
-        lines.append(f'id          = "{_toml_escape(group_id)}"')
-        expected = ", ".join(f'"{p}"' for p in ALL_PLATFORMS)
-        lines.append(f"expected_on = [{expected}]")
-        lines.append("")
     for name in sorted(records):
         rec = records[name]
         lines.append("[[symbol]]")
         lines.append(f'name       = "{_toml_escape(rec["name"])}"')
         lines.append(f'platforms  = "{_toml_escape(rec["platforms"])}"')
-        lines.append(f'group      = "{_toml_escape(rec["group"])}"')
         lines.append(f'source     = "{_toml_escape(rec["source"])}"')
         sites = ", ".join(f'"{_toml_escape(s)}"' for s in rec["dart_sites"])
         lines.append(f"dart_sites = [{sites}]")
@@ -210,16 +156,6 @@ def load_manifest(path):
     with open(path, "rb") as fh:
         data = tomllib.load(fh)
     return {rec["name"]: rec for rec in data.get("symbol", [])}
-
-
-def load_groups(path):
-    """Returns {group_id: expected_on_list} from the manifest's [[group]]
-    table. Consumed by assert_exports.py (S-G3)."""
-    import tomllib
-
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-    return {g["id"]: g["expected_on"] for g in data.get("group", [])}
 
 
 def main(argv=None):

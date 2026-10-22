@@ -12,249 +12,209 @@
 # absent field is a schema error, not a default (the
 # four-places-drift lesson applies to schemas too).
 #
-# `group = ""` means mandatory (looked up unconditionally). A
-# non-empty group means the lookup sits inside a guarded try/catch
-# cluster (S-G3); its id is derived from the cluster's first symbol.
-#
-# [[group]] declares, per guarded cluster, which legs are expected
-# to have it (S-G3's expected_on): all four legs --
-# assert_exports.py turns an ABSENT on an expecting leg into a
-# failure, never a silent degrade.
+# Every symbol is a mandatory lookup: assert_exports.py fails a leg
+# whose library is missing any of them.
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_format"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_oriented"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_oriented_format"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_error_name"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_free"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_jpeg_rgba8"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_jpeg_yuv420"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_rgba8"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_supports"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_webp_rgba8"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_native_idle_shrink"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_native_release_gpu"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_physical_memory_bytes"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_pool_aligned_alloc"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_pool_aligned_free"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_probe_output_size"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_probe_output_size_format"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_decode_rgba"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_decode_supports"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_error_name"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_probe"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_release"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_yuv420_to_rgba8"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/raw_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_configure_slots"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_configured_slots"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_recommendation_class_pixels"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_recommended_slots_for_pixels"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decoder_pipeline_cache_status"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decoder_set_pipeline_cache_path"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decoder_warmup_for_size"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_extract_preview_jpeg"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_free_buffer"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_free_result"
 platforms  = "all"
-group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]

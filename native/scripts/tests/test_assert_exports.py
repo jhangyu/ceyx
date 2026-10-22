@@ -84,33 +84,11 @@ def test_missing_mandatory_symbol_fails_red_before_green(capsys):
 
 
 def test_missing_unguarded_mandatory_symbol_fails():
-    """dng_free_result has group="" (unguarded, unconditional lookup) --
-    its absence must fail directly, not via a GROUP line."""
+    """dng_free_result is a mandatory lookup; its absence must fail."""
     records, _ = gem.scan()
     names = [n for n in records if n != "dng_free_result"]
     text = _linux_dump(names)
     rc = ae.run(gem.MANIFEST_PATH, "linux", text)
-    assert rc == 1
-
-
-def test_partial_group_is_always_a_failure(tmp_path, capsys):
-    """A guarded cluster with SOME but not all members present is PARTIAL
-    -- a broken build, never silently accepted regardless of expected_on.
-    The live manifest has no group, so this uses a synthetic two-member
-    one."""
-    manifest_path = tmp_path / "export_manifest.toml"
-    manifest_path.write_text(
-        '[[group]]\nid          = "pair"\nexpected_on = []\n\n'
-        '[[symbol]]\nname       = "pair_a"\nplatforms  = "all"\n'
-        'group      = "pair"\nsource     = ""\ndart_sites = []\n\n'
-        '[[symbol]]\nname       = "pair_b"\nplatforms  = "all"\n'
-        'group      = "pair"\nsource     = ""\ndart_sites = []\n',
-        encoding="utf-8",
-    )
-    rc = ae.run(manifest_path, "linux", _linux_dump(["pair_a"]))
-    out = capsys.readouterr().out
-    assert "GROUP pair" in out
-    assert "-> PARTIAL" in out
     assert rc == 1
 
 

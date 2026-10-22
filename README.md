@@ -375,15 +375,6 @@ unconditionally, so a library missing any of them fails when the bindings are
 constructed. A library that cannot load at all makes the decode pool fail its jobs with
 `CeyxPoolUnavailableException`.
 
-- **Legacy symbol, kept only for old-dylib tests.** `dng_decode_and_process`,
-  `dng_decode_and_process_sized` and the debug counter `dng_debug_pool_checked_out` are
-  entries every current dylib has deleted; they stay lookup-guarded only so the
-  symbol-absence regression tests can still load old pinned dylibs that export them. A
-  capability getter named after one of these legacy symbols answers "no" on every current
-  build even though the feature it used to gate (sized decoding, RAW decoding) works fine
-  through the current entry point — the actual availability check is re-pointed at
-  `ceyx_decode_into_buffer` instead of the deleted symbol.
-
 **Caller-owned buffers, zero-copy on success.** The native decode-into entries
 (`ceyx_decode_into_buffer` family) write RGBA output into a buffer the Dart side supplies
 — the library allocates nothing and frees nothing on the RGBA path. That buffer comes
