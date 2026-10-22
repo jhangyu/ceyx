@@ -412,7 +412,7 @@ jobs:
           test -f "$DIST/lib/libde265.0.dylib" \
             || { echo "FAIL: $DIST/lib/libde265.0.dylib absent — heif.cmake stages exactly this name next to dng_decoder_native"; exit 1; }
           test -e "$DIST/lib/libde265.dylib" \
-            || { echo "FAIL: $DIST/lib/libde265.dylib absent — fetch_heif_deps.sh points libheif at the UNVERSIONED name"; exit 1; }
+            || { echo "FAIL: $DIST/lib/libde265.dylib absent — deps/heif.py stages the UNVERSIONED name libheif is pointed at"; exit 1; }
           id_out=$(otool -D "$DIST/lib/libde265.0.dylib")
           echo "$id_out"
           grep -q '^@rpath/libde265.0.dylib$' <<< "$id_out" \

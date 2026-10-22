@@ -667,7 +667,7 @@ def _run_build(argv: list) -> int:
                 # unlike heif-stack's --dry-run branch above.
                 print(
                     f"# {_JXL_STACK_COMPONENT} (windows): self-contained git-clone "
-                    f"recipe transcribed from build_libjxl_dist_windows.sh, tag="
+                    f"recipe transcribed from the former Windows libjxl shell script, tag="
                     f"{win_jxl_dist.JXL_TAG} -- not manifest-rendered, no argv preview"
                 )
                 return 0
@@ -708,7 +708,7 @@ def _run_build(argv: list) -> int:
             if args.dry_run:
                 print(
                     f"# {_WEBP_STACK_COMPONENT} (windows): self-contained tarball-fetch "
-                    f"recipe transcribed from build_libwebp_dist_windows.sh, version="
+                    f"recipe transcribed from the former Windows libwebp shell script, version="
                     f"{win_webp_dist.WEBP_VERSION} -- not manifest-rendered, no argv preview"
                 )
                 return 0

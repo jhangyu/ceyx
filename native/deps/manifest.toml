@@ -950,7 +950,7 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
   from = "native/patches/rawspeed3"
   into = "third_party/libraw/RawSpeed3/patches"
   mode = "replace-directory"
-  why  = "a patch dropped as upstream-fixed must stay dropped; merging would resurrect it (fetch_libraw_dist.sh:82-84)"
+  why  = "a patch dropped as upstream-fixed must stay dropped; merging would resurrect it (the former LibRaw fetch script dropped it)"
 
   # Applied AFTER the RawSpeed3 overlay above, rooted at the LibRaw tree
   # (the former LibRaw fetch shell script, lines 129-145). Each patch's forward/reverse
@@ -962,7 +962,7 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
   from = "native/patches/libraw"
   root = "third_party/libraw"
   mode = "apply-in-order"
-  why  = "project-authored; must apply AFTER LibRaw's own (overlaid) RawSpeed3 set (fetch_libraw_dist.sh:129-131)"
+  why  = "project-authored; must apply AFTER LibRaw's own (overlaid) RawSpeed3 set (the former LibRaw fetch script ordered it last)"
 
 # ---------------------------------------------------------------------------
 [component.halide]
