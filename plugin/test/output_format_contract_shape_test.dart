@@ -67,51 +67,6 @@ void main() {
         throwsArgumentError);
   });
 
-  test('CeyxFormatUnsupportedException declares EXACTLY three fields', () {
-    // T12.0.2's freeze. Parsed from source because dart:mirrors is
-    // unavailable under flutter_test — and because the point is to fail when
-    // a FOURTH field is added, which no constructed instance would reveal.
-    final source = _repoFile('lib/src/codec_format.dart').readAsStringSync();
-    final body = RegExp(
-      r'class\s+CeyxFormatUnsupportedException\s+implements\s+Exception\s*\{(.*?)\n\}',
-      dotAll: true,
-    ).firstMatch(source);
-    expect(body, isNotNull,
-        reason: 'CeyxFormatUnsupportedException is absent from codec_format.dart');
-
-    // Everything before `@override` is the constructor + the field block.
-    // Matching ANY member declaration (not only `final T name;`) is
-    // deliberate: an added `final String x = '';` carries an initialiser and
-    // a `var`/`late` field carries a different modifier, and a probe that
-    // only recognised the frozen spelling would pass on exactly the drift it
-    // exists to catch — observed, M1 in tmp/verify/t120/t120-red-probes.txt.
-    final declarations = body!.group(1)!.split('@override').first;
-    final fields = RegExp(
-      r'^\s*(?:static\s+)?(?:final\s+|const\s+|late\s+|var\s+)?'
-      r'[A-Za-z_][\w<>?.]*[\w>?]?\s+(\w+)\s*(?:=[^;]*)?;\s*$',
-      multiLine: true,
-    ).allMatches(declarations).map((m) => m.group(1)!).toList();
-    expect(fields, equals(['format', 'missingSymbol', 'libraryPath']),
-        reason: 'the exception shape is FROZEN at three fields (T12.0.2); a '
-            'fourth — notably the expected pin digest — is ruled out');
-
-    final required = RegExp(r'required\s+this\.(\w+)')
-        .allMatches(body.group(1)!)
-        .map((m) => m.group(1)!)
-        .toList();
-    expect(required, equals(fields),
-        reason: 'every frozen field is required; none may be optional');
-
-    const e = CeyxFormatUnsupportedException(
-      format: CeyxOutputFormat.yuv420,
-      missingSymbol: 'ceyx_decode_into_buffer_format',
-      libraryPath: '/abs/path/libdng_decoder_native.dylib',
-    );
-    expect(e.toString(), contains('/abs/path/libdng_decoder_native.dylib'));
-    expect(e.toString(), contains('ceyx_decode_into_buffer_format'));
-    expect(e.toString(), contains('yuv420'));
-  });
-
   test('the frozen FFI entry points exist as declarations in raw_ffi_api.h',
       () {
     final text = _repoFile('../native/include/raw_ffi_api.h').readAsStringSync();

@@ -25,15 +25,6 @@ class CeyxEncodeException implements Exception {
   String toString() => 'CeyxEncodeException($errorCode $errorName)';
 }
 
-/// Thrown when the loaded native library does not export the encode symbols
-/// (predates commit 1764a8f, or built without them).
-class CeyxEncodeUnavailableException implements Exception {
-  @override
-  String toString() =>
-      'CeyxEncodeUnavailableException: native encode symbols not found in '
-      'the loaded dylib';
-}
-
 /// High-level RGBA8 -> JPEG/WebP encode service.
 ///
 /// Both entry points run on a worker [Isolate] (via [Isolate.run]) so the
@@ -62,39 +53,10 @@ class CeyxEncodeService {
   /// in [DngNativeBindings.load]. Primarily for tests.
   final String? _libraryPath;
 
-  /// Memoized [CeyxEncodeUnavailableException] outcomes, keyed by the
-  /// resolved library path (or `null` for the platform default search).
-  ///
-  /// Without this, every encode call on a dylib lacking the encode symbols
-  /// paid a fresh [Isolate.run] spawn + dylib-load attempt before degrading
-  /// into the caller's fallback (reviewer nit #5, 2026-08-30 P13 review). A
-  /// dylib's symbol set cannot change mid-process, so once a given
-  /// [libraryPath] has been observed unavailable, every subsequent call for
-  /// that same path can fail fast without paying the probe again. Only the
-  /// unavailable outcome is cached: successful encodes still run on a fresh
-  /// worker isolate every time, matching the existing off-UI-isolate
-  /// contract.
-  static final Map<String?, CeyxEncodeUnavailableException>
-  _unavailableCache = {};
-
   CeyxEncodeService({String? libraryPath}) : _libraryPath = libraryPath;
 
-  /// Test-only: clears the memoized unavailability cache so test cases don't
-  /// leak state into one another.
-  @visibleForTesting
-  static void resetAvailabilityCacheForTesting() => _unavailableCache.clear();
-
-  /// Test-only: seeds the memoized-unavailable cache for [libraryPath]
-  /// without needing a dylib actually built without the encode symbols, so
-  /// the memoization short-circuit can be exercised directly.
-  @visibleForTesting
-  static void debugMarkUnavailableForTesting(String? libraryPath) {
-    _unavailableCache[libraryPath] = CeyxEncodeUnavailableException();
-  }
-
   /// Test-only: counts how many times an encode call actually spawned the
-  /// worker isolate (as opposed to short-circuiting from
-  /// [_unavailableCache]). Not reset automatically — callers should read the
+  /// worker isolate. Not reset automatically — callers should read the
   /// delta across a test case.
   @visibleForTesting
   static int debugIsolateSpawnCount = 0;
@@ -102,8 +64,7 @@ class CeyxEncodeService {
   /// Encodes `rgba` ([width] x [height], 4 bytes/pixel, tightly packed) as a
   /// baseline JPEG at [quality] (1..100; alpha is discarded).
   ///
-  /// Throws [CeyxEncodeUnavailableException] if the loaded dylib lacks the
-  /// encode symbols, or [CeyxEncodeException] on any native encode failure.
+  /// Throws [CeyxEncodeException] on any native encode failure.
   Future<Uint8List> encodeJpegNative(
     Uint8List rgba, {
     required int width,
@@ -165,9 +126,7 @@ class CeyxEncodeService {
   /// [keepAlive] (the `DngImage` or any [Finalizable] owning it) so the VM
   /// cannot collect the owner mid-encode.
   ///
-  /// Throws [CeyxEncodeUnavailableException] when the dylib lacks the encode
-  /// symbols — identical to [encodeJpegNative], so the caller's existing
-  /// fallback policy applies unchanged. Throws [ArgumentError] when
+  /// Throws [ArgumentError] when
   /// [rgbaAddress] is 0: that means the buffer is not native-backed, and the
   /// caller mis-wired [encodeJpegNative] instead of segfaulting on a bogus
   /// pointer.
@@ -187,27 +146,17 @@ class CeyxEncodeService {
             'bytes',
       );
     }
-    final libraryPath = _libraryPath;
-    final memoized = _unavailableCache[libraryPath];
-    if (memoized != null) {
-      throw memoized;
-    }
-    try {
-      final bytes = await CeyxDecodePool.shared.submitEncode(
-        rgbaAddress: rgbaAddress,
-        width: width,
-        height: height,
-        quality: quality,
-      );
-      // `keepAlive` is read here so the VM cannot treat the owner as
-      // unreachable before the native encode above has finished reading its
-      // buffer.
-      _keepAlive(keepAlive);
-      return bytes;
-    } on CeyxEncodeUnavailableException catch (e) {
-      _unavailableCache[libraryPath] = e;
-      rethrow;
-    }
+    final bytes = await CeyxDecodePool.shared.submitEncode(
+      rgbaAddress: rgbaAddress,
+      width: width,
+      height: height,
+      quality: quality,
+    );
+    // `keepAlive` is read here so the VM cannot treat the owner as
+    // unreachable before the native encode above has finished reading its
+    // buffer.
+    _keepAlive(keepAlive);
+    return bytes;
   }
 
   /// 2026-09-20 direct-encode contract: encodes a PLANAR 4:2:0 frame that
@@ -261,29 +210,19 @@ class CeyxEncodeService {
     required bool isWebp,
   }) async {
     final libraryPath = _libraryPath;
-    final memoized = _unavailableCache[libraryPath];
-    if (memoized != null) {
-      throw memoized;
-    }
-
     debugIsolateSpawnCount++;
     final transferableRgba = TransferableTypedData.fromList([rgba]);
-    try {
-      final transferableResult = await Isolate.run(
-        () => _encodeOnWorker(
-          transferableRgba,
-          width: width,
-          height: height,
-          quality: quality,
-          libraryPath: libraryPath,
-          isWebp: isWebp,
-        ),
-      );
-      return transferableResult.materialize().asUint8List();
-    } on CeyxEncodeUnavailableException catch (e) {
-      _unavailableCache[libraryPath] = e;
-      rethrow;
-    }
+    final transferableResult = await Isolate.run(
+      () => _encodeOnWorker(
+        transferableRgba,
+        width: width,
+        height: height,
+        quality: quality,
+        libraryPath: libraryPath,
+        isWebp: isWebp,
+      ),
+    );
+    return transferableResult.materialize().asUint8List();
   }
 
   /// Worker-isolate entry point. Static so [Isolate.run] does not capture
@@ -354,11 +293,8 @@ class CeyxEncodeService {
   /// Encodes `rgba` as [format]. Runs on a worker isolate, like the two
   /// legacy entry points.
   ///
-  /// Throws [CeyxEncodeUnavailableException] when the dylib lacks the generic
-  /// symbols (an older drop), and [CeyxEncodeException] with
-  /// [CeyxEncodeErrorCode.unsupported] when the symbol exists but the codec
-  /// was excluded from this platform's build. Those are DIFFERENT states and
-  /// Halcyon needs the distinction to decide whether to offer a format at all.
+  /// Throws [CeyxEncodeException] with [CeyxEncodeErrorCode.unsupported]
+  /// when the codec was excluded from this platform's build.
   Future<Uint8List> encodeNative(
     Uint8List rgba, {
     required CeyxImageFormat format,
@@ -373,39 +309,30 @@ class CeyxEncodeService {
   }) async {
     CeyxGpuShutdown.guardWork('encodeNative');
     final libraryPath = _libraryPath;
-    final memoized = _unavailableCache[libraryPath];
-    if (memoized != null) throw memoized;
-
     debugIsolateSpawnCount++;
     final transferableRgba = TransferableTypedData.fromList([rgba]);
-    try {
-      final transferableResult = await Isolate.run(
-        () => _encodeGenericOnWorker(
-          transferableRgba,
-          format: format.value,
-          width: width,
-          height: height,
-          quality: quality,
-          lossless: lossless,
-          effort: effort,
-          exif: exif,
-          xmp: xmp,
-          icc: icc,
-          libraryPath: libraryPath,
-        ),
-      );
-      return transferableResult.materialize().asUint8List();
-    } on CeyxEncodeUnavailableException catch (e) {
-      _unavailableCache[libraryPath] = e;
-      rethrow;
-    }
+    final transferableResult = await Isolate.run(
+      () => _encodeGenericOnWorker(
+        transferableRgba,
+        format: format.value,
+        width: width,
+        height: height,
+        quality: quality,
+        lossless: lossless,
+        effort: effort,
+        exif: exif,
+        xmp: xmp,
+        icc: icc,
+        libraryPath: libraryPath,
+      ),
+    );
+    return transferableResult.materialize().asUint8List();
   }
 
   /// True when this build can encode [format]. Cheap: one native call, no
-  /// encode. Returns false rather than throwing when the symbol is absent.
+  /// encode. Returns false rather than throwing when the library cannot load.
   Future<bool> supports(CeyxImageFormat format) async {
     final libraryPath = _libraryPath;
-    if (_unavailableCache[libraryPath] != null) return false;
     try {
       return await Isolate.run(() {
         final lib = libraryPath == null

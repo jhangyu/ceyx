@@ -63,21 +63,16 @@ def test_full_positive_control_passes_against_the_real_manifest(capsys):
     assert f"EXPORTS_CHECKED={len(names)}" in captured.out
 
 
-def test_missing_guarded_group_fails_red_before_green(capsys):
-    """S-G2 red: remove ceyx_yuv420_to_rgba8 (group='generic_raw' -- a
-    guarded cluster, so its ABSENCE alone is reported via the GROUP line,
-    not a bare SYMBOL-driven failure route; this exercises that the group's
-    ABSENT-on-an-expecting-leg IS a failure) from the dump and confirm
-    EXPORTS_RESULT=FAIL."""
+def test_missing_mandatory_symbol_fails_red_before_green(capsys):
+    """S-G2 red: remove ceyx_decode_into_buffer_oriented (a mandatory
+    lookup) from the dump and confirm EXPORTS_RESULT=FAIL."""
     records, _ = gem.scan()
-    names = [n for n in records if n != "ceyx_yuv420_to_rgba8"]
+    names = [n for n in records if n != "ceyx_decode_into_buffer_oriented"]
     text = _linux_dump(names)
     rc = ae.run(gem.MANIFEST_PATH, "linux", text)
     captured = capsys.readouterr()
     assert rc == 1
-    assert "SYMBOL ceyx_yuv420_to_rgba8 -> MISSING" in captured.out
-    assert "GROUP generic_raw expected_on=" in captured.out
-    assert "-> ABSENT" in captured.out
+    assert "SYMBOL ceyx_decode_into_buffer_oriented -> MISSING" in captured.out
     assert "EXPORTS_RESULT=FAIL" in captured.out
 
     # GREEN: restore it and confirm the same leg now passes.
@@ -101,8 +96,8 @@ def test_missing_unguarded_mandatory_symbol_fails():
 def test_partial_group_is_always_a_failure(tmp_path, capsys):
     """A guarded cluster with SOME but not all members present is PARTIAL
     -- a broken build, never silently accepted regardless of expected_on.
-    The live manifest has no multi-symbol group, so this uses a synthetic
-    two-member one."""
+    The live manifest has no group, so this uses a synthetic two-member
+    one."""
     manifest_path = tmp_path / "export_manifest.toml"
     manifest_path.write_text(
         '[[group]]\nid          = "pair"\nexpected_on = []\n\n'

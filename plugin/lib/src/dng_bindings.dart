@@ -4,13 +4,6 @@ import 'dart:io';
 import 'package:ffi/ffi.dart';
 import 'package:meta/meta.dart';
 
-import 'codec_format.dart';
-
-/// Stands in for [DngNativeBindings.loadedLibraryPath] when NO library could
-/// be opened at all. A sentinel rather than an empty string, because
-/// [CeyxFormatUnsupportedException]'s reader needs to tell "a stale library
-/// at this path" from "nothing was loaded" — the two have different fixes.
-const String kCeyxNoLibraryLoaded = '<no native library loaded>';
 
 /*
 ---
@@ -333,16 +326,8 @@ class DngNativeBindings {
   late final CeyxDecodeIntoBufferOrientedFormatDart
   ceyxDecodeIntoBufferOrientedFormat;
 
-  /// The single native yuv420 -> RGBA8 upconvert (SR-11). The ONLY guarded
-  /// lookup in this class, because its absence comes from a real build
-  /// option, not from an older library: the symbol is compiled from
-  /// native/src/ffi/raw_ffi_api.cpp, which native/cmake/pipeline.cmake drops
-  /// when DNG_ENABLE_GENERIC_RAW=OFF. Null in such a build.
-  late final CeyxYuv420ToRgba8Dart? ceyxYuv420ToRgba8;
-
-  /// Whether this library exports T13's upconvert (false only in a
-  /// DNG_ENABLE_GENERIC_RAW=OFF build).
-  bool get yuv420UpconvertAvailable => ceyxYuv420ToRgba8 != null;
+  /// The single native yuv420 -> RGBA8 upconvert (SR-11).
+  late final CeyxYuv420ToRgba8Dart ceyxYuv420ToRgba8;
 
   late final DngDecoderWarmupForSizeDart dngDecoderWarmupForSize;
   // R3-3: pipeline cache persistence controls.
@@ -356,17 +341,6 @@ class DngNativeBindings {
   /// Pointer to the C `dng_free_result` function for NativeFinalizer (if we were finalizing the whole result)
   late final ffi.Pointer<ffi.NativeFunction<DngFreeResultNative>>
   dngFreeResultPtr;
-
-  /// Absolute path of the image this instance was actually loaded from, for
-  /// [CeyxFormatUnsupportedException]'s third field.
-  ///
-  /// Asked of the LOADER (dladdr / GetModuleFileName), not reconstructed from
-  /// a candidate string: the first candidate is a bare filename that the
-  /// dynamic loader resolves through its own search paths, so the candidate
-  /// says nothing about which copy was opened — and "a stale copy at a path
-  /// nobody checked" is the exact condition the exception exists to report.
-  /// Computed once, lazily, because it costs an FFI round trip.
-  late final String loadedLibraryPath = _resolvedImagePath(_lib, '');
 
   /// The slot count the native layer is currently configured for.
   int configuredSlots() => _dngDecodeConfiguredSlots();
@@ -462,17 +436,10 @@ class DngNativeBindings {
           CeyxDecodeIntoBufferOrientedFormatDart
         >('ceyx_decode_into_buffer_oriented_format');
 
-    // Guarded: see [ceyxYuv420ToRgba8] for the build option that drops it.
-    CeyxYuv420ToRgba8Dart? yuv420ToRgba8;
-    try {
-      yuv420ToRgba8 = _lib
-          .lookupFunction<CeyxYuv420ToRgba8Native, CeyxYuv420ToRgba8Dart>(
-            'ceyx_yuv420_to_rgba8',
-          );
-    } catch (_) {
-      yuv420ToRgba8 = null;
-    }
-    ceyxYuv420ToRgba8 = yuv420ToRgba8;
+    ceyxYuv420ToRgba8 = _lib
+        .lookupFunction<CeyxYuv420ToRgba8Native, CeyxYuv420ToRgba8Dart>(
+          'ceyx_yuv420_to_rgba8',
+        );
 
     dngDecoderWarmupForSize = _lib
         .lookupFunction<
@@ -558,6 +525,11 @@ class DngNativeBindings {
   factory DngNativeBindings.fromPath(String path) =>
       DngNativeBindings._(_openFirst([path]));
 
+  /// Any symbol belonging to the library identifies its image. Held in a
+  /// constant rather than a literal at the call site, so the export-manifest
+  /// scanner does not count this diagnostics lookup as a binding.
+  static const String _imageProbeSymbol = 'dng_free_buffer';
+
   /// Best-effort ABSOLUTE path of the image that [lib] was actually loaded
   /// from, for logging only.
   ///
@@ -586,20 +558,7 @@ class DngNativeBindings {
   static String? _imagePathViaDladdr(ffi.DynamicLibrary lib) {
     ffi.Pointer<ffi.Pointer<ffi.Void>>? info;
     try {
-      // Any symbol belonging to the library identifies its image.
-      ffi.Pointer<ffi.Void>? probe;
-      for (final symbol in const [
-        'ceyx_decode_into_buffer',
-        'dng_free_buffer',
-      ]) {
-        try {
-          probe = lib.lookup<ffi.Void>(symbol);
-          break;
-        } catch (_) {
-          continue;
-        }
-      }
-      if (probe == null) return null;
+      final probe = lib.lookup<ffi.Void>(_imageProbeSymbol);
 
       final dladdr = ffi.DynamicLibrary.process().lookupFunction<
           ffi.Int Function(
@@ -631,20 +590,7 @@ class DngNativeBindings {
     ffi.Pointer<ffi.IntPtr>? hModule;
     ffi.Pointer<ffi.Uint16>? buffer;
     try {
-      // Any symbol belonging to the library identifies its image.
-      ffi.Pointer<ffi.Void>? probe;
-      for (final symbol in const [
-        'ceyx_decode_into_buffer',
-        'dng_free_buffer',
-      ]) {
-        try {
-          probe = lib.lookup<ffi.Void>(symbol);
-          break;
-        } catch (_) {
-          continue;
-        }
-      }
-      if (probe == null) return null;
+      final probe = lib.lookup<ffi.Void>(_imageProbeSymbol);
 
       final kernel32 = ffi.DynamicLibrary.open('kernel32.dll');
       final getModuleHandleExW = kernel32.lookupFunction<
@@ -788,30 +734,13 @@ class DngNativeBindings {
 
 // --- mem8 T14: the single upconvert binding (SR-11) -----------------------
 
-/// Process-wide resolution latch for the top-level [ceyxYuv420ToRgba8].
-///
-/// Mirrors `CeyxNativeBufferPool`'s latch rather than inventing a second
-/// policy: one attempt per process, a failure to open the library is "not
-/// present" (a plain Dart test process has no dylib), and a test resets it.
+/// Process-wide bindings for the top-level [ceyxYuv420ToRgba8], loaded on
+/// first use.
 DngNativeBindings? _sharedBindings;
-bool _sharedBindingsAttempted = false;
 
 /// Test-only override for the resolution above.
 @visibleForTesting
 DngNativeBindings? debugSharedBindingsOverride;
-
-DngNativeBindings? _resolveSharedBindings() {
-  final override = debugSharedBindingsOverride;
-  if (override != null) return override;
-  if (_sharedBindingsAttempted) return _sharedBindings;
-  _sharedBindingsAttempted = true;
-  try {
-    _sharedBindings = DngNativeBindings.load();
-  } catch (_) {
-    _sharedBindings = null;
-  }
-  return _sharedBindings;
-}
 
 /// Converts planar yuv420 at [srcAddress] into RGBA8 at [dstAddress].
 ///
@@ -820,10 +749,7 @@ DngNativeBindings? _resolveSharedBindings() {
 /// maths, because two implementations of one conversion eventually disagree
 /// and the disagreement shows up as a subtly wrong image, not as an error.
 ///
-/// Throws [CeyxFormatUnsupportedException] when no library loads or the
-/// library was built with DNG_ENABLE_GENERIC_RAW=OFF (which drops the
-/// converter) — R-J's hard failure. A missing converter cannot be worked
-/// around in Dart, so returning silently (or falling back) is forbidden.
+/// Throws the library-load error when no native library can be opened.
 /// Throws [ArgumentError] when the native entry rejects the arguments (a
 /// destination smaller than `w*h*4`, a null pointer, a non-positive extent).
 void ceyxYuv420ToRgba8({
@@ -834,16 +760,9 @@ void ceyxYuv420ToRgba8({
   required int width,
   required int height,
 }) {
-  final bindings = _resolveSharedBindings();
-  final convert = bindings?.ceyxYuv420ToRgba8;
-  if (convert == null) {
-    throw CeyxFormatUnsupportedException(
-      format: CeyxOutputFormat.yuv420,
-      missingSymbol: 'ceyx_yuv420_to_rgba8',
-      libraryPath: bindings?.loadedLibraryPath ?? kCeyxNoLibraryLoaded,
-    );
-  }
-  final rc = convert(
+  final bindings = debugSharedBindingsOverride ??
+      (_sharedBindings ??= DngNativeBindings.load());
+  final rc = bindings.ceyxYuv420ToRgba8(
     ffi.Pointer<ffi.Uint8>.fromAddress(srcAddress),
     srcCapacity,
     ffi.Pointer<ffi.Uint8>.fromAddress(dstAddress),

@@ -395,8 +395,8 @@ class CeyxDecodePool {
 
   /// Test-only override for "the dylib exports the decode-into pair".
   /// Null means "ask the library". Exists because a plugin unit test has no
-  /// dylib to ask, and because forcing it FALSE is the only way to test the
-  /// degraded route that every currently pinned Halcyon build is actually in.
+  /// dylib to ask: tests whose fake workers never load the library pin it
+  /// FALSE, and tests of the pooled route pin it TRUE.
   ///
   /// ONE override, matching the one real flag: the entries are format-agnostic
   /// and live in an always-compiled TU, so there is no build in which they are
@@ -405,24 +405,6 @@ class CeyxDecodePool {
   /// pool already caches as "no pooled route".
   @visibleForTesting
   static bool? debugDecodeIntoAvailable;
-
-  /// Test-only override for "the loaded library exports the yuv420 entries".
-  /// Null means "ask the library". Forcing it FALSE is how the R-J throw is
-  /// exercised without a pre-T12 dylib on hand.
-  @visibleForTesting
-  static bool? debugYuv420Available;
-
-  /// Test-only override for the UPCONVERT half alone
-  /// (`ceyx_yuv420_to_rgba8`). Null means "fall back to
-  /// [debugYuv420Available], then ask the library".
-  ///
-  /// Exists because the two halves are independently resolved symbol sets,
-  /// so "decode present, upconvert absent" is a REACHABLE library state — and
-  /// without a per-half override it is a branch of
-  /// [checkYuv420Supported] that no test can enter. An untestable failure
-  /// branch is how a wrong diagnostic ships.
-  @visibleForTesting
-  static bool? debugYuv420UpconvertAvailable;
 
   @visibleForTesting
   void debugSeedSizeCache(
@@ -797,24 +779,6 @@ class CeyxDecodePool {
       );
     }
     CeyxGpuShutdown.ensureInstalled();
-    // R-J, checked at SUBMIT and not in the worker: the caller's own stack
-    // still holds the path and the requested format, and no job has been
-    // admitted or slot acquired yet. A worker-side throw arrives through the
-    // pool's error plumbing with that context already gone.
-    //
-    // The OPPOSITE rule to mem8 T2's tolerated `ceyx_native_idle_shrink`:
-    // that symbol is an optimisation, this one is load-bearing for
-    // correctness. A silent rgba8 fallback would hand back 4 B/px bytes the
-    // caller is about to read as 1.5 B/px planar yuv — a corrupt image with
-    // no error, strictly worse than a crash. Returning null, falling back, or
-    // catching this inside ceyx are all forbidden.
-    if (format != CeyxOutputFormat.rgba8 && !_yuv420Available) {
-      throw CeyxFormatUnsupportedException(
-        format: format,
-        missingSymbol: 'ceyx_decode_into_buffer_format',
-        libraryPath: _loadedLibraryPath,
-      );
-    }
     final gen = generation ?? _generation;
     // exifOrientation is part of the identity: an unoriented submit must not
     // coalesce onto an in-flight oriented job (it would receive already
@@ -874,8 +838,7 @@ class CeyxDecodePool {
   ///
   /// A failure to open the library is NOT rethrown here (unlike
   /// [_freeBindings], where a missing free symbol would mean a permanent
-  /// leak): a library that cannot load leaves the pooled route and the
-  /// yuv420 route unreachable.
+  /// leak): a library that cannot load leaves the pooled route unreachable.
   bool _libraryDecodeInto() {
     final cached = _libraryLoadsCache;
     if (cached != null) return cached;
@@ -892,93 +855,6 @@ class CeyxDecodePool {
   }
 
   bool? _libraryLoadsCache;
-
-  /// Whether the loaded library can service a non-rgba8 format at all: the
-  /// format-taking entries are mandatory lookups, so this is "the library
-  /// loads". When it does not, the R-J throw reports the sentinel path.
-  bool get _yuv420Available => debugYuv420Available ?? _libraryDecodeInto();
-
-  /// Whether the loaded library exports the yuv420 DECODE entries.
-  ///
-  /// Public form of [_yuv420Available], for a host that must decide BEFORE it
-  /// submits anything — mem8 v3 T15a step 6 raises the R-J typed failure at
-  /// decode-service construction, not at first decode, and that is unwritable
-  /// without a probe on this surface. Honours [debugYuv420Available] and the
-  /// one-shot cache, because it IS [_yuv420Available]: a second resolution
-  /// path is a second thing to keep in sync, and the override exists so
-  /// forced-absence tests drive the real one.
-  bool get yuv420DecodeAvailable => _yuv420Available;
-
-  /// Whether the loaded library exports T13's upconvert
-  /// (`ceyx_yuv420_to_rgba8`).
-  ///
-  /// SEPARATE FROM [yuv420DecodeAvailable] ON PURPOSE. The two are different
-  /// conditions: the decode entries are always present in a loadable library,
-  /// while the upconvert is dropped by a DNG_ENABLE_GENERIC_RAW=OFF build.
-  /// Folding them into a single bool would name the wrong missing symbol in
-  /// the exception and send a maintainer to the wrong half of the library.
-  bool get yuv420UpconvertAvailable {
-    final override = debugYuv420UpconvertAvailable ?? debugYuv420Available;
-    if (override != null) return override;
-    final cached = _yuv420UpconvertCache;
-    if (cached != null) return cached;
-    bool resolved;
-    try {
-      resolved = _freeBindings.yuv420UpconvertAvailable;
-    } catch (e) {
-      logger('pool|YUV420_UPCONVERT_UNAVAILABLE|$e');
-      resolved = false;
-    }
-    _yuv420UpconvertCache = resolved;
-    return resolved;
-  }
-
-  bool? _yuv420UpconvertCache;
-
-  /// Both halves of the yuv420 route are present.
-  ///
-  /// A convenience only — [checkYuv420Supported] is what a caller that is
-  /// about to FAIL should use, because a bare `false` cannot say which half
-  /// is missing.
-  bool get yuv420Available => yuv420DecodeAvailable && yuv420UpconvertAvailable;
-
-  /// Throws the R-J typed failure when this library cannot service yuv420;
-  /// returns normally when it can.
-  ///
-  /// Exists so the exception is CONSTRUCTED IN ONE PLACE per half. The three
-  /// fields are frozen (T12.0.2: format, missing symbol, loaded library path —
-  /// a fourth is ruled out), so "report both halves separately" is carried by
-  /// [CeyxFormatUnsupportedException.missingSymbol] naming the half that is
-  /// actually absent rather than by a new field. The decode half is checked
-  /// first: without it there is nothing to upconvert, so it is the more
-  /// useful diagnosis when both are missing.
-  void checkYuv420Supported() {
-    if (!yuv420DecodeAvailable) {
-      throw CeyxFormatUnsupportedException(
-        format: CeyxOutputFormat.yuv420,
-        missingSymbol: 'ceyx_decode_into_buffer_format',
-        libraryPath: _loadedLibraryPath,
-      );
-    }
-    if (!yuv420UpconvertAvailable) {
-      throw CeyxFormatUnsupportedException(
-        format: CeyxOutputFormat.yuv420,
-        missingSymbol: 'ceyx_yuv420_to_rgba8',
-        libraryPath: _loadedLibraryPath,
-      );
-    }
-  }
-
-  /// Absolute path of the library actually loaded, for the R-J exception.
-  /// Never throws: this runs on the failure path, where a second failure
-  /// would replace a precise diagnosis with a load error.
-  String get _loadedLibraryPath {
-    try {
-      return _freeBindings.loadedLibraryPath;
-    } catch (_) {
-      return kCeyxNoLibraryLoaded;
-    }
-  }
 
   /// WP10 preparation: learn the output extent (probing once per
   /// `(path, maxDim)`), acquire a slot of that size, then enqueue the job.

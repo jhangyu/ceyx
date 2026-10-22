@@ -70,13 +70,11 @@ void pooledProbeWorker(List<Object?> bootstrap) {
 
 void main() {
   setUp(() {
-    CeyxDecodePool.debugYuv420Available = true;
     CeyxDecodePool.debugNativeFree =
         (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
   });
 
   tearDown(() {
-    CeyxDecodePool.debugYuv420Available = null;
     CeyxDecodePool.debugDecodeIntoAvailable = null;
     CeyxDecodePool.debugNativeFree = null;
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;

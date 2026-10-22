@@ -23,9 +23,8 @@ visible, never silent.
 Guarded-optional groups (S-G3): a lookup inside a `try { ... } catch` block
 is part of a guarded-optional cluster and MUST carry a non-empty `group` id
 -- an ungrouped entry inside a guarded try would silently enter the manifest
-as mandatory. Group id comes from KNOWN_GROUP_IDS where listed; any other
-guarded cluster gets a derived id from its first symbol so the "non-empty"
-invariant holds universally.
+as mandatory. The group id is derived from the cluster's first symbol.
+Today every lookup is mandatory, so no symbol carries a group.
 
 Usage:
     gen_export_manifest.py               # regenerate and overwrite
@@ -45,15 +44,6 @@ MANIFEST_PATH = REPO_ROOT / "native" / "deps" / "export_manifest.toml"
 ALL_PLATFORMS = ["macos", "linux", "windows", "android"]
 
 ALLOWED_RECEIVERS = {"_lib", "lib"}
-
-# Known group ids, keyed by the FIRST symbol looked up inside the cluster's
-# try block. The one guarded cluster today is `ceyx_yuv420_to_rgba8`
-# (dng_bindings.dart): it lives in native/src/ffi/raw_ffi_api.cpp, which
-# native/cmake/pipeline.cmake drops when DNG_ENABLE_GENERIC_RAW=OFF. Every
-# shipped leg builds with the option ON, so expected_on is all four legs.
-KNOWN_GROUP_IDS = {
-    "ceyx_yuv420_to_rgba8": "generic_raw",
-}
 
 # Receiver: a dotted identifier, optionally call-suffixed (`.process()`),
 # immediately preceding `.lookupFunction<...>(` / `.lookup<...>(`. `\s`
@@ -130,9 +120,7 @@ def scan():
                     break
             if first_allowed_name is None:
                 continue  # guarded cluster has no ceyx-handle lookups
-            group_id = KNOWN_GROUP_IDS.get(
-                first_allowed_name, f"grp_{first_allowed_name}"
-            )
+            group_id = f"grp_{first_allowed_name}"
             group_spans.append((body_start, try_match.end("body"), group_id))
 
         def group_for(offset):
@@ -189,8 +177,7 @@ def render_toml(records):
         "#",
         "# `group = \"\"` means mandatory (looked up unconditionally). A",
         "# non-empty group means the lookup sits inside a guarded try/catch",
-        "# cluster (S-G3) -- see KNOWN_GROUP_IDS in the generator for the",
-        "# named ids and the derivation rule for the rest.",
+        "# cluster (S-G3); its id is derived from the cluster's first symbol.",
         "#",
         "# [[group]] declares, per guarded cluster, which legs are expected",
         "# to have it (S-G3's expected_on): all four legs --",

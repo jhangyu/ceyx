@@ -14,17 +14,12 @@
 #
 # `group = ""` means mandatory (looked up unconditionally). A
 # non-empty group means the lookup sits inside a guarded try/catch
-# cluster (S-G3) -- see KNOWN_GROUP_IDS in the generator for the
-# named ids and the derivation rule for the rest.
+# cluster (S-G3); its id is derived from the cluster's first symbol.
 #
 # [[group]] declares, per guarded cluster, which legs are expected
 # to have it (S-G3's expected_on): all four legs --
 # assert_exports.py turns an ABSENT on an expecting leg into a
 # failure, never a silent degrade.
-
-[[group]]
-id          = "generic_raw"
-expected_on = ["macos", "linux", "windows", "android"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer"
@@ -190,7 +185,7 @@ dart_sites = ["plugin/lib/src/still_bindings.dart"]
 [[symbol]]
 name       = "ceyx_yuv420_to_rgba8"
 platforms  = "all"
-group      = "generic_raw"
+group      = ""
 source     = "native/src/ffi/raw_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 

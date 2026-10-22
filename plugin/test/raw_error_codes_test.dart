@@ -90,12 +90,5 @@ void main() {
       expect(failed.isCancelled, isFalse);
       expect(cancelled.toString(), contains('kRawErrCancelled'));
     });
-
-    test('RawUnavailableException names the offending file', () {
-      expect(
-        RawUnavailableException('/x/y.raf').toString(),
-        contains('/x/y.raf'),
-      );
-    });
   });
 }
