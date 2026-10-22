@@ -108,8 +108,8 @@ sys.path.insert(0, str(REPO_ROOT / "native" / "scripts"))
 
 # Subcommands that take --platform, in the order they appear in the frozen
 # surface above. Each maps to the (module, arch-requirement) it will
-# dispatch to once that module exists; at P0 every one of them is
-# unimplemented and returns via _not_yet().
+# dispatch to; a platform with no handler returns via
+# _no_handler_for_platform().
 _PLATFORM_COMMANDS = (
     "verify-artifact",
     "assert-pe-machine",
@@ -799,8 +799,8 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _not_yet(name: str) -> int:
-    print(f"::error::subcommand '{name}' is not implemented yet (P0 scaffolding)", file=sys.stderr)
+def _no_handler_for_platform(name: str) -> int:
+    print(f"::error::subcommand '{name}' has no handler for the requested platform", file=sys.stderr)
     return 2
 
 
@@ -1019,7 +1019,7 @@ def dispatch(args: argparse.Namespace) -> int:
         if args.platform == "macos":
             companions = stage.declared_companions("macos")
             return stage.stage_macos(args.dylib_path, companions, args.artifact_dir)
-        return _not_yet(args.command)
+        return _no_handler_for_platform(args.command)
     if args.command == "assert-staged-group":
         import ci.stage as stage
 
@@ -1032,7 +1032,7 @@ def dispatch(args: argparse.Namespace) -> int:
         # macos has no assert-staged-group step: its staged-group
         # verification is `assert-staged-companions` (verify_artifact.py),
         # not this command -- see verify_staged_companions()'s docstring.
-        return _not_yet(args.command)
+        return _no_handler_for_platform(args.command)
     if args.command == "dt-needed":
         import ci.dt_needed as dt_needed
 
@@ -1108,7 +1108,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "build-zlib":
         # `build-zlib` was declared in the frozen CLI-surface docstring and
         # its subparser since WI-1/push-1 but had NO dispatch branch until
-        # now -- it silently fell through to `_not_yet()` (loud rc=2, but a
+        # now -- it silently fell through to `_no_handler_for_platform()` (loud rc=2, but a
         # static reader who only checks "does a subparser/docstring entry
         # exist" would wrongly conclude this command was already wired).
         # Module owner: impl-15 (zlib_build.py, push 8, `windows_toolchain`
@@ -1213,7 +1213,7 @@ def dispatch(args: argparse.Namespace) -> int:
             return vcpkg_mod.export_prefix(args.prefix, args.github_env)
         return 2
     if args.command in _PLATFORM_COMMANDS or args.command in _PLATFORMLESS_COMMANDS:
-        return _not_yet(args.command)
+        return _no_handler_for_platform(args.command)
     return 2
 
 

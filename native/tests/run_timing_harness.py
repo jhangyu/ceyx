@@ -4,7 +4,7 @@
 WHY THIS FILE EXISTS
 --------------------
 Every measurement round of the CPU/GPU lever campaign grew its own throwaway
-runner under native/scripts/tmp: a GPU-line parser here, an interleaved A/B
+scratch runner: a GPU-line parser here, an interleaved A/B
 driver there, a median computation copy-pasted into each. They disagreed on
 which iteration counts as cold, on whether overlapping GPU intervals are summed
 or unioned, and on whether a run with zero instrument lines is a zero or a void.
@@ -79,7 +79,6 @@ will get the wrong binary. Coordinate the window before using two arms.
 
 import argparse
 import glob
-import importlib.util
 import os
 import re
 import shutil
@@ -88,29 +87,14 @@ import subprocess
 import sys
 import time
 
+from latch_search import find_latch_index
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BUILD_DIR = os.path.join(REPO, "native", "build")
 LIVE_DYLIB = os.path.join(BUILD_DIR, "libdng_decoder_native.dylib")
 PROBE_BIN = os.path.join(BUILD_DIR, "probe_concurrent_raw")
 
-# round-5 ticket A: reuse the mechanical latch-search rule from
-# native/scripts/tmp/mst_ovh_latch_check.py instead of re-implementing it.
-# Loaded lazily and cached, since it lives outside the native/tests package.
-LATCH_CHECK_PATH = os.path.join(REPO, "native", "scripts", "tmp",
-                                "mst_ovh_latch_check.py")
-LATCH_THRESHOLD_MS_DEFAULT = 2.0  # same default and rationale as that script
-_latch_module_cache = None
-
-
-def latch_module():
-    global _latch_module_cache
-    if _latch_module_cache is None:
-        spec = importlib.util.spec_from_file_location(
-            "mst_ovh_latch_check", LATCH_CHECK_PATH)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _latch_module_cache = module
-    return _latch_module_cache
+LATCH_THRESHOLD_MS_DEFAULT = 2.0  # Stage-3 busy_ms: ~1.5x the clean 1.31 ms value, well below the 5-9 ms slow mode
 
 
 def classify_slow_state(gpu_records, threshold_ms):
@@ -122,14 +106,13 @@ def classify_slow_state(gpu_records, threshold_ms):
     so reacting to it is a no-op dressed up as a fix; see
     docs/logs/2026-09-20/mst-conclusions-zh.md recommendation 4).
 
-    Groups records by lane (matching mst_ovh_latch_check.py's own grouping),
+    Groups records by lane (one series per lane),
     keeps Stage-3 records (even submission index) in submission order, and
     finds the latch point per lane with the shared find_latch_index rule.
     entry_decode_index is the minimum latch index across lanes that latched
     (the earliest point at which ANY lane entered the slow state); None if
     no lane latched.
     """
-    module = latch_module()
     by_lane = {}
     for fields in gpu_records:
         try:
@@ -147,7 +130,7 @@ def classify_slow_state(gpu_records, threshold_ms):
     for lane, series in by_lane.items():
         series.sort(key=lambda pair: pair[0])
         busy_values = [busy for _, busy in series]
-        latch = module.find_latch_index(busy_values, threshold_ms)
+        latch = find_latch_index(busy_values, threshold_ms)
         if latch is not None:
             entered = True
             entry_index = latch if entry_index is None else min(entry_index, latch)
@@ -657,7 +640,7 @@ def command_report(args):
 # --------------------------------------------------------------------------
 
 EXPECTED_SELFCHECK = {
-    # Canned log: native/tests/data/timing_harness_selfcheck.log. Values below
+    # Canned log: native/tests/data/timing_harness_selfcheck.txt. Values below
     # are hand-computed from that file and are the assertion, so a change to
     # any parsing rule -- cold-drop, median, even/odd stage split, interval
     # UNION, invalid-record exclusion, positive control -- turns this red.
@@ -752,7 +735,7 @@ def main(argv):
                        default=LATCH_THRESHOLD_MS_DEFAULT,
                        help="round-5 ticket A: Stage-3 busy_ms threshold for "
                             "slow-state latch classification, passed straight "
-                            "into mst_ovh_latch_check.find_latch_index. "
+                            "into latch_search.find_latch_index. "
                             "--latch-threshold-ms 0 must classify every run "
                             "as entered; a very large value (e.g. 1e9) must "
                             "classify every run as not entered -- the A2 "

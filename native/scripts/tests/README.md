@@ -1,6 +1,6 @@
 # native/scripts/tests
 
-Unit tests for the CI scripts in `native/scripts/`. Run them manually:
+Unit tests for the CI scripts in `native/scripts/`. Run them manually, or via the local prepush step `test-scripts-pytest`:
 
     python3 -m pytest native/scripts/tests/
 
