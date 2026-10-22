@@ -1,5 +1,5 @@
 """Tests for fetch_libraw.py -- all runnable on macOS/Linux without network,
-mirroring win_jxl_dist_test.py's TestTranscriptionMatchesTheShellScript
+mirroring test_win_jxl_dist.py's TestTranscriptionMatchesTheShellScript
 pattern.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     ``build_deps.py fetch libraw`` (linux_build.yml, macos_build.yml and
     android_build.yml already called the Python replacement), so the .sh
     had zero remaining consumers. Same pattern as
-    win_jxl_dist_test.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
+    test_win_jxl_dist.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
     and test_fetch_halide.py's sibling freeze.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last

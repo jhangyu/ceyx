@@ -509,7 +509,7 @@ Migrated off the retired Windows libwebp shell script (2026-09-01 contract item
 11 / ENTRY-POINT RULE): the carrier is native/scripts/deps/win_webp_dist.py,
 exposed as `build_deps.py build webp-stack`. the retired Windows libwebp shell script
 was DELETED in round 3 once this carrier was proven green on a real
-Windows run -- see win_webp_dist_test.py for the transcription test
+Windows run -- see test_win_webp_dist.py for the transcription test
 frozen against its last revision.
 
 WI-32 (push 8b): migrated to `ci.py dist-build`. `--dist` keeps this
@@ -581,7 +581,7 @@ same S2/S3 trigger-coverage rationale heif_dist_windows.yml documents (a
 carrier change must be able to trigger the leg that proves it).
 the retired Windows libjxl shell script was removed in round 2 once the carrier-built
 dist was committed and green (its transcription test is frozen in
-win_jxl_dist_test.py); it was never a trigger path here since it was no
+test_win_jxl_dist.py); it was never a trigger path here since it was no
 longer consumed by this job.""",
         ),
         (

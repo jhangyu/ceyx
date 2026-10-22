@@ -1,6 +1,6 @@
 """Tests for fetch_halide.py -- all runnable on macOS/Linux without network.
 
-Mirrors win_jxl_dist_test.py's TestTranscriptionMatchesTheShellScript
+Mirrors test_win_jxl_dist.py's TestTranscriptionMatchesTheShellScript
 pattern: every pin transcribed from the retired Halide fetch shell script is checked
 mechanically against that file's source text, not eyeballed.
 """
@@ -25,7 +25,7 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     ``build_deps.py fetch halide`` (linux_build.yml, macos_build.yml and
     android_build.yml already called the Python replacement), so the .sh
     had zero remaining consumers. Same pattern as
-    win_jxl_dist_test.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
+    test_win_jxl_dist.py's ``TestFrozenTranscriptionMatchesTheDeletedShellScript``
     and test_fetch_libjxl.py's ``TestFrozenPinsMatchTheDeletedShellScript``.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last

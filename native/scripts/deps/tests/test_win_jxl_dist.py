@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Imported through the PACKAGE (`deps.`), never flat -- same rationale as
-# win_heif_dist_test.py: a flat import sends relative-import dependencies
+# test_win_heif_dist.py: a flat import sends relative-import dependencies
 # down a fallback branch, and exception identity must stay single.
 from deps import win_jxl_dist, win_pe  # noqa: E402
 

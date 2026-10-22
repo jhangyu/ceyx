@@ -1,5 +1,5 @@
 """Tests for fetch_libjxl.py -- all runnable on macOS/Linux without network
-or a real libjxl checkout, mirroring win_jxl_dist_test.py's
+or a real libjxl checkout, mirroring test_win_jxl_dist.py's
 TestTranscriptionMatchesTheShellScript pattern.
 """
 from __future__ import annotations

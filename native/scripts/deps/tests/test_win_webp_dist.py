@@ -9,7 +9,7 @@ pkgconfig, cmake, licence and PROVENANCE.md are digest-identical; the five
 ``.lib`` binaries differ -- non-reproducible compiler output across build
 runs, not a logic regression -- see docs/logs for the full finding).
 `the retired Windows libwebp shell script` was then deleted; its transcription test
-is frozen below to literals, same pattern as win_jxl_dist_test.py's
+is frozen below to literals, same pattern as test_win_jxl_dist.py's
 ``TestFrozenTranscriptionMatchesTheDeletedShellScript``.
 """
 from __future__ import annotations

@@ -7,7 +7,7 @@ libwebp dist build MIGRATES into this carrier module, exposed as
 ``build_deps.py build webp-stack``. `the retired Windows libwebp shell script` was
 DELETED (round 3) once the carrier-built dist was proven green on a
 Windows runner; its transcription test is frozen in
-``win_webp_dist_test.py``.
+``test_win_webp_dist.py``.
 
 WEBP_VERSION below MUST equal ``native/vcpkg/vcpkg.json``'s libwebp override
 ("version": "1.6.0") -- see `the retired Windows libwebp shell script`'s own header

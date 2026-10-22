@@ -6,7 +6,7 @@ Migration ruling (2026-09-01, contract item 10 / ENTRY-POINT RULE,
 libjxl dist build MIGRATES into this carrier module, exposed as
 ``build_deps.py build jxl-stack``. `the retired Windows libjxl shell script` was
 retired (round 2, task #6) once the carrier-built dist was committed and
-green; its transcription test is frozen in ``win_jxl_dist_test.py``.
+green; its transcription test is frozen in ``test_win_jxl_dist.py``.
 
 UNLIKE ``win_heif_dist.py``, this module does NOT go through
 ``manifest.toml`` / ``deps/execute.py``. ``[component.libjxl]`` in the
@@ -56,7 +56,7 @@ PLATFORM = "windows"
 
 # MUST equal the retired libjxl fetch shell script's JXL_TAG (the retired Windows libjxl shell script:46
 # grep-checks this at shell-script authoring time; here it is asserted by
-# win_jxl_dist_test.py reading both files' source text directly).
+# test_win_jxl_dist.py reading both files' source text directly).
 JXL_TAG = "v0.12.0"
 JXL_REPO_URL = "https://github.com/libjxl/libjxl.git"
 
