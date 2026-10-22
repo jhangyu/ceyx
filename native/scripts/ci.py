@@ -800,7 +800,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _no_handler_for_platform(name: str) -> int:
-    print(f"::error::subcommand '{name}' has no handler for the requested platform", file=sys.stderr)
+    print(f"::error::subcommand '{name}' has no handler for this invocation", file=sys.stderr)
     return 2
 
 
@@ -1108,7 +1108,7 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "build-zlib":
         # `build-zlib` was declared in the frozen CLI-surface docstring and
         # its subparser since WI-1/push-1 but had NO dispatch branch until
-        # now -- it silently fell through to `_no_handler_for_platform()` (loud rc=2, but a
+        # now -- it silently fell through to the former not-implemented placeholder (loud rc=2, but a
         # static reader who only checks "does a subparser/docstring entry
         # exist" would wrongly conclude this command was already wired).
         # Module owner: impl-15 (zlib_build.py, push 8, `windows_toolchain`

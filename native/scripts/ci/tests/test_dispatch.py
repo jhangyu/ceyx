@@ -475,7 +475,7 @@ class TestCodecProbeDispatch(unittest.TestCase):
                 ["codec-probe", "--platform", "android", "--workspace", str(self.tmp)]
             )
         self.assertEqual(rc, 2)
-        self.assertNotIn("has no handler for the requested platform", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
         self.assertIn("no probe_codecs step", buf.getvalue())
 
     def test_linux_end_to_end_missing_dist_is_handled_not_traceback(self):
@@ -507,11 +507,11 @@ class TestMinRuntimeDispatchGeneralised(unittest.TestCase):
         self.tmp = Path(self._tmpdir.name)
 
     def _assert_dispatches_to_minruntime_not_verify_artifact(self, argv, expected_call):
-        # `assertNotIn("has no handler for the requested platform", ...)` / `assertIsInstance(rc,
+        # `assertNotIn("has no handler for this invocation", ...)` / `assertIsInstance(rc,
         # int)` were proved too weak to guard this: repointing dispatch at
         # the old `ci.verify_artifact.min_runtime` twin left the windows
         # variant of this test GREEN (that twin doesn't crash for windows,
-        # returns a plausible int, prints no "has no handler for the requested platform" text --
+        # returns a plausible int, prints no "has no handler for this invocation" text --
         # the assertions cannot tell the twin from the real module). The
         # android/macos variants happened to ERROR under that same
         # regression, but only because `verify_artifact.min_runtime`'s
@@ -577,7 +577,7 @@ class TestMinRuntimeDispatchGeneralised(unittest.TestCase):
         # macOS is the only permanent exclusion left (no DT_NEEDED-shaped
         # step in its YAML at all), so macOS is what this test now isolates:
         # rejected with RC 2 via a named `::error::`, never a silent pass and
-        # never the old generic "has no handler for the requested platform" scaffolding message.
+        # never the old generic "has no handler for this invocation" message.
         # `--arch` is supplied because macOS trips ci.py's
         # `_enforce_arch_requirement` FIRST and would exit 2 through argparse
         # instead of through the gate under test -- two different RC-2s, and
@@ -644,7 +644,7 @@ class TestCapabilityVectorDispatch(unittest.TestCase):
                 ["capability-vector", "--platform", "android", "--kind", "codec"]
             )
         self.assertEqual(rc, 2)
-        self.assertNotIn("has no handler for the requested platform", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
         self.assertIn("no capability-vector step", buf.getvalue())
 
     def test_capability_vector_has_no_arch_flag_at_all(self):
@@ -729,7 +729,7 @@ class TestCapabilityVectorDispatch(unittest.TestCase):
                     "HEIF:decode",
                 ]
             )
-        self.assertNotIn("has no handler for the requested platform", buf_err.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf_err.getvalue())
         self.assertIsInstance(rc, int)
 
 
@@ -794,7 +794,7 @@ class TestBuildZlibDispatch(unittest.TestCase):
                 )
         self.assertEqual(rc, 0)
         mocked.assert_called_once_with("1.3.1", "/ws")
-        self.assertNotIn("has no handler for the requested platform", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
 
 
 class TestPackageImportResolution(unittest.TestCase):
