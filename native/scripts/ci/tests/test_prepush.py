@@ -312,6 +312,13 @@ class TestBareBinaryRunner(unittest.TestCase):
             self.assertIn("test-bare-binaries", steps, host)
             self.assertIn(host, steps["test-bare-binaries"].hosts)
 
+    def test_scripts_pytest_step_is_on_the_roster_for_every_host(self):
+        for host in prepush.ALL_HOSTS:
+            with redirect_stdout(io.StringIO()):
+                steps = {s.name: s for s in prepush.build_steps(REPO, host)}
+            self.assertIn("test-scripts-pytest", steps, host)
+            self.assertIn(host, steps["test-scripts-pytest"].hosts)
+
 
 class BuildTestsGeneratorTests(unittest.TestCase):
     """t_build_tests enumeration/keep-going are generator properties (Ninja = Windows argv, Makefiles = macOS)."""

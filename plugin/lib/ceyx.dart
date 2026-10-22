@@ -74,12 +74,6 @@ export 'src/raw_route.dart'
 export 'src/raw_error_codes.dart'
     show RawErrorCode, RawDecodeException, RawUnavailableException;
 
-export 'src/heif_decoder_service.dart'
-    show HeifImage, HeifProbeResult, HeifDecoderService;
-
-export 'src/heif_error_codes.dart'
-    show HeifErrorCode, HeifDecodeException, HeifUnavailableException;
-
 export 'src/encode_bindings.dart' show CeyxEncodeErrorCode;
 
 export 'src/encode_service.dart'

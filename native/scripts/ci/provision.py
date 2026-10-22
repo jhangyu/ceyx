@@ -2,8 +2,7 @@
 interpreter sanity, and a minimum-CMake-version gate.
 
 Frozen interface (docs/logs/2026-09-13/pyci-plan.md WI-1's original ci.py
-docstring; these six subcommands were declared and scaffolded to
-`_not_yet()` at P0, never implemented until push 8's WI-22):
+docstring; these six subcommands are implemented here):
 
     vcpkg-baseline    linux_build.yml:124-127
     vcpkg-bootstrap   linux_build.yml:360-365 (identical body on macOS,

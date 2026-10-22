@@ -3,7 +3,7 @@ import 'dart:ffi' as ffi;
 import 'package:ffi/ffi.dart';
 
 /// FFI bindings for the RGBA8 -> compressed still-image encode surface added
-/// in `native/include/ceyx_encode_api.h` (2026-08-30). Mirrors [HeifNativeBindings]'s
+/// in `native/include/ceyx_encode_api.h` (2026-08-30). Mirrors `DngNativeBindings`'s
 /// guarded-lookup style: encode symbols are additive, so a dylib built
 /// without them (or predating this drop) must leave [available] false rather
 /// than throw during construction and take down decoding with it.
@@ -59,7 +59,7 @@ abstract final class CeyxEncodeErrorCode {
 
 /// Guarded bindings to the encode entry points of `dng_decoder_native`.
 ///
-/// Every lookup is inside a `try`/`catch`, exactly as [HeifNativeBindings]
+/// Every lookup is inside a `try`/`catch`, exactly as `DngNativeBindings`
 /// does for its additive symbols: a dylib predating commit 1764a8f, or built
 /// without the encoders, must leave [available] false rather than throw
 /// during construction and kill ALL decoding rather than just encode.

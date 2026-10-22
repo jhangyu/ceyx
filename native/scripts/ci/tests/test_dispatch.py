@@ -145,8 +145,8 @@ class TestArchGate(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
     def test_min_runtime_macos_with_arch_is_accepted_by_argparse(self):
-        # Push 6 (WI-16b): min-runtime is no longer P0-scaffolding for
-        # macOS -- it must get PAST arg parsing AND past `_not_yet()` into
+        # Push 6 (WI-16b): min-runtime is no longer unhandled for
+        # macOS -- it must get PAST arg parsing AND past `_no_handler_for_platform()` into
         # ci/minruntime.py itself. Spied rather than actually invoked: this
         # dev host has no staged macOS .dylib, so a real call spawns real
         # `read_min_runtime.py`/`assert_min_runtime_matches_declared.py`
@@ -465,9 +465,9 @@ class TestCodecProbeDispatch(unittest.TestCase):
                 ci_entrypoint.main(["codec-probe", "--platform", "linux"])
         self.assertEqual(ctx.exception.code, 2)
 
-    def test_android_is_rejected_permanently_not_via_not_yet(self):
+    def test_android_is_rejected_permanently_not_via_no_handler_for_platform(self):
         # android has no probe_codecs step at all -- this must NOT be the
-        # `_not_yet()` P0-scaffolding message ("not implemented yet"),
+        # `_no_handler_for_platform()` no-handler message ("has no handler"),
         # which would wrongly invite building an android twin later.
         buf = io.StringIO()
         with redirect_stderr(buf):
@@ -475,7 +475,7 @@ class TestCodecProbeDispatch(unittest.TestCase):
                 ["codec-probe", "--platform", "android", "--workspace", str(self.tmp)]
             )
         self.assertEqual(rc, 2)
-        self.assertNotIn("not implemented yet", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
         self.assertIn("no probe_codecs step", buf.getvalue())
 
     def test_linux_end_to_end_missing_dist_is_handled_not_traceback(self):
@@ -507,11 +507,11 @@ class TestMinRuntimeDispatchGeneralised(unittest.TestCase):
         self.tmp = Path(self._tmpdir.name)
 
     def _assert_dispatches_to_minruntime_not_verify_artifact(self, argv, expected_call):
-        # `assertNotIn("not implemented yet", ...)` / `assertIsInstance(rc,
+        # `assertNotIn("has no handler for this invocation", ...)` / `assertIsInstance(rc,
         # int)` were proved too weak to guard this: repointing dispatch at
         # the old `ci.verify_artifact.min_runtime` twin left the windows
         # variant of this test GREEN (that twin doesn't crash for windows,
-        # returns a plausible int, prints no "not implemented yet" text --
+        # returns a plausible int, prints no "has no handler for this invocation" text --
         # the assertions cannot tell the twin from the real module). The
         # android/macos variants happened to ERROR under that same
         # regression, but only because `verify_artifact.min_runtime`'s
@@ -577,7 +577,7 @@ class TestMinRuntimeDispatchGeneralised(unittest.TestCase):
         # macOS is the only permanent exclusion left (no DT_NEEDED-shaped
         # step in its YAML at all), so macOS is what this test now isolates:
         # rejected with RC 2 via a named `::error::`, never a silent pass and
-        # never the old generic "not implemented yet" scaffolding message.
+        # never the generic fallthrough "has no handler for this invocation" message.
         # `--arch` is supplied because macOS trips ci.py's
         # `_enforce_arch_requirement` FIRST and would exit 2 through argparse
         # instead of through the gate under test -- two different RC-2s, and
@@ -637,14 +637,14 @@ class TestCapabilityVectorDispatch(unittest.TestCase):
     ValueErrors, mirroring _enforce_orientation_flags/_enforce_codec_probe_
     flags."""
 
-    def test_android_is_rejected_permanently_not_via_not_yet(self):
+    def test_android_is_rejected_permanently_not_via_no_handler_for_platform(self):
         buf = io.StringIO()
         with redirect_stderr(buf):
             rc = ci_entrypoint.main(
                 ["capability-vector", "--platform", "android", "--kind", "codec"]
             )
         self.assertEqual(rc, 2)
-        self.assertNotIn("not implemented yet", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
         self.assertIn("no capability-vector step", buf.getvalue())
 
     def test_capability_vector_has_no_arch_flag_at_all(self):
@@ -707,10 +707,10 @@ class TestCapabilityVectorDispatch(unittest.TestCase):
                 )
         self.assertEqual(ctx.exception.code, 2)
 
-    def test_linux_probe_reaches_module_not_not_yet(self):
+    def test_linux_probe_reaches_module_not_no_handler_for_platform(self):
         # No staged .so on this machine: the module's own probe must fail
-        # cleanly (missing artifact), never emit `_not_yet()`'s
-        # P0-scaffolding message -- proves dispatch reached
+        # cleanly (missing artifact), never emit `_no_handler_for_platform()`'s
+        # no-handler message -- proves dispatch reached
         # ci/capability.py, same discriminator shape as the codec-probe/
         # orientation dispatch tests. A real --expect token is supplied so
         # the failure is capability.py's artifact-missing path, not
@@ -729,7 +729,7 @@ class TestCapabilityVectorDispatch(unittest.TestCase):
                     "HEIF:decode",
                 ]
             )
-        self.assertNotIn("not implemented yet", buf_err.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf_err.getvalue())
         self.assertIsInstance(rc, int)
 
 
@@ -776,12 +776,12 @@ class TestBuildZlibDispatch(unittest.TestCase):
     """Regression pin for the defect lead7 found at ae56dc82: `build-zlib`
     had a subparser and a frozen-surface docstring entry (implying it was
     wired) but NO dispatch branch, so it silently fell through to
-    `_not_yet()`. `ci.zlib_build` does not exist yet (impl-15's module,
+    `_no_handler_for_platform()`. `ci.zlib_build` does not exist yet (impl-15's module,
     landing separately) -- a fake module is injected into `sys.modules` so
     this test asserts the DISPATCH reaches `zlib_build.build_zlib(version)`
     with the right argument, not merely that argparse accepts the flag."""
 
-    def test_build_zlib_reaches_zlib_build_module_not_not_yet(self):
+    def test_build_zlib_reaches_zlib_build_module_not_no_handler_for_platform(self):
         from unittest import mock
 
         import ci.zlib_build as zlib_build_module
@@ -794,7 +794,7 @@ class TestBuildZlibDispatch(unittest.TestCase):
                 )
         self.assertEqual(rc, 0)
         mocked.assert_called_once_with("1.3.1", "/ws")
-        self.assertNotIn("not implemented yet", buf.getvalue())
+        self.assertNotIn("has no handler for this invocation", buf.getvalue())
 
 
 class TestPackageImportResolution(unittest.TestCase):

@@ -1017,14 +1017,6 @@ DngNativeBindings? _resolveSharedBindings() {
   return _sharedBindings;
 }
 
-/// Test-only: forces the next [ceyxYuv420ToRgba8] call to re-attempt
-/// resolution instead of reusing a cached (possibly null) result.
-@visibleForTesting
-void debugResetSharedBindingsCache() {
-  _sharedBindings = null;
-  _sharedBindingsAttempted = false;
-}
-
 /// Converts planar yuv420 at [srcAddress] into RGBA8 at [dstAddress].
 ///
 /// THE SINGLE UPCONVERT IMPLEMENTATION IS NATIVE (SR-11, T13). This is a

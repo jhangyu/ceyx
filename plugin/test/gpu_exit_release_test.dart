@@ -113,10 +113,6 @@ void main() {
       throwsA(isA<CeyxShutdownException>()),
     );
     await expectLater(
-      HeifDecoderService().decodeOnWorker('x.heic'),
-      throwsA(isA<CeyxShutdownException>()),
-    );
-    await expectLater(
       CeyxStillDecoderService().decodeOnWorker('x.jpg'),
       throwsA(isA<CeyxShutdownException>()),
     );

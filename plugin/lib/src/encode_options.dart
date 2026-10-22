@@ -46,7 +46,6 @@ final class CeyxEncodeMetadata extends ffi.Struct {
 
 /// FFI mirror of C `CeyxStillResult` (ceyx_still_api.h).
 ///
-/// Byte-identical to [HeifResult] on purpose, so one layout test covers both.
 /// Layout on 64-bit: sizeof == 32, errorCode@0, width@4, height@8,
 /// orientation@12, rgba@16, rgbaLen@24.
 final class CeyxStillResult extends ffi.Struct {

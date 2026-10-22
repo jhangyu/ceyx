@@ -126,7 +126,6 @@ def test_every_guarded_symbol_has_a_non_empty_group():
         "ceyx_still_decode_supports",
         "ceyx_encode_jpeg_rgba8",
         "ceyx_encode_rgba8",
-        "heif_probe",
     ]
     for name in guarded:
         assert records[name]["group"], f"{name} is inside a try/catch but has no group"

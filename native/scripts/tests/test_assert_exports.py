@@ -102,8 +102,8 @@ def test_partial_group_is_always_a_failure():
     """A guarded cluster with SOME but not all members present is PARTIAL
     -- a broken build, never silently accepted regardless of expected_on."""
     records, _ = gem.scan()
-    # heif group has 3 members; drop only one.
-    names = [n for n in records if n != "heif_release"]
+    # still group has 5 members; drop only one.
+    names = [n for n in records if n != "ceyx_still_release"]
     text = _linux_dump(names)
     rc = ae.run(gem.MANIFEST_PATH, "linux", text)
     import io
@@ -113,7 +113,7 @@ def test_partial_group_is_always_a_failure():
     with contextlib.redirect_stdout(buf):
         ae.run(gem.MANIFEST_PATH, "linux", text)
     out = buf.getvalue()
-    assert "GROUP heif" in out
+    assert "GROUP still" in out
     assert "-> PARTIAL" in out
     assert rc == 1
 

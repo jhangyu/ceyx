@@ -82,9 +82,8 @@ abstract final class RawErrorCode {
   /// C enum today and is unnamed here; it is this range test, not the name
   /// table, that routes it to `RawDecodeException`. The range is nonetheless
   /// bounded at the bottom, because -301 and
-  /// below is the HEIF block (`HeifErrorCode`,
-  /// native/include/heif_error_codes.h). An open-ended `code <= -201` also
-  /// claimed every HEIF code, which defeats the point of allocating disjoint
+  /// below is the HEIF block (native/include/heif_error_codes.h). An open-ended
+  /// `code <= -201` also claimed every HEIF code, which defeats the point of allocating disjoint
   /// blocks: with two open-ended predicates a value in the shared `int32_t`
   /// error field cannot be attributed to exactly one subsystem by inspection.
   static bool isRawError(int code) => code <= -201 && code > -301;

@@ -565,8 +565,8 @@ class CeyxNativeBufferPool {
   /// Safety-net reclaim, called from the finalizer attach site in
   /// `decode_pool.dart` when a pooled buffer was garbage-collected without an
   /// explicit [release]. Counted separately so a test can assert it never
-  /// happened. Returns true if [address] was pool-owned.
-  /// Safety-net reclaim keyed on the BUFFER and the checkout it was armed for.
+  /// happened. Returns true if the buffer was reclaimed.
+  /// Keyed on the BUFFER and the checkout it was armed for.
   bool releaseFromFinalizer(CeyxNativeBuffer buffer, int generation) {
     if (buffer.released) return false;
     // Round-1 review F1: the buffer may have been released explicitly and then
@@ -586,16 +586,6 @@ class CeyxNativeBufferPool {
   /// Looks up the live buffer for [address], or null when this pool does not
   /// own it. Lets an attach site capture the buffer identity behind an address.
   CeyxNativeBuffer? bufferFor(int address) => _byAddress[address];
-
-  bool releaseByAddressFromFinalizer(int address) {
-    final buffer = _byAddress[address];
-    if (buffer == null || buffer.released) return false;
-    buffer._released = true;
-    debugFinalizerReleases++;
-    debugCheckedOut--;
-    _returnToFreeList(buffer);
-    return true;
-  }
 
   /// Explicit release given only an address (the decode pool's free path holds
   /// addresses, not [CeyxNativeBuffer]s). Returns false when the address is not
