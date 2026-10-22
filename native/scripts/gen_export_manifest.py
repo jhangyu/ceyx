@@ -24,7 +24,7 @@ Guarded-optional groups (S-G3): a lookup inside a `try { ... } catch` block
 is part of a guarded-optional cluster and MUST carry a non-empty `group` id
 -- an ungrouped entry inside a guarded try would silently enter the manifest
 as mandatory. Group id is the PLAN-NAMED id where the plan names one
-(`still`, `heif`, `encode_v2`, `sized_decode`, `slot_config`); every other
+(`still`, `encode_v2`, `sized_decode`, `slot_config`); every other
 guarded cluster gets a derived id from its first symbol so the "non-empty"
 invariant holds universally, not only for the five plan calls out by name.
 
@@ -63,13 +63,12 @@ ALLOWED_RECEIVERS = {"_lib", "lib"}
 
 # Known group ids, keyed by the FIRST symbol looked up inside the cluster's
 # try block. The five named directly in platform-parity-plan.md WI-13 step
-# 13.2 ("still", "heif", "encode_v2", "sized_decode", "slot_config") plus
+# 13.2 ("still", "encode_v2", "sized_decode", "slot_config") plus
 # every other currently-guarded cluster in dng_bindings.dart, so the
 # generator never has to invent an id for a cluster that already has a
 # canonical name in this codebase's own comments.
 KNOWN_GROUP_IDS = {
     "ceyx_still_decode_supports": "still",
-    "heif_probe": "heif",
     "ceyx_encode_rgba8": "encode_v2",
     "ceyx_encode_jpeg_rgba8": "encode",
     "dng_decode_and_process_sized": "sized_decode",
@@ -132,7 +131,7 @@ CALL_RE = re.compile(
 # A guarded cluster: `try { ... } catch`. Every binding file in this repo
 # places the catch clause immediately after the try block's closing brace,
 # with no nested try/catch inside -- verified by inspection of
-# dng_bindings.dart, still_bindings.dart, heif_bindings.dart,
+# dng_bindings.dart, still_bindings.dart,
 # encode_bindings.dart, encode_bindings_v2.dart at WI-13 authorship time.
 TRY_BLOCK_RE = re.compile(r"try\s*\{(?P<body>.*?)\}\s*catch", re.DOTALL)
 
