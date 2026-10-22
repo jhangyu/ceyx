@@ -54,7 +54,7 @@ class TestArgvDiscipline(unittest.TestCase):
     """Negative-test fixtures for the shell/argv discipline the module's
     docstring claims. These strings are deliberately shaped like violations
     but live in a test_*.py file, which the AST lint in
-    native/scripts/deps/test_no_shell_lint.py explicitly exempts (it skips
+    native/scripts/deps/tests/test_no_shell_lint.py explicitly exempts (it skips
     files whose name starts with test_) because they are fixture data for
     THIS test, not production code."""
 

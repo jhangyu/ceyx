@@ -1,14 +1,5 @@
 """Tests for win_pe.py -- every one runs on macOS/Linux (spec §8.1).
 
-Named ``win_pe_test.py`` rather than ``test_win_pe.py`` for two reasons:
-pytest discovers ``*_test.py`` by default just the same, and the Windows
-port's file-ownership boundary for this round is ``deps/win_*.py``. A
-consequence worth knowing: ``test_no_shell_lint.py`` skips files whose name
-starts with ``test_``, so THIS file is linted as production code. It
-therefore contains no bad-pattern fixture strings (no pipe character, no
-matcher-tool token inside a list literal); the fixtures below are all
-tool OUTPUT samples, never argv.
-
 Each assertion helper is demonstrated RED as well as green -- a check that
 has never been seen to fail is not evidence (project convention, spec §5).
 """
@@ -19,7 +10,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 # Imported through the PACKAGE (`deps.win_pe`), not flat (`win_pe`). A flat
 # import only resolves when something else has already put deps/ on sys.path,

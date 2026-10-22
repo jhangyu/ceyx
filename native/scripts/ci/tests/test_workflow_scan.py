@@ -5,7 +5,7 @@ import unittest
 
 # Relative import, not `import ci.workflow_scan`: this package is importable
 # under two module identities (`ci.*` and `native.scripts.ci.*`, see
-# check_shell_prohibition.py's import comment / tmp/verify/pyci-push1-gate-
+# the retired shell-prohibition guard's import comment / tmp/verify/pyci-push1-gate-
 # VERDICT.md); a relative import is identity-agnostic.
 from .. import workflow_scan
 

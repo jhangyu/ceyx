@@ -1,6 +1,6 @@
 """Process execution primitives. The only place under ``native/scripts/ci/``
 that imports ``subprocess`` (WI-2 acceptance criterion; enforced by the AST
-lint in ``native/scripts/deps/test_no_shell_lint.py`` once its scan roots are
+lint in ``native/scripts/deps/tests/test_no_shell_lint.py`` once its scan roots are
 extended to include this package).
 
 Three rules, each earned by a prior CI incident and repeated here because a

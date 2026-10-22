@@ -167,7 +167,7 @@ mechanically by `native/scripts/verify_raw_provenance.py`.
   shipped.
 - Linkage: **dynamic**. Built as a separate shared library `libheif.1.dylib`,
   vendored by `python3 native/scripts/build_deps.py --component heif-stack`
-  (the legacy `fetch_heif_deps.sh` shell script was deleted) into
+  (the legacy the retired Unix HEIF shell script shell script was deleted) into
   `native/third_party/heif-dist/` and staged next to
   `libdng_decoder_native.dylib`. `@rpath/libheif.1.dylib` install name.
 
@@ -252,5 +252,5 @@ permissively licensed and carry no linkage restrictions either way.
 Complete corresponding source for the HEIF-stack components is the tarballs
 at the URLs and hashes above, built with the flags recorded in
 `native/scripts/deps/heif.py` (Python carrier; the legacy
-`fetch_heif_deps.sh` shell script was deleted) and
+the retired Unix HEIF shell script shell script was deleted) and
 `native/third_party/heif-dist/PROVENANCE.md`.

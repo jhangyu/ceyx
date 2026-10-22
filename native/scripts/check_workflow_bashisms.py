@@ -35,7 +35,7 @@ across every workflow file. Two things changed:
    `run:` body that is neither a compliant one-line `python3 ...`/`python
    ...`/`pwsh -c python ...` invocation NOR listed in
    `native/scripts/ci/allowlist.py`'s `MUST_STAY`. This is DELIBERATELY the
-   same property the since-deleted `native/scripts/ci/check_shell_prohibition.py`'s Rule 1
+   same property the retired shell-prohibition guard`'s Rule 1
    checked -- kept as a second, separately-written instrument rather
    than importing that module's check function, per the 2026-09-06 lesson
    this campaign's own handover cites: a manual's own checklist (here, a
@@ -58,7 +58,7 @@ line-based `run:` body parser -- which does NOT collapse a YAML folded
 scalar (`run: >`) into one line; a step that is semantically one Python
 invocation but is written across several physical lines under `run: >`
 therefore shows up as "non-compliant" here exactly as it does in
-the since-deleted `check_shell_prohibition.py`'s Rule 1 had (same instrument-limitation, found
+the retired shell-prohibition guard's Rule 1 had (same instrument-limitation, found
 independently by both checks -- see WI-25's own handover note on the three
 `*_dist_android.yml` carrier-build steps and `webp_dist_windows.yml`'s
 carrier step, all pre-existing allowlist entries at WI-25 time).
@@ -149,7 +149,7 @@ def find_non_compliant_bodies(workflows_dir, target_files=None):
 
     Independently re-derives compliance from `workflow_scan.iter_run_steps`/
     `code_lines` and `ci.allowlist.MUST_STAY` -- the same primitives
-    the since-deleted `check_shell_prohibition.py` used, but this function's own comparison
+    the retired shell-prohibition guard used, but this function's own comparison
     logic is written fresh here rather than calling into that module,
     per the module docstring's "two instruments, one property" rationale."""
     from ci import allowlist, workflow_scan  # noqa: E402  (sys.path set at import time)

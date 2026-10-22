@@ -10,13 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import fetch_libraw  # noqa: E402
 
 
 class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
-    """fetch_libraw_dist.sh was DELETED in the same commit set as this
+    """the retired LibRaw fetch shell script was DELETED in the same commit set as this
     freeze (round 3, task #8 / 2026-09-01 contract item 11 / ENTRY-POINT
     RULE): windows_build.yml's last remaining call site was rewired to
     ``build_deps.py fetch libraw`` (linux_build.yml, macos_build.yml and
@@ -26,9 +26,9 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     and test_fetch_halide.py's sibling freeze.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last
-    revision of fetch_libraw_dist.sh at commit
+    revision of the retired LibRaw fetch shell script at commit
     07596ef604badbc2037342d078d60242c511f2e4 (``git show
-    07596ef604badbc2037342d078d60242c511f2e4:native/scripts/fetch_libraw_dist.sh``
+    07596ef604badbc2037342d078d60242c511f2e4: the retired LibRaw fetch shell script``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to fetch_libraw.py is exactly as much a
     red flag as a live-diff mismatch against the .sh would have been.

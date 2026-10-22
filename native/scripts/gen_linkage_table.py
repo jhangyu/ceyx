@@ -171,7 +171,7 @@ def column2_equals_pin(platform, decoder, companions, pin):
 
 # Markdown table header, kept as a single multi-line string constant rather
 # than individual elements of the `lines` list `render()` builds below:
-# native/scripts/deps/test_no_shell_lint.py's shell-lint sweep flags any
+# native/scripts/deps/tests/test_no_shell_lint.py's shell-lint sweep flags any
 # argv-shaped list element containing "|" (the heuristic that guards the
 # nm|grep pipefail class), and these two header lines are markdown table
 # syntax, not shell argv -- a false positive the lint must keep firing on

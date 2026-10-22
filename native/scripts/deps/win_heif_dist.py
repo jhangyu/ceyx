@@ -1,5 +1,5 @@
 """Windows HEIF dist assembly -- the Python port of
-``native/scripts/build_heif_dist_windows.sh``.
+the retired Windows HEIF shell script.
 
 Sibling of ``deps/heif.py`` (macOS/Linux), which explicitly refuses Windows and
 points here. BOTH dists are now full-capability (libde265 HEVC decode + kvazaar

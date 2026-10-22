@@ -505,9 +505,9 @@ already-red step.""",
         (
             'before step `Build the libwebp dist`',
             """\
-Migrated off build_libwebp_dist_windows.sh (2026-09-01 contract item
+Migrated off the retired Windows libwebp shell script (2026-09-01 contract item
 11 / ENTRY-POINT RULE): the carrier is native/scripts/deps/win_webp_dist.py,
-exposed as `build_deps.py build webp-stack`. build_libwebp_dist_windows.sh
+exposed as `build_deps.py build webp-stack`. the retired Windows libwebp shell script
 was DELETED in round 3 once this carrier was proven green on a real
 Windows run -- see win_webp_dist_test.py for the transcription test
 frozen against its last revision.
@@ -574,12 +574,12 @@ the full rationale and for why this leg is not in build.yml's per-push matrix.
 
 2026-09-01 (contract item 10 / ENTRY-POINT RULE): built by the PYTHON
 CARRIER (native/scripts/deps/win_jxl_dist.py via
-`build_deps.py build jxl-stack`), not by build_libjxl_dist_windows.sh --
+`build_deps.py build jxl-stack`), not by the retired Windows libjxl shell script --
 same migration heif_dist_windows.yml already made for the HEIF dist. The
 path trigger below follows suit: it names the carrier module paths, the
 same S2/S3 trigger-coverage rationale heif_dist_windows.yml documents (a
 carrier change must be able to trigger the leg that proves it).
-build_libjxl_dist_windows.sh was retired in round 2 once the carrier-built
+the retired Windows libjxl shell script was removed in round 2 once the carrier-built
 dist was committed and green (its transcription test is frozen in
 win_jxl_dist_test.py); it was never a trigger path here since it was no
 longer consumed by this job.""",
@@ -638,7 +638,7 @@ adopting shared code with a changed string.""",
         (
             'before step `Build the libjxl dist (Python carrier)`',
             """\
-Built by the PYTHON CARRIER, not by build_libjxl_dist_windows.sh.
+Built by the PYTHON CARRIER, not by the retired Windows libjxl shell script.
 
 `shell: pwsh` rather than bash is the substantive change here, not a
 style preference -- same rationale as heif_dist_windows.yml's

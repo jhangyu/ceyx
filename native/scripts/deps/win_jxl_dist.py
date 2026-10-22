@@ -1,24 +1,24 @@
 """Windows libjxl dist assembly -- the Python port of
-``native/scripts/build_libjxl_dist_windows.sh``.
+the retired Windows libjxl shell script.
 
 Migration ruling (2026-09-01, contract item 10 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``): the Windows
 libjxl dist build MIGRATES into this carrier module, exposed as
-``build_deps.py build jxl-stack``. ``build_libjxl_dist_windows.sh`` was
+``build_deps.py build jxl-stack``. `the retired Windows libjxl shell script` was
 retired (round 2, task #6) once the carrier-built dist was committed and
 green; its transcription test is frozen in ``win_jxl_dist_test.py``.
 
 UNLIKE ``win_heif_dist.py``, this module does NOT go through
 ``manifest.toml`` / ``deps/execute.py``. ``[component.libjxl]`` in the
 manifest explicitly has no ``source.windows`` override (manifest.toml:571-574:
-"fetch_libjxl_dist.sh has no Windows branch ... nothing live to transcribe
+"the retired libjxl fetch shell script has no Windows branch ... nothing live to transcribe
 for Windows") -- the acquisition mechanism this module ports is a
 self-contained git-clone-at-tag recipe that was never manifest-driven on
 ANY platform (see manifest.toml:558-570: the pin is the git tag itself, not
 a tarball SHA-256, because upstream has never published a source tarball
 that includes the ``third_party/highway``/``third_party/brotli`` submodules
 the static build needs). Every pin, flag and required-library name below is
-TRANSCRIBED VERBATIM from ``build_libjxl_dist_windows.sh`` -- do not "clean
+TRANSCRIBED VERBATIM from `the retired Windows libjxl shell script` -- do not "clean
 up" a value found to differ; that is a real bug in one of the two copies,
 not a style choice, and must be reported rather than silently reconciled.
 
@@ -54,7 +54,7 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
 
 PLATFORM = "windows"
 
-# MUST equal fetch_libjxl_dist.sh's JXL_TAG (build_libjxl_dist_windows.sh:46
+# MUST equal the retired libjxl fetch shell script's JXL_TAG (the retired Windows libjxl shell script:46
 # grep-checks this at shell-script authoring time; here it is asserted by
 # win_jxl_dist_test.py reading both files' source text directly).
 JXL_TAG = "v0.12.0"
@@ -168,7 +168,7 @@ def compute_want_pins(commit: str, submodule_status: str, *, arch: str = "x86_64
     shape is unit-testable without a real git checkout.
 
     Byte-compatible with a ``.pins`` file written by
-    build_libjxl_dist_windows.sh (``WANT_PINS="tag=... commit=... platform=...
+    the retired Windows libjxl shell script (``WANT_PINS="tag=... commit=... platform=...
     \\n${SUBMODULE_STATUS}"``), so a dist built by either carrier is
     recognised as current by the other.
     """

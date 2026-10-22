@@ -90,7 +90,7 @@ OBSERVABILITY_MARKERS: frozenset[str] = frozenset({"DLL_SIZE_BYTES"})
 # every push that adds a guard, for succeeding at its own job.
 #
 # REMOVALS are the mirror case and are handled the same way, in the same
-# commit: Phase 2 deleted check_shell_prohibition.py, so the two entries it
+# commit: Phase 2 deleted the retired shell-prohibition guard, so the two entries it
 # owned (SHELL_ALLOWLIST_SIZE, SHELL_PROHIBITION_RESULT) left this ledger
 # WITH the script that emitted them. Zero delta is restored by construction
 # -- the lines stop being emitted and stop being expected in one move. Any
@@ -124,13 +124,13 @@ OBSERVABILITY_MARKERS: frozenset[str] = frozenset({"DLL_SIZE_BYTES"})
 #     steps became one-line `codec-probe` calls), ledger updated in this
 #     follow-up commit per the leader's sequencing (impl-7's linux YAML ->
 #     impl-9's macOS+windows YAML + ratchet -> this entry). Value taken
-#     from `check_shell_prohibition.py`'s own live emission, not from
+#     from the retired shell-prohibition guard's own live emission, not from
 #     impl-9's projection or the leader's report of it.
 #   - WI-17/WI-18 (push 6, 3ecb8f6a / bf7f17b7): 106 -> 95 (eleven
 #     capability-vector/min-runtime MUST_STAY entries retired across all
 #     four legs as their steps became one-line `capability-vector`/
 #     `min-runtime` calls), ledger updated in this follow-up commit.
-#     Value taken from `check_shell_prohibition.py`'s own live emission at
+#     Value taken from the retired shell-prohibition guard's own live emission at
 #     the frozen tip, not from any projection reported by any teammate --
 #     two separate projections (10 -> 96, then a corrected 11 -> 95) were
 #     given for this ratchet before the number was actually read off the

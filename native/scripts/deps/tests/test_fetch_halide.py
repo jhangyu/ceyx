@@ -1,7 +1,7 @@
 """Tests for fetch_halide.py -- all runnable on macOS/Linux without network.
 
 Mirrors win_jxl_dist_test.py's TestTranscriptionMatchesTheShellScript
-pattern: every pin transcribed from fetch_halide_v21_dist.sh is checked
+pattern: every pin transcribed from the retired Halide fetch shell script is checked
 mechanically against that file's source text, not eyeballed.
 """
 from __future__ import annotations
@@ -13,13 +13,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from deps import fetch_halide  # noqa: E402
 
 
 class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
-    """fetch_halide_v21_dist.sh was DELETED in the same commit set as this
+    """the retired Halide fetch shell script was DELETED in the same commit set as this
     freeze (round 3, task #8 / 2026-09-01 contract item 11 / ENTRY-POINT
     RULE): windows_build.yml's last remaining call site was rewired to
     ``build_deps.py fetch halide`` (linux_build.yml, macos_build.yml and
@@ -29,9 +29,9 @@ class TestFrozenTranscriptionMatchesTheDeletedShellScript(unittest.TestCase):
     and test_fetch_libjxl.py's ``TestFrozenPinsMatchTheDeletedShellScript``.
 
     These values are FROZEN LITERALS, copied (not retyped) from the last
-    revision of fetch_halide_v21_dist.sh at commit
+    revision of the retired Halide fetch shell script at commit
     7d786775a9797fee98e441b7ab1721a0a04c0ad7 (``git show
-    7d786775a9797fee98e441b7ab1721a0a04c0ad7:native/scripts/fetch_halide_v21_dist.sh``
+    7d786775a9797fee98e441b7ab1721a0a04c0ad7: the retired Halide fetch shell script``
     recovers the full original text). A value changing here without a
     corresponding intentional edit to fetch_halide.py is exactly as much a
     red flag as a live-diff mismatch against the .sh would have been.

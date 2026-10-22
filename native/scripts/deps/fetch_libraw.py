@@ -1,5 +1,5 @@
 """Vendor LibRaw (+ bundled RawSpeed3 + LibRaw-cmake overlay) -- Python port
-of ``native/scripts/fetch_libraw_dist.sh``.
+of the retired LibRaw fetch shell script.
 
 Migration ruling (2026-09-01, contract item 11 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``). Exposed as
@@ -15,7 +15,7 @@ this project's vendoring policy (untracked source, tracked
 ``PROVENANCE.md``).
 
 Every revision/URL below is TRANSCRIBED VERBATIM from
-``fetch_libraw_dist.sh`` -- a divergence found is a real bug, not a style
+`the retired LibRaw fetch shell script` -- a divergence found is a real bug, not a style
 choice.
 
 NO SHELL, ANYWHERE: every git invocation goes through :mod:`deps.run` as an
@@ -140,7 +140,7 @@ def overlay_rawspeed_patches(project_patch_src: Path, patch_dir: Path) -> bool:
     directory, wiped and restored to LibRaw's originals by every LibRaw
     re-clone) with this project's re-ported set, if one exists. REPLACES,
     never merges: a patch dropped as upstream-fixed must stay dropped rather
-    than reappearing from LibRaw's tree (fetch_libraw_dist.sh:72-91)."""
+    than reappearing from LibRaw's tree (the retired LibRaw fetch shell script:72-91)."""
     project_patch_src = Path(project_patch_src)
     patch_dir = Path(patch_dir)
     if not project_patch_src.is_dir():
@@ -210,7 +210,7 @@ def fetch(dest: Optional[Path] = None) -> Path:
     so overriding the fetch destination must not change where patches are
     read from.
 
-    Mirrors fetch_libraw_dist.sh's ordering: clone all three -> overlay the
+    Mirrors the retired LibRaw fetch shell script's ordering: clone all three -> overlay the
     project's RawSpeed3 patch set -> apply RawSpeed3 patches -> apply
     project LibRaw patches -> strip .git from all three."""
     project_native_dir = Path(__file__).resolve().parents[2]
