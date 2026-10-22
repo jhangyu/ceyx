@@ -97,7 +97,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party.cmake)
 # Deferring the vendored subdirectories until after Halide is fully
 # configured avoids that ordering hazard without patching RawSpeed3 itself.
 option(DNG_ENABLE_GENERIC_RAW
-       "Build the generic (non-DNG) RAW frontend backed by LibRaw + RawSpeed3" ON)
+       "Build the generic (non-DNG) RAW frontend backed by LibRaw + RawSpeed3. OFF drops the raw_* and ceyx_yuv420_to_rgba8 exports, which the Dart bindings require, so the Flutter plugin cannot load with an OFF build" ON)
 
 # HEIC/HEIF decode route (spec section 7, phase 2). ON by default on platforms
 # where the vendored dist exists; OFF drops both HEIF translation units and

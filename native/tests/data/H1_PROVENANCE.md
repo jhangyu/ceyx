@@ -46,5 +46,5 @@ systematic colour error in our path shows up as a large MAE immediately.
 - **Exactly 0.0** is suspicious and must be checked: it usually means the
   reference was regenerated from our own decoder.
 - A dimension mismatch is an immediate failure, never a resize-and-compare. It
-  is also the signal that the `irot`/`imir` transform contract in `heif_api.h`
+  is also the signal that the `irot`/`imir` transform contract in `ceyx_still_api.h`
   is wrong, because ImageIO applies the container transform too.

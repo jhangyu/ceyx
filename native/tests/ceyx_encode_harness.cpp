@@ -20,9 +20,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "ceyx_encode_api.h"
+#include "test_output_directory.h"
 #include "ceyx_yuv420_oracle.h"
 #include "dng_ffi_api.h"
 #include "raw_ffi_api.h"
@@ -160,7 +162,9 @@ int main(int argc, char **argv) {
   std::atexit(ceyx_native_release_gpu);
   // argv[1] = optional RAW file for Case 6; argv[2] = optional directory the
   // encoded JPEGs are dumped into for out-of-process content verification.
-  const char *const dump_dir = argc >= 3 ? argv[2] : ".";
+  const std::string dump_directory =
+      resolveTestOutputDirectory(argc >= 3 ? argv[2] : nullptr, "ceyx_encode_harness");
+  const char *const dump_dir = dump_directory.c_str();
   const int kW = 64, kH = 48;
   const std::vector<uint8_t> small = MakeRgba(kW, kH);
 

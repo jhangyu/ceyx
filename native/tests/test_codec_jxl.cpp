@@ -18,6 +18,7 @@
 
 #include "ceyx_encode_api.h"
 #include "ceyx_still_api.h"
+#include "test_output_directory.h"
 
 static int g_failures = 0;
 
@@ -88,6 +89,12 @@ static std::vector<uint8_t> MakeExif() {
       'C','E','Y','X','\0'
   };
   return e;
+}
+
+static std::string g_output_directory;
+
+static std::string OutputPath(const char *name) {
+  return g_output_directory + "/" + name;
 }
 
 static void WriteFile(const char *path, const uint8_t *p, size_t n) {
@@ -170,11 +177,11 @@ static void JxlLossless() {
   check_eq(ceyx_encode_rgba8(kCeyxFormatJxl, src.data(), w, h, &opts, nullptr, &buf, &len),
            kCeyxEncodeSuccess, "jxl lossless encode");
   if (!buf) return;
-  WriteFile("rt_jxl_ll.jxl", buf, len);
+  WriteFile(OutputPath("rt_jxl_ll.jxl").c_str(), buf, len);
   ceyx_encode_free(buf);
 
   CeyxStillResult out; std::memset(&out, 0, sizeof(out));
-  check_eq(ceyx_still_decode_rgba("rt_jxl_ll.jxl", kCeyxFormatUnknown, 0, &out),
+  check_eq(ceyx_still_decode_rgba(OutputPath("rt_jxl_ll.jxl").c_str(), kCeyxFormatUnknown, 0, &out),
            kCeyxStillSuccess, "jxl lossless decode");
   if (out.error_code != kCeyxStillSuccess || !out.rgba) return;
   check(out.rgba_len == static_cast<int64_t>(src.size()) &&
@@ -192,11 +199,11 @@ static void JxlLossy() {
   check_eq(ceyx_encode_rgba8(kCeyxFormatJxl, src.data(), w, h, &opts, nullptr, &buf, &len),
            kCeyxEncodeSuccess, "jxl lossy encode q90");
   if (!buf) return;
-  WriteFile("rt_jxl_q90.jxl", buf, len);
+  WriteFile(OutputPath("rt_jxl_q90.jxl").c_str(), buf, len);
   ceyx_encode_free(buf);
 
   CeyxStillResult out; std::memset(&out, 0, sizeof(out));
-  check_eq(ceyx_still_decode_rgba("rt_jxl_q90.jxl", kCeyxFormatUnknown, 0, &out),
+  check_eq(ceyx_still_decode_rgba(OutputPath("rt_jxl_q90.jxl").c_str(), kCeyxFormatUnknown, 0, &out),
            kCeyxStillSuccess, "jxl lossy decode q90");
   if (out.error_code != kCeyxStillSuccess || !out.rgba) return;
   check(out.rgba_len == static_cast<int64_t>(src.size()), "jxl lossy rgba_len matches source");
@@ -227,11 +234,11 @@ static void JxlExif() {
   check(found && got.size() >= exif.size() &&
         std::memcmp(got.data(), exif.data(), exif.size()) == 0,
         "jxl EXIF bytes survive with the correct tiff-offset prefix");
-  WriteFile("rt_jxl_exif.jxl", buf, len);
+  WriteFile(OutputPath("rt_jxl_exif.jxl").c_str(), buf, len);
   ceyx_encode_free(buf);
 
   CeyxStillResult out; std::memset(&out, 0, sizeof(out));
-  check_eq(ceyx_still_decode_rgba("rt_jxl_exif.jxl", kCeyxFormatUnknown, 0, &out),
+  check_eq(ceyx_still_decode_rgba(OutputPath("rt_jxl_exif.jxl").c_str(), kCeyxFormatUnknown, 0, &out),
            kCeyxStillSuccess, "jxl still decodes AFTER exif embed");
   ceyx_still_release(&out);
 }
@@ -245,12 +252,12 @@ static void JxlProbeIsCheap() {
   uint8_t *buf = nullptr; size_t len = 0;
   if (ceyx_encode_rgba8(kCeyxFormatJxl, src.data(), w, h, &opts, nullptr, &buf, &len)
       != kCeyxEncodeSuccess) { check(false, "jxl large encode for probe test"); return; }
-  WriteFile("rt_jxl_big.jxl", buf, len);
+  WriteFile(OutputPath("rt_jxl_big.jxl").c_str(), buf, len);
   ceyx_encode_free(buf);
 
   uint32_t pw = 0, ph = 0; int32_t po = 0;
   const clock_t t0 = std::clock();
-  check_eq(ceyx_still_probe("rt_jxl_big.jxl", kCeyxFormatJxl, &pw, &ph, &po),
+  check_eq(ceyx_still_probe(OutputPath("rt_jxl_big.jxl").c_str(), kCeyxFormatJxl, &pw, &ph, &po),
            kCeyxStillSuccess, "jxl probe rc");
   const double ms = 1000.0 * double(std::clock() - t0) / CLOCKS_PER_SEC;
   check_eq(static_cast<int32_t>(pw), w, "jxl probe width");
@@ -264,9 +271,9 @@ static void JxlProbeIsCheap() {
 
 static void JxlSizedDecode() {
   uint32_t pw = 0, ph = 0; int32_t po = 0;
-  (void)ceyx_still_probe("rt_jxl_big.jxl", kCeyxFormatJxl, &pw, &ph, &po);
+  (void)ceyx_still_probe(OutputPath("rt_jxl_big.jxl").c_str(), kCeyxFormatJxl, &pw, &ph, &po);
   CeyxStillResult out; std::memset(&out, 0, sizeof(out));
-  check_eq(ceyx_still_decode_rgba("rt_jxl_big.jxl", kCeyxFormatJxl, 512, &out),
+  check_eq(ceyx_still_decode_rgba(OutputPath("rt_jxl_big.jxl").c_str(), kCeyxFormatJxl, 512, &out),
            kCeyxStillSuccess, "jxl sized decode rc");
   check(out.width <= 512 && out.height <= 512, "jxl sized decode caps long edge");
   // 4000x3000 -> long edge 512 means 512x384; allow one pixel of rounding.
@@ -308,7 +315,9 @@ static void JxlEncodeLatency() {
   }
 }
 
-int main() {
+int main(int argc, char **argv) {
+  g_output_directory =
+      resolveTestOutputDirectory(argc > 1 ? argv[1] : nullptr, "test_codec_jxl");
   check_eq(ceyx_encode_supports(kCeyxFormatJxl), 1, "supports JXL encode");
   check_eq(ceyx_still_decode_supports(kCeyxFormatJxl), 1, "supports JXL decode");
   ReadJxlExifBoxRejectsUnprefixedPayload();

@@ -1,5 +1,4 @@
-// The still-decode C ABI: one surface, internal routing. heif_* stays exported
-// and unchanged forever (heif_api.h); this is purely additive.
+// The still-decode C ABI: one surface, internal routing.
 
 #include "ceyx_still_api.h"
 #include "still_codec_internal.h"
@@ -11,7 +10,7 @@
 #include <cstring>
 
 #if DNG_ENABLE_HEIF
-#include "heif_api.h"
+#include "heif_decode.h"
 #endif
 
 #include "ceyx_ffi_export.h"
@@ -152,7 +151,7 @@ CEYX_FFI_EXPORT int32_t ceyx_still_probe(const char *path, int32_t format_hint,
       case kCeyxFormatAvif: {
 #if DNG_ENABLE_HEIF
         int32_t o = 1;
-        rc = ceyx_map_heif_to_still_error(heif_probe(path, &w, &h, &o));
+        rc = ceyx_map_heif_to_still_error(heifProbePrimary(path, &w, &h, &o));
 #else
         rc = kCeyxStillErrUnsupported;
 #endif

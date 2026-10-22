@@ -390,8 +390,8 @@ target_include_directories(test_cfa_color PRIVATE ${INC_DIR})
 target_link_libraries(test_cfa_color PRIVATE dng_decoder_native)
 
 # H1 colour gate (spec section 7.5): HEIC decode vs an ImageIO reference.
-# Guarded on DNG_ENABLE_HEIF because the executable calls heif_decode_rgba,
-# which is not linked into dng_decoder_native in an OFF build.
+# Guarded on DNG_ENABLE_HEIF because the executable calls the still decode surface
+# (ceyx_still_decode_rgba), which needs HEIF ON for a real HEIC decode.
 if(DNG_ENABLE_HEIF)
     add_executable(test_heif_color tests/test_heif_color.cpp)
     target_include_directories(test_heif_color PRIVATE ${INC_DIR})

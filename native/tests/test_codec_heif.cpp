@@ -30,6 +30,7 @@
 
 #include "ceyx_encode_api.h"
 #include "ceyx_still_api.h"
+#include "test_output_directory.h"
 
 static int g_failures = 0;
 
@@ -193,7 +194,7 @@ static void RoundTrip(int32_t format, const char *label, const char *path) {
           (std::string(label) + " PSNR is not a self-comparison").c_str());
   }
   ceyx_still_release(&out);
-  // Double release must be safe (heif_api.h:58-60's contract, inherited).
+  // Double release must be safe (ceyx_still_release contract).
   ceyx_still_release(&out);
 }
 
@@ -319,7 +320,7 @@ static void RecordLatency() {
 }
 
 int main(int argc, char **argv) {
-  const std::string dir = (argc > 1) ? argv[1] : std::string(".");
+  const std::string dir = resolveTestOutputDirectory(argc > 1 ? argv[1] : nullptr, "test_codec_heif");
   bool want_latency = false;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--latency") == 0) want_latency = true;

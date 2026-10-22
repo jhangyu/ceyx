@@ -108,12 +108,6 @@ int64_t ceyx_physical_memory_bytes(void);
 /// Returns 0 when the setting was applied.
 int32_t dng_decoder_set_pipeline_cache_path(const char *path);
 
-/// R3-3: Flush the pipeline cache to disk now (if dirty). Also invoked
-/// automatically at the end of dng_decoder_warmup_for_size and of a decode.
-/// Returns 0 on success or nothing-to-do, -1 when
-/// unsupported on this build, -2 on (non-fatal) save failure.
-int32_t dng_decoder_save_pipeline_cache(void);
-
 /// R3-3: Observability for cache-hit evidence. Bitmask:
 ///   1 = feature enabled (path set, not disabled by env)
 ///   2 = VkPipelineCache object exists this session

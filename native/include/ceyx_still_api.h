@@ -3,10 +3,8 @@
 /* Still-image decode FFI surface (2026-08-30, codec expansion).
  *
  * ONE decode surface for every still format ceyx can read, routing internally:
- * HEIC/AVIF delegate to the existing libheif implementation (heif_decode.cpp),
- * WebP to libwebp, JXL to libjxl, JPEG to libjpeg-turbo. The pre-existing
- * heif_probe/heif_decode_rgba/heif_release entries in heif_api.h stay exported
- * and unchanged forever; this surface is additive.
+ * HEIC/AVIF delegate to the libheif implementation (heif_decode.cpp),
+ * WebP to libwebp, JXL to libjxl, JPEG to libjpeg-turbo.
  *
  * STILL IMAGES ONLY. An animated WebP, an AVIF sequence or an animated JXL
  * decodes to its FIRST frame and returns success. No error code signals "this
@@ -29,9 +27,8 @@ extern "C" {
 /// Result of ceyx_still_decode_rgba. The caller MUST release it with
 /// ceyx_still_release().
 ///
-/// ABI contract: 6 fields, byte-identical layout to HeifResult
-/// (heif_api.h:16-23) ON PURPOSE, so the Dart side can share one struct
-/// definition and one layout test. Do NOT reorder or insert fields.
+/// ABI contract: 6 fields. Do NOT reorder or insert fields; the Dart
+/// side mirrors this layout and test_abi_layout pins it.
 /// Layout on 64-bit: sizeof==32, error_code@0, width@4, height@8,
 /// orientation@12, rgba@16, rgba_len@24.
 typedef struct {
@@ -54,9 +51,9 @@ int32_t ceyx_still_decode_supports(int32_t format);
 /// content". Halcyon routes by extension but passes 0, so a mislabelled file
 /// still decodes.
 ///
-/// ORIENTATION CONTRACT (inherited verbatim from heif_api.h:31-37): the
-/// decoder applies container transforms during decode, so delivered pixels are
-/// already display-ready and orientation is always 1. The field exists so a
+/// ORIENTATION CONTRACT: libheif applies the container's irot/imir
+/// transform properties during decode, so delivered pixels are already
+/// display-ready and orientation is always 1. The field exists so a
 /// later decision about a separate EXIF Orientation tag can change behaviour
 /// without an ABI break. Stated limitation: a file carrying ONLY an EXIF
 /// Orientation tag and no container transform displays unrotated.
@@ -79,8 +76,7 @@ int32_t ceyx_still_probe(const char *path, int32_t format_hint,
 /// Decodes the PRIMARY/FIRST frame of `path` to interleaved RGBA8.
 ///
 /// max_dim <= 0 means full size. Otherwise the LONG edge is capped at max_dim
-/// with the aspect ratio preserved -- a REQUEST, not a guarantee, matching
-/// heif_decode_rgba (heif_api.h:49-52). Callers MUST read back out->width and
+/// with the aspect ratio preserved -- a REQUEST, not a guarantee. Callers MUST read back out->width and
 /// out->height rather than assume they got what they asked for.
 ///
 /// Returns 0 on success or a negative CeyxStillErrorCode; the same value is
@@ -91,8 +87,7 @@ int32_t ceyx_still_decode_rgba(const char *path, int32_t format_hint,
 
 /// Frees the RGBA buffer owned by *r and zeroes the struct. Safe on NULL and
 /// safe to call twice. Does NOT free `r` itself -- the struct is
-/// caller-allocated (usually calloc on the Dart side), the same contract
-/// heif_release states at heif_api.h:58-60.
+/// caller-allocated (usually calloc on the Dart side).
 void ceyx_still_release(CeyxStillResult *r);
 
 #ifdef __cplusplus

@@ -659,8 +659,7 @@ def assert_exports(
     `windows_build.yml:544-585`, `android_build.yml:295-326`.
 
     macOS/windows/android could NOT be collapsed onto linux's shape: the
-    shell-prohibition guard's compliance test
-    (since-deleted `check_shell_prohibition.py:95,168`) required exactly one code line
+    shell-prohibition guard required exactly one code line
     starting with a python/pwsh-python invocation, so a `tool > file` dump
     step can never itself be a compliant one-liner -- the dump has to move
     INSIDE this module for every platform whose `ci.py verify-artifact`
@@ -757,7 +756,7 @@ def assert_exports(
     else:
         raise ValueError(f"assert_exports: unsupported platform {platform!r}")
 
-    # Keyword call, not positional: `native/scripts/deps/test_no_shell_lint.py`
+    # Keyword call, not positional: `native/scripts/deps/tests/test_no_shell_lint.py`
     # flags any call named `run` whose FIRST POSITIONAL argument is a bare
     # string (the subprocess-argv shape it exists to catch) -- this is a
     # direct in-process call to assert_exports.py's own `run()`, not a
@@ -774,8 +773,8 @@ def assert_exports(
             report.error(
                 f"assert_exports.py reported missing/absent symbol(s) in {so} — the DLL does "
                 "not export the FFI surface Dart looks up. On Windows this needs "
-                "__declspec(dllexport) via FFI_EXPORT on the definitions in native/src/ffi/ "
-                "(see dng_ffi_api.cpp and heif_ffi_api.cpp)."
+                "__declspec(dllexport) via CEYX_FFI_EXPORT on the definitions in native/src/ffi/ "
+                "(see dng_ffi_api.cpp)."
             )
         elif platform == "android":
             report.error(

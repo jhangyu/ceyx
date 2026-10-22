@@ -15,6 +15,7 @@
 
 #include "ceyx_encode_api.h"
 #include "ceyx_still_api.h"
+#include "test_output_directory.h"
 
 static int g_failures = 0;
 
@@ -312,7 +313,7 @@ static void DoubleReleaseCase(const char *path) {
 //
 // IMPORTANT, stated honestly: in THIS codebase the Heic and Avif arms of both
 // ceyx_still_probe and ceyx_still_decode_rgba call the exact same
-// heif_probe()/heif_decode function -- `format` is not read inside that
+// heifProbePrimary()/heifDecodePrimaryRgba function -- `format` is not read inside that
 // branch at all (only ceyx_heif_encode_impl's ENCODE path branches on it, to
 // pick the HEVC vs AV1 encoder). And the pre-fix SniffFormat's fallback for
 // ANY unrecognised ftyp major brand was `return kCeyxFormatHeic`, never
@@ -384,7 +385,7 @@ static void FtypCompatibleBrandSniffCase(const char *avif_path,
 }
 
 int main(int argc, char **argv) {
-  const std::string d = (argc > 1) ? argv[1] : std::string(".");
+  const std::string d = resolveTestOutputDirectory(argc > 1 ? argv[1] : nullptr, "test_codec_roundtrip");
   check_eq(ceyx_encode_supports(kCeyxFormatWebp), 1, "supports WebP encode");
   check_eq(ceyx_still_decode_supports(kCeyxFormatWebp), 1, "supports WebP decode");
 

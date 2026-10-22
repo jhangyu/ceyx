@@ -3,8 +3,8 @@
 #include <stdint.h>
 
 /// Internal C++-side entry points for the HEIF route. Not part of the shipped
-/// C ABI — that is heif_api.h. Split so the ABI wrapper holds no libheif types
-/// and the whole libheif dependency is confined to heif_decode.cpp.
+/// C ABI — that is ceyx_still_api.h. Split so the ABI wrapper holds no libheif
+/// types and the whole libheif dependency is confined to heif_decode.cpp.
 int32_t heifProbePrimary(const char *path, uint32_t *width, uint32_t *height,
                          int32_t *orientation);
 
