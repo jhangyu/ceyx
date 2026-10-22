@@ -93,7 +93,6 @@ void main() {
     'decode() renders fuji_xt3.raf through the RAW route',
     () {
       final service = DngDecoderService(libraryPath: dylibPath);
-      expect(service.rawDecodeAvailable, isTrue);
 
       final image = service.decode(rafPath);
 

@@ -63,20 +63,20 @@ def test_full_positive_control_passes_against_the_real_manifest(capsys):
     assert f"EXPORTS_CHECKED={len(names)}" in captured.out
 
 
-def test_missing_mandatory_symbol_fails_red_before_green(capsys):
-    """S-G2 red: remove ceyx_decode_into_buffer_oriented (the positive
-    control, group='oriented' -- a guarded cluster, so its ABSENCE alone
-    is reported via the GROUP line, not a bare SYMBOL-driven failure route;
-    this exercises that the group's ABSENT-on-an-expecting-leg IS a
-    failure) from the dump and confirm EXPORTS_RESULT=FAIL."""
+def test_missing_guarded_group_fails_red_before_green(capsys):
+    """S-G2 red: remove ceyx_yuv420_to_rgba8 (group='generic_raw' -- a
+    guarded cluster, so its ABSENCE alone is reported via the GROUP line,
+    not a bare SYMBOL-driven failure route; this exercises that the group's
+    ABSENT-on-an-expecting-leg IS a failure) from the dump and confirm
+    EXPORTS_RESULT=FAIL."""
     records, _ = gem.scan()
-    names = [n for n in records if n != "ceyx_decode_into_buffer_oriented"]
+    names = [n for n in records if n != "ceyx_yuv420_to_rgba8"]
     text = _linux_dump(names)
     rc = ae.run(gem.MANIFEST_PATH, "linux", text)
     captured = capsys.readouterr()
     assert rc == 1
-    assert "SYMBOL ceyx_decode_into_buffer_oriented -> MISSING" in captured.out
-    assert "GROUP oriented expected_on=" in captured.out
+    assert "SYMBOL ceyx_yuv420_to_rgba8 -> MISSING" in captured.out
+    assert "GROUP generic_raw expected_on=" in captured.out
     assert "-> ABSENT" in captured.out
     assert "EXPORTS_RESULT=FAIL" in captured.out
 
@@ -98,22 +98,23 @@ def test_missing_unguarded_mandatory_symbol_fails():
     assert rc == 1
 
 
-def test_partial_group_is_always_a_failure():
+def test_partial_group_is_always_a_failure(tmp_path, capsys):
     """A guarded cluster with SOME but not all members present is PARTIAL
-    -- a broken build, never silently accepted regardless of expected_on."""
-    records, _ = gem.scan()
-    # still group has 5 members; drop only one.
-    names = [n for n in records if n != "ceyx_still_release"]
-    text = _linux_dump(names)
-    rc = ae.run(gem.MANIFEST_PATH, "linux", text)
-    import io
-    import contextlib
-
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        ae.run(gem.MANIFEST_PATH, "linux", text)
-    out = buf.getvalue()
-    assert "GROUP still" in out
+    -- a broken build, never silently accepted regardless of expected_on.
+    The live manifest has no multi-symbol group, so this uses a synthetic
+    two-member one."""
+    manifest_path = tmp_path / "export_manifest.toml"
+    manifest_path.write_text(
+        '[[group]]\nid          = "pair"\nexpected_on = []\n\n'
+        '[[symbol]]\nname       = "pair_a"\nplatforms  = "all"\n'
+        'group      = "pair"\nsource     = ""\ndart_sites = []\n\n'
+        '[[symbol]]\nname       = "pair_b"\nplatforms  = "all"\n'
+        'group      = "pair"\nsource     = ""\ndart_sites = []\n',
+        encoding="utf-8",
+    )
+    rc = ae.run(manifest_path, "linux", _linux_dump(["pair_a"]))
+    out = capsys.readouterr().out
+    assert "GROUP pair" in out
     assert "-> PARTIAL" in out
     assert rc == 1
 

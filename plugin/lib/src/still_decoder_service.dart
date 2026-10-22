@@ -37,7 +37,7 @@ typedef CeyxStillProbe = ({int width, int height, int orientation});
 /// order (it reuses `DngNativeBindings`' loader), the same worker-isolate
 /// discipline (native bytes are copied into Dart-owned memory inside the
 /// worker, and only [TransferableTypedData] crosses the isolate boundary --
-/// no native pointer ever does), and the same guarded-symbol degradation.
+/// no native pointer ever does).
 /// T8 (2026-10-02): those shared mechanics live in still_worker.dart; this
 /// class keeps its own contract -- null on every failure.
 class CeyxStillDecoderService {
@@ -47,8 +47,8 @@ class CeyxStillDecoderService {
   CeyxStillBindings? _bindings;
   bool _initialized = false;
 
-  /// Never throws: a missing dylib or a missing symbol both leave the
-  /// service unavailable.
+  /// Never throws: a library that fails to load leaves the service
+  /// unavailable.
   void _initialize() {
     if (_initialized) return;
     _initialized = true;
@@ -58,11 +58,11 @@ class CeyxStillDecoderService {
     );
   }
 
-  /// Whether this build of the native library exports the generic
-  /// still-decode entry points.
+  /// Whether the native library (and with it the still-decode entry points)
+  /// loaded.
   bool get stillDecodeAvailable {
     _initialize();
-    return _bindings?.available ?? false;
+    return _bindings != null;
   }
 
   /// Metadata-only probe of the primary item.
@@ -126,7 +126,7 @@ class CeyxStillDecoderService {
       libraryPath,
       CeyxStillBindings.fromLibrary,
     );
-    if (bindings == null || !bindings.available) return null;
+    if (bindings == null) return null;
     return probeStillImageExtent(
       path,
       (pathPointer, width, height, orientation) =>
@@ -145,7 +145,7 @@ class CeyxStillDecoderService {
       libraryPath,
       CeyxStillBindings.fromLibrary,
     );
-    if (bindings == null || !bindings.available) return null;
+    if (bindings == null) return null;
     final outcome = decodeStillImage(
       path,
       maxDim,

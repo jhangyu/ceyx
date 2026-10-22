@@ -23,11 +23,8 @@ import 'support/native_fixtures.dart';
 /// not inside this file.
 void main() {
   group('AC-3.1b: oriented symbol ACTIVATION on the shipped dylib', () {
-    // Proves the guard doesn't under-report
-    // on the library actually shipped to the app bundle. Without it, a pin
-    // bump that silently dropped the oriented symbol would leave the whole
-    // suite green (the FFI lookup is guarded, so a missing symbol degrades
-    // quietly to the unoriented path rather than crashing).
+    // Proves the library actually shipped to the app bundle exports the
+    // oriented entry.
     // flutter test runs with cwd == package root (plugin/).
     final shippedPath = File(shippedDylibPath).absolute.path;
 
@@ -42,20 +39,16 @@ void main() {
         return;
       }
 
-      final bindings = DngNativeBindings.fromPath(shippedPath);
+      // Every lookup is mandatory, so construction itself fails on a library
+      // missing the oriented entry or its unoriented sibling.
       expect(
-        bindings.decodeIntoBufferOrientedAvailable,
-        isTrue,
+        () => DngNativeBindings.fromPath(shippedPath),
+        returnsNormally,
         reason:
-            'the shipped dylib at $shippedPath does NOT export '
-            'ceyx_decode_into_buffer_oriented — the pinned ceyx release '
-            'predates native-rotation Task 2, or the fetch placed a stale '
-            'library. Native orientation would silently degrade to the '
-            'unoriented path.',
+            'the shipped dylib at $shippedPath is missing a looked-up '
+            'symbol (e.g. ceyx_decode_into_buffer_oriented) — the fetch '
+            'placed a stale library.',
       );
-      expect(bindings.ceyxDecodeIntoBufferOriented, isNotNull);
-      // The unoriented group must remain available alongside it.
-      expect(bindings.decodeIntoBufferAvailable, isTrue);
     });
   });
 

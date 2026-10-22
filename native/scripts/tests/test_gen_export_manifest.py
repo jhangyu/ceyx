@@ -116,31 +116,18 @@ def test_every_guarded_symbol_has_a_non_empty_group():
     """S-G3 structural invariant: a symbol found inside a try/catch cluster
     must never carry an empty group id."""
     records, _ = gem.scan()
-    # The known guarded clusters in today's dng_bindings.dart / siblings --
-    # every one of these must have a non-empty group.
-    guarded = [
-        "dng_decode_configure_slots",
-        "ceyx_probe_output_size",
-        "ceyx_decode_into_buffer_oriented",
-        "ceyx_pool_aligned_alloc",
-        "ceyx_still_decode_supports",
-        "ceyx_encode_jpeg_rgba8",
-        "ceyx_encode_rgba8",
-    ]
-    for name in guarded:
-        assert records[name]["group"], f"{name} is inside a try/catch but has no group"
+    # The one guarded cluster in today's dng_bindings.dart.
+    assert records["ceyx_yuv420_to_rgba8"]["group"] == "generic_raw"
 
 
 def test_ungrouped_symbols_are_the_unguarded_module_level_lookups():
     """Lookups outside any try/catch (constructed unconditionally) must
     keep an empty group -- non-empty would falsely mark them guarded."""
     records, _ = gem.scan()
-    unguarded = [
-        "dng_decoder_warmup_for_size",
-        "dng_free_result",
-        "dng_extract_preview_jpeg",
-        "dng_free_buffer",
-    ]
+    unguarded = [name for name in records if name != "ceyx_yuv420_to_rgba8"]
+    assert "dng_free_result" in unguarded
+    assert "ceyx_still_decode_supports" in unguarded
+    assert "ceyx_encode_jpeg_yuv420" in unguarded
     for name in unguarded:
         assert records[name]["group"] == "", f"{name} should be unguarded"
 

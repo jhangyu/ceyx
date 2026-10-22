@@ -7,17 +7,10 @@
 # Self-resolving: does not assume the caller's CWD. Propagates the probe's
 # exit code as this script's exit code (0 = every assertion held).
 #
-# Any extra args (e.g. --expect=sized / --expect=fallback) are passed
-# through verbatim to the probe; default is --expect=sized (see the probe's
-# header comment).
+# Any extra args (e.g. --maxdim=N) are passed through verbatim to the probe.
 #
 # DNG_PROBE_LIB_DIR overrides which directory DNG_NATIVE_BUILD_DIR points
-# at — defaults to $PKG_DIR/macos/Libraries (the shipped dylib). Set it to
-# an alternate directory (e.g. <worktree>/tmp/old-dylib) to re-run AC4
-# against a snapshot of the pre-R2 dylib after the shipped one has been
-# replaced with a build that exports dng_decode_and_process_sized:
-#   DNG_PROBE_LIB_DIR=<worktree>/tmp/old-dylib \
-#     tool/run_prod_shape_probe.sh --expect=fallback
+# at — defaults to $PKG_DIR/macos/Libraries (the shipped dylib).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

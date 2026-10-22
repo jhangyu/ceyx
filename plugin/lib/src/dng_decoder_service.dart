@@ -272,42 +272,6 @@ class DngDecoderService {
     _initialized = true;
   }
 
-  /// Whether this service can perform a SIZED decode (cap the output long edge).
-  ///
-  /// WP5: this used to report "does the dylib export
-  /// the legacy sized entry". That entry is deleted, so the old
-  /// question answers "no" on every current build while sized decoding works —
-  /// the same inverted-probe problem as [rawDecodeAvailable], and it was caught
-  /// the same way: plugin/bin/prod_shape_probe.dart failed with
-  /// `sizedDecodeAvailable==false` on the very same line that reported
-  /// `sized(maxDim:200)=200x133`, i.e. its own output proved the capability it
-  /// was denying.
-  ///
-  /// Re-pointed at the condition that actually determines it:
-  /// `ceyx_decode_into_buffer` takes the SAME `max_dim` the deleted entry took
-  /// and applies the same sizing rule, so the decode-into pair being present IS
-  /// sized-decode being available.
-  bool get sizedDecodeAvailable {
-    if (!_initialized) initialize();
-    return _bindings.decodeIntoBufferAvailable;
-  }
-
-  /// Whether this service can decode a generic RAW file.
-  ///
-  /// WP5: this used to report "does the dylib export the legacy RAW entry".
-  /// That entry is deleted, so the old question now answers "no" on every
-  /// current build while RAW decoding works perfectly — a capability probe that
-  /// reports the OPPOSITE of the truth. It is re-pointed at the condition the
-  /// RAW decode paths ACTUALLY gate on: `_decodeRawZeroCopy`,
-  /// `_decodeRawToTransferable` and `_decodeRawToPointer` each throw
-  /// [RawUnavailableException] when [decodeIntoBufferAvailable] is false, and
-  /// nothing anywhere consults the legacy symbol. The probe and the gate now
-  /// give the same answer by construction rather than by coincidence.
-  bool get rawDecodeAvailable {
-    if (!_initialized) initialize();
-    return _bindings.decodeIntoBufferAvailable;
-  }
-
   /// Pushes the host's configured decode-lane width onto the native slot pool.
   ///
   /// The native pool is PROCESS-global — every worker isolate opens the same
@@ -321,38 +285,33 @@ class DngDecoderService {
   /// from [requested] means the dylib bounded it, and the pool logs that
   /// loudly rather than absorbing it.
   ///
-  /// Returns the effective slot count, or `-1` when the loaded library
-  /// predates the configurable cap.
+  /// Returns the effective slot count.
   int configureNativeSlots(int requested) {
     if (!_initialized) initialize();
-    final fn = _bindings.dngDecodeConfigureSlots;
-    if (fn == null) return -1;
-    return fn(requested < 1 ? 1 : requested);
+    return _bindings.dngDecodeConfigureSlots(requested < 1 ? 1 : requested);
   }
 
-  /// The slot count the native layer is currently configured for, or `-1` when
-  /// the loaded library predates the entry.
+  /// The slot count the native layer is currently configured for.
   int get nativeConfiguredSlots {
     if (!_initialized) initialize();
-    return _bindings.configuredSlots() ?? -1;
+    return _bindings.configuredSlots();
   }
 
   /// ADVISORY ONLY (ruling r-6). Slots this machine is recommended to run for
-  /// a frame of [pixels]; pass 0 for the default 61 MP sizing frame. Returns
-  /// `-1` when unsupported.
+  /// a frame of [pixels]; pass 0 for the default 61 MP sizing frame.
   ///
   /// This exists so the host can DISPLAY guidance next to its lane-width
   /// slider. No code path clamps a user's setting against it.
   int nativeRecommendedSlots({int pixels = 0}) {
     if (!_initialized) initialize();
-    return _bindings.recommendedSlotsForPixels(pixels) ?? -1;
+    return _bindings.recommendedSlotsForPixels(pixels);
   }
 
   /// Pixel count of recommendation class [index] (0 = 24 MP, 1 = 61 MP,
-  /// 2 = 108 MP), or `-1` when unsupported.
+  /// 2 = 108 MP).
   int nativeRecommendationClassPixels(int index) {
     if (!_initialized) initialize();
-    return _bindings.recommendationClassPixels(index) ?? -1;
+    return _bindings.recommendationClassPixels(index);
   }
 
   /// Warm native resources for the common 24MP decode path off the UI isolate.
@@ -389,14 +348,6 @@ class DngDecoderService {
     } finally {
       malloc.free(nativePath);
     }
-  }
-
-  /// R3-3: Flush the pipeline cache to disk now (also happens automatically
-  /// after warmup and after each decode). 0 = saved/nothing-to-do,
-  /// -1 = unsupported, -2 = non-fatal save failure.
-  int savePipelineCache() {
-    if (!_initialized) initialize();
-    return _bindings.dngDecoderSavePipelineCache();
   }
 
   /// R3-3: Pipeline-cache status bitmask for diagnostics/evidence:
@@ -504,14 +455,6 @@ class DngDecoderService {
     }
   }
 
-  /// Whether the loaded dylib can decode a DNG into a caller-owned buffer.
-  bool get decodeIntoBufferAvailable {
-    if (!_initialized) {
-      initialize();
-    }
-    return _bindings.decodeIntoBufferAvailable;
-  }
-
   /// R4 WP10: metadata-only output-extent probe.
   ///
   /// FORMAT-AGNOSTIC BY CONSTRUCTION — there is deliberately no route switch
@@ -519,8 +462,7 @@ class DngDecoderService {
   /// the DNG metadata probe, a generic-RAW file takes the LibRaw one, and both
   /// skip their pipeline's expensive step.
   ///
-  /// Returns null when the dylib predates the entry, when this build has no
-  /// decoder for the format (`kCeyxErrFormatUnsupportedInBuild`), or when the
+  /// Returns null when this build has no decoder for the format (`kCeyxErrFormatUnsupportedInBuild`), or when the
   /// probe fails — callers then fall back to the self-allocating adoption sink
   /// rather than guessing a size. A guess would be sized wrong on the non-Bayer
   /// downgrade (G4) or on a format whose geometry moves during unpack (R11.1).
@@ -540,7 +482,6 @@ class DngDecoderService {
     final override = debugProbeOutputSizeOverride;
     if (override != null) return override;
     final probe = _bindings.ceyxProbeOutputSize;
-    if (probe == null) return null;
 
     final pathPtr = filePath.toNativeUtf8();
     final wPtr = calloc<Int32>();
@@ -586,13 +527,6 @@ class DngDecoderService {
       initialize();
     }
     final decodeInto = _bindings.ceyxDecodeIntoBuffer;
-    if (decodeInto == null) {
-      // Never reached from the pool, which checks decodeIntoBufferAvailable
-      // first. Loud rather than a silent fallback: a caller that reached here
-      // believes it handed over a slot, and quietly ignoring the address would
-      // leak that slot while every test stayed green.
-      throw StateError('ceyx_decode_into_buffer unavailable in this dylib');
-    }
 
     final pathPtr = filePath.toNativeUtf8();
     Pointer<DngResult> resultPtr = nullptr;
@@ -633,16 +567,6 @@ class DngDecoderService {
       }
       malloc.free(pathPtr);
     }
-  }
-
-  /// Native-rotation spec Task 3: whether the loaded dylib exports
-  /// `ceyx_decode_into_buffer_oriented`. Independent of
-  /// [decodeIntoBufferAvailable] — see the binding's own doc comment.
-  bool get decodeIntoBufferOrientedAvailable {
-    if (!_initialized) {
-      initialize();
-    }
-    return _bindings.decodeIntoBufferOrientedAvailable;
   }
 
   /// True for the four EXIF orientations that swap width and height (5, 6,
@@ -764,15 +688,6 @@ class DngDecoderService {
       initialize();
     }
     final decodeIntoOriented = _bindings.ceyxDecodeIntoBufferOriented;
-    if (decodeIntoOriented == null) {
-      // Never reached from a caller that checks
-      // decodeIntoBufferOrientedAvailable first (same discipline as
-      // decodeIntoPointer above). Loud rather than silent: a caller that
-      // reached here believes it handed over a slot for an oriented decode.
-      throw StateError(
-        'ceyx_decode_into_buffer_oriented unavailable in this dylib',
-      );
-    }
 
     final pathPtr = filePath.toNativeUtf8();
     Pointer<DngResult> resultPtr = nullptr;
@@ -825,10 +740,6 @@ class DngDecoderService {
   /// them — keeping a separate `…OrientedFormat` wrapper in Dart would be a
   /// second place for the two to drift.
   ///
-  /// Throws [CeyxFormatUnsupportedException] (R-J) when the loaded library
-  /// lacks the entry. NEVER falls back to the rgba8 entries: the caller is
-  /// about to read these bytes as [format], so wrong-layout bytes are a
-  /// corrupt image with no error, which is worse than the throw.
   List<Object?> decodeIntoPointerFormat(
     String filePath,
     int dstAddress,
@@ -846,15 +757,6 @@ class DngDecoderService {
     final oriented = exifOrientation != 1;
     final decodeFormat = _bindings.ceyxDecodeIntoBufferFormat;
     final decodeOrientedFormat = _bindings.ceyxDecodeIntoBufferOrientedFormat;
-    if (decodeFormat == null || (oriented && decodeOrientedFormat == null)) {
-      throw CeyxFormatUnsupportedException(
-        format: format,
-        missingSymbol: oriented
-            ? 'ceyx_decode_into_buffer_oriented_format'
-            : 'ceyx_decode_into_buffer_format',
-        libraryPath: _bindings.loadedLibraryPath,
-      );
-    }
 
     final pathPtr = filePath.toNativeUtf8();
     Pointer<DngResult> resultPtr = nullptr;
@@ -864,7 +766,7 @@ class DngDecoderService {
       // so the descriptor would restate what ceyxOutputFormatByteCount
       // already computes — a second source of truth for one shape.
       resultPtr = oriented
-          ? decodeOrientedFormat!(
+          ? decodeOrientedFormat(
               pathPtr.cast(),
               maxDim ?? 0,
               Pointer<Uint8>.fromAddress(dstAddress),
@@ -1154,18 +1056,9 @@ class DngDecoderService {
   /// WP2: `ceyx_decode_into_buffer` is format-agnostic (it routes on the
   /// container, exactly as the probe does), so this is the identical body. It
   /// stays a separate named method so [decode]'s route switch is unchanged.
-  /// [RawUnavailableException] survives with its type intact — Halcyon may
-  /// match on it — but its condition moves from "the dylib has no
-  /// the legacy RAW entry" to "the dylib has no decode-into pair", which is
-  /// the entry this route now depends on.
   DngImage _decodeRawZeroCopy(String filePath) {
     if (!_initialized) {
       initialize();
-    }
-    if (!decodeIntoBufferAvailable) {
-      // Spec §4: typed exception, never a crash and never a silent fallback
-      // to the DNG parser.
-      throw RawUnavailableException(filePath);
     }
     return _decodeZeroCopy(filePath, isRaw: true);
   }
@@ -1282,11 +1175,8 @@ class DngDecoderService {
   }
 
   /// RAW twin of [_decodeDngToTransferable]; see [_decodeRawZeroCopy] for why
-  /// the bodies are identical and why [RawUnavailableException] survives.
+  /// the bodies are identical.
   _DecodeWorkerResult _decodeRawToTransferable(String filePath, int? maxDim) {
-    if (!decodeIntoBufferAvailable) {
-      throw RawUnavailableException(filePath);
-    }
     return _decodeDngToTransferable(filePath, maxDim, isRaw: true);
   }
 
@@ -1332,9 +1222,6 @@ class DngDecoderService {
 
   /// RAW twin of [_decodeDngToPointer]; see [_decodeRawZeroCopy].
   List<Object?> _decodeRawToPointer(String filePath, int? maxDim) {
-    if (!decodeIntoBufferAvailable) {
-      throw RawUnavailableException(filePath);
-    }
     return _decodeDngToPointer(filePath, maxDim, isRaw: true);
   }
 

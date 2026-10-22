@@ -40,9 +40,9 @@ typedef StillDecodeCall =
 typedef StillReleaseCall = void Function(Pointer<CeyxStillResult> out);
 
 /// Resolves one route's bindings from the SAME library `DngNativeBindings`
-/// loads, so the package has one dylib search order. Never throws: a missing
-/// dylib or a missing symbol both yield null, because one route being
-/// undecodable must not break the others.
+/// loads, so the package has one dylib search order. Never throws: a library
+/// that fails to load yields null, because one route being undecodable must
+/// not break the others.
 TBindings? loadStillRouteBindings<TBindings>(
   String? libraryPath,
   TBindings Function(DynamicLibrary library) fromLibrary,

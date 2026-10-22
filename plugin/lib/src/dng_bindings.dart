@@ -57,14 +57,12 @@ typedef DngDecoderWarmupForSizeNative =
 typedef DngDecoderWarmupForSizeDart = int Function(int width, int height);
 
 // R3-3: VkPipelineCache persistence (Android/Vulkan only; native returns -1
-// "unsupported" on other platforms/builds — see dng_ffi_api.h).
+// "unsupported" on other platforms/builds — see dng_ffi_api.h). Saving is
+// native-internal (after warmup and after each decode).
 typedef DngDecoderSetPipelineCachePathNative =
     ffi.Int32 Function(ffi.Pointer<Utf8> path);
 typedef DngDecoderSetPipelineCachePathDart =
     int Function(ffi.Pointer<Utf8> path);
-
-typedef DngDecoderSavePipelineCacheNative = ffi.Int32 Function();
-typedef DngDecoderSavePipelineCacheDart = int Function();
 
 typedef DngDecoderPipelineCacheStatusNative = ffi.Int32 Function();
 typedef DngDecoderPipelineCacheStatusDart = int Function();
@@ -85,10 +83,7 @@ typedef DngExtractPreviewJpegDart =
 typedef DngFreeBufferNative = ffi.Void Function(ffi.Pointer<ffi.Uint8> buffer);
 typedef DngFreeBufferDart = void Function(ffi.Pointer<ffi.Uint8> buffer);
 
-// R4 item 1: native decode-slot configuration. ADDITIVE — absent from every
-// dylib built before 2026-09-05, so these lookups MUST be guarded (Halcyon
-// pins a ceyx release whose decoder predates them; an unguarded lookup would
-// throw in the constructor and kill ALL decoding, not just slot config).
+// R4 item 1: native decode-slot configuration.
 typedef DngDecodeConfigureSlotsNative = ffi.Int32 Function(ffi.Int32 requested);
 typedef DngDecodeConfigureSlotsDart = int Function(int requested);
 
@@ -103,21 +98,15 @@ typedef DngDecodeRecommendationClassPixelsNative =
 typedef DngDecodeRecommendationClassPixelsDart = int Function(int index);
 
 // R4 WP10 (AMENDMENT 3): ONE format-agnostic probe/decode-into pair.
-//
-// ADDITIVE — absent from every dylib built before 2026-09-06 (including the
-// release Halcyon currently pins), so the lookup MUST be guarded like the slot
-// group above. Signatures are FROZEN by plan A3.3; the native half is written
-// against the same text.
+// Signatures are FROZEN by plan A3.3; the native half is written against the
+// same text.
 //
 // One pair, not two: the entries live in an ALWAYS-COMPILED translation unit
 // (`native/src/ffi/ceyx_decode_into_ffi.cpp`, which no cmake EXCLUDE filter
 // names), and the generic-RAW arm inside them is guarded in-source. So both
 // symbols exist in every build configuration — including
 // DNG_ENABLE_GENERIC_RAW=OFF, where a RAW input gets a clean
-// kCeyxErrFormatUnsupportedInBuild instead of a missing symbol. That is what
-// makes ONE availability flag correct here: the probe and the decode fail
-// TOGETHER for a format this build cannot handle, so there is no state in
-// which the pool believes a slot will be used and the worker ignores it.
+// kCeyxErrFormatUnsupportedInBuild from the probe instead of a missing symbol.
 typedef CeyxProbeOutputSizeNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,
@@ -149,14 +138,7 @@ typedef CeyxDecodeIntoBufferDart =
     );
 
 // Native-rotation spec Task 3: orientation-aware sibling of
-// ceyx_decode_into_buffer (spec §1.3, native-rotation-spec.md). ADDITIVE and
-// resolved with its OWN guarded lookup, per-symbol — NOT folded into the
-// `decodeIntoBufferAvailable` group above. This mirrors the pattern that
-// group's own doc comment warns about: a dylib may ship
-// `ceyx_decode_into_buffer` without yet shipping the oriented sibling (Task 2
-// lands after Task 3 in this campaign's sequencing), and Halcyon's own
-// lessons-learned records a guarded-lookup family that nulled an entire group
-// when one symbol was missing, silently shipping an absent feature.
+// ceyx_decode_into_buffer (spec §1.3, native-rotation-spec.md).
 typedef CeyxDecodeIntoBufferOrientedNative =
     ffi.Pointer<DngResult> Function(
       ffi.Pointer<Utf8> filePath,
@@ -176,10 +158,7 @@ typedef CeyxDecodeIntoBufferOrientedDart =
 
 // R4 (gpu-copy-elimination campaign): page-aligned allocator pair backing
 // CeyxNativeBufferPool's POOLED allocations (native/include/ceyx_decode_into.h
-// has the full contract). ADDITIVE — absent from every dylib built before
-// this campaign's Round 4, so the lookup MUST be guarded like every other
-// group above; a pool built against an older dylib falls back to ordinary
-// `malloc`, which keeps decoding correct and only forgoes the zero-copy wrap.
+// has the full contract).
 typedef CeyxPoolAlignedAllocNative =
     ffi.Pointer<ffi.Uint8> Function(ffi.Size byteCount);
 typedef CeyxPoolAlignedAllocDart =
@@ -193,7 +172,6 @@ typedef CeyxPoolAlignedFreeDart = void Function(ffi.Pointer<ffi.Uint8> ptr);
 // native side to release device regions of every arena lane above `floor`;
 // the return value is the BYTE COUNT released (0 means "nothing to release",
 // which is SUCCESS, not an error -- see native/include/raw_ffi_api.h).
-// ADDITIVE and its OWN guarded lookup, same reasoning as the pair above.
 typedef CeyxNativeIdleShrinkNative = ffi.Int64 Function(
   ffi.Int32 floor,
   ffi.Pointer<ffi.Pointer<ffi.Void>> idleSlots,
@@ -313,50 +291,62 @@ typedef CeyxYuv420ToRgba8Dart =
 class DngNativeBindings {
   final ffi.DynamicLibrary _lib;
 
-  // R4 item 1: guarded slot-configuration entries. Null together — they ship
-  // as one group, so a dylib exposing some but not all is a corrupt build and
-  // degrades to "unsupported" rather than half-working.
-  DngDecodeConfigureSlotsDart? _dngDecodeConfigureSlots;
-  DngDecodeConfiguredSlotsDart? _dngDecodeConfiguredSlots;
-  DngDecodeRecommendedSlotsDart? _dngDecodeRecommendedSlots;
-  DngDecodeRecommendationClassPixelsDart? _dngDecodeRecommendationClassPixels;
+  late final DngDecodeConfigureSlotsDart dngDecodeConfigureSlots;
+  late final DngDecodeConfiguredSlotsDart _dngDecodeConfiguredSlots;
+  late final DngDecodeRecommendedSlotsDart _dngDecodeRecommendedSlots;
+  late final DngDecodeRecommendationClassPixelsDart
+  _dngDecodeRecommendationClassPixels;
 
-  // R4 WP10: the guarded format-agnostic probe + decode-into pair. Null
-  // TOGETHER — they ship in one commit, so a dylib exposing one but not the
-  // other is a corrupt build and degrades to "unsupported" rather than
-  // half-working (a resolved decode-into with an absent probe would size every
-  // slot by guesswork).
-  CeyxProbeOutputSizeDart? _ceyxProbeOutputSize;
-  CeyxDecodeIntoBufferDart? _ceyxDecodeIntoBuffer;
+  /// R4 WP10 metadata-only output-extent probe. Format-agnostic: the native
+  /// side routes DNG vs generic-RAW internally.
+  late final CeyxProbeOutputSizeDart ceyxProbeOutputSize;
 
-  // Native-rotation spec Task 3: guarded PER-SYMBOL, independent of the pair
-  // above — see the typedef comment for why this must not be folded in.
-  CeyxDecodeIntoBufferOrientedDart? _ceyxDecodeIntoBufferOriented;
+  /// R4 WP10 decode-into-caller-buffer entry. Format-agnostic, as above.
+  late final CeyxDecodeIntoBufferDart ceyxDecodeIntoBuffer;
 
-  // R4 (gpu-copy-elimination campaign): the pool's aligned allocator pair.
-  // Null TOGETHER, same rule as the WP10 pair above — they ship in one commit,
-  // and a dylib exposing an aligned alloc without a matching free (or vice
-  // versa) is a corrupt build, not a degraded one.
-  CeyxPoolAlignedAllocDart? _ceyxPoolAlignedAlloc;
-  CeyxPoolAlignedFreeDart? _ceyxPoolAlignedFree;
+  /// Native-rotation `ceyx_decode_into_buffer_oriented` entry.
+  late final CeyxDecodeIntoBufferOrientedDart ceyxDecodeIntoBufferOriented;
 
-  CeyxNativeIdleShrinkDart? _ceyxNativeIdleShrink;
-  CeyxNativeReleaseGpuDart? _ceyxNativeReleaseGpu;
-  CeyxPhysicalMemoryBytesDart? _ceyxPhysicalMemoryBytes;
+  /// R4 page-aligned pool allocator and its matching free
+  /// (see native/include/ceyx_decode_into.h).
+  late final CeyxPoolAlignedAllocDart ceyxPoolAlignedAlloc;
+  late final CeyxPoolAlignedFreeDart ceyxPoolAlignedFree;
 
-  // mem8 T14: the format-taking entries and the upconvert. Guarded
-  // PER-SYMBOL, each in its own try — never as one group. A grouped lookup
-  // that nulls four fields because one symbol is missing ships a silently
-  // absent feature, which is the failure this file already records twice.
-  CeyxProbeOutputSizeFormatDart? _ceyxProbeOutputSizeFormat;
-  CeyxDecodeIntoBufferFormatDart? _ceyxDecodeIntoBufferFormat;
-  CeyxDecodeIntoBufferOrientedFormatDart? _ceyxDecodeIntoBufferOrientedFormat;
-  CeyxYuv420ToRgba8Dart? _ceyxYuv420ToRgba8;
+  /// mem8 T1 arena idle-release funnel (`ceyx_native_idle_shrink`).
+  late final CeyxNativeIdleShrinkDart ceyxNativeIdleShrink;
+
+  /// Terminal exit-time GPU release (`ceyx_native_release_gpu`).
+  late final CeyxNativeReleaseGpuDart ceyxNativeReleaseGpu;
+
+  /// `ceyx_physical_memory_bytes`: total physical RAM, 0 when unreadable.
+  late final CeyxPhysicalMemoryBytesDart ceyxPhysicalMemoryBytes;
+
+  // --- mem8 T14: the yuv420 arm ------------------------------------------
+
+  /// Format-aware probe.
+  late final CeyxProbeOutputSizeFormatDart ceyxProbeOutputSizeFormat;
+
+  /// Format-aware decode-into entry.
+  late final CeyxDecodeIntoBufferFormatDart ceyxDecodeIntoBufferFormat;
+
+  /// Format-aware oriented decode-into entry.
+  late final CeyxDecodeIntoBufferOrientedFormatDart
+  ceyxDecodeIntoBufferOrientedFormat;
+
+  /// The single native yuv420 -> RGBA8 upconvert (SR-11). The ONLY guarded
+  /// lookup in this class, because its absence comes from a real build
+  /// option, not from an older library: the symbol is compiled from
+  /// native/src/ffi/raw_ffi_api.cpp, which native/cmake/pipeline.cmake drops
+  /// when DNG_ENABLE_GENERIC_RAW=OFF. Null in such a build.
+  late final CeyxYuv420ToRgba8Dart? ceyxYuv420ToRgba8;
+
+  /// Whether this library exports T13's upconvert (false only in a
+  /// DNG_ENABLE_GENERIC_RAW=OFF build).
+  bool get yuv420UpconvertAvailable => ceyxYuv420ToRgba8 != null;
 
   late final DngDecoderWarmupForSizeDart dngDecoderWarmupForSize;
   // R3-3: pipeline cache persistence controls.
   late final DngDecoderSetPipelineCachePathDart dngDecoderSetPipelineCachePath;
-  late final DngDecoderSavePipelineCacheDart dngDecoderSavePipelineCache;
   late final DngDecoderPipelineCacheStatusDart dngDecoderPipelineCacheStatus;
   late final DngFreeResultDart dngFreeResult;
 
@@ -366,89 +356,6 @@ class DngNativeBindings {
   /// Pointer to the C `dng_free_result` function for NativeFinalizer (if we were finalizing the whole result)
   late final ffi.Pointer<ffi.NativeFunction<DngFreeResultNative>>
   dngFreeResultPtr;
-
-  /// Guarded access to the R4 item 1 slot-configuration entry. Null when the
-  /// loaded dylib predates the configurable native slot cap.
-  DngDecodeConfigureSlotsDart? get dngDecodeConfigureSlots =>
-      _dngDecodeConfigureSlots;
-
-  /// Whether this library exposes the configurable native slot cap.
-  bool get slotConfigAvailable => _dngDecodeConfigureSlots != null;
-
-  /// Guarded access to the R4 WP10 metadata-only output-extent probe. Null
-  /// when the loaded dylib predates the entry. Format-agnostic: the native
-  /// side routes DNG vs generic-RAW internally.
-  CeyxProbeOutputSizeDart? get ceyxProbeOutputSize => _ceyxProbeOutputSize;
-
-  /// Guarded access to the R4 WP10 decode-into-caller-buffer entry. Null when
-  /// the loaded dylib predates the entry. Format-agnostic, as above.
-  CeyxDecodeIntoBufferDart? get ceyxDecodeIntoBuffer => _ceyxDecodeIntoBuffer;
-
-  /// Guarded access to the R4 page-aligned pool allocator. Null when the
-  /// loaded dylib predates it — `CeyxNativeBufferPool` falls back to ordinary
-  /// `malloc` in that case (see native/include/ceyx_decode_into.h).
-  CeyxPoolAlignedAllocDart? get ceyxPoolAlignedAlloc => _ceyxPoolAlignedAlloc;
-
-  /// Guarded access to the matching aligned free. Always non-null exactly
-  /// when [ceyxPoolAlignedAlloc] is (see the constructor's shared try block).
-  CeyxPoolAlignedFreeDart? get ceyxPoolAlignedFree => _ceyxPoolAlignedFree;
-
-  /// Whether this dylib exports the aligned allocator pair.
-  bool get poolAlignedAllocatorAvailable =>
-      _ceyxPoolAlignedAlloc != null && _ceyxPoolAlignedFree != null;
-
-  /// Guarded access to the mem8 T1 arena idle-release funnel
-  /// (`ceyx_native_idle_shrink`). Null when the loaded dylib predates it —
-  /// callers SKIP the shrink and count a skip; see
-  /// `CeyxNativeBufferPool._nativeIdleShrink` for why tolerating an absent
-  /// symbol is right HERE and wrong for the yuv420 output entry (T14).
-  CeyxNativeIdleShrinkDart? get ceyxNativeIdleShrink => _ceyxNativeIdleShrink;
-
-  /// Guarded access to the terminal exit-time GPU release
-  /// (`ceyx_native_release_gpu`). Null when the loaded library predates it;
-  /// `CeyxGpuShutdown` then logs a loud skip. Tolerated, not thrown: the app is
-  /// still correct, it merely keeps the driver-teardown crash on close.
-  CeyxNativeReleaseGpuDart? get ceyxNativeReleaseGpu => _ceyxNativeReleaseGpu;
-
-  /// Guarded access to `ceyx_physical_memory_bytes`. Null when the loaded
-  /// library predates it.
-  CeyxPhysicalMemoryBytesDart? get ceyxPhysicalMemoryBytes =>
-      _ceyxPhysicalMemoryBytes;
-
-  /// Whether this library exposes the native idle-shrink funnel.
-  bool get nativeIdleShrinkAvailable => _ceyxNativeIdleShrink != null;
-
-  // --- mem8 T14: the yuv420 arm ------------------------------------------
-
-  /// Guarded access to the format-aware probe. Null on a library predating
-  /// T12.0's contract.
-  CeyxProbeOutputSizeFormatDart? get ceyxProbeOutputSizeFormat =>
-      _ceyxProbeOutputSizeFormat;
-
-  /// Guarded access to the format-aware decode-into entry.
-  CeyxDecodeIntoBufferFormatDart? get ceyxDecodeIntoBufferFormat =>
-      _ceyxDecodeIntoBufferFormat;
-
-  /// Guarded access to the format-aware oriented decode-into entry.
-  CeyxDecodeIntoBufferOrientedFormatDart?
-  get ceyxDecodeIntoBufferOrientedFormat => _ceyxDecodeIntoBufferOrientedFormat;
-
-  /// Guarded access to the single native yuv420 -> RGBA8 upconvert (SR-11).
-  CeyxYuv420ToRgba8Dart? get ceyxYuv420ToRgba8 => _ceyxYuv420ToRgba8;
-
-  /// Whether this library can service a non-rgba8 output format at all.
-  ///
-  /// Requires BOTH the probe and the unoriented decode entry: a decode whose
-  /// slot was sized by a format-blind probe is sized in the wrong units, and
-  /// under yuv420 the wrong direction is a heap overrun. The ORIENTED entry
-  /// is deliberately not in this conjunction — it is resolved per-symbol like
-  /// its format-agnostic sibling, and an oriented request degrades to the
-  /// unoriented path exactly as it does today.
-  bool get yuv420DecodeAvailable =>
-      _ceyxProbeOutputSizeFormat != null && _ceyxDecodeIntoBufferFormat != null;
-
-  /// Whether this library exports T13's upconvert.
-  bool get yuv420UpconvertAvailable => _ceyxYuv420ToRgba8 != null;
 
   /// Absolute path of the image this instance was actually loaded from, for
   /// [CeyxFormatUnsupportedException]'s third field.
@@ -461,216 +368,111 @@ class DngNativeBindings {
   /// Computed once, lazily, because it costs an FFI round trip.
   late final String loadedLibraryPath = _resolvedImagePath(_lib, '');
 
-  /// True only when BOTH WP10 symbols resolved. Partial availability is a
-  /// corrupt build and reports as unsupported, so the host falls back to the
-  /// allocating decode route as a whole rather than half-way through it.
-  ///
-  /// ONE flag for every format, because there is one symbol pair for every
-  /// format. A build that cannot decode generic RAW still EXPORTS both symbols
-  /// and answers a RAW input with `kCeyxErrFormatUnsupportedInBuild` from the
-  /// PROBE — so that case is handled by the probe returning no extent, not by
-  /// a second availability flag.
-  bool get decodeIntoBufferAvailable =>
-      _ceyxProbeOutputSize != null && _ceyxDecodeIntoBuffer != null;
-
-  /// Guarded access to the native-rotation `ceyx_decode_into_buffer_oriented`
-  /// entry. Null when the loaded dylib predates it. Resolved independently of
-  /// [decodeIntoBufferAvailable] on purpose (see the typedef comment above) —
-  /// a missing oriented symbol must never null out the unoriented group.
-  CeyxDecodeIntoBufferOrientedDart? get ceyxDecodeIntoBufferOriented =>
-      _ceyxDecodeIntoBufferOriented;
-
-  /// Whether the loaded dylib exports `ceyx_decode_into_buffer_oriented`.
-  /// Independent of [decodeIntoBufferAvailable]: a build may have the
-  /// unoriented entry without (yet) having the oriented sibling.
-  bool get decodeIntoBufferOrientedAvailable =>
-      _ceyxDecodeIntoBufferOriented != null;
-
-  /// The slot count the native layer is currently configured for, or null when
-  /// the dylib predates the entry.
-  int? configuredSlots() => _dngDecodeConfiguredSlots?.call();
+  /// The slot count the native layer is currently configured for.
+  int configuredSlots() => _dngDecodeConfiguredSlots();
 
   /// ADVISORY (ruling r-6): slots this machine is recommended to run for a
-  /// frame of [pixels]; pass 0 for the default 61 MP sizing frame. Null when
-  /// unsupported. Nothing clamps against this — it is for display only.
-  int? recommendedSlotsForPixels(int pixels) =>
-      _dngDecodeRecommendedSlots?.call(pixels);
+  /// frame of [pixels]; pass 0 for the default 61 MP sizing frame. Nothing
+  /// clamps against this — it is for display only.
+  int recommendedSlotsForPixels(int pixels) =>
+      _dngDecodeRecommendedSlots(pixels);
 
   /// Pixel count of recommendation class [index] (0 = 24 MP, 1 = 61 MP,
-  /// 2 = 108 MP), so the host need not hardcode the frame sizes. Null when
-  /// unsupported.
-  int? recommendationClassPixels(int index) =>
-      _dngDecodeRecommendationClassPixels?.call(index);
+  /// 2 = 108 MP), so the host need not hardcode the frame sizes.
+  int recommendationClassPixels(int index) =>
+      _dngDecodeRecommendationClassPixels(index);
 
-  /// The resolved native library, so sibling binding sets (HEIF) can attach to
-  /// the SAME image instead of re-running the candidate search and possibly
-  /// loading a different copy.
+  /// The resolved native library, so sibling binding sets (still, encode) can
+  /// attach to the SAME image instead of re-running the candidate search and
+  /// possibly loading a different copy.
   ffi.DynamicLibrary get library => _lib;
 
   DngNativeBindings._(this._lib) {
-    // R4 item 1. One try block for all four on purpose: they are added by the
-    // same commit and ship together, so partial availability means a corrupt
-    // build. Degrading the whole group to "unsupported" is safer than letting
-    // a caller configure the cap but be unable to read it back.
-    try {
-      _dngDecodeConfigureSlots = _lib
-          .lookupFunction<
-            DngDecodeConfigureSlotsNative,
-            DngDecodeConfigureSlotsDart
-          >('dng_decode_configure_slots');
-      _dngDecodeConfiguredSlots = _lib
-          .lookupFunction<
-            DngDecodeConfiguredSlotsNative,
-            DngDecodeConfiguredSlotsDart
-          >('dng_decode_configured_slots');
-      _dngDecodeRecommendedSlots = _lib
-          .lookupFunction<
-            DngDecodeRecommendedSlotsNative,
-            DngDecodeRecommendedSlotsDart
-          >('dng_decode_recommended_slots_for_pixels');
-      _dngDecodeRecommendationClassPixels = _lib
-          .lookupFunction<
-            DngDecodeRecommendationClassPixelsNative,
-            DngDecodeRecommendationClassPixelsDart
-          >('dng_decode_recommendation_class_pixels');
-    } catch (_) {
-      _dngDecodeConfigureSlots = null;
-      _dngDecodeConfiguredSlots = null;
-      _dngDecodeRecommendedSlots = null;
-      _dngDecodeRecommendationClassPixels = null;
-    }
+    dngDecodeConfigureSlots = _lib
+        .lookupFunction<
+          DngDecodeConfigureSlotsNative,
+          DngDecodeConfigureSlotsDart
+        >('dng_decode_configure_slots');
+    _dngDecodeConfiguredSlots = _lib
+        .lookupFunction<
+          DngDecodeConfiguredSlotsNative,
+          DngDecodeConfiguredSlotsDart
+        >('dng_decode_configured_slots');
+    _dngDecodeRecommendedSlots = _lib
+        .lookupFunction<
+          DngDecodeRecommendedSlotsNative,
+          DngDecodeRecommendedSlotsDart
+        >('dng_decode_recommended_slots_for_pixels');
+    _dngDecodeRecommendationClassPixels = _lib
+        .lookupFunction<
+          DngDecodeRecommendationClassPixelsNative,
+          DngDecodeRecommendationClassPixelsDart
+        >('dng_decode_recommendation_class_pixels');
 
-    // R4 WP10. One try block for both on purpose, same rule as the slot group
-    // above: they are added by the same commit, so partial availability means
-    // a corrupt build. Degrading the pair to "unsupported" keeps the pooled
-    // decode route unreachable rather than half-wired — a slot marked in use
-    // while the worker ignores its address is a leak that tests green.
-    //
-    // ONE group for every format (plan A3.1): these two live in an
-    // always-compiled TU, so there is no build in which one format's entry is
-    // present and another's is absent.
-    try {
-      _ceyxProbeOutputSize = _lib
-          .lookupFunction<CeyxProbeOutputSizeNative, CeyxProbeOutputSizeDart>(
-            'ceyx_probe_output_size',
-          );
-      _ceyxDecodeIntoBuffer = _lib
-          .lookupFunction<CeyxDecodeIntoBufferNative, CeyxDecodeIntoBufferDart>(
-            'ceyx_decode_into_buffer',
-          );
-    } catch (_) {
-      _ceyxProbeOutputSize = null;
-      _ceyxDecodeIntoBuffer = null;
-    }
+    ceyxProbeOutputSize = _lib
+        .lookupFunction<CeyxProbeOutputSizeNative, CeyxProbeOutputSizeDart>(
+          'ceyx_probe_output_size',
+        );
+    ceyxDecodeIntoBuffer = _lib
+        .lookupFunction<CeyxDecodeIntoBufferNative, CeyxDecodeIntoBufferDart>(
+          'ceyx_decode_into_buffer',
+        );
+    ceyxDecodeIntoBufferOriented = _lib
+        .lookupFunction<
+          CeyxDecodeIntoBufferOrientedNative,
+          CeyxDecodeIntoBufferOrientedDart
+        >('ceyx_decode_into_buffer_oriented');
 
-    // Native-rotation spec Task 3: its OWN try block, deliberately separate
-    // from the pair above. A missing oriented symbol must not null out the
-    // unoriented `ceyx_decode_into_buffer` group.
-    try {
-      _ceyxDecodeIntoBufferOriented = _lib
-          .lookupFunction<
-            CeyxDecodeIntoBufferOrientedNative,
-            CeyxDecodeIntoBufferOrientedDart
-          >('ceyx_decode_into_buffer_oriented');
-    } catch (_) {
-      _ceyxDecodeIntoBufferOriented = null;
-    }
+    ceyxPoolAlignedAlloc = _lib
+        .lookupFunction<CeyxPoolAlignedAllocNative, CeyxPoolAlignedAllocDart>(
+          'ceyx_pool_aligned_alloc',
+        );
+    ceyxPoolAlignedFree = _lib
+        .lookupFunction<CeyxPoolAlignedFreeNative, CeyxPoolAlignedFreeDart>(
+          'ceyx_pool_aligned_free',
+        );
 
-    // R4 (gpu-copy-elimination campaign): the pool's aligned allocator pair.
-    // Its OWN try block, same reasoning as the oriented lookup above — a
-    // dylib predating this pair must not null out any of the groups already
-    // resolved.
-    try {
-      _ceyxPoolAlignedAlloc = _lib
-          .lookupFunction<CeyxPoolAlignedAllocNative, CeyxPoolAlignedAllocDart>(
-            'ceyx_pool_aligned_alloc',
-          );
-      _ceyxPoolAlignedFree = _lib
-          .lookupFunction<CeyxPoolAlignedFreeNative, CeyxPoolAlignedFreeDart>(
-            'ceyx_pool_aligned_free',
-          );
-    } catch (_) {
-      _ceyxPoolAlignedAlloc = null;
-      _ceyxPoolAlignedFree = null;
-    }
+    ceyxNativeIdleShrink = _lib
+        .lookupFunction<CeyxNativeIdleShrinkNative, CeyxNativeIdleShrinkDart>(
+          'ceyx_native_idle_shrink',
+        );
+    ceyxNativeReleaseGpu = _lib
+        .lookupFunction<CeyxNativeReleaseGpuNative, CeyxNativeReleaseGpuDart>(
+          'ceyx_native_release_gpu',
+        );
+    ceyxPhysicalMemoryBytes = _lib
+        .lookupFunction<
+          CeyxPhysicalMemoryBytesNative,
+          CeyxPhysicalMemoryBytesDart
+        >('ceyx_physical_memory_bytes');
 
-    // mem8 T1/T2 (SR-1): the arena idle-release funnel. Its OWN try block,
-    // same reasoning as every guarded lookup above — a dylib predating this
-    // campaign must not null out the groups already resolved.
-    try {
-      _ceyxNativeIdleShrink = _lib
-          .lookupFunction<CeyxNativeIdleShrinkNative, CeyxNativeIdleShrinkDart>(
-            'ceyx_native_idle_shrink',
-          );
-    } catch (_) {
-      _ceyxNativeIdleShrink = null;
-    }
+    ceyxProbeOutputSizeFormat = _lib
+        .lookupFunction<
+          CeyxProbeOutputSizeFormatNative,
+          CeyxProbeOutputSizeFormatDart
+        >('ceyx_probe_output_size_format');
+    ceyxDecodeIntoBufferFormat = _lib
+        .lookupFunction<
+          CeyxDecodeIntoBufferFormatNative,
+          CeyxDecodeIntoBufferFormatDart
+        >('ceyx_decode_into_buffer_format');
+    ceyxDecodeIntoBufferOrientedFormat = _lib
+        .lookupFunction<
+          CeyxDecodeIntoBufferOrientedFormatNative,
+          CeyxDecodeIntoBufferOrientedFormatDart
+        >('ceyx_decode_into_buffer_oriented_format');
 
-    // M1 T-G (IC9): the terminal exit-time GPU release. Its OWN try block, so a
-    // library predating it keeps every group resolved above.
+    // Guarded: see [ceyxYuv420ToRgba8] for the build option that drops it.
+    CeyxYuv420ToRgba8Dart? yuv420ToRgba8;
     try {
-      _ceyxNativeReleaseGpu = _lib
-          .lookupFunction<CeyxNativeReleaseGpuNative, CeyxNativeReleaseGpuDart>(
-            'ceyx_native_release_gpu',
-          );
-    } catch (_) {
-      _ceyxNativeReleaseGpu = null;
-    }
-
-    // M4.3 (fork A2): its OWN try block, so a library predating it keeps every
-    // group resolved above.
-    try {
-      _ceyxPhysicalMemoryBytes = _lib
-          .lookupFunction<
-            CeyxPhysicalMemoryBytesNative,
-            CeyxPhysicalMemoryBytesDart
-          >('ceyx_physical_memory_bytes');
-    } catch (_) {
-      _ceyxPhysicalMemoryBytes = null;
-    }
-
-    // mem8 T14 (T12.0's frozen contract): four separate try blocks, one per
-    // symbol. A library predating the contract resolves none of them and the
-    // binding raises a HARD typed failure at submit (R-J) — never a null,
-    // never a silent rgba8 fallback.
-    try {
-      _ceyxProbeOutputSizeFormat = _lib
-          .lookupFunction<
-            CeyxProbeOutputSizeFormatNative,
-            CeyxProbeOutputSizeFormatDart
-          >('ceyx_probe_output_size_format');
-    } catch (_) {
-      _ceyxProbeOutputSizeFormat = null;
-    }
-
-    try {
-      _ceyxDecodeIntoBufferFormat = _lib
-          .lookupFunction<
-            CeyxDecodeIntoBufferFormatNative,
-            CeyxDecodeIntoBufferFormatDart
-          >('ceyx_decode_into_buffer_format');
-    } catch (_) {
-      _ceyxDecodeIntoBufferFormat = null;
-    }
-
-    try {
-      _ceyxDecodeIntoBufferOrientedFormat = _lib
-          .lookupFunction<
-            CeyxDecodeIntoBufferOrientedFormatNative,
-            CeyxDecodeIntoBufferOrientedFormatDart
-          >('ceyx_decode_into_buffer_oriented_format');
-    } catch (_) {
-      _ceyxDecodeIntoBufferOrientedFormat = null;
-    }
-
-    try {
-      _ceyxYuv420ToRgba8 = _lib
+      yuv420ToRgba8 = _lib
           .lookupFunction<CeyxYuv420ToRgba8Native, CeyxYuv420ToRgba8Dart>(
             'ceyx_yuv420_to_rgba8',
           );
     } catch (_) {
-      _ceyxYuv420ToRgba8 = null;
+      yuv420ToRgba8 = null;
     }
+    ceyxYuv420ToRgba8 = yuv420ToRgba8;
 
     dngDecoderWarmupForSize = _lib
         .lookupFunction<
@@ -684,11 +486,6 @@ class DngNativeBindings {
           DngDecoderSetPipelineCachePathNative,
           DngDecoderSetPipelineCachePathDart
         >('dng_decoder_set_pipeline_cache_path');
-    dngDecoderSavePipelineCache = _lib
-        .lookupFunction<
-          DngDecoderSavePipelineCacheNative,
-          DngDecoderSavePipelineCacheDart
-        >('dng_decoder_save_pipeline_cache');
     dngDecoderPipelineCacheStatus = _lib
         .lookupFunction<
           DngDecoderPipelineCacheStatusNative,
@@ -755,8 +552,7 @@ class DngNativeBindings {
 
   /// Load bindings from an explicit dylib path, bypassing the
   /// platform-specific candidate search in [load]. Useful for host apps with
-  /// non-standard library layouts, and for tests that need to exercise the
-  /// guarded legacy sized-decode lookup against a specific dylib
+  /// non-standard library layouts, and for tests that need a specific dylib
   /// without depending on the app-bundle / script-relative search paths that
   /// only resolve at runtime.
   factory DngNativeBindings.fromPath(String path) =>
@@ -1024,9 +820,10 @@ DngNativeBindings? _resolveSharedBindings() {
 /// maths, because two implementations of one conversion eventually disagree
 /// and the disagreement shows up as a subtly wrong image, not as an error.
 ///
-/// Throws [CeyxFormatUnsupportedException] when the loaded library predates
-/// T13 — R-J's hard failure. A missing converter cannot be worked around in
-/// Dart, so returning silently (or falling back) is forbidden.
+/// Throws [CeyxFormatUnsupportedException] when no library loads or the
+/// library was built with DNG_ENABLE_GENERIC_RAW=OFF (which drops the
+/// converter) — R-J's hard failure. A missing converter cannot be worked
+/// around in Dart, so returning silently (or falling back) is forbidden.
 /// Throws [ArgumentError] when the native entry rejects the arguments (a
 /// destination smaller than `w*h*4`, a null pointer, a non-positive extent).
 void ceyxYuv420ToRgba8({

@@ -196,17 +196,16 @@ const String kMsgConfigSlots = 'config_slots';
 
 /// `[kMsgSlotsAck, int effective, int? rec24, int? rec61, int? rec108]`
 ///
-/// `effective` is the value the native layer actually adopted, or -1 when the
-/// loaded dylib predates the configurable cap. The pool logs any difference
-/// from the request, because a silently narrowed cap is the exact defect class
-/// R4 item 1 exists to remove.
+/// `effective` is the value the native layer actually adopted. The pool logs
+/// any difference from the request, because a silently narrowed cap is the
+/// exact defect class R4 item 1 exists to remove.
 ///
 /// The three trailing values are this machine's ADVISORY recommended widths
 /// for the 24 MP / 61 MP / 108 MP resolution classes (ruling r-6), so the
 /// host's settings UI can display them. They ride along on the ack rather than
 /// having their own request because the UI isolate deliberately never opens
 /// the dylib — only pool workers do — and these figures are constant for the
-/// life of the process. Absent (short message) when unsupported.
+/// life of the process.
 const String kMsgSlotsAck = 'slots_ack';
 
 const String _kMsgExit = 'exit';
@@ -744,14 +743,13 @@ class CeyxDecodePool {
   int get nativeSlotTarget => _nativeSlotTarget;
 
   /// The effective cap the native layer reported, or null before the first ack
-  /// (no worker has loaded the library yet). `-1` means the loaded dylib
-  /// predates the configurable cap. A positive value below [nativeSlotTarget]
+  /// (no worker has loaded the library yet). A value below [nativeSlotTarget]
   /// means the dylib bounded the request, which is logged loudly.
   int? get lastNativeSlotEffective => _lastNativeSlotEffective;
 
   /// This machine's ADVISORY recommended decode widths for the 24 MP / 61 MP /
-  /// 108 MP resolution classes, in that order. Null until a worker running a
-  /// dylib that supports the query has reported them.
+  /// 108 MP resolution classes, in that order. Null until a worker has
+  /// reported them.
   ///
   /// Ruling r-6: for DISPLAY ONLY. No code path may clamp the user's setting
   /// against these values.
@@ -861,9 +859,9 @@ class CeyxDecodePool {
     return job.completer.future;
   }
 
-  /// Whether a decode may take the pooled decode-into route: the dylib must
-  /// export the entry pair. That a pool exists to take a slot from is a
-  /// type-level guarantee since D2, not a runtime check.
+  /// Whether a decode may take the pooled decode-into route: the native
+  /// library must load on the pool's isolate. That a pool exists to take a
+  /// slot from is a type-level guarantee since D2, not a runtime check.
   ///
   /// Deliberately NOT per-path. The entries are format-agnostic, so there is
   /// nothing to ask about a path here; a format this build cannot decode is
@@ -872,48 +870,33 @@ class CeyxDecodePool {
   bool get _pooledRouteEnabled =>
       debugDecodeIntoAvailable ?? _libraryDecodeInto();
 
-  /// The availability flag read off the loaded library, resolved once.
+  /// Whether the native library loads on the pool's isolate, resolved once.
   ///
   /// A failure to open the library is NOT rethrown here (unlike
   /// [_freeBindings], where a missing free symbol would mean a permanent
-  /// leak): "cannot ask" and "not present" both mean the pooled route stays
-  /// unreachable, which is exactly today's behaviour.
+  /// leak): a library that cannot load leaves the pooled route and the
+  /// yuv420 route unreachable.
   bool _libraryDecodeInto() {
-    final cached = _decodeIntoCache;
+    final cached = _libraryLoadsCache;
     if (cached != null) return cached;
     bool resolved;
     try {
-      resolved = _freeBindings.decodeIntoBufferAvailable;
+      _freeBindings;
+      resolved = true;
     } catch (e) {
-      logger('pool|DECODE_INTO_UNAVAILABLE|$e');
+      logger('pool|LIBRARY_UNAVAILABLE|$e');
       resolved = false;
     }
-    _decodeIntoCache = resolved;
+    _libraryLoadsCache = resolved;
     return resolved;
   }
 
-  bool? _decodeIntoCache;
+  bool? _libraryLoadsCache;
 
-  /// Whether the loaded library can service a non-rgba8 format at all.
-  /// Resolved once, like [_libraryDecodeInto]; "cannot ask" is "not present",
-  /// and the R-J throw then reports the sentinel path.
-  bool get _yuv420Available {
-    final override = debugYuv420Available;
-    if (override != null) return override;
-    final cached = _yuv420Cache;
-    if (cached != null) return cached;
-    bool resolved;
-    try {
-      resolved = _freeBindings.yuv420DecodeAvailable;
-    } catch (e) {
-      logger('pool|YUV420_UNAVAILABLE|$e');
-      resolved = false;
-    }
-    _yuv420Cache = resolved;
-    return resolved;
-  }
-
-  bool? _yuv420Cache;
+  /// Whether the loaded library can service a non-rgba8 format at all: the
+  /// format-taking entries are mandatory lookups, so this is "the library
+  /// loads". When it does not, the R-J throw reports the sentinel path.
+  bool get _yuv420Available => debugYuv420Available ?? _libraryDecodeInto();
 
   /// Whether the loaded library exports the yuv420 DECODE entries.
   ///
@@ -930,11 +913,10 @@ class CeyxDecodePool {
   /// (`ceyx_yuv420_to_rgba8`).
   ///
   /// SEPARATE FROM [yuv420DecodeAvailable] ON PURPOSE. The two are different
-  /// symbol sets resolved independently (`dng_bindings.dart:527` vs `:531`),
-  /// and a library carrying one without the other is exactly the stale-dylib
-  /// state R-J exists to report. Folding them into a single bool would name
-  /// the wrong missing symbol in the exception and send a maintainer to the
-  /// wrong half of the library.
+  /// conditions: the decode entries are always present in a loadable library,
+  /// while the upconvert is dropped by a DNG_ENABLE_GENERIC_RAW=OFF build.
+  /// Folding them into a single bool would name the wrong missing symbol in
+  /// the exception and send a maintainer to the wrong half of the library.
   bool get yuv420UpconvertAvailable {
     final override = debugYuv420UpconvertAvailable ?? debugYuv420Available;
     if (override != null) return override;
@@ -1103,7 +1085,7 @@ class CeyxDecodePool {
     final width = size[0] as int;
     final height = size[1] as int;
     if (width <= 0 || height <= 0 || width * height > _kMaxProbedPixels) {
-      // Non-positive: the dylib predates the entry for this route, or the probe
+      // Non-positive: this build has no decoder for the format, or the probe
       // failed. Above the ceiling: the answer cannot describe a real image, so
       // it is the same "no pooled route" state rather than an allocation
       // request — a probe answer is untrusted input, and turning an implausible
@@ -1217,8 +1199,7 @@ class CeyxDecodePool {
   /// value or its error, never a [CeyxPoolOutcome.discarded]. It is also never
   /// coalesced with another submission (each call encodes a distinct buffer).
   ///
-  /// Throws [CeyxEncodeUnavailableException] when the loaded dylib lacks the
-  /// encode symbols, or a `CeyxEncodeException`/`ArgumentError` mirroring the
+  /// Throws a `CeyxEncodeException`/`ArgumentError` mirroring the
   /// worker's own validation — identical to [CeyxEncodeService]'s existing
   /// throw contract, so a caller's existing fallback policy applies unchanged.
   Future<Uint8List> submitEncode({
@@ -1274,11 +1255,7 @@ class CeyxDecodePool {
   /// `kCeyxEncodeErrBadBufferSize` check sees the ACTUAL allocation, not a
   /// recomputed guess that could be wrong for a padded slot.
   ///
-  /// Same non-cancellable, non-coalesced contract as [submitEncode]. Throws
-  /// [CeyxFormatUnsupportedException] (format: yuv420, missingSymbol:
-  /// 'ceyx_encode_jpeg_yuv420') when the loaded dylib predates this entry —
-  /// R-J's rule: no silent fallback to the rgba8 encoder, which would
-  /// misinterpret the planar bytes.
+  /// Same non-cancellable, non-coalesced contract as [submitEncode].
   Future<Uint8List> submitEncodeYuv420({
     required int srcAddress,
     required int srcCapacity,
@@ -1788,12 +1765,7 @@ class CeyxDecodePool {
           'pool|worker=${worker.index}|slots|requested=$_nativeSlotTarget'
           '|effective=$effective',
         );
-        if (effective < 0) {
-          logger(
-            'pool|SLOT_CONFIG_UNSUPPORTED|library predates the configurable '
-            'native slot cap',
-          );
-        } else if (effective != _nativeSlotTarget) {
+        if (effective != _nativeSlotTarget) {
           // Under ruling r-6 nothing should narrow the user's request, so this
           // line means the dylib disagreed and we want it loud, not absorbed.
           logger(
@@ -1812,9 +1784,8 @@ class CeyxDecodePool {
           if (worker.sendPort != null) {
             if (worker.lastSlotResendTarget != _nativeSlotTarget) {
               // Ask this worker to try the CURRENT target. Guarded so a dylib
-              // that genuinely cannot honour the value (or predates the
-              // feature, though that case returns -1 above) is asked at most
-              // once per target instead of retried forever.
+              // that genuinely cannot honour the value is asked at most once
+              // per target instead of retried forever.
               worker.lastSlotResendTarget = _nativeSlotTarget;
               worker.sendPort!.send(<Object?>[
                 kMsgConfigSlots,
@@ -2424,8 +2395,8 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
   // The ack is sent before kMsgReady; Dart guarantees per-port message order,
   // and the pool's kMsgSlotsAck case does not require worker.ready, so it is
   // not dropped.
-  // Builds the ack, appending this machine's advisory recommendations when the
-  // dylib supports the query. Kept in one place so the bootstrap ack and the
+  // Builds the ack, appending this machine's advisory recommendations. Kept in
+  // one place so the bootstrap ack and the
   // live-reconfigure ack cannot drift into different shapes.
   List<Object?> slotsAck(int effective) {
     final r24 = service.nativeRecommendedSlots(
@@ -2437,9 +2408,6 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     final r108 = service.nativeRecommendedSlots(
       pixels: service.nativeRecommendationClassPixels(2),
     );
-    if (r24 < 0 || r61 < 0 || r108 < 0) {
-      return <Object?>[kMsgSlotsAck, effective];
-    }
     return <Object?>[kMsgSlotsAck, effective, r24, r61, r108];
   }
 
@@ -2483,8 +2451,8 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
             bytes == null ? null : TransferableTypedData.fromList([bytes]),
           ]);
         case CeyxPoolJobType.probeSize:
-          // WP10: metadata only. Zero/zero means "not knowable here" (the
-          // dylib predates this route's entry, or the probe failed) and the
+          // WP10: metadata only. Zero/zero means "not knowable here" (this
+          // build has no decoder for the format, or the probe failed) and the
           // pool caches that as "no pooled route" rather than re-asking.
           final size = service.probeOutputSize(path, maxDim: maxDim);
           poolPort.send(<Object?>[
@@ -2542,9 +2510,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
                 e.height,
               ]);
             }
-          } else if (dstAddress != 0 &&
-              exifOrientation != 1 &&
-              service.decodeIntoBufferOrientedAvailable) {
+          } else if (dstAddress != 0 && exifOrientation != 1) {
             try {
               final image = service.decodeIntoPointerOriented(
                 path,
@@ -2566,7 +2532,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
                 e.height,
               ]);
             }
-          } else if (dstAddress != 0 && service.decodeIntoBufferAvailable) {
+          } else if (dstAddress != 0) {
             try {
               final image = service.decodeIntoPointer(
                 path,
@@ -2602,11 +2568,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
             poolPort.send(<Object?>[kMsgResult, requestId, ...image]);
           }
         case CeyxPoolJobType.encode:
-          final result = _encodeOnPoolWorker(
-            lib,
-            encodeArgs!,
-            encodeBindingsHost.loadedLibraryPath,
-          );
+          final result = _encodeOnPoolWorker(lib, encodeArgs!);
           poolPort.send(<Object?>[kMsgResult, requestId, result]);
       }
     } catch (e) {
@@ -2712,15 +2674,11 @@ void _freeAddress(int address) =>
 TransferableTypedData _encodeOnPoolWorker(
   DynamicLibrary lib,
   List<Object?> args,
-  String libraryPath,
 ) {
   if (args.length >= 6 && args[5] == 'yuv420') {
-    return _encodeYuv420OnPoolWorker(lib, args, libraryPath);
+    return _encodeYuv420OnPoolWorker(lib, args);
   }
   final bindings = CeyxEncodeBindings.fromLibrary(lib);
-  if (!bindings.available) {
-    throw CeyxEncodeUnavailableException();
-  }
 
   final rgbaPtr = Pointer<Uint8>.fromAddress(args[0] as int);
   final width = args[1] as int;
@@ -2768,23 +2726,11 @@ TransferableTypedData _encodeOnPoolWorker(
 
 /// 2026-09-20 direct-encode contract: the yuv420 arm of [_encodeOnPoolWorker].
 /// `args` is `[srcAddress, srcCapacity, width, height, quality, 'yuv420']`.
-///
-/// Throws [CeyxFormatUnsupportedException] (R-J) rather than falling back to
-/// the rgba8 encoder when the loaded dylib predates this entry — a silent
-/// rgba8 call on planar bytes would misinterpret them, not merely degrade.
 TransferableTypedData _encodeYuv420OnPoolWorker(
   DynamicLibrary lib,
   List<Object?> args,
-  String libraryPath,
 ) {
-  final bindings = CeyxEncodeYuv420Bindings.fromLibrary(lib);
-  if (!bindings.available) {
-    throw CeyxFormatUnsupportedException(
-      format: CeyxOutputFormat.yuv420,
-      missingSymbol: 'ceyx_encode_jpeg_yuv420',
-      libraryPath: libraryPath,
-    );
-  }
+  final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
   final srcPtr = Pointer<Uint8>.fromAddress(args[0] as int);
   final srcCapacity = args[1] as int;
@@ -2792,16 +2738,10 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
   final height = args[3] as int;
   final quality = args[4] as int;
 
-  // ceyx_encode_free is the SAME release entry the rgba8/webp arm uses
-  // (ceyx_encode_api.h:206-207: "Releases a buffer handed out by either
-  // encoder"), so the legacy group's binding is reused here rather than
-  // re-declaring a fourth guarded lookup for one symbol.
-  final freeBindings = CeyxEncodeBindings.fromLibrary(lib);
-
   final outPtr = calloc<Pointer<Uint8>>();
   final outLenPtr = calloc<Size>();
   try {
-    final result = bindings.encode(
+    final result = bindings.jpegYuv420(
       srcPtr,
       srcCapacity,
       width,
@@ -2814,10 +2754,7 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
     if (result != CeyxEncodeErrorCode.success) {
       // Contract: *out is NULL and *out_len is 0 on failure, so nothing to
       // free here.
-      throw CeyxEncodeException(
-        result,
-        freeBindings.available ? freeBindings.errorName(result) : 'code:$result',
-      );
+      throw CeyxEncodeException(result, bindings.errorName(result));
     }
 
     final buffer = outPtr.value;
@@ -2825,9 +2762,7 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
     if (buffer == nullptr || len == 0) {
       throw CeyxEncodeException(
         CeyxEncodeErrorCode.encodeFailed,
-        freeBindings.available
-            ? freeBindings.errorName(CeyxEncodeErrorCode.encodeFailed)
-            : 'code:${CeyxEncodeErrorCode.encodeFailed}',
+        bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
       );
     }
 
@@ -2835,7 +2770,7 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
       final encoded = Uint8List.fromList(buffer.asTypedList(len));
       return TransferableTypedData.fromList([encoded]);
     } finally {
-      if (freeBindings.available) freeBindings.free(buffer);
+      bindings.free(buffer);
     }
   } finally {
     calloc.free(outPtr);

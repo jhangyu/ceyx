@@ -15,270 +15,215 @@
 # `group = ""` means mandatory (looked up unconditionally). A
 # non-empty group means the lookup sits inside a guarded try/catch
 # cluster (S-G3) -- see KNOWN_GROUP_IDS in the generator for the
-# plan-named ids and the derivation rule for the rest.
+# named ids and the derivation rule for the rest.
 #
 # [[group]] declares, per guarded cluster, which legs are expected
-# to have it (S-G3's expected_on). Default is all four legs --
+# to have it (S-G3's expected_on): all four legs --
 # assert_exports.py turns an ABSENT on an expecting leg into a
-# failure, never a silent degrade. EXCEPTION: legacy/backward-compat
-# groups (legacy_decode, debug_pool, sized_decode, raw) get an EMPTY
-# expected_on -- their own Dart comments say they are absent from
-# every CURRENT dylib and exist only for pinned OLD dylibs loaded by
-# symbol-absence tests, so ABSENT there is never a failure.
+# failure, never a silent degrade.
 
 [[group]]
-id          = "arena_idle_shrink"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "encode"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "encode_v2"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "encode_yuv420"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "gpu_release"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "oriented"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "physical_memory"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "pool_aligned"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "slot_config"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "still"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "wp10_decode_into_buffer"
-expected_on = ["macos", "linux", "windows", "android"]
-
-[[group]]
-id          = "yuv420"
+id          = "generic_raw"
 expected_on = ["macos", "linux", "windows", "android"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer"
 platforms  = "all"
-group      = "wp10_decode_into_buffer"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_format"
 platforms  = "all"
-group      = "yuv420"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_oriented"
 platforms  = "all"
-group      = "oriented"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_decode_into_buffer_oriented_format"
 platforms  = "all"
-group      = "yuv420"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_error_name"
 platforms  = "all"
-group      = "encode"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_free"
 platforms  = "all"
-group      = "encode"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_jpeg_rgba8"
 platforms  = "all"
-group      = "encode"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_jpeg_yuv420"
 platforms  = "all"
-group      = "encode_yuv420"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_rgba8"
 platforms  = "all"
-group      = "encode_v2"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
-dart_sites = ["plugin/lib/src/encode_bindings_v2.dart"]
+dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_supports"
 platforms  = "all"
-group      = "encode_v2"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
-dart_sites = ["plugin/lib/src/encode_bindings_v2.dart"]
+dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_encode_webp_rgba8"
 platforms  = "all"
-group      = "encode"
+group      = ""
 source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_native_idle_shrink"
 platforms  = "all"
-group      = "arena_idle_shrink"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_native_release_gpu"
 platforms  = "all"
-group      = "gpu_release"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_physical_memory_bytes"
 platforms  = "all"
-group      = "physical_memory"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_pool_aligned_alloc"
 platforms  = "all"
-group      = "pool_aligned"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_pool_aligned_free"
 platforms  = "all"
-group      = "pool_aligned"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_probe_output_size"
 platforms  = "all"
-group      = "wp10_decode_into_buffer"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_probe_output_size_format"
 platforms  = "all"
-group      = "yuv420"
+group      = ""
 source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_decode_rgba"
 platforms  = "all"
-group      = "still"
+group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_decode_supports"
 platforms  = "all"
-group      = "still"
+group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_error_name"
 platforms  = "all"
-group      = "still"
+group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_probe"
 platforms  = "all"
-group      = "still"
+group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_still_release"
 platforms  = "all"
-group      = "still"
+group      = ""
 source     = "native/src/ffi/still_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/still_bindings.dart"]
 
 [[symbol]]
 name       = "ceyx_yuv420_to_rgba8"
 platforms  = "all"
-group      = "yuv420"
+group      = "generic_raw"
 source     = "native/src/ffi/raw_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_configure_slots"
 platforms  = "all"
-group      = "slot_config"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_configured_slots"
 platforms  = "all"
-group      = "slot_config"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_recommendation_class_pixels"
 platforms  = "all"
-group      = "slot_config"
+group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
 name       = "dng_decode_recommended_slots_for_pixels"
 platforms  = "all"
-group      = "slot_config"
-source     = "native/src/ffi/dng_ffi_api.cpp"
-dart_sites = ["plugin/lib/src/dng_bindings.dart"]
-
-[[symbol]]
-name       = "dng_decoder_pipeline_cache_status"
-platforms  = "all"
 group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
-name       = "dng_decoder_save_pipeline_cache"
+name       = "dng_decoder_pipeline_cache_status"
 platforms  = "all"
 group      = ""
 source     = "native/src/ffi/dng_ffi_api.cpp"

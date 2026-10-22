@@ -94,50 +94,6 @@ void fakePoolWorker(List<Object?> bootstrap) {
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// R4 item 1: stands in for a dylib that predates the configurable slot cap,
-/// where `DngDecoderService.configureNativeSlots` returns -1. Proves the pool
-/// logs the divergence and keeps the worker alive.
-void unsupportedSlotsWorker(List<Object?> bootstrap) {
-  final poolPort = bootstrap[0] as SendPort;
-  final nativeSlotTarget = bootstrap.length > 3 ? bootstrap[3] as int : 0;
-  if (nativeSlotTarget > 0) {
-    poolPort.send(<Object?>[kMsgSlotsAck, -1]);
-  }
-  final jobs = ReceivePort();
-  jobs.listen((Object? message) {
-    final msg = message as List<Object?>;
-    if (msg[0] == kMsgShutdown) {
-      jobs.close();
-      return;
-    }
-    if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, -1]);
-      return;
-    }
-    final requestId = msg[1] as int;
-    final type = CeyxPoolJobType.values[msg[2] as int];
-    if (type == CeyxPoolJobType.probe) {
-      poolPort.send(<Object?>[
-        kMsgResult,
-        requestId,
-        TransferableTypedData.fromList([Uint8List.fromList([1, 2, 3])]),
-      ]);
-    } else {
-      final buf = calloc<Uint8>(2 * 2 * 4);
-      poolPort.send(<Object?>[
-        kMsgResult,
-        requestId,
-        buf.address,
-        2,
-        2,
-        1.0,
-        2.0,
-      ]);
-    }
-  });
-  poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
-}
-
 /// Boots immediately for workers 0 and 1 but stalls worker 2's boot ack by
 /// [_staggeredBootDelay] — models a worker spawned right before a width
 /// change that is still booting when the change happens, so it carries the
@@ -592,11 +548,18 @@ void main() {
     // spy (and restore this default via `addTearDown`) to observe frees.
     CeyxDecodePool.debugNativeFree =
         (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
+    // The fake workers below never load the native library, so the route
+    // decision must not either: without this, a host where the real library
+    // IS reachable (DNG_NATIVE_BUILD_DIR set) sends every decode down the
+    // pooled probe-then-decode route the fakes do not model. Groups that test
+    // the pooled route opt in with `true` in their own setUp.
+    CeyxDecodePool.debugDecodeIntoAvailable = false;
   });
 
   tearDown(() async {
     await pool.dispose();
     CeyxDecodePool.logger = (_) {};
+    CeyxDecodePool.debugDecodeIntoAvailable = null;
   });
 
   test(
@@ -1009,24 +972,6 @@ void main() {
       isFalse,
       reason: 'nothing on the Dart path may narrow the user request',
     );
-  });
-
-  test('TC-959: an unsupported library is logged loudly, not silently', () async {
-    // The pinned dylib predates the configurable cap, so -1 is the EXPECTED
-    // answer until the pin bump. It must be visible rather than absorbed.
-    pool = CeyxDecodePool(width: 2, entryPoint: unsupportedSlotsWorker);
-    await pool.decode('a.dng');
-    pool.width = 4;
-    await pool.decode('b.dng');
-
-    expect(pool.lastNativeSlotEffective, equals(-1));
-    expect(
-      logLines.any((l) => l.contains('SLOT_CONFIG_UNSUPPORTED')),
-      isTrue,
-    );
-    // The worker must survive the ack; an unhandled message would have killed
-    // it through the `default:` arm of the pool's message switch.
-    expect(pool.workerCount, greaterThan(0));
   });
 
   test(

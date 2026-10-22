@@ -88,42 +88,6 @@ void main() {
   );
 
   test(
-    'TC-1311 (A2): an absent symbol is tolerated — zero calls, one skip, '
-    'no throw',
-    () async {
-      // Override null AND bindings override null: the dylib-predates-T1 case.
-      CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null;
-      CeyxNativeBufferPool.debugNativeBindingsOverride = null;
-      CeyxNativeBufferPool.debugResetNativeBindingsCache();
-      addTearDown(CeyxNativeBufferPool.debugResetNativeBindingsCache);
-      final scheduler = _FakeTimerScheduler();
-      final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
-      addTearDown(pool.debugDisposeIdle);
-      await fillIdle(pool, 4);
-      final policy = CeyxPoolShrinkPolicy(
-        pool,
-        quietWindow: const Duration(seconds: 5),
-        timerFactory: scheduler.create,
-      );
-      addTearDown(policy.dispose);
-
-      policy.onQuiescenceChanged(true);
-      fakeNow = fakeNow.add(const Duration(seconds: 5));
-
-      // The whole point: this must not throw. `ceyx_native_idle_shrink` is an
-      // OPTIMISATION — a dylib without it means "no idle shrink", and the app
-      // is still fully correct. (mem8 T14's yuv420 entry is load-bearing for
-      // correctness and takes the opposite rule.)
-      expect(scheduler.fireLast, returnsNormally);
-
-      expect(pool.debugShrinkEvents, 1);
-      expect(pool.debugArenaIdleShrinkCalls, 0);
-      expect(pool.debugArenaIdleShrinkSkips, 1);
-      expect(pool.debugLastArenaIdleShrinkBytes, isNull);
-    },
-  );
-
-  test(
     'TC-1312 (A3): the refusal path never reaches the arena — an outstanding '
     'checkout means a decode may still be live',
     () async {

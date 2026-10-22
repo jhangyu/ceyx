@@ -145,11 +145,11 @@ class CeyxNativeBufferPool {
   static DngNativeBindings? _nativeBindings;
   static bool _nativeBindingsAttempted = false;
 
-  /// Resolves (once) the dylib's aligned allocator pair, if it exports one.
+  /// Resolves (once) the native bindings for the aligned allocator pair.
   /// A failure to load the library at all (no dylib on this host, or a plain
   /// Dart unit-test process with no native library present) is NOT an error
   /// here — it just means every pooled allocation takes the `malloc`
-  /// fallback, exactly like a dylib that predates the pair.
+  /// fallback.
   static DngNativeBindings? _resolveNativeBindings() {
     final override = debugNativeBindingsOverride;
     if (override != null) return override;
@@ -362,8 +362,8 @@ class CeyxNativeBufferPool {
   @visibleForTesting
   int? debugLastArenaIdleShrinkBytes;
 
-  /// Shrink batches that freed memory but found no idle-shrink symbol to
-  /// call. Non-zero on a release build means the dylib predates mem8 T1.
+  /// Shrink batches that found no native library to call the idle-shrink
+  /// funnel on.
   @visibleForTesting
   int debugArenaIdleShrinkSkips = 0;
 
@@ -756,17 +756,8 @@ class CeyxNativeBufferPool {
   /// contract: the per-lane live-binding refusal there is a backstop, not a
   /// lock, and this pool's quiescence window is the only clock.
   ///
-  /// ABSENT-SYMBOL RULE — TOLERATE, and that is specific to THIS symbol.
-  /// `ceyx_native_idle_shrink` is an OPTIMISATION: a dylib without it means
-  /// "no idle shrink", and the app is still fully correct, merely using more
-  /// memory. So a missing symbol counts a skip and returns. Do NOT generalise this to the next guarded lookup
-  /// added in this file: mem8 T14's yuv420 output-format entry is
-  /// LOAD-BEARING FOR CORRECTNESS (a dylib without it cannot produce the
-  /// pixels the host is about to interpret as planar yuv, so degrading
-  /// silently yields a wrong image with no error) and must throw a typed
-  /// failure instead. The one-line test for which rule applies: *if this
-  /// symbol is missing, is the app still correct?* Yes → tolerate (T2).
-  /// No → throw (T14).
+  /// A library that fails to load (a plain Dart test process) counts a skip
+  /// and returns: without a library there are no arena regions to release.
   ///
   /// Never throws: an unexpected native error must not escape into the shrink
   /// path and strand the pool mid-batch.

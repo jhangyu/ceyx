@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:ceyx/ceyx.dart';
-import 'package:ceyx/src/dng_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/native_fixtures.dart';
 
@@ -49,13 +48,6 @@ void main() {
       skip = true;
       skipReason = 'reason: sample corpus missing ($dngPath)';
       return;
-    }
-    final bindings = DngNativeBindings.fromPath(dylibPath);
-    if (!bindings.decodeIntoBufferAvailable) {
-      skip = true;
-      skipReason =
-          'reason: dylib at $dylibPath does not export the WP10 decode-into '
-          'pair, so the pooled route is unreachable by design';
     }
   });
 

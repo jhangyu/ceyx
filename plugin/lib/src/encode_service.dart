@@ -9,7 +9,6 @@ import 'codec_format.dart';
 import 'decode_pool.dart';
 import 'dng_bindings.dart';
 import 'encode_bindings.dart';
-import 'encode_bindings_v2.dart';
 import 'encode_options.dart';
 import 'gpu_shutdown.dart';
 
@@ -211,32 +210,6 @@ class CeyxEncodeService {
     }
   }
 
-  /// Memoized [CeyxFormatUnsupportedException] outcomes for the yuv420 entry,
-  /// keyed by resolved [libraryPath] — deliberately SEPARATE from
-  /// [_unavailableCache]: that map remembers "this dylib lacks the
-  /// rgba8/webp/generic group", which is an unrelated symbol set to
-  /// `ceyx_encode_jpeg_yuv420`. Caching the two under one key would let a
-  /// library with rgba8 but not yuv420 (or vice versa) poison the other
-  /// format's fast path.
-  static final Map<String?, CeyxFormatUnsupportedException>
-  _yuv420UnavailableCache = {};
-
-  /// Test-only: clears [_yuv420UnavailableCache].
-  @visibleForTesting
-  static void resetYuv420AvailabilityCacheForTesting() =>
-      _yuv420UnavailableCache.clear();
-
-  /// Test-only: seeds the memoized-unavailable cache for [libraryPath],
-  /// mirroring [debugMarkUnavailableForTesting] for the rgba8/webp cache.
-  @visibleForTesting
-  static void debugMarkYuv420UnavailableForTesting(String? libraryPath) {
-    _yuv420UnavailableCache[libraryPath] = const CeyxFormatUnsupportedException(
-      format: CeyxOutputFormat.yuv420,
-      missingSymbol: 'ceyx_encode_jpeg_yuv420',
-      libraryPath: kCeyxNoLibraryLoaded,
-    );
-  }
-
   /// 2026-09-20 direct-encode contract: encodes a PLANAR 4:2:0 frame that
   /// already lives in native memory at [srcAddress] as a baseline JPEG,
   /// without materialising it to rgba8 first. Mirrors
@@ -246,10 +219,7 @@ class CeyxEncodeService {
   /// [ceyxOutputFormatByteCount] for the tight figure a caller sizing a fresh
   /// buffer should use; a pool-slot-backed buffer may be larger).
   ///
-  /// Throws [CeyxFormatUnsupportedException] when the loaded dylib predates
-  /// this entry — R-J's rule: no silent fallback to
-  /// [encodeJpegFromNativeRgba], which would encode the wrong number of bytes
-  /// per pixel. Throws [ArgumentError] when [srcAddress] is 0.
+  /// Throws [ArgumentError] when [srcAddress] is 0.
   Future<Uint8List> encodeJpegFromNativeYuv420({
     required int srcAddress,
     required int srcCapacity,
@@ -266,28 +236,18 @@ class CeyxEncodeService {
         'must be a live native buffer',
       );
     }
-    final libraryPath = _libraryPath;
-    final memoized = _yuv420UnavailableCache[libraryPath];
-    if (memoized != null) {
-      throw memoized;
-    }
-    try {
-      final bytes = await CeyxDecodePool.shared.submitEncodeYuv420(
-        srcAddress: srcAddress,
-        srcCapacity: srcCapacity,
-        width: width,
-        height: height,
-        quality: quality,
-      );
-      // `keepAlive` is read here so the VM cannot treat the owner as
-      // unreachable before the native encode above has finished reading its
-      // buffer.
-      _keepAlive(keepAlive);
-      return bytes;
-    } on CeyxFormatUnsupportedException catch (e) {
-      _yuv420UnavailableCache[libraryPath] = e;
-      rethrow;
-    }
+    final bytes = await CeyxDecodePool.shared.submitEncodeYuv420(
+      srcAddress: srcAddress,
+      srcCapacity: srcCapacity,
+      width: width,
+      height: height,
+      quality: quality,
+    );
+    // `keepAlive` is read here so the VM cannot treat the owner as
+    // unreachable before the native encode above has finished reading its
+    // buffer.
+    _keepAlive(keepAlive);
+    return bytes;
   }
 
   @pragma('vm:never-inline')
@@ -346,9 +306,6 @@ class CeyxEncodeService {
         ? DngNativeBindings.load().library
         : DngNativeBindings.fromPath(libraryPath).library;
     final bindings = CeyxEncodeBindings.fromLibrary(lib);
-    if (!bindings.available) {
-      throw CeyxEncodeUnavailableException();
-    }
 
     final rgbaPtr = malloc<ffi.Uint8>(rgba.length);
     rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
@@ -454,9 +411,7 @@ class CeyxEncodeService {
         final lib = libraryPath == null
             ? DngNativeBindings.load().library
             : DngNativeBindings.fromPath(libraryPath).library;
-        final b = CeyxEncodeV2Bindings.fromLibrary(lib);
-        if (!b.available) return false;
-        return b.supports(format.value) == 1;
+        return CeyxEncodeBindings.fromLibrary(lib).supports(format.value) == 1;
       });
     } catch (_) {
       return false;
@@ -489,11 +444,7 @@ class CeyxEncodeService {
     final lib = libraryPath == null
         ? DngNativeBindings.load().library
         : DngNativeBindings.fromPath(libraryPath).library;
-    final legacy = CeyxEncodeBindings.fromLibrary(lib);
-    final v2 = CeyxEncodeV2Bindings.fromLibrary(lib);
-    if (!v2.available) {
-      throw CeyxEncodeUnavailableException();
-    }
+    final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
     final rgbaPtr = malloc<ffi.Uint8>(rgba.length);
     rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
@@ -535,7 +486,7 @@ class CeyxEncodeService {
     final outLenPtr = calloc<ffi.Size>();
 
     try {
-      final result = v2.encode(
+      final result = bindings.encode(
         format,
         rgbaPtr,
         width,
@@ -549,10 +500,7 @@ class CeyxEncodeService {
       if (result != CeyxEncodeErrorCode.success) {
         // Contract: *out is NULL and *out_len is 0 on failure, so nothing to
         // free here.
-        final name = legacy.available
-            ? legacy.errorName(result)
-            : 'code:$result';
-        throw CeyxEncodeException(result, name);
+        throw CeyxEncodeException(result, bindings.errorName(result));
       }
 
       final buffer = outPtr.value;
@@ -560,9 +508,7 @@ class CeyxEncodeService {
       if (buffer == ffi.nullptr || len == 0) {
         throw CeyxEncodeException(
           CeyxEncodeErrorCode.encodeFailed,
-          legacy.available
-              ? legacy.errorName(CeyxEncodeErrorCode.encodeFailed)
-              : 'code:${CeyxEncodeErrorCode.encodeFailed}',
+          bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
         );
       }
 
@@ -570,9 +516,7 @@ class CeyxEncodeService {
         final encoded = Uint8List.fromList(buffer.asTypedList(len));
         return TransferableTypedData.fromList([encoded]);
       } finally {
-        if (legacy.available) {
-          legacy.free(buffer);
-        }
+        bindings.free(buffer);
       }
     } finally {
       malloc.free(rgbaPtr);
