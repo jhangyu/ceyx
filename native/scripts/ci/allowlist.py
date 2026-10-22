@@ -33,13 +33,6 @@ guard's own ALLOWED-count emission are the only counts anyone should read):
     named migrating WI at all yet -- a gap surfaced during WI-4
     implementation and reported to the leader, not silently absorbed into
     the first generic reason.
-
-`GRANDFATHERED_SHELL_FILES`, per the "grandfather what already exists
-rather than let a check invent new scope creep" principle, lists the
-pre-existing TRACKED shell files discovered when Rule 2 was first run
-against this repo: none is CI-consumed by any of the workflow files the
-guard scans, none is under `native/scripts/ci/`, and none is part of this
-campaign's migration surface. None is rewritten (out of scope).
 """
 
 from __future__ import annotations
@@ -97,15 +90,6 @@ MUST_STAY: tuple = (
     Entry('windows_build.yml', 'Diagnose configure failure (on failure only)', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
     Entry('windows_build.yml', 'Build dng_decoder_native', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
     Entry('windows_build.yml', 'Diagnose build failure (on failure only)', "not yet migrated to native/scripts/ci/ (pyci python-ization campaign; see docs/logs/2026-09-13/pyci-plan.md work-package table for this leg's push)"),
-)
-
-# Pre-existing tracked shell files discovered by WI-4's first real Rule-2
-# run (see module docstring). Exact repo-relative path only -- no
-# *additional* .sh/.bat/.ps1/.cmd file may join this list.
-GRANDFATHERED_SHELL_FILES: tuple = (
-    "native/halide_runtime_fork/scripts/fetch_halide_v21_runtime.sh",
-    "native/tests/data/make_h1_fixtures.sh",
-    "plugin/tool/run_prod_shape_probe.sh",
 )
 
 # Deliberately a LITERAL, never `len(MUST_STAY)`. `len(X) != len(X)` is

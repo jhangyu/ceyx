@@ -729,6 +729,15 @@ void main() {
       pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker, maxRespawns: 1);
       await Future.wait([pool.decode('a.dng'), pool.decode('b.dng')]);
       expect(pool.workerCount, equals(2));
+      // DEFLAKE: both decodes can finish on worker 0 while worker 1 is still
+      // booting (the pool spawns one worker at a time). Its later ready line
+      // would then satisfy the survivor wait below before the respawned
+      // survivor is ready, and the capped pool fails the busy job. Wait until
+      // BOTH original workers have reported ready before taking the baseline.
+      await waitUntilTrue(
+        () => logLines.where((l) => l.contains('|ready|')).length >= 2,
+        reason: 'both original workers to report ready',
+      );
       final readyBeforeCrashes =
           logLines.where((l) => l.contains('|ready|')).length;
 
