@@ -107,13 +107,10 @@ if(NOT DNG_ENABLE_GENERIC_RAW)
 endif()
 # Phase 2 (HEIC): src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
 # only on an include path when DNG_ENABLE_HEIF is ON (cmake/heif.cmake). The
-# GLOB_RECURSE above would otherwise sweep both HEIF TUs into
-# dng_decoder_native in OFF builds too and break them. The C ABI wrapper goes
-# with it: exporting heif_ symbols that resolve to nothing is worse than not
-# exporting them, because the Dart side's guarded lookup would succeed and then
-# the decode would fail at runtime instead of degrading to a permanent miss.
+# GLOB_RECURSE above would otherwise sweep it into
+# dng_decoder_native in OFF builds too and break them.
 if(NOT DNG_ENABLE_HEIF)
-    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/heif_(decode|ffi_api)\\.cpp$")
+    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/heif_decode\\.cpp$")
 endif()
 # W6 H-3: bridge .cpp moved from dng_sdk_custom/source/ into src/;
 # now auto-discovered by file(GLOB_RECURSE) above.

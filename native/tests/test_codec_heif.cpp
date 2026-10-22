@@ -193,7 +193,7 @@ static void RoundTrip(int32_t format, const char *label, const char *path) {
           (std::string(label) + " PSNR is not a self-comparison").c_str());
   }
   ceyx_still_release(&out);
-  // Double release must be safe (heif_api.h:58-60's contract, inherited).
+  // Double release must be safe (ceyx_still_release contract).
   ceyx_still_release(&out);
 }
 

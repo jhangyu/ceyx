@@ -1,5 +1,5 @@
 // Pins the ABI layouts the Dart side mirrors. A field-count mismatch shipped
-// once before (heif_api.h:14-15, Gotcha #58); this is the mechanical guard.
+// once before (Gotcha #58); this is the mechanical guard.
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -7,7 +7,6 @@
 #include "ceyx_encode_api.h"
 #include "ceyx_still_api.h"
 #include "dng_ffi_api.h"
-#include "heif_api.h"
 
 static int g_failures = 0;
 
@@ -24,22 +23,15 @@ int main() {
   // --- struct sizes -------------------------------------------------------
   expect_eq("sizeof(CeyxEncodeOptions)", (long long)sizeof(CeyxEncodeOptions), 20);
   expect_eq("sizeof(CeyxStillResult)", (long long)sizeof(CeyxStillResult), 32);
-  expect_eq("sizeof(CeyxStillResult)==sizeof(HeifResult)",
-            (long long)sizeof(CeyxStillResult), (long long)sizeof(HeifResult));
-
-  // --- CeyxStillResult offsets must equal HeifResult's, field for field ----
+  // --- CeyxStillResult offsets ---------------------------------------------
   expect_eq("offsetof(CeyxStillResult, error_code)",
-            (long long)offsetof(CeyxStillResult, error_code),
-            (long long)offsetof(HeifResult, error_code));
+            (long long)offsetof(CeyxStillResult, error_code), 0);
   expect_eq("offsetof(CeyxStillResult, width)",
-            (long long)offsetof(CeyxStillResult, width),
-            (long long)offsetof(HeifResult, width));
+            (long long)offsetof(CeyxStillResult, width), 4);
   expect_eq("offsetof(CeyxStillResult, height)",
-            (long long)offsetof(CeyxStillResult, height),
-            (long long)offsetof(HeifResult, height));
+            (long long)offsetof(CeyxStillResult, height), 8);
   expect_eq("offsetof(CeyxStillResult, orientation)",
-            (long long)offsetof(CeyxStillResult, orientation),
-            (long long)offsetof(HeifResult, orientation));
+            (long long)offsetof(CeyxStillResult, orientation), 12);
   expect_eq("offsetof(CeyxStillResult, rgba)",
             (long long)offsetof(CeyxStillResult, rgba), 16);
   expect_eq("offsetof(CeyxStillResult, rgba_len)",

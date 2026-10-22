@@ -31,8 +31,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 17, "role": "adapter",
         "contract": "funnel step 4: idle-slot page discard (4a) + slot reuse re-arm + allocator page return (4b); step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
     "native/src/ffi/dng_ffi_api.cpp": {
-        "guard_lines": 5, "role": "parked",
-        "contract": "Android-only Vulkan pipeline-cache persistence (:43-90); not reclamation"},
+        "guard_lines": 4, "role": "parked",
+        "contract": "Android-only Vulkan pipeline-cache persistence; not reclamation"},
     "native/src/pipeline/dng_copy_lock.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal concurrency correctness (A9); no memory retention"},

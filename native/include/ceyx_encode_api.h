@@ -19,7 +19,7 @@
  * to NULL and `*out_len` to 0, so a caller that frees unconditionally is safe.
  *
  * No exception may cross this boundary; every entry validates its pointers.
- * This mirrors the contract src/ffi/dng_ffi_api.cpp and heif_ffi_api.cpp use.
+ * This mirrors the contract src/ffi/dng_ffi_api.cpp and still_ffi_api.cpp use.
  */
 
 #include <stdint.h>

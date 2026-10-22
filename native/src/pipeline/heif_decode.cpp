@@ -3,8 +3,8 @@
 // LGPL-3 relinking rationale).
 //
 // This TU holds everything that touches libheif's API. The C ABI wrapper in
-// src/ffi/heif_ffi_api.cpp holds no libheif types, so a build with
-// DNG_ENABLE_HEIF=OFF drops both files and the dylib has no libheif
+// src/ffi/still_ffi_api.cpp holds no libheif types, so a build with
+// DNG_ENABLE_HEIF=OFF drops this file and the dylib has no libheif
 // dependency at all.
 
 #include "heif_decode.h"
@@ -20,7 +20,7 @@ namespace {
 
 // Mirrors kDecodedPixelBudgetBytes on the Dart side
 // (lib/services/image_pipeline/dng_decode_contract.dart). The Dart loader
-// checks it first via heif_probe; this is the second line for direct native
+// checks it first via ceyx_still_probe; this is the second line for direct native
 // callers such as the H1 gate, and the only line for a file whose probe was
 // waved through.
 constexpr int64_t kHeifMaxRgbaBytes = 1500000000;
@@ -101,7 +101,7 @@ int32_t heifProbePrimary(const char *path, uint32_t *width, uint32_t *height,
 
   *width = static_cast<uint32_t>(w);
   *height = static_cast<uint32_t>(h);
-  // Always 1: the pixels are delivered display-ready (see heif_api.h).
+  // Always 1: the pixels are delivered display-ready (see ceyx_still_api.h).
   *orientation = 1;
   return kHeifSuccess;
 }

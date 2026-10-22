@@ -24,7 +24,7 @@
 #include <cstring>
 #include <vector>
 
-#include "heif_api.h"
+#include "ceyx_still_api.h"
 
 namespace {
 
@@ -109,23 +109,24 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  HeifResult result;
-  const int32_t rc = heif_decode_rgba(heicPath, 0, &result);
+  CeyxStillResult result;
+  const int32_t rc =
+      ceyx_still_decode_rgba(heicPath, kCeyxFormatHeic, 0, &result);
   if (rc != 0 || !result.rgba) {
     std::printf("[HEIF COLOR] FAIL: decode error_code=%d for %s\n", rc,
                 heicPath);
-    heif_release(&result);
+    ceyx_still_release(&result);
     return 1;
   }
 
   if (result.width != reference.width || result.height != reference.height) {
     // Not a resize-and-compare: a dimension mismatch means the container
     // transform (irot/imir) was handled differently from ImageIO, which is a
-    // real defect in the heif_api.h orientation contract.
+    // real defect in the still-decode orientation contract (ceyx_still_api.h).
     std::printf("[HEIF COLOR] FAIL: size %ux%u != reference %ux%u for %s\n",
                 result.width, result.height, reference.width, reference.height,
                 heicPath);
-    heif_release(&result);
+    ceyx_still_release(&result);
     return 1;
   }
 
@@ -140,6 +141,6 @@ int main(int argc, char **argv) {
               heicPath, result.width, result.height, pixels, mae, maxMae,
               pass ? "PASS" : "FAIL");
 
-  heif_release(&result);
+  ceyx_still_release(&result);
   return pass ? 0 : 1;
 }

@@ -482,7 +482,7 @@ def _accumulate_opcode2_timing(dst: dict[str, float], payload: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Android ADB helpers (ported from run_android_w0_gate.py)
+# Android ADB helpers
 # ---------------------------------------------------------------------------
 
 def _parse_attached_devices(adb: str) -> tuple[list[str], str]:
@@ -1549,7 +1549,7 @@ def _run_encode_yuv420_case(
 
 def _run_abi_layout_case(cwd: Path, binary: Path) -> CfaCheckResult:
     """S-3: run test_abi_layout (native/tests/test_abi_layout.cpp), which pins
-    DngResult / CeyxStillResult / CeyxEncodeOptions / HeifResult offsets and
+    DngResult / CeyxStillResult / CeyxEncodeOptions offsets and
     sizes at runtime (mirroring dng_bindings.dart's DngResult struct, per
     project rule G-17). Requires exit 0 AND the 'ABI_LAYOUT_OK' marker —
     exit code alone is not enough of a contract for a tool whose whole job is
@@ -1568,13 +1568,13 @@ def _run_abi_layout_case(cwd: Path, binary: Path) -> CfaCheckResult:
     if proc.returncode != 0 or not ok:
         print(output, end="" if output.endswith("\n") else "\n")
         return CfaCheckResult(
-            name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions/HeifResult)",
+            name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
             status="FAIL",
             detail=f"exit={proc.returncode} ok_marker={ok}",
         )
     print("[ABI LAYOUT GATE] ABI_LAYOUT_OK")
     return CfaCheckResult(
-        name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions/HeifResult)",
+        name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
         status="PASS",
         detail="every pinned struct offset/size and error-code value matched",
     )
@@ -2929,7 +2929,7 @@ def main() -> int:
         default="",
         help=(
             "S-3: test_abi_layout binary (relative to repo-root), pinning "
-            "DngResult/CeyxStillResult/CeyxEncodeOptions/HeifResult offsets and "
+            "DngResult/CeyxStillResult/CeyxEncodeOptions offsets and "
             "sizes at runtime (project rule G-17). Auto-enabled when the default "
             f"build output exists ({_DEFAULT_ABI_LAYOUT_BIN}); pass "
             "--no-abi-layout-harness to skip explicitly."
@@ -3848,7 +3848,7 @@ def main() -> int:
                 case_name="abi-layout",
                 not_found_error="ABI layout harness not found",
                 skip_message_prefix="[SKIP] ABI layout harness not built; skipping",
-                result_name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions/HeifResult)",
+                result_name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
             )
             if skip_result is not None:
                 cfa_results.append(skip_result)

@@ -798,7 +798,7 @@ python3 native/tests/run_decode_matrix.py --repeat 3
 - `test_device_handoff` calls `dng_pipeline_decode_to_rgb_into` directly and gates
   device-handoff PSNR (handoff on versus off) for the fused Stage 3 → Stage 4 path.
 - `test_abi_layout` pins every offset/size in `DngResult`, `CeyxStillResult`,
-  `CeyxEncodeOptions` and `HeifResult` (S-3), and the matrix separately asserts against
+  and `CeyxEncodeOptions` (S-3), and the matrix separately asserts against
   the shipped dylib that the oracle-only `ceyx_orient_rgba` symbol never re-enters the
   production build (S-2), with a positive control proving the `nm` check itself works.
 

@@ -1,5 +1,5 @@
 // C ABI for the RGBA8 -> JPEG / WebP encode route. Mirrors src/ffi/
-// heif_ffi_api.cpp's shape: no exception may cross this boundary, every entry
+// still_ffi_api.cpp's shape: no exception may cross this boundary, every entry
 // validates its pointers, and buffer ownership transfers to the caller with an
 // explicit release call.
 //

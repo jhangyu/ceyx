@@ -127,15 +127,6 @@ CEYX_FFI_EXPORT int32_t dng_decoder_set_pipeline_cache_path(const char *path) {
   return -1;  // unsupported on this build
 }
 
-CEYX_FFI_EXPORT int32_t dng_decoder_save_pipeline_cache(void) {
-#if defined(__ANDROID__)
-  if (&dng_vk_pipeline_cache_save != nullptr) {
-    return dng_vk_pipeline_cache_save() == 0 ? 0 : -2;
-  }
-#endif
-  return -1;  // unsupported on this build
-}
-
 CEYX_FFI_EXPORT int32_t dng_decoder_pipeline_cache_status(void) {
 #if defined(__ANDROID__)
   if (&dng_vk_pipeline_cache_status != nullptr) {

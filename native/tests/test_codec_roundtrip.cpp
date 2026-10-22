@@ -312,7 +312,7 @@ static void DoubleReleaseCase(const char *path) {
 //
 // IMPORTANT, stated honestly: in THIS codebase the Heic and Avif arms of both
 // ceyx_still_probe and ceyx_still_decode_rgba call the exact same
-// heif_probe()/heif_decode function -- `format` is not read inside that
+// heifProbePrimary()/heifDecodePrimaryRgba function -- `format` is not read inside that
 // branch at all (only ceyx_heif_encode_impl's ENCODE path branches on it, to
 // pick the HEVC vs AV1 encoder). And the pre-fix SniffFormat's fallback for
 // ANY unrecognised ftyp major brand was `return kCeyxFormatHeic`, never
