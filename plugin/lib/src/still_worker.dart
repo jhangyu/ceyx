@@ -1,4 +1,4 @@
-// Shared worker-isolate body of HeifDecoderService and CeyxStillDecoderService
+// Shared worker-isolate body of CeyxStillDecoderService
 // (T8, 2026-10-02 techdebt campaign).
 //
 // Library-internal: ceyx.dart exports nothing from this file. The two public
@@ -16,7 +16,7 @@ import 'dng_bindings.dart';
 import 'encode_options.dart' show CeyxStillResult;
 
 /// Extent + orientation of a still image's primary item. Structurally the
-/// same record type as the public `HeifProbeResult` and `CeyxStillProbe`.
+/// same record type as the public `CeyxStillProbe`.
 typedef StillImageExtent = ({int width, int height, int orientation});
 
 /// A route's metadata probe, already bound to its native symbol.
@@ -138,9 +138,8 @@ final class StillDecodeLengthMismatch extends StillDecodeOutcome {
 /// the struct itself is freed — freeing the struct first would leak the
 /// buffer.
 ///
-/// [CeyxStillResult] serves both routes: it is byte-identical to `HeifResult`
-/// by contract (encode_options.dart), both layouts are pinned by the plugin's
-/// layout tests, and the HEIF facade casts the pointer it hands its bindings.
+/// [CeyxStillResult] is the one native result layout, pinned by the plugin's
+/// layout tests.
 StillDecodeOutcome decodeStillImage(
   String path,
   int maxDimension,

@@ -131,19 +131,18 @@ implementations are separate code, not a shared kernel.
 
 ### Still images: decode and encode
 
-Ceyx is not RAW-only. Three additional Dart services in `plugin/lib/` cover ordinary
-still-image formats: `HeifDecoderService`, `CeyxStillDecoderService` and
-`CeyxEncodeService`.
+Ceyx is not RAW-only. Two additional Dart services in `plugin/lib/` cover ordinary
+still-image formats: `CeyxStillDecoderService` and `CeyxEncodeService`.
 
 **Decode** (`CeyxStillDecoderService`, native `still_ffi_api.cpp`) covers HEIC, AVIF,
 WebP and JPEG XL, detected by a header probe rather than a file extension — the ISO-BMFF
 `ftyp` brand distinguishes AVIF from the HEIC family. JPEG is deliberately reported
 unsupported (`ceyx_still_decode_supports(kCeyxFormatJpeg)` returns 0): this surface has
 no libjpeg decode arm, and Flutter's own engine already decodes JPEG, so answering "yes"
-here would be a lie the capability model can't afford. `HeifDecoderService` is the
-narrower HEIC-specific path over the same libheif stack; `CeyxStillDecoderService` is the
-general one. Both expose `probeOnWorker` (dimensions without a full decode) and
-`decodeOnWorker(path, {maxDim})` on a worker isolate, returning Dart-owned RGBA8. Unlike
+here would be a lie the capability model can't afford. `CeyxStillDecoderService` exposes
+`probeOnWorker` (dimensions without a full decode) and
+`decodeOnWorker(path, {maxDim})` on a worker isolate, returning Dart-owned RGBA8 (or null
+on any failure). Unlike
 EXIF-tagged JPEG, container transforms (rotation/mirroring) are applied *during* decode,
 so the returned orientation is always 1 and the pixels are already display-ready.
 
@@ -723,9 +722,7 @@ surface, grouped by area:
   the generic-RAW error types (`RawErrorCode`, `RawDecodeException`,
   `RawUnavailableException`) and the diagnostic enums (`RawDiagnostics`, `RawFrontend`,
   `RawDecoderBackend`, `RawGpuBackend`, `RawSampleModel`).
-- **Still decode**: `HeifDecoderService`, `HeifImage`, `HeifProbeResult`,
-  `HeifErrorCode`/`HeifDecodeException`/`HeifUnavailableException` for HEIC; the general
-  `CeyxStillDecoderService`, `CeyxStillImage`, `CeyxStillProbe` and
+- **Still decode**: `CeyxStillDecoderService`, `CeyxStillImage`, `CeyxStillProbe` and
   `CeyxStillErrorCode`/`CeyxStillDecodeException`/`CeyxStillUnavailableException` for
   HEIC/AVIF/WebP/JPEG XL.
 - **Encode**: `CeyxEncodeService`, `CeyxImageFormat`, `CeyxEncodeErrorCode`,
@@ -781,8 +778,8 @@ python3 native/tests/compare_psnr.py \
 
 # Dart FFI smoke tests
 cd app
-dart run bin/benchmark_zero_copy.dart image_samples/lossless_dng_sample.dng
-dart run bin/benchmark_preview.dart image_samples/lossless_dng_sample.dng
+dart run bin/benchmark_zero_copy.dart ../image_samples/lossless_dng_sample.dng
+dart run bin/benchmark_preview.dart ../image_samples/lossless_dng_sample.dng
 
 # Flutter widget tests
 flutter test
@@ -830,8 +827,8 @@ python3 native/scripts/verify_raw_provenance.py
 | Directory | Contents |
 |---|---|
 | `native/` | The C++ engine: pipeline (`src/pipeline/`), FFI surface (`src/ffi/`, `include/`), Halide generators (`generators/`), CMake config (`cmake/`), vendored dependencies (`third_party/`), the forked Halide Vulkan runtime used for Android pipeline-cache persistence (`halide_runtime_fork/`), patches applied to vendored sources (`patches/`, `sdk_patches/`), build and verification scripts (`scripts/`), tests (`tests/`) |
-| `plugin/` | The `ceyx` Flutter FFI plugin: Dart bindings and decoder service (`lib/`), benchmark entry points (`bin/`), Dart tests (`test/`), and per-platform native packaging glue (`macos/`, `android/`, `windows/`) |
-| `app/` | The Flutter demo application that exercises the plugin end to end, with per-platform runner shells |
+| `plugin/` | The `ceyx` Flutter FFI plugin: Dart bindings and decoder service (`lib/`), the production-shape probe (`bin/`), Dart tests (`test/`), and per-platform native packaging glue (`macos/`, `android/`, `windows/`) |
+| `app/` | The Flutter demo application that exercises the plugin end to end (benchmark entry points in `bin/`), with per-platform runner shells |
 | `docs/` | `legal/` (third-party license index) and `images/` (README screenshots) — that is all a clone contains. Development planning and task logs live under `docs/SOP/` and `docs/logs/` locally but are not published, so source comments citing those paths are internal cross-references you will not be able to follow. |
 | `image_samples/` | **Contains no sample images.** The RAW and DNG files the test commands reference are untracked; only `raw_corpus/README.md`, which describes the corpus layout, is published. Supply your own files. |
 

@@ -33,7 +33,7 @@ typedef CeyxStillProbe = ({int width, int height, int orientation});
 
 /// High-level generic still-image decoding service.
 ///
-/// Shape deliberately mirrors [HeifDecoderService]: the same dylib search
+/// Shape deliberately mirrors [DngDecoderService]: the same dylib search
 /// order (it reuses `DngNativeBindings`' loader), the same worker-isolate
 /// discipline (native bytes are copied into Dart-owned memory inside the
 /// worker, and only [TransferableTypedData] crosses the isolate boundary --
@@ -90,8 +90,7 @@ class CeyxStillDecoderService {
   /// back [CeyxStillImage.width]/[CeyxStillImage.height].
   ///
   /// Returns null when the route is unavailable or the native side reports
-  /// an error, mirroring [HeifDecoderService]'s null-on-failure contract for
-  /// its caller (Halcyon's image loader never throws).
+  /// an error: the caller (Halcyon's image loader) never throws.
   Future<CeyxStillImage?> decodeOnWorker(
     String path, {
     int maxDim = 0,

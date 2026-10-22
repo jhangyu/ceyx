@@ -6,7 +6,7 @@ import 'encode_options.dart';
 
 /// FFI bindings for the still-image decode surface added in
 /// `native/include/ceyx_still_api.h` (2026-08-30 codec expansion). Mirrors
-/// [HeifNativeBindings]'s guarded-lookup style: these symbols are additive, so
+/// `DngNativeBindings`' guarded-lookup style: these symbols are additive, so
 /// a dylib built without them (or predating this drop) must leave [available]
 /// false rather than throw during construction and take down decoding with
 /// it.
@@ -58,7 +58,7 @@ typedef CeyxStillErrorNameDart = ffi.Pointer<Utf8> Function(int code);
 /// Guarded bindings to the still-decode entry points of
 /// `dng_decoder_native`.
 ///
-/// Every lookup is inside a `try`/`catch`, exactly as [HeifNativeBindings]
+/// Every lookup is inside a `try`/`catch`, exactly as `DngNativeBindings`
 /// does for its additive symbols: a dylib predating this drop, or built
 /// without the still-decode surface, must leave [available] false rather
 /// than throw during construction and kill ALL decoding rather than just

@@ -1,7 +1,6 @@
 import 'dart:ffi' as ffi;
 
 import 'package:ceyx/src/encode_options.dart';
-import 'package:ceyx/src/heif_bindings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -9,9 +8,8 @@ void main() {
     expect(ffi.sizeOf<CeyxEncodeOptions>(), 20);
   });
 
-  test('CeyxStillResult is 32 bytes and matches HeifResult', () {
+  test('CeyxStillResult is 32 bytes', () {
     expect(ffi.sizeOf<CeyxStillResult>(), 32);
-    expect(ffi.sizeOf<CeyxStillResult>(), ffi.sizeOf<HeifResult>());
   });
 
   test('CeyxEncodeMetadata is 56 bytes on a 64-bit host', () {
