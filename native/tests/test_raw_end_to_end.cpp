@@ -1,7 +1,7 @@
 // Generic RAW route, end to end: router -> LibRaw frontend -> adapter ->
 // fused normalize+demosaic -> shared Stage4 -> RGBA pool -> FFI.
 //
-// Task 12 ships X-Trans as a product route, so the former
+// X-Trans ships as a product route, so the former
 // "xtrans-unsupported" expectation is now a success expectation, and every
 // remaining layout class is asserted to route to an explicit
 // kRawErrLayoutUnsupported instead of reaching any kernel.
@@ -261,7 +261,7 @@ bool recordAndCompareHash(const std::string& id, const uint8_t* rgba,
     return ok;
 }
 
-// WP3: the suite owns its own RGBA output, because the native RGBA pool is
+// the suite owns its own RGBA output, because the native RGBA pool is
 // being retired. The vector IS the release: no explicit free, and no way to
 // forget one. Sized from the pipeline's own probe rather than a constant, so a
 // kRawErrDstTooSmall regression still shows up as a refusal instead of being
@@ -326,7 +326,7 @@ struct LinearRgbFusionOff {
 
 // ---------------------------------------------------------------------------
 // Synthetic X-Trans frame, shared by the routing case, the FujiGreen
-// kernel-contract case (round-6 should-fix S-R6-01) and the pixel-exact case
+// kernel-contract case and the pixel-exact case
 // (round-6 nit N2). Every caller drives the SAME 72x48 mosaic through the SAME
 // public entry, so the only variable between runs is the 6x6 colour tile.
 // ---------------------------------------------------------------------------
@@ -351,7 +351,7 @@ const RawColorKey kCanonicalTile[36] = {
     kRawColorKeyBlue,  kRawColorKeyRed,   kRawColorKeyGreen,
 };
 
-// Deterministic non-uniform mosaic: the same expression the Task 12 case used,
+// Deterministic non-uniform mosaic: the same expression the X-Trans case used,
 // so its recorded behaviour is unchanged.
 void fillSyntheticMosaic(uint16_t* storage) {
     for (int y = 0; y < kSynthH; ++y) {
@@ -445,7 +445,7 @@ RawErrorCode runSyntheticXTrans(const RawColorKey* tile,
     develop.output_format = output_format;
 
     RawPipelineResult out;
-    // WP3: the caller owns the output. `rgba` IS the decode destination, so the
+    // the caller owns the output. `rgba` IS the decode destination, so the
     // former copy-then-release pair collapses into a resize, and there is no
     // pool checkout to forget. Sized by the contract's own sizing function
     // (raw_ffi_api.h), so rgba8 stays w*h*4 byte-for-byte and yuv420 gets
@@ -458,7 +458,7 @@ RawErrorCode runSyntheticXTrans(const RawColorKey* tile,
     out_w = out.width;
     out_h = out.height;
     diag = out.diag;
-    // WP3 coverage: the release call proved every checkout was returned; the
+    // coverage: the release call proved every checkout was returned; the
     // caller-ownership equivalent is that a success publishes the CALLER's
     // address and a failure publishes none.
     if (out.rgba_ptr == rgba.data()) {
@@ -549,7 +549,7 @@ RawErrorCode runSyntheticLinearRgb(std::vector<uint8_t>& rgba,
     in.active_area = RawRect{0, 0, kSynthW, kSynthH};
     in.default_crop = RawRect{0, 0, kSynthW, kSynthH};
     // Spatial tile is a 1x1 ZERO for this layout; the black level lives in
-    // component_black exactly once (see the adapter, P19 T6).
+    // component_black exactly once (see the adapter).
     in.black.repeat_width = 1; in.black.repeat_height = 1;
     in.black.values[0] = 0.0f;
     in.component_black[0] = 512.0f;
@@ -569,7 +569,7 @@ RawErrorCode runSyntheticLinearRgb(std::vector<uint8_t>& rgba,
     develop.output_space = kRawOutputColorSpaceSrgb;
 
     RawPipelineResult out;
-    // WP3: see runSyntheticXTrans — the caller owns the output buffer.
+    // see runSyntheticXTrans — the caller owns the output buffer.
     rgba.assign(static_cast<size_t>(kSynthW) * kSynthH * 4, 0);
     const RawErrorCode rc =
         raw_pipeline_decode_to_rgba_into(in, develop, rgba.data(), rgba.size(), out);
@@ -646,7 +646,7 @@ int main(int argc, char** argv) {
     std::string first_linear_path, first_linear_id;
 
     for (const Sample& s : samples) {
-        if (s.id.rfind("malformed_", 0) == 0) continue;   // Task 13 owns these
+        if (s.id.rfind("malformed_", 0) == 0) continue;   // malformed-input case owns these
         // expect_route "frontend_only" entries are explicitly NOT router corpus
         // samples (see the manifest note on frontend_switch_lossless_dng): they
         // exist to exercise the frontend's forced-backend switch, and the router
@@ -711,7 +711,7 @@ int main(int argc, char** argv) {
                        d.total_ms >= d.raw_unpack_ms,
                    detail);
 
-            // Byte-level no-drift record for Task 12's X-Trans wiring.
+            // Byte-level no-drift record for the X-Trans wiring.
             if (rc == kRawSuccess && result.rgba_ptr && result.rgba_size > 0) {
                 recordAndCompareHash(s.id, result.rgba_ptr, result.rgba_size,
                                      record_hashes, baseline, recorded,
@@ -747,14 +747,14 @@ int main(int argc, char** argv) {
 
             if (first_xtrans.empty()) first_xtrans = s.path;
         } else if (s.expect_layout == "linear_rgb" && s.expect_error == "kRawSuccess") {
-            // P19 T8: real .x3f corpus case. Same predicate shape as the
+            // real .x3f corpus case. Same predicate shape as the
             // Bayer/X-Trans success branches; no alpha check duplicated here
             // beyond the pool/size sanity because the synthetic case above
             // already carries the per-component-correctness burden.
             const bool alpha_ok = rc == kRawSuccess && result.rgba_ptr &&
                 alphaAll255(result.rgba_ptr,
                             static_cast<size_t>(result.width) * result.height);
-            // P19 A3 (r7 F3): assert the decoded sample_model instead of
+            // assert the decoded sample_model instead of
             // printing a hardcoded "class=linear_rgb" literal -- the Bayer
             // branch checks d.sample_model == kRawSampleModelCfa, so the
             // Foveon branch must likewise prove the pipeline saw a linear-RGB
@@ -807,7 +807,7 @@ int main(int argc, char** argv) {
                    rc != kRawSuccess && result.rgba_ptr == nullptr, detail);
         }
 
-        // WP3 coverage: the release call proved this loop returned every
+        // coverage: the release call proved this loop returned every
         // checkout it took. Under caller ownership `buf` is freed by its own
         // destructor at the end of each iteration, and the success branches
         // above already assert result.rgba_ptr is non-null while the failure
@@ -829,7 +829,7 @@ int main(int argc, char** argv) {
         std::snprintf(detail, sizeof(detail), "backend=%s size=%ux%u rc=%s",
                       raw_backend_name(forced.diag.unpack_backend),
                       forced.width, forced.height, raw_error_name(rc));
-        // WP3 coverage: rgba_ptr != nullptr becomes the stronger
+        // coverage: rgba_ptr != nullptr becomes the stronger
         // rgba_ptr == buf.ptr() — the decode used the caller's buffer, so no
         // pool allocation happened behind it.
         report("forced-fallback", "first_bayer",
@@ -840,12 +840,12 @@ int main(int argc, char** argv) {
 
     // The DNG route must still work through the routing entry point, unchanged.
     //
-    // WP5: was the legacy allocating RAW C ABI entry vs the legacy allocating
+    // Was the legacy allocating RAW C ABI entry vs the legacy allocating
     // DNG C ABI entry, both of which allocated from the native RGBA pool and are
     // deleted by this work package. The PROPERTY under test is unchanged and is what the case name
     // says: handing a DNG to the ROUTING entry must delegate to the DNG
     // pipeline and produce the same extent as driving that pipeline directly.
-    // Post-WP5 the routing entry is ceyx_decode_into_buffer (it performs the
+    // Now the routing entry is ceyx_decode_into_buffer (it performs the
     // route detection the legacy RAW entry used to perform), and the direct
     // DNG entry is dng_pipeline_decode_to_rgb_into. Both write into buffers
     // this test owns; nothing is released to any pool (invariant I1).
@@ -919,7 +919,7 @@ int main(int argc, char** argv) {
     {
         struct Case { const char* name; RawSampleModel model; uint32_t comps;
                       uint32_t repeat_w; uint32_t repeat_h; };
-        // P19 A2 (r7 F2): linear_rgb is a PRODUCTION class since Task 8, so it
+        // linear_rgb is a PRODUCTION class since the X3F route landed, so it
         // no longer belongs in the "must route to kRawErrLayoutUnsupported"
         // sweep. It only kept passing here because this synthetic frame is
         // stride-2/planar and rejected by the linear-RGB shape rules, not
@@ -974,7 +974,7 @@ int main(int argc, char** argv) {
             develop.tone_curve_strength = 1.0f;
             develop.output_space = kRawOutputColorSpaceSrgb;
             RawPipelineResult out;
-            // WP3: the class is refused before any output is written, so the
+            // the class is refused before any output is written, so the
             // caller buffer is minimal — it exists to keep this call off the
             // pool route, not to receive pixels.
             TestRgbaBuffer buf(4);
@@ -1051,7 +1051,7 @@ int main(int argc, char** argv) {
         develop.tone_curve_strength = 1.0f;
         develop.output_space = kRawOutputColorSpaceSrgb;
         RawPipelineResult out;
-        // WP3: synthetic frame, so the extent is known exactly (no probe, no
+        // synthetic frame, so the extent is known exactly (no probe, no
         // guess): kW*kH*4 is what this decode must produce.
         TestRgbaBuffer buf(static_cast<size_t>(kW) * kH * 4);
         const RawErrorCode rc = raw_pipeline_decode_to_rgba_into(
@@ -1085,7 +1085,7 @@ int main(int argc, char** argv) {
                detail);
     }
 
-    // P19 T8: synthetic linear-RGB (Foveon X3F) product route. This is the
+    // synthetic linear-RGB (Foveon X3F) product route. This is the
     // case that is RED before runLinearRgbBranch is wired (the dispatch
     // returned kRawErrLayoutUnsupported for kRawLayoutClassLinearRgb) and
     // GREEN after -- the runtime coverage the real .x3f corpus case
@@ -1204,7 +1204,7 @@ int main(int argc, char** argv) {
                sized.rc == kRawSuccess && sized.fused_delta == 0, detail);
     }
 
-    // Round-6 should-fix S-R6-01: the validator blesses a canonical tile whose
+    // The validator blesses a canonical tile whose
     // green sites are spelled kRawColorKeyFujiGreen (7) - see
     // tests/test_raw_layout_contract.cpp:258-270 - but the X-Trans kernel only
     // tests channels {0,1,2}, so before the fix key 7 matched nothing and the
@@ -1380,7 +1380,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // The other half of S-R6-01: a colour key the kernel has no channel for
+    // The other half of the canonical-tile case: a colour key the kernel has no channel for
     // must be REJECTED, never silently dropped. kRawColorKeyWhite (6) is an
     // RGBW key, meaningless in a 6x6 X-Trans tile. This is a regression guard,
     // not a red: the validator may already reject it today, and either rejecter
@@ -1506,7 +1506,7 @@ int main(int argc, char** argv) {
             in.layout.cfa_pattern = corrupted;
 
             RawPipelineResult out;
-            // WP3: refused at layout validation, before any output write.
+            // refused at layout validation, before any output write.
             TestRgbaBuffer buf(4);
             const RawErrorCode rc = raw_pipeline_decode_to_rgba_into(
                 in, dev, buf.ptr(), buf.size(), out);
@@ -1550,7 +1550,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // --- P19 T3: cross-backend consistency + informational timing ----------
+    // --- cross-backend consistency + informational timing ----------
     // A new RawSpeed3 pin can regress a format by claiming a file it decodes
     // WORSE. Decoding the same file through both backends and comparing the
     // RGBA is the only check that sees that; "it decoded" does not.
@@ -1568,7 +1568,7 @@ int main(int argc, char** argv) {
         develop.max_output_long_edge = 0;
 
         RawPipelineResult rs{}, nat{};
-        // WP3: two SEPARATE caller buffers — the whole point of this case is to
+        // two SEPARATE caller buffers — the whole point of this case is to
         // compare two decodes byte for byte, so they must never share storage.
         TestRgbaBuffer rs_buf = probeSizedBuffer(s.path.c_str());
         TestRgbaBuffer nat_buf = probeSizedBuffer(s.path.c_str());
@@ -1592,7 +1592,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        // P19 T3 hardening (found by running this gate, not in the plan text):
+        // Hardening (found by running this gate):
         // LibRaw's single unpack() call falls back to native SILENTLY inside
         // itself when RawSpeed3 declines, even under RawForcedBackend::kRawSpeed3
         // -- the "forced" flags only change what LibRaw offers to try, never
@@ -1649,7 +1649,7 @@ int main(int argc, char** argv) {
         report("xtrans-cross-backend", s.id.c_str(),
                identical || (psnr >= 99.0 && max_abs <= 1), detail);
 
-        // WP3: rs_buf / nat_buf release themselves at scope exit.
+        // rs_buf / nat_buf release themselves at scope exit.
     }
 
     // Informational only (spec section 6.3): recorded so a future regression has
@@ -1777,7 +1777,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Round 2 exit-gate close acceptance (plan L1060-1069, Revision 2.5):
+    // Exit-gate close acceptance:
     // synthetic-underexposure proof, the estimator's ONLY remaining
     // behavioural validation now that the oracle is retired and the pins
     // above validate nothing on their own (drift detectors only). We hold no
@@ -1851,7 +1851,7 @@ int main(int argc, char** argv) {
             bool ok = false;
             char detail[500];
             RawPipelineResult scaled_result{};
-            // WP3: a SECOND buffer — the baseline render above is still being
+            // a SECOND buffer — the baseline render above is still being
             // read for its luma when the scaled render runs.
             TestRgbaBuffer scaled_buf = probeSizedBuffer(path);
             if (brc == kRawSuccess && baseline_result.rgba_ptr && orc == kRawSuccess) {
@@ -1963,7 +1963,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // WP5: the "pool-leak" case is DELETED with the pool it measured, for the
+    // The "pool-leak" case is DELETED with the pool it measured, for the
     // same reason as its twin in test_raw_hardening.cpp. Its property is now
     // unstateable rather than merely unmeasured, and the per-decode
     // rgba_ptr == caller-buffer assertions throughout this suite cover it more
