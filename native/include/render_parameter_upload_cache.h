@@ -126,12 +126,6 @@ class RenderParameterUploadCache {
                              const void *host_bytes, size_t byte_length,
                              halide_buffer_t *buffer);
 
-  // The same cache answered as the backend's native buffer handle
-  // (id<MTLBuffer> or VkBuffer) for call sites that still wrap it themselves.
-  // nullptr when no device buffer could be provided. Same counters.
-  void *ensure_buffer_uploaded(RenderParameterBufferIdentity buffer_identity,
-                               const void *host_bytes, size_t byte_length);
-
   // Releases the twelve device buffers and the retained host copies. Called
   // from the same teardown path that frees a lane's other device resources.
   void reset_for_lane_teardown();

@@ -216,14 +216,6 @@ bool RenderParameterUploadCache::bind_parameter_buffer(
   return true;
 }
 
-void *RenderParameterUploadCache::ensure_buffer_uploaded(
-    RenderParameterBufferIdentity buffer_identity, const void *host_bytes,
-    size_t byte_length) {
-  const GpuDeviceAllocation *allocation =
-      current_allocation(buffer_identity, host_bytes, byte_length);
-  return allocation == nullptr ? nullptr : reinterpret_cast<void *>(allocation->buffer);
-}
-
 RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   // No GPU device means no cache; nullptr is a legal answer everywhere.
   // Selection creates the device when absent, for the same first-decode reason

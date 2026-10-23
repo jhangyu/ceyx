@@ -2564,6 +2564,7 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
         fprintf(stderr, "[Stage4] Stage3 upload failed\n");
         return false;
     }
+    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice, source.size_in_bytes());
     return render_stage4_halide_from_device_buffer(
         host, negative, renderer, source.raw_buffer(),
         1.0f / static_cast<float>(stage3->PixelRange()), config,

@@ -34,6 +34,7 @@
 // raw_persistent_device_arena_for_current_lane() is always a legal answer (no
 // device, lane ceiling, allocation failure) and every call site below then
 // lets Halide allocate.
+#include "device_source_upload.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "raw_render_params_builder.h"
@@ -76,94 +77,6 @@ double nowMs() {
         .count();
 }
 
-// The decoder plane on the device, the same way on every backend. stage()
-// copies the plane once into the lane's upload region (host-visible on both
-// arms; that memcpy is the route's one CPU copy). upload() then makes it
-// readable by the kernels: a unified device reads the upload region in place;
-// a discrete device reads a device-only copy (kUploadDeviceRegion) made with
-// one device copy. With no lane arena, or a region the arena cannot supply,
-// Halide uploads the view itself ("an arena failure is never a decode
-// failure", raw_persistent_device_arena.h).
-//
-// Not movable: the region bindings hold the address of the buffers. Each
-// buffer is declared before its binding, so the bindings detach first.
-struct RawSourceOnDevice {
-    Halide::Runtime::Buffer<const uint16_t> host_view;
-    std::optional<ceyx::RawDeviceArenaRegionBinding> host_view_binding;
-    Halide::Runtime::Buffer<const uint16_t> device_copy;
-    std::optional<ceyx::RawDeviceArenaRegionBinding> device_copy_binding;
-    ceyx::RawPersistentDeviceArena* arena = nullptr;
-    size_t region_bytes = 0;
-    double memcpy_ms = 0.0;
-
-    RawSourceOnDevice() = default;
-    RawSourceOnDevice(const RawSourceOnDevice&) = delete;
-    RawSourceOnDevice& operator=(const RawSourceOnDevice&) = delete;
-
-    // `shape` describes the plane as the kernel reads it; `pixel_bytes` is the
-    // byte extent that shape covers from plane.data (the last row may be
-    // shorter than the stride, and is never read past).
-    void stage(ceyx::RawPersistentDeviceArena* lane_arena, const RawPlaneView& plane,
-               uint32_t height, int dimensions, const halide_dimension_t* shape,
-               size_t pixel_bytes) {
-        arena = lane_arena;
-        region_bytes = static_cast<size_t>(plane.row_stride_bytes) * height;
-        void* const region_host =
-            arena == nullptr ? nullptr
-                             : arena->ensure_region_host_pointer(
-                                   ceyx::RawDeviceArenaRegion::kSourceMosaicRegion, region_bytes);
-        const void* view_host = plane.data;
-        if (region_host != nullptr) {
-            const double memcpy_t0 = nowMs();
-            std::memcpy(region_host, plane.data, pixel_bytes);
-            memcpy_ms = nowMs() - memcpy_t0;
-            ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kCpuCopy, pixel_bytes);
-            view_host = region_host;
-        }
-        host_view = Halide::Runtime::Buffer<const uint16_t>(
-            static_cast<const uint16_t*>(view_host), dimensions, shape);
-        if (region_host != nullptr) {
-            host_view_binding.emplace(arena, host_view.raw_buffer(),
-                                      ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
-                                      region_bytes);
-            if (!*host_view_binding) host_view_binding.reset();
-        }
-    }
-
-    // 0 on success, else the Halide error code.
-    int upload() {
-        if (!host_view_binding) {
-            host_view.set_host_dirty();
-            const int rc = host_view.copy_to_device(dng_halide_gpu_device_interface());
-            if (rc == 0) {
-                ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice,
-                                        host_view.size_in_bytes());
-            }
-            return rc;
-        }
-        // The upload region's host and device sides are the same bytes.
-        host_view.set_host_dirty(false);
-        host_view.set_device_dirty(false);
-        if (ceyx::gpu_capability_record().unified_memory) return 0;
-        device_copy = Halide::Runtime::Buffer<const uint16_t>(
-            static_cast<const uint16_t*>(nullptr), host_view.dimensions(),
-            host_view.raw_buffer()->dim);
-        device_copy_binding.emplace(arena, device_copy.raw_buffer(),
-                                    ceyx::RawDeviceArenaRegion::kUploadDeviceRegion,
-                                    region_bytes);
-        if (!*device_copy_binding) {
-            // The discrete device reads the host-visible region directly.
-            device_copy_binding.reset();
-            return 0;
-        }
-        return ceyx::raw_device_arena_copy(host_view.raw_buffer(), device_copy.raw_buffer());
-    }
-
-    // The buffer the kernels read.
-    Halide::Runtime::Buffer<const uint16_t>& kernel_source() {
-        return device_copy_binding ? device_copy : host_view;
-    }
-};
 
 // Borrow-only. There is no owning mode and no pool to acquire from: every entry
 // that reaches here supplies a caller-owned buffer (the
@@ -593,8 +506,8 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         {0, static_cast<int32_t>(w), 1, 0},
         {0, static_cast<int32_t>(h),
          static_cast<int32_t>(plane.row_stride_bytes / 2), 0}};
-    RawSourceOnDevice source;
-    source.stage(arena, plane, h, 2, src_dims,
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, 2, src_dims,
                  static_cast<size_t>(plane.row_stride_bytes) * (h - 1) +
                      static_cast<size_t>(w) * sizeof(uint16_t));
 
@@ -665,7 +578,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     stage3.set_host_dirty(false);
 
     const double gpu_t0 = nowMs();
-    // The source upload (RawSourceOnDevice::upload), timed inside the
+    // The source upload (DeviceSourceUpload::upload), timed inside the
     // gpu_process_ms window so gpu_submit_wait_ms == gpu_process_ms -
     // host_copy_ms keeps holding. The plane memcpy ran before gpu_t0 and is
     // reported on its own field, out.timing.source_mosaic_copy_milliseconds.
@@ -869,8 +782,8 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
         {0, static_cast<int32_t>(w), 1, 0},
         {0, static_cast<int32_t>(h),
          static_cast<int32_t>(plane.row_stride_bytes / 2), 0}};
-    RawSourceOnDevice source;
-    source.stage(arena, plane, h, 2, src_dims,
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, 2, src_dims,
                  static_cast<size_t>(plane.row_stride_bytes) * (h - 1) +
                      static_cast<size_t>(w) * sizeof(uint16_t));
     // The kernel indexes the tile as cfa(x % 6, y % 6) with dim 0 stride 1, so
@@ -1034,8 +947,8 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
         static_cast<int32_t>(static_cast<int64_t>(h - 1) * src_row_stride_elements +
                              static_cast<int64_t>(w) * 3),
         1, 0};
-    RawSourceOnDevice source;
-    source.stage(arena, plane, h, use_fused_linear_rgb_render ? 1 : 3,
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, use_fused_linear_rgb_render ? 1 : 3,
                  use_fused_linear_rgb_render ? &flat_src_dim : src_dims,
                  static_cast<size_t>(flat_src_dim.extent) * sizeof(uint16_t));
 
