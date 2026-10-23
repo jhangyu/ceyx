@@ -529,12 +529,6 @@ class DngNativeBindings {
     );
   }
 
-  /// Test-only entry point for [_openFirst]. Not part of the public API and
-  /// not exported by the package barrel; exists so the per-candidate error
-  /// reporting stays covered by a runnable check.
-  static ffi.DynamicLibrary openFirstForTesting(List<String> paths) =>
-      _openFirst(paths);
-
   /// Load bindings from an explicit dylib path, bypassing the
   /// platform-specific candidate search in [load]. Useful for host apps with
   /// non-standard library layouts, and for tests that need a specific dylib
@@ -697,15 +691,6 @@ class DngNativeBindings {
       if (nativeBuildDir != null) '$nativeBuildDir/$fileName',
     ];
   }
-
-  /// Test-only entry point for [_candidatesFor]. Not part of the public API
-  /// and not exported by the package barrel; same pattern and justification
-  /// as [openFirstForTesting].
-  static List<String> candidatesForTesting(
-    String fileName, {
-    Map<String, String>? environment,
-  }) =>
-      _candidatesFor(fileName, environment: environment);
 
   /// Load the native library based on the current platform
   factory DngNativeBindings() => DngNativeBindings.load();
