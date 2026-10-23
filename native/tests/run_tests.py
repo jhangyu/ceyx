@@ -22,7 +22,8 @@ line per case:
 
 Case verdict, from the case's own exit code: 0 = pass; 77 = declared skip
 (the reason line is printed and listed); anything else = fail. A test binary
-that exits 0 must also print a `[<X> SUMMARY] executed=<n>` line with n > 0.
+that exits 0 must also print a `[<X> SUMMARY] executed=<n>` line with n > 0,
+or, for a binary without that line, its own final pass line (PASS_LINES).
 A missing binary fails its case. Last line:
   [TESTS SUMMARY] executed=<n> skipped=<m> failed=<k>
 Exit: 1 if a case or a setup failed, else 77 if nothing ran but a declared
@@ -53,8 +54,23 @@ MANIFEST = "native/tests/raw_corpus_manifest.json"
 LOSSLESS = "image_samples/lossless_dng_sample.dng"
 LOSSY = "image_samples/lossy_dng_sample.dng"
 RAW_SAMPLE = "image_samples/raw_sample.arw"
+XTRANS_SAMPLE = "image_samples/raw_corpus/fuji_xt3.raf"
+LINEAR_RGB_SAMPLE = "image_samples/raw_corpus/sigma_sd_quattro_h_19.x3f"
 THROUGHPUT_BASELINE = "native/tests/data/throughput_baseline.json"
 SUMMARY_RE = re.compile(r"^\[([^\]]+) SUMMARY\] executed=(\d+) skipped=(\d+)", re.MULTILINE)
+# Test binaries that print no SUMMARY line: the final line each prints only
+# after every check of the run passed (proves the exit 0 is not a vacuous run).
+PASS_LINES = {
+    "test_raw_contract_abi": r"^\[RawContractABI\] ALL PASS$",
+    "test_ceyx_orient": r"^\[CeyxOrient\] All tests passed! \(0 failures\)$",
+    "test_abi_layout": r"^ABI_LAYOUT_OK$",
+    "test_codec_roundtrip": r"^CODEC_ROUNDTRIP_OK$",
+    "test_codec_heif": r"^CODEC_HEIF_OK$",
+    "test_heif_color": r"^\[HEIF COLOR\] .* \[PASS\]$",
+    "test_slot_config": r"^\[slotcfg\] ALL PASS$",
+    "test_yuv420_to_rgba": r"^---- cases=[1-9]\d* failures=0$",
+    "test_stage4_yuv420_output": r"^=== SUMMARY pass=[1-9]\d* fail=0 ",
+}
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 HOST_SYSTEM = platform.system()
 
@@ -309,7 +325,10 @@ def decode_tests(ctx):
     cases = {
         # First, on a fresh process: it checks diagnostics are not left over from an earlier decode.
         "test_raw_diagnostics_freshness": [RAW_SAMPLE],
-        "test_ceyx_decode_into": [LOSSLESS, LOSSY, RAW_SAMPLE],
+        # One sample per class (a missing class fails the case), then the
+        # fixture that fails before Stage4.
+        "test_ceyx_decode_into": [LOSSLESS, LOSSY, RAW_SAMPLE, XTRANS_SAMPLE, LINEAR_RGB_SAMPLE,
+                                  "image_samples/raw_corpus/raw_sample.arw.trunc.raw"],
         "test_raw_end_to_end": ["--manifest", MANIFEST],
         "test_raw_hardening": ["--manifest", MANIFEST],
         "test_raw_sized_decode": files,
@@ -416,7 +435,11 @@ def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
         return "SKIP"
     if rc == 0 and case.binary:
         executed = [int(m.group(2)) for m in SUMMARY_RE.finditer(text)]
-        if not executed or max(executed) == 0:
+        pass_line = PASS_LINES.get(case.name)
+        if pass_line is not None:
+            if not re.search(pass_line, text, re.MULTILINE):
+                rc, text = 1, text + f"\nFAIL: exit 0 but the pass line {pass_line!r} is missing (vacuous run)"
+        elif not executed or max(executed) == 0:
             rc, text = 1, text + "\nFAIL: exit 0 but no SUMMARY line with executed > 0 (vacuous run)"
     for m in SUMMARY_RE.finditer(text):
         if int(m.group(3)) > 0:
