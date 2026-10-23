@@ -263,7 +263,7 @@ void main() {
     () async {
       // idleFloor < maxBuffers == "this pool was built to shrink", which is
       // the activation condition. Production reaches it via
-      // CeyxNativeBufferPool.shared (idleFloor: 2).
+      // CeyxNativeBufferPool.shared (idleFloor: 0).
       final buffers = CeyxNativeBufferPool(maxBuffers: 2, idleFloor: 1);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(buffers.debugDisposeIdle);

@@ -75,13 +75,15 @@ class CeyxNativeBufferPool {
   /// exhaustion is a backstop rather than the operating point:
   /// [debugWaitsForCapacity] > 0 in production means the two bounds disagree.
   ///
-  /// `idleFloor: 2` is the idle-shrink policy: after 5s of
-  /// decode quiescence the 8 slots collapse to 2 (~192MB instead of ~771MB)
-  /// and demand regrows them for free through [acquireOrNull]'s
-  /// `_live < maxBuffers` branch.
+  /// `idleFloor: 0` is the idle-shrink policy: after 5s of decode quiescence
+  /// every slot is freed and demand regrows them through [acquireOrNull]'s
+  /// `_live < maxBuffers` branch. Slots are GPU-visible memory allocated by
+  /// the GPU API where a device exists (ceyx_pool_aligned_alloc); that memory
+  /// cannot be discarded in place on every backend (Vulkan driver memory), so
+  /// freeing the slot is the one way idle memory drops on every platform.
   static final CeyxNativeBufferPool shared = CeyxNativeBufferPool(
     maxBuffers: 8,
-    idleFloor: 2,
+    idleFloor: 0,
   );
 
   /// Test seam: when set, every free this pool would perform routes here
