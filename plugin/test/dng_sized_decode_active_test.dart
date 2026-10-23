@@ -14,7 +14,7 @@ import 'support/native_fixtures.dart';
 /// flutter test runs with cwd == package root (plugin/), so all
 /// paths below are resolved relative to Directory.current.
 void main() {
-  final dylibPath = File(shippedDylibPath).absolute.path;
+  final dylibPath = File(builtDylibPath).absolute.path;
   final samplePath = File(losslessDngSamplePath).absolute.path;
 
   setUpAll(() {
@@ -30,25 +30,21 @@ void main() {
     );
   });
 
-  test(
-    'pool decode(maxDim: 0) and (maxDim: -1) still use the old entry '
-    'regardless of sized-symbol availability (0/negative = "no request", '
-    'never forwarded to native)',
-    () async {
-      final pool = CeyxDecodePool(width: 1, libraryPath: dylibPath);
-      addTearDown(pool.dispose);
-      final baseline = await pool.decode(samplePath);
-      final zero = await pool.decode(samplePath, maxDim: 0);
-      final negative = await pool.decode(samplePath, maxDim: -1);
-      addTearDown(baseline.releaseToPool);
-      addTearDown(zero.releaseToPool);
-      addTearDown(negative.releaseToPool);
+  test('pool decode(maxDim: 0) and (maxDim: -1) still use the old entry '
+      'regardless of sized-symbol availability (0/negative = "no request", '
+      'never forwarded to native)', () async {
+    final pool = CeyxDecodePool(width: 1, libraryPath: dylibPath);
+    addTearDown(pool.dispose);
+    final baseline = await pool.decode(samplePath);
+    final zero = await pool.decode(samplePath, maxDim: 0);
+    final negative = await pool.decode(samplePath, maxDim: -1);
+    addTearDown(baseline.releaseToPool);
+    addTearDown(zero.releaseToPool);
+    addTearDown(negative.releaseToPool);
 
-      expect(zero.width, equals(baseline.width));
-      expect(zero.height, equals(baseline.height));
-      expect(negative.width, equals(baseline.width));
-      expect(negative.height, equals(baseline.height));
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-  );
+    expect(zero.width, equals(baseline.width));
+    expect(zero.height, equals(baseline.height));
+    expect(negative.width, equals(baseline.width));
+    expect(negative.height, equals(baseline.height));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

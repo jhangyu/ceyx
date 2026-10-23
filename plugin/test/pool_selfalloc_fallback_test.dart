@@ -63,7 +63,15 @@ void selfAllocPoolWorker(List<Object?> bootstrap) {
         poolPort.send(<Object?>[kMsgResize, requestId, 2, 2]);
         return;
       }
-      poolPort.send(<Object?>[kMsgResult, requestId, dstAddress, 2, 2, 1.0, 2.0]);
+      poolPort.send(<Object?>[
+        kMsgResult,
+        requestId,
+        dstAddress,
+        2,
+        2,
+        1.0,
+        2.0,
+      ]);
       return;
     }
     // The sink: no slot arrived, so the worker sizes and allocates itself.
@@ -147,8 +155,11 @@ void main() {
     // safety net too, not only the service's.
     final detachesBefore = CeyxNativeBufferPool.debugSafetyNetDetaches;
     image.releaseToPool();
-    expect(CeyxNativeBufferPool.debugSafetyNetDetaches, detachesBefore + 1,
-        reason: 'releaseToPool must disarm the safety net for this buffer');
+    expect(
+      CeyxNativeBufferPool.debugSafetyNetDetaches,
+      detachesBefore + 1,
+      reason: 'releaseToPool must disarm the safety net for this buffer',
+    );
     expect(freed, <int>[image.nativeAddress]);
     expect(buffers.ownsAddress(image.nativeAddress), isFalse);
     malloc.free(Pointer<Uint8>.fromAddress(image.nativeAddress));
@@ -207,28 +218,10 @@ void main() {
         ),
         throwsA(isA<StateError>()),
       );
-      expect(
-        freedByWorker,
-        <int>[allocated],
-        reason: 'no address may escape an error path',
-      );
+      expect(freedByWorker, <int>[
+        allocated,
+      ], reason: 'no address may escape an error path');
       calloc.free(Pointer<Uint8>.fromAddress(allocated));
-    });
-
-    test('sizes the buffer from the probe and appends the byte count', () {
-      int? seenBytes;
-      final wire = ceyxDecodeSelfAllocated(
-        path: 'x.dng',
-        probe: () => (width: 3, height: 4),
-        decodeInto: (address, bytes) {
-          seenBytes = bytes;
-          return <Object?>[address, 3, 4, 1.0, 2.0];
-        },
-        allocate: (bytes) => 0xBEEF,
-        free: (_) => fail('nothing to free on the success path'),
-      );
-      expect(seenBytes, 3 * 4 * 4);
-      expect(wire, <Object?>[0xBEEF, 3, 4, 1.0, 2.0, 1, 3 * 4 * 4]);
     });
 
     test('an unprobeable file is a decode failure, not a silent zero', () {

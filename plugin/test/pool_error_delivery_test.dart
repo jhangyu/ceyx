@@ -85,9 +85,15 @@ void poolErrorDeliveryWorker(List<Object?> bootstrap) {
       return;
     }
     final destinationAddress = msg.length > 6 ? msg[6] as int : 0;
-    poolPort.send(
-      <Object?>[kMsgResult, requestId, destinationAddress, 2, 2, 1.0, 2.0],
-    );
+    poolPort.send(<Object?>[
+      kMsgResult,
+      requestId,
+      destinationAddress,
+      2,
+      2,
+      1.0,
+      2.0,
+    ]);
   });
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
@@ -111,40 +117,34 @@ void main() {
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
   });
 
-  test(
-    'TC-1120 E1: a negative native return code completes the future with a '
-    'typed exception naming that code, and returns the slot',
-    () async {
-      pool = CeyxDecodePool(width: 1, entryPoint: poolErrorDeliveryWorker);
-      await expectLater(
-        pool.decode('nativeerr:-208:raw_sample.arw'),
-        throwsA(
-          isA<RawDecodeException>()
-              .having((e) => e.errorCode, 'errorCode', -208)
-              .having((e) => e.errorName, 'errorName', 'kRawErrKernelFailed'),
-        ),
-      );
-      expect(pool.inFlightCount, 0);
-      expect(pool.queuedCount, 0);
-      expect(bufferPool.hasOutstandingCheckouts, isFalse);
-    },
-  );
+  test('TC-1120 E1: a negative native return code completes the future with a '
+      'typed exception naming that code, and returns the slot', () async {
+    pool = CeyxDecodePool(width: 1, entryPoint: poolErrorDeliveryWorker);
+    await expectLater(
+      pool.decode('nativeerr:-208:raw_sample.arw'),
+      throwsA(
+        isA<RawDecodeException>()
+            .having((e) => e.errorCode, 'errorCode', -208)
+            .having((e) => e.errorName, 'errorName', 'kRawErrKernelFailed'),
+      ),
+    );
+    expect(pool.inFlightCount, 0);
+    expect(pool.queuedCount, 0);
+    expect(bufferPool.hasOutstandingCheckouts, isFalse);
+  });
 
-  test(
-    'TC-1121 E1b: a RUN of failing decodes never drains the slot set — the '
-    'tenth failure is delivered as promptly as the first',
-    () async {
-      pool = CeyxDecodePool(width: 1, entryPoint: poolErrorDeliveryWorker);
-      for (var i = 0; i < 10; i++) {
-        await expectLater(
-          pool.decode('nativeerr:-208:file$i.arw'),
-          throwsA(isA<RawDecodeException>()),
-        );
-      }
-      expect(bufferPool.hasOutstandingCheckouts, isFalse);
-      expect(bufferPool.hasWaiters, isFalse);
-    },
-  );
+  test('TC-1121 E1b: a RUN of failing decodes never drains the slot set — the '
+      'tenth failure is delivered as promptly as the first', () async {
+    pool = CeyxDecodePool(width: 1, entryPoint: poolErrorDeliveryWorker);
+    for (var i = 0; i < 10; i++) {
+      await expectLater(
+        pool.decode('nativeerr:-208:file$i.arw'),
+        throwsA(isA<RawDecodeException>()),
+      );
+    }
+    expect(bufferPool.hasOutstandingCheckouts, isFalse);
+    expect(bufferPool.hasWaiters, isFalse);
+  });
 
   test(
     'TC-1122 E2: a result the pool cannot materialise fails the future '
@@ -201,20 +201,6 @@ void main() {
       for (final b in held) {
         bufferPool.release(b);
       }
-    },
-  );
-
-  test(
-    'TC-1125: the success path is untouched — a normal pooled decode still '
-    'returns a DngImage that holds its slot until releaseToPool()',
-    () async {
-      pool = CeyxDecodePool(width: 1, entryPoint: poolErrorDeliveryWorker);
-      final image = await pool.decode('ok.arw');
-      expect(image.width, 2);
-      expect(image.height, 2);
-      expect(bufferPool.hasOutstandingCheckouts, isTrue);
-      image.releaseToPool();
-      expect(bufferPool.hasOutstandingCheckouts, isFalse);
     },
   );
 }

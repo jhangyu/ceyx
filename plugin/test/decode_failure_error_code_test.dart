@@ -21,7 +21,7 @@ import 'support/native_fixtures.dart';
 ///
 /// `flutter test` runs with cwd == package root (plugin/).
 void main() {
-  final dylibPath = File(shippedDylibPath).absolute.path;
+  final dylibPath = File(builtDylibPath).absolute.path;
 
   setUpAll(() {
     expect(
@@ -31,23 +31,20 @@ void main() {
     );
   });
 
-  test(
-    'a nonexistent DNG file throws DngDecodeException with a non-zero '
-    'error code instead of silently returning a black frame',
-    () {
-      final service = DngDecoderService(libraryPath: dylibPath);
-      expect(
-        () => service.decode('/definitely/missing/does_not_exist.dng'),
-        throwsA(
-          isA<DngDecodeException>()
-              .having((e) => e.errorCode, 'errorCode', isNot(0))
-              .having((e) => e.message, 'message', isNotEmpty),
-        ),
-      );
-      // Failure path: no pixel buffer was ever handed to the caller, so
-      // nothing is live in the native buffer pool — the strongest available
-      // proxy for "no black frame escaped as if it were a successful decode".
-      expect(CeyxNativeBufferPool.debugTotalLiveAddresses, 0);
-    },
-  );
+  test('a nonexistent DNG file throws DngDecodeException with a non-zero '
+      'error code instead of silently returning a black frame', () {
+    final service = DngDecoderService(libraryPath: dylibPath);
+    expect(
+      () => service.decode('/definitely/missing/does_not_exist.dng'),
+      throwsA(
+        isA<DngDecodeException>()
+            .having((e) => e.errorCode, 'errorCode', isNot(0))
+            .having((e) => e.message, 'message', isNotEmpty),
+      ),
+    );
+    // Failure path: no pixel buffer was ever handed to the caller, so
+    // nothing is live in the native buffer pool — the strongest available
+    // proxy for "no black frame escaped as if it were a successful decode".
+    expect(CeyxNativeBufferPool.debugTotalLiveAddresses, 0);
+  });
 }

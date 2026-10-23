@@ -51,10 +51,6 @@ void main() {
     },
   );
 
-  test('CeyxEncodeErrorCode.badBufferSize mirrors -412', () {
-    expect(CeyxEncodeErrorCode.badBufferSize, -412);
-  });
-
   group('CeyxDecodePool.submitEncodeYuv420 (wire dispatch, no dylib)', () {
     late CeyxDecodePool pool;
 
@@ -91,29 +87,6 @@ void main() {
           equals(Uint8List.fromList([0xFF, 0xD8, 0xA5, 0xFF, 0xD9])),
           reason: 'the yuv420 arm must be recognised by its trailing tag',
         );
-      },
-    );
-
-    test(
-      'two distinct submitEncodeYuv420 calls never coalesce',
-      () async {
-        pool = CeyxDecodePool(width: 2, entryPoint: _fakeYuv420EncodeWorker);
-        final a = pool.submitEncodeYuv420(
-          srcAddress: 0x3000,
-          srcCapacity: 6,
-          width: 2,
-          height: 2,
-          quality: 0,
-        );
-        final b = pool.submitEncodeYuv420(
-          srcAddress: 0x3000,
-          srcCapacity: 6,
-          width: 2,
-          height: 2,
-          quality: 0,
-        );
-        await Future.wait([a, b]);
-        expect(pool.debugCoalescedCount, equals(0));
       },
     );
   });

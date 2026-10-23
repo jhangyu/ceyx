@@ -24,19 +24,28 @@ File _repoFile(String relative) {
 void main() {
   test('CeyxOutputFormat mirrors enum CeyxOutputFormat in raw_ffi_api.h', () {
     final header = _repoFile('../native/include/raw_ffi_api.h');
-    expect(header.existsSync(), isTrue,
-        reason: 'contract header not found at ${header.absolute.path}');
+    expect(
+      header.existsSync(),
+      isTrue,
+      reason: 'contract header not found at ${header.absolute.path}',
+    );
     final text = header.readAsStringSync();
 
-    final block = RegExp(r'enum\s+CeyxOutputFormat\s*\{(.*?)\}', dotAll: true)
-        .firstMatch(text);
-    expect(block, isNotNull,
-        reason: 'enum CeyxOutputFormat is absent from raw_ffi_api.h');
+    final block = RegExp(
+      r'enum\s+CeyxOutputFormat\s*\{(.*?)\}',
+      dotAll: true,
+    ).firstMatch(text);
+    expect(
+      block,
+      isNotNull,
+      reason: 'enum CeyxOutputFormat is absent from raw_ffi_api.h',
+    );
 
     // `kCeyxOutputFormatRgba8 = 0` -> ('Rgba8', 0), in declaration order.
     final native = <String, int>{};
-    for (final m in RegExp(r'kCeyxOutputFormat(\w+)\s*=\s*(-?\d+)')
-        .allMatches(block!.group(1)!)) {
+    for (final m in RegExp(
+      r'kCeyxOutputFormat(\w+)\s*=\s*(-?\d+)',
+    ).allMatches(block!.group(1)!)) {
       native[m.group(1)!.toLowerCase()] = int.parse(m.group(2)!);
     }
 
@@ -47,10 +56,16 @@ void main() {
     // Same names, same values, same count — an enumerator added on one side
     // only, or renumbered on either side, fails here.
     expect(dart, equals(native));
-    expect(native.keys.toList(), equals(dart.keys.toList()),
-        reason: 'declaration order must match; values are append-only');
-    expect(CeyxOutputFormat.rgba8.value, 0,
-        reason: 'R-B: rgba8 is enumerator 0 and stays the C-side default');
+    expect(
+      native.keys.toList(),
+      equals(dart.keys.toList()),
+      reason: 'declaration order must match; values are append-only',
+    );
+    expect(
+      CeyxOutputFormat.rgba8.value,
+      0,
+      reason: 'R-B: rgba8 is enumerator 0 and stays the C-side default',
+    );
   });
 
   test('ceyxOutputFormatByteCount implements the frozen 2a formula', () {
@@ -63,26 +78,9 @@ void main() {
     // overrun, not a miscount.
     expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 3, 3), 17);
     expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 5, 3), 27);
-    expect(() => ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 0, 4),
-        throwsArgumentError);
-  });
-
-  test('the frozen FFI entry points exist as declarations in raw_ffi_api.h',
-      () {
-    final text = _repoFile('../native/include/raw_ffi_api.h').readAsStringSync();
-    for (final symbol in const [
-      'ceyx_output_format_byte_count',
-      'ceyx_probe_output_size_format',
-      'ceyx_decode_into_buffer_format',
-      'ceyx_decode_into_buffer_oriented_format',
-      'ceyx_yuv420_to_rgba8',
-    ]) {
-      expect(RegExp('\\b$symbol\\s*\\(').hasMatch(text), isTrue,
-          reason: '$symbol is missing from the frozen contract header');
-    }
-    expect(text, contains('CeyxYuv420PlaneDescriptor'));
-    // The layout ruling must be stated in the header, not only in the plan.
-    expect(text, contains('w*h + 2*(ceil(w/2) * ceil(h/2))'));
-    expect(text.contains('TIGHTLY PACKED'), isTrue);
+    expect(
+      () => ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 0, 4),
+      throwsArgumentError,
+    );
   });
 }

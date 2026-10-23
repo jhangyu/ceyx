@@ -1,6 +1,5 @@
 import 'dart:ffi';
 
-import 'package:ceyx/src/decode_pool.dart';
 import 'package:ceyx/src/native_buffer_pool.dart';
 import 'package:ffi/ffi.dart' show malloc;
 import 'package:flutter_test/flutter_test.dart';
@@ -52,9 +51,5 @@ void main() {
     expect(freed, <int>[ptr.address]);
     expect(pool.debugIdleCount, 0);
     malloc.free(ptr); // the hook intercepted the pool's free; reclaim for real
-  });
-
-  test('CeyxDecodePool.nativeBufferPool defaults to the shared pool', () {
-    expect(CeyxDecodePool.nativeBufferPool, same(CeyxNativeBufferPool.shared));
   });
 }

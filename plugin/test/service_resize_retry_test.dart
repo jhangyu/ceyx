@@ -21,7 +21,7 @@ void main() {
   });
 
   test('decode() survives a probe that under-reports the extent', () {
-    final service = DngDecoderService(libraryPath: shippedDylibPath)..initialize();
+    final service = DngDecoderService(libraryPath: builtDylibPath)..initialize();
     final truth = service.probeOutputSize(losslessDngSamplePath);
     expect(truth, isNotNull);
 
@@ -43,5 +43,5 @@ void main() {
     image.releaseToPool();
     expect(CeyxNativeBufferPool.shared.debugCheckedOut, 0,
         reason: 'the abandoned undersized buffer must not stay checked out');
-  }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
+  });
 }

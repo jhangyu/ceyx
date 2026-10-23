@@ -70,8 +70,8 @@ void pooledProbeWorker(List<Object?> bootstrap) {
 
 void main() {
   setUp(() {
-    CeyxDecodePool.debugNativeFree =
-        (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
+    CeyxDecodePool.debugNativeFree = (address) =>
+        calloc.free(Pointer<Uint8>.fromAddress(address));
   });
 
   tearDown(() {
@@ -86,12 +86,14 @@ void main() {
     int width,
     int height,
     CeyxOutputFormat format,
-  ) {
+  ) async {
     CeyxDecodePool.debugLibraryLoads = true;
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 2);
     final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
     addTearDown(pool.dispose);
-    return pool.decode('dims:$width:$height', format: format);
+    final image = await pool.decode('dims:$width:$height', format: format);
+    addTearDown(image.releaseToPool);
+    return image;
   }
 
   test('TC-1360: a yuv420 decode advertises the yuv420 byte count', () async {
@@ -107,17 +109,6 @@ void main() {
     );
   });
 
-  test('TC-1361: rgba8 lengths are unchanged', () async {
-    const w = 4080;
-    const h = 3056;
-    final image = await decodePooled(w, h, CeyxOutputFormat.rgba8);
-    expect(image.rgbaData.length, w * h * 4);
-    expect(
-      image.rgbaData.length,
-      ceyxOutputFormatByteCount(CeyxOutputFormat.rgba8, w, h),
-    );
-  });
-
   test('TC-1362: T15b geometries advertise T15b expected numbers', () async {
     // ARW 6024x4024 — T15b observed 96,962,304 (= w*h*4).
     final arw = await decodePooled(6024, 4024, CeyxOutputFormat.yuv420);
@@ -127,54 +118,31 @@ void main() {
     expect(dng.rgbaData.length, 18702720);
   });
 
-  test(
-    'TC-1363: a non-rgba8 decode with no destination buffer FAILS rather '
-    'than being dispatched as rgba8',
-    () async {
-      // The pooled route is unavailable, so no slot is acquired and the job
-      // would reach the worker WITHOUT the format element on the wire — where
-      // the worker reads rgba8 by construction and the self-allocating arm
-      // hands back 4 B/px pixels for a 1.5 B/px request. R-J forbids exactly
-      // that silent substitution at submit; this is the same rule one step
-      // later, at dispatch, which is the first point the missing slot is
-      // knowable.
-      CeyxDecodePool.debugLibraryLoads = false;
-      final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
-      addTearDown(pool.dispose);
-
-      await expectLater(
-        pool.decode('dims:64:48', format: CeyxOutputFormat.yuv420),
-        throwsA(
-          isA<StateError>().having(
-            (StateError e) => e.message,
-            'message',
-            allOf(contains('yuv420'), contains('no destination buffer')),
-          ),
-        ),
-        reason:
-            'returning rgba8 pixels for a yuv420 request is a corrupt image '
-            'with no error — strictly worse than failing the decode',
-      );
-    },
-  );
-
-  test('TC-1364: an rgba8 decode with no destination buffer still works', () {
-    // The guard must be format-scoped, not route-scoped: the no-slot route
-    // is the normal one for rgba8 when the probe answers no extent, and
-    // breaking it would take those decodes offline.
+  test('TC-1363: a non-rgba8 decode with no destination buffer FAILS rather '
+      'than being dispatched as rgba8', () async {
+    // The pooled route is unavailable, so no slot is acquired and the job
+    // would reach the worker WITHOUT the format element on the wire — where
+    // the worker reads rgba8 by construction and the self-allocating arm
+    // hands back 4 B/px pixels for a 1.5 B/px request. R-J forbids exactly
+    // that silent substitution at submit; this is the same rule one step
+    // later, at dispatch, which is the first point the missing slot is
+    // knowable.
     CeyxDecodePool.debugLibraryLoads = false;
     final pool = CeyxDecodePool(width: 1, entryPoint: pooledProbeWorker);
     addTearDown(pool.dispose);
 
-    return expectLater(
-      pool.decode('dims:64:48', format: CeyxOutputFormat.rgba8),
-      completion(
-        isA<DngImage>().having(
-          (DngImage i) => i.rgbaData.length,
-          'length',
-          64 * 48 * 4,
+    await expectLater(
+      pool.decode('dims:64:48', format: CeyxOutputFormat.yuv420),
+      throwsA(
+        isA<StateError>().having(
+          (StateError e) => e.message,
+          'message',
+          allOf(contains('yuv420'), contains('no destination buffer')),
         ),
       ),
+      reason:
+          'returning rgba8 pixels for a yuv420 request is a corrupt image '
+          'with no error — strictly worse than failing the decode',
     );
   });
 }

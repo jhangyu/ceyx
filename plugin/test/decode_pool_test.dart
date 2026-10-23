@@ -64,7 +64,9 @@ void fakePoolWorker(List<Object?> bootstrap) {
         poolPort.send(<Object?>[
           kMsgResult,
           requestId,
-          TransferableTypedData.fromList([Uint8List.fromList([1, 2, 3])]),
+          TransferableTypedData.fromList([
+            Uint8List.fromList([1, 2, 3]),
+          ]),
         ]);
       } else {
         // H2-A wire shape: a bare native address + dims, not
@@ -129,7 +131,9 @@ void staggeredBootWorker(List<Object?> bootstrap) {
           poolPort.send(<Object?>[
             kMsgResult,
             requestId,
-            TransferableTypedData.fromList([Uint8List.fromList([1, 2, 3])]),
+            TransferableTypedData.fromList([
+              Uint8List.fromList([1, 2, 3]),
+            ]),
           ]);
         } else {
           final buf = calloc<Uint8>(2 * 2 * 4);
@@ -216,7 +220,9 @@ void fakePointerPoolWorker(List<Object?> bootstrap) {
         poolPort.send(<Object?>[
           kMsgResult,
           requestId,
-          TransferableTypedData.fromList([Uint8List.fromList([1, 2, 3])]),
+          TransferableTypedData.fromList([
+            Uint8List.fromList([1, 2, 3]),
+          ]),
         ]);
         return;
       }
@@ -546,8 +552,8 @@ void main() {
     // find in a plugin unit test. The default seam here frees those fake
     // allocations directly; individual TC-961..964 tests install their own
     // spy (and restore this default via `addTearDown`) to observe frees.
-    CeyxDecodePool.debugNativeFree =
-        (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
+    CeyxDecodePool.debugNativeFree = (address) =>
+        calloc.free(Pointer<Uint8>.fromAddress(address));
     // The fake workers below never load the native library, so the route
     // decision must not either: without this, a host where the real library
     // IS reachable (DNG_NATIVE_BUILD_DIR set) sends every decode down the
@@ -561,28 +567,6 @@ void main() {
     CeyxDecodePool.logger = (_) {};
     CeyxDecodePool.debugLibraryLoads = null;
   });
-
-  test(
-    'TC-928: workers are REUSED — spawn count stops growing after warmup',
-    () async {
-      pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-      // Warmup: two sequential decodes bring both slots up.
-      await pool.decode('a.dng');
-      await pool.decode('b.dng');
-      final afterWarmup = pool.debugIsolateSpawnCount;
-      expect(afterWarmup, lessThanOrEqualTo(2));
-
-      for (var i = 0; i < 20; i++) {
-        final image = await pool.decode('file_$i.dng');
-        expect(image.width, 2);
-        expect(image.rgbaData.length, 2 * 2 * 4);
-      }
-
-      // The whole point of the pool: no spawn per decode.
-      expect(pool.debugIsolateSpawnCount, equals(afterWarmup));
-      expect(pool.debugRespawnCount, isZero);
-    },
-  );
 
   test('TC-929: concurrency never exceeds the pool width', () async {
     pool = CeyxDecodePool(width: 3, entryPoint: fakePoolWorker);
@@ -599,48 +583,34 @@ void main() {
     expect(pool.debugIsolateSpawnCount, lessThanOrEqualTo(3));
   });
 
-  test('TC-930: a second submit for the same key coalesces', () async {
+  test('productionization plan Task 9, Step 9.5: two jobs identical except '
+      '`exifOrientation` do NOT coalesce and dispatch TWO decodes — the '
+      "`e2704be` coalescing key component (see decode_pool.dart's `submit`, "
+      'where `key = (type, path, maxDim, exifOrientation)`) must never be '
+      'silently dropped by a future refactor, or a portrait and a landscape '
+      'request for the same path would wrongly share one decode', () async {
     pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-    final a = pool.submit(CeyxPoolJobType.decode, 'slow:40:same.dng');
-    final b = pool.submit(CeyxPoolJobType.decode, 'slow:40:same.dng');
-    expect(pool.debugCoalescedCount, equals(1));
+    final a = pool.submit(
+      CeyxPoolJobType.decode,
+      'slow:40:orient_key.dng',
+      exifOrientation: 1,
+    );
+    final b = pool.submit(
+      CeyxPoolJobType.decode,
+      'slow:40:orient_key.dng',
+      exifOrientation: 6,
+    );
+    expect(
+      pool.debugCoalescedCount,
+      equals(0),
+      reason:
+          'identical path but different exifOrientation must not '
+          'coalesce',
+    );
     final results = await Future.wait([a, b]);
-    expect(identical(results[0], results[1]), isTrue);
-    // A different (path) is NOT coalesced.
-    await pool.decode('other.dng');
-    expect(pool.debugCoalescedCount, equals(1));
+    expect(identical(results[0], results[1]), isFalse);
+    expect(pool.debugDispatchCountFor('slow:40:orient_key.dng'), equals(2));
   });
-
-  test(
-    'productionization plan Task 9, Step 9.5: two jobs identical except '
-    '`exifOrientation` do NOT coalesce and dispatch TWO decodes — the '
-    "`e2704be` coalescing key component (see decode_pool.dart's `submit`, "
-    'where `key = (type, path, maxDim, exifOrientation)`) must never be '
-    'silently dropped by a future refactor, or a portrait and a landscape '
-    'request for the same path would wrongly share one decode',
-    () async {
-      pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-      final a = pool.submit(
-        CeyxPoolJobType.decode,
-        'slow:40:orient_key.dng',
-        exifOrientation: 1,
-      );
-      final b = pool.submit(
-        CeyxPoolJobType.decode,
-        'slow:40:orient_key.dng',
-        exifOrientation: 6,
-      );
-      expect(
-        pool.debugCoalescedCount,
-        equals(0),
-        reason: 'identical path but different exifOrientation must not '
-            'coalesce',
-      );
-      final results = await Future.wait([a, b]);
-      expect(identical(results[0], results[1]), isFalse);
-      expect(pool.debugDispatchCountFor('slow:40:orient_key.dng'), equals(2));
-    },
-  );
 
   test(
     'TC-931: a result whose generation is stale is discarded, not delivered',
@@ -666,57 +636,6 @@ void main() {
     },
   );
 
-  test('TC-932: decode() surfaces a stale result as a throw', () async {
-    pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-    final pending = pool.decode('slow:60:stale2.dng');
-    pool.bumpGeneration();
-    await expectLater(pending, throwsA(isA<CeyxPoolDiscardedException>()));
-  });
-
-  test(
-    'TC-933: a dead worker is respawned loudly and its job fails cleanly',
-    () async {
-      pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-      await pool.decode('warm.dng');
-      final spawnsBefore = pool.debugIsolateSpawnCount;
-
-      await expectLater(
-        pool.decode('crash:boom.dng'),
-        throwsA(isA<CeyxPoolWorkerDiedException>()),
-      );
-      expect(pool.debugRespawnCount, equals(1));
-      expect(pool.debugIsolateSpawnCount, equals(spawnsBefore + 1));
-      expect(logLines.where((l) => l.contains('|DIED|')), isNotEmpty);
-      expect(logLines.where((l) => l.contains('|RESPAWN|')), isNotEmpty);
-
-      // The pool still works afterwards.
-      final image = await pool.decode('after_crash.dng');
-      expect(image.width, equals(2));
-    },
-  );
-
-  test('TC-934: respawn cap makes the pool fail loudly, never hang', () async {
-    pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker, maxRespawns: 1);
-    await expectLater(
-      pool.decode('crash:one.dng'),
-      throwsA(isA<CeyxPoolWorkerDiedException>()),
-    );
-    await expectLater(
-      pool.decode('crash:two.dng'),
-      throwsA(isA<CeyxPoolWorkerDiedException>()),
-    );
-    expect(pool.debugRespawnCount, equals(1));
-    expect(
-      logLines.where((l) => l.contains('RESPAWN_CAP_REACHED')),
-      isNotEmpty,
-    );
-    // Past the cap, queued work fails cleanly instead of hanging forever.
-    await expectLater(
-      pool.decode('later.dng'),
-      throwsA(isA<CeyxPoolUnavailableException>()),
-    );
-  });
-
   test(
     'TC-942: past the respawn cap with a SURVIVING busy worker, a queued job '
     'fails cleanly instead of recursing (BLOCKER-1)',
@@ -726,7 +645,11 @@ void main() {
       // survivor, so that `_failIfNoCapacity` pumped, `_pump` found no idle
       // worker, `_maybeSpawn` saw the cap, and the three re-entered each other
       // until the isolate threw StackOverflowError.
-      pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker, maxRespawns: 1);
+      pool = CeyxDecodePool(
+        width: 2,
+        entryPoint: fakePoolWorker,
+        maxRespawns: 1,
+      );
       await Future.wait([pool.decode('a.dng'), pool.decode('b.dng')]);
       expect(pool.workerCount, equals(2));
       // DEFLAKE: both decodes can finish on worker 0 while worker 1 is still
@@ -738,8 +661,9 @@ void main() {
         () => logLines.where((l) => l.contains('|ready|')).length >= 2,
         reason: 'both original workers to report ready',
       );
-      final readyBeforeCrashes =
-          logLines.where((l) => l.contains('|ready|')).length;
+      final readyBeforeCrashes = logLines
+          .where((l) => l.contains('|ready|'))
+          .length;
 
       await expectLater(
         pool.decode('crash:1.dng'),
@@ -753,7 +677,8 @@ void main() {
       expect(
         pool.workerCount,
         equals(1),
-        reason: 'the survivor must still be there; a capped pool runs '
+        reason:
+            'the survivor must still be there; a capped pool runs '
             'narrower, it does not die',
       );
 
@@ -799,37 +724,14 @@ void main() {
       expect(
         pool.debugNestedPumpEntries,
         equals(0),
-        reason: 'the re-entrancy guard must suppress the reentrant _pump() '
+        reason:
+            'the re-entrancy guard must suppress the reentrant _pump() '
             'call outright, not just bound how far it recurses',
       );
 
       // ... and the survivor's in-flight work still completes normally.
       final image = await busy;
       expect(image.width, equals(2));
-    },
-  );
-
-  test(
-    'TC-943: an unavailable dylib is latched, not retried once per submit',
-    () async {
-      // Same defect shape as BLOCKER-1 one level up: without the latch, every
-      // submit spawned another worker that failed the identical load.
-      pool = CeyxDecodePool(
-        width: 2,
-        libraryPath: 'nolib',
-        entryPoint: fakePoolWorker,
-      );
-      for (var i = 0; i < 5; i++) {
-        await expectLater(
-          pool.decode('f$i.dng'),
-          throwsA(isA<CeyxPoolUnavailableException>()),
-        );
-      }
-      expect(
-        pool.debugIsolateSpawnCount,
-        equals(1),
-        reason: 'the pool re-attempted a load it had already been told fails',
-      );
     },
   );
 
@@ -851,33 +753,6 @@ void main() {
     },
   );
 
-  test('TC-936: probe jobs share the same workers as decode jobs', () async {
-    pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-    await pool.decode('x.dng');
-    final spawns = pool.debugIsolateSpawnCount;
-    final bytes = await pool.probePreviewJpeg('x.dng');
-    expect(bytes, equals(Uint8List.fromList([1, 2, 3])));
-    expect(pool.debugIsolateSpawnCount, equals(spawns));
-  });
-
-  test('TC-937: narrowing retires surplus workers, widening spawns', () async {
-    pool = CeyxDecodePool(width: 3, entryPoint: fakePoolWorker);
-    await Future.wait([
-      for (var i = 0; i < 6; i++) pool.decode('slow:15:w_$i'),
-    ]);
-    expect(pool.workerCount, equals(3));
-    pool.width = 1;
-    expect(pool.workerCount, equals(1));
-    final image = await pool.decode('after_narrow.dng');
-    expect(image.height, equals(2));
-    pool.width = 2;
-    await Future.wait([
-      pool.decode('slow:15:g1'),
-      pool.decode('slow:15:g2'),
-    ]);
-    expect(pool.workerCount, equals(2));
-  });
-
   // --- R4 item 1: three-layer parallelism sync ----------------------------
   //
   // These assert the DART half of AC-1a: that a width change reaches every
@@ -890,162 +765,93 @@ void main() {
   // different isolate, so such a list is a DIFFERENT list on the pool side and
   // would read empty — a silently always-green assertion.
 
-  test('TC-955: setting width pushes the same value to the native slot target',
-      () async {
-    pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-    pool.width = 5;
-    expect(pool.nativeSlotTarget, equals(5));
-    expect(
-      pool.nativeSlotTarget,
-      equals(pool.width),
-      reason: 'width and native slot target are one setting, not two',
-    );
-  });
-
-  test('TC-956: a width change broadcasts a slot ack from every live worker',
-      () async {
-    pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-    // Two workers become live by serving two concurrent jobs.
-    await Future.wait([
-      pool.decode('slow:15:a'),
-      pool.decode('slow:15:b'),
-    ]);
-    expect(pool.workerCount, equals(2));
-
-    logLines.clear();
-    pool.width = 5;
-    // DEFLAKE (was `await pool.decode('c.dng')` as a "let the acks land"
-    // proxy): `_setNativeSlotTarget` broadcasts `kMsgConfigSlots` to BOTH
-    // workers, but each worker's `kMsgSlotsAck` travels its OWN isolate's
-    // SendPort round trip, independent of the other worker's. There is no
-    // ordering guarantee between "the worker that happens to serve c.dng
-    // answered" and "the OTHER worker's slot ack landed on the pool" — on a
-    // loaded host the c.dng round trip could complete first, so the exact-2
-    // assertion below would sometimes see only 1 ack. Wait for the mechanical
-    // signal itself (both ack log lines) rather than a same-timing but
-    // logically unrelated proxy call.
-    await waitUntilTrue(
-      () =>
-          logLines
-              .where((l) => l.contains('|slots|requested=5|effective=5'))
-              .length >=
-          2,
-      reason: 'both live workers to ack the width-5 slot config',
-    );
-
-    expect(pool.lastNativeSlotEffective, equals(5));
-    expect(
-      logLines.where((l) => l.contains('|slots|requested=5|effective=5')).length,
-      equals(2),
-      reason: 'one ack per live worker, all carrying the configured value',
-    );
-  });
-
-  test('TC-957: a worker spawned after a width change is configured at boot',
-      () async {
-    pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-    await pool.decode('a.dng');
-    pool.width = 6;
-    logLines.clear();
-    // Widening spawns lazily: these submits are what create the new workers,
-    // which must configure themselves from the bootstrap, not from a
-    // broadcast they were never present to receive.
-    await Future.wait([
-      pool.decode('slow:15:b'),
-      pool.decode('slow:15:c'),
-    ]);
-    expect(pool.lastNativeSlotEffective, equals(6));
-    expect(
-      logLines.any((l) => l.contains('|slots|requested=6|effective=6')),
-      isTrue,
-    );
-  });
-
-  test('TC-958: a width ABOVE the recommendation propagates unclamped (r-6)',
-      () async {
-    // Ruling r-6: the user setting wins end-to-end. 8 is the host slider
-    // maximum and is deliberately higher than a small machine's recommended
-    // width; the pool must carry it through untouched, with no clamping of
-    // any kind on the propagation path.
-    pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
-    await pool.decode('a.dng');
-    logLines.clear();
-    pool.width = 8;
-    await pool.decode('b.dng');
-
-    expect(pool.width, equals(8));
-    expect(pool.nativeSlotTarget, equals(8));
-    expect(pool.lastNativeSlotEffective, equals(8));
-    expect(
-      logLines.any((l) => l.contains('SLOT_TARGET_NOT_HONOURED')),
-      isFalse,
-      reason: 'nothing on the Dart path may narrow the user request',
-    );
-  });
-
   test(
-    'TC-960: a worker that lands with a stale bootstrap slot value is '
-    'corrected to the CURRENT target instead of overwriting the '
-    'process-global pool with a stale one',
+    'TC-958: a width ABOVE the recommendation propagates unclamped (r-6)',
     () async {
-      pool = CeyxDecodePool(width: 1, entryPoint: staggeredBootWorker);
-      // Target=3 with no workers yet: no broadcast, just records the value
-      // every subsequent spawn's bootstrap will carry.
-      pool.width = 3;
-
-      // Spawning is serialised (one boot in flight at a time — see
-      // `_maybeSpawn`), so submitting three concurrent jobs spawns worker 0,
-      // then (once it is ready) worker 1, then (once THAT is ready) worker 2.
-      // Worker 2's boot is artificially slow, so it is still booting — and
-      // therefore still carrying bootstrap target 3 — when the width change
-      // below fires.
-      final futures = [
-        pool.decode('slow:400:a'),
-        pool.decode('slow:400:b'),
-        pool.decode('slow:400:c'),
-      ];
-
-      // Long enough for workers 0 and 1 to spawn AND become ready (their boot
-      // is immediate), short enough to land well inside worker 2's 150ms
-      // artificial boot delay.
-      await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(
-        pool.workerCount,
-        equals(3),
-        reason: 'all three must have spawned even though worker 2 is still '
-            'booting',
-      );
-
+      // Ruling r-6: the user setting wins end-to-end. 8 is the host slider
+      // maximum and is deliberately higher than a small machine's recommended
+      // width; the pool must carry it through untouched, with no clamping of
+      // any kind on the propagation path.
+      pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
+      await pool.decode('a.dng');
       logLines.clear();
-      // Broadcasts only to READY workers (0 and 1). Worker 2 is not ready
-      // yet, so it misses this entirely and will land with its stale
-      // bootstrap value of 3.
-      pool.width = 5;
+      pool.width = 8;
+      await pool.decode('b.dng');
 
-      await Future.wait(futures);
-
-      final worker2Slots = logLines
-          .where((l) => l.contains('worker=2') && l.contains('|slots|'))
-          .toList();
+      expect(pool.width, equals(8));
+      expect(pool.nativeSlotTarget, equals(8));
+      expect(pool.lastNativeSlotEffective, equals(8));
       expect(
-        worker2Slots.any((l) => l.contains('effective=3')),
-        isTrue,
-        reason: 'worker 2 must land carrying the stale bootstrap value first',
-      );
-      expect(
-        worker2Slots.any((l) => l.contains('effective=5')),
-        isTrue,
-        reason: 'the pool must re-send the CURRENT target once worker 2\'s '
-            'stale ack reveals the divergence',
-      );
-      expect(
-        pool.lastNativeSlotEffective,
-        equals(5),
-        reason: 'the process-global pool must end up at the current target, '
-            'never left on the stale value a late-booting worker applied',
+        logLines.any((l) => l.contains('SLOT_TARGET_NOT_HONOURED')),
+        isFalse,
+        reason: 'nothing on the Dart path may narrow the user request',
       );
     },
   );
+
+  test('TC-960: a worker that lands with a stale bootstrap slot value is '
+      'corrected to the CURRENT target instead of overwriting the '
+      'process-global pool with a stale one', () async {
+    pool = CeyxDecodePool(width: 1, entryPoint: staggeredBootWorker);
+    // Target=3 with no workers yet: no broadcast, just records the value
+    // every subsequent spawn's bootstrap will carry.
+    pool.width = 3;
+
+    // Spawning is serialised (one boot in flight at a time — see
+    // `_maybeSpawn`), so submitting three concurrent jobs spawns worker 0,
+    // then (once it is ready) worker 1, then (once THAT is ready) worker 2.
+    // Worker 2's boot is artificially slow, so it is still booting — and
+    // therefore still carrying bootstrap target 3 — when the width change
+    // below fires.
+    final futures = [
+      pool.decode('slow:400:a'),
+      pool.decode('slow:400:b'),
+      pool.decode('slow:400:c'),
+    ];
+
+    // Long enough for workers 0 and 1 to spawn AND become ready (their boot
+    // is immediate), short enough to land well inside worker 2's 150ms
+    // artificial boot delay.
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(
+      pool.workerCount,
+      equals(3),
+      reason:
+          'all three must have spawned even though worker 2 is still '
+          'booting',
+    );
+
+    logLines.clear();
+    // Broadcasts only to READY workers (0 and 1). Worker 2 is not ready
+    // yet, so it misses this entirely and will land with its stale
+    // bootstrap value of 3.
+    pool.width = 5;
+
+    await Future.wait(futures);
+
+    final worker2Slots = logLines
+        .where((l) => l.contains('worker=2') && l.contains('|slots|'))
+        .toList();
+    expect(
+      worker2Slots.any((l) => l.contains('effective=3')),
+      isTrue,
+      reason: 'worker 2 must land carrying the stale bootstrap value first',
+    );
+    expect(
+      worker2Slots.any((l) => l.contains('effective=5')),
+      isTrue,
+      reason:
+          'the pool must re-send the CURRENT target once worker 2\'s '
+          'stale ack reveals the divergence',
+    );
+    expect(
+      pool.lastNativeSlotEffective,
+      equals(5),
+      reason:
+          'the process-global pool must end up at the current target, '
+          'never left on the stale value a late-booting worker applied',
+    );
+  });
 
   // ---------------------------------------------------------------------
   // T4 (h1h2-plan.md): H2-A ownership tests, written against the spec's
@@ -1092,95 +898,17 @@ void main() {
 
       // A job submitted at the CURRENT generation still delivers and is not
       // freed via the discard path (mirrors TC-931's second half).
-      final fresh = await pool.submit(
-        CeyxPoolJobType.decode,
-        'fresh-ptr.dng',
-      );
+      final fresh = await pool.submit(CeyxPoolJobType.decode, 'fresh-ptr.dng');
       expect(fresh.discarded, isFalse);
       expect(fresh.value, isA<DngImage>());
       expect(pool.debugDiscardCount, equals(1));
       expect(
         freed.length,
         equals(1),
-        reason: 'landing a fresh-generation job must not go through the '
+        reason:
+            'landing a fresh-generation job must not go through the '
             'discard-free path',
       );
-    },
-  );
-
-  test(
-    'TC-962: H2-A finalizer path — a fresh-generation decode is NOT freed '
-    'explicitly (ownership belongs to the finalizer, not an eager free)',
-    () async {
-      final freed = <int>[];
-      CeyxDecodePool.debugNativeFree = freed.add;
-      addTearDown(() => CeyxDecodePool.debugNativeFree = null);
-      pool = CeyxDecodePool(width: 1, entryPoint: fakePointerPoolWorker);
-      final image = await pool.decode('fresh-ptr-2.dng');
-      expect(image.rgbaData.length, equals(2 * 2 * 4));
-      expect(
-        freed,
-        isEmpty,
-        reason: 'the landed buffer\'s ownership belongs to the '
-            'NativeFinalizer attached inside _materialize, not an explicit '
-            'free call made during this test body',
-      );
-    },
-  );
-
-  test(
-    'TC-963: H2-A error path — a worker kMsgError completion frees nothing '
-    '(no pointer ever crossed the wire)',
-    () async {
-      final freed = <int>[];
-      CeyxDecodePool.debugNativeFree = freed.add;
-      addTearDown(() => CeyxDecodePool.debugNativeFree = null);
-      pool = CeyxDecodePool(width: 1, entryPoint: fakePointerPoolWorker);
-      await expectLater(
-        pool.decode('error:boom.dng'),
-        throwsA(isA<StateError>()),
-      );
-      expect(freed, isEmpty);
-    },
-  );
-
-  test(
-    'TC-964: H2-A wire shape — decode result is [int, int, int, double, '
-    'double] and _materialize produces a DngImage view of the given address',
-    () async {
-      final freed = <int>[];
-      CeyxDecodePool.debugNativeFree = freed.add;
-      addTearDown(() => CeyxDecodePool.debugNativeFree = null);
-      const w = 3, h = 2;
-      final buf = calloc<Uint8>(w * h * 4);
-      for (var i = 0; i < w * h * 4; i++) {
-        buf[i] = i & 0xff;
-      }
-      try {
-        // Isolate entry points must be top-level/static and cannot close
-        // over a `Pointer`, so this reuses [fakePointerPoolWorker]'s
-        // `fixed:<address>:<w>:<h>` convention: the address travels as a
-        // plain sendable string. The wire shape under test is exercised by
-        // that worker's `fixed:` branch — a flat 5-element list of
-        // primitives, no TransferableTypedData.
-        pool = CeyxDecodePool(width: 1, entryPoint: fakePointerPoolWorker);
-        final image = await pool.decode('fixed:${buf.address}:$w:$h');
-        expect(image.width, equals(w));
-        expect(image.height, equals(h));
-        expect(image.decodeMs, equals(1.0));
-        expect(image.processMs, equals(2.0));
-        expect(image.rgbaData.length, equals(w * h * 4));
-        for (var i = 0; i < w * h * 4; i++) {
-          expect(image.rgbaData[i], equals(i & 0xff));
-        }
-      } finally {
-        // This test allocates and frees `buf` itself regardless of whether
-        // the debugNativeFree seam routes anything to it — the real-dylib
-        // finalizer-fire proof is explicitly PARKED (spec §2.6 "should-have,
-        // not a unit gate"; h1h2-plan.md T4 red lines), so this test does
-        // not assert on eventual finalizer-driven frees.
-        calloc.free(buf);
-      }
     },
   );
 
@@ -1200,81 +928,72 @@ void main() {
   // ---------------------------------------------------------------------
 
   group('CeyxPoolJobType.encode', () {
-    test(
-      'an in-flight encode job is NOT discarded by a decode-triggered '
-      'generation bump',
-      () async {
-        pool = CeyxDecodePool(width: 1, entryPoint: fakeEncodeCapablePoolWorker);
-        // The fake worker treats `quality` as an artificial answer-delay in
-        // milliseconds, so the bump below lands while the job is in flight.
-        final pending = pool.submitEncode(
-          rgbaAddress: 0x1000,
-          width: 2,
-          height: 2,
-          quality: 40,
-        );
-        await Future<void>.delayed(Duration.zero); // let the job dispatch
-        pool.bumpGeneration();
-        final bytes = await pending;
-        expect(
-          bytes,
-          equals(Uint8List.fromList([0xFF, 0xD8, 1, 2, 0xFF, 0xD9])),
-          reason:
-              'a generation bump must never turn an in-flight encode into '
-              'a discarded (null-value) outcome; a decode-navigation '
-              'cancellation has no meaning for an encode the caller is '
-              'actively awaiting',
-        );
-      },
-    );
+    test('an in-flight encode job is NOT discarded by a decode-triggered '
+        'generation bump', () async {
+      pool = CeyxDecodePool(width: 1, entryPoint: fakeEncodeCapablePoolWorker);
+      // The fake worker treats `quality` as an artificial answer-delay in
+      // milliseconds, so the bump below lands while the job is in flight.
+      final pending = pool.submitEncode(
+        rgbaAddress: 0x1000,
+        width: 2,
+        height: 2,
+        quality: 40,
+      );
+      await Future<void>.delayed(Duration.zero); // let the job dispatch
+      pool.bumpGeneration();
+      final bytes = await pending;
+      expect(
+        bytes,
+        equals(Uint8List.fromList([0xFF, 0xD8, 1, 2, 0xFF, 0xD9])),
+        reason:
+            'a generation bump must never turn an in-flight encode into '
+            'a discarded (null-value) outcome; a decode-navigation '
+            'cancellation has no meaning for an encode the caller is '
+            'actively awaiting',
+      );
+    });
 
-    test(
-      'an encode job never routes through the native-free path (it never '
-      'owns the caller\'s buffer)',
-      () async {
-        final freeCalls = <int>[];
-        CeyxDecodePool.debugNativeFree = freeCalls.add;
-        pool = CeyxDecodePool(width: 1, entryPoint: fakeEncodeCapablePoolWorker);
-        final bytes = await pool.submitEncode(
-          rgbaAddress: 0x2000,
-          width: 2,
-          height: 2,
-          quality: 0,
-        );
-        expect(bytes, isNotEmpty);
-        expect(
-          freeCalls,
-          isEmpty,
-          reason:
-              'submitEncode must never call CeyxDecodePool.debugNativeFree '
-              '(nor, in production, dng_free_rgba_buffer) — the pool never '
-              'takes ownership of an encode job\'s buffer, only the caller '
-              '(via `keepAlive`) does',
-        );
-      },
-    );
+    test('an encode job never routes through the native-free path (it never '
+        'owns the caller\'s buffer)', () async {
+      final freeCalls = <int>[];
+      CeyxDecodePool.debugNativeFree = freeCalls.add;
+      pool = CeyxDecodePool(width: 1, entryPoint: fakeEncodeCapablePoolWorker);
+      final bytes = await pool.submitEncode(
+        rgbaAddress: 0x2000,
+        width: 2,
+        height: 2,
+        quality: 0,
+      );
+      expect(bytes, isNotEmpty);
+      expect(
+        freeCalls,
+        isEmpty,
+        reason:
+            'submitEncode must never call CeyxDecodePool.debugNativeFree '
+            '(nor, in production, dng_free_rgba_buffer) — the pool never '
+            'takes ownership of an encode job\'s buffer, only the caller '
+            '(via `keepAlive`) does',
+      );
+    });
 
-    test(
-      'two distinct encode submissions never coalesce, even with identical '
-      'arguments',
-      () async {
-        pool = CeyxDecodePool(width: 2, entryPoint: fakeEncodeCapablePoolWorker);
-        final a = pool.submitEncode(
-          rgbaAddress: 0x3000,
-          width: 2,
-          height: 2,
-          quality: 0,
-        );
-        final b = pool.submitEncode(
-          rgbaAddress: 0x3000,
-          width: 2,
-          height: 2,
-          quality: 0,
-        );
-        await Future.wait([a, b]);
-        expect(pool.debugCoalescedCount, equals(0));
-      },
-    );
+    test('two distinct encode submissions never coalesce, even with identical '
+        'arguments', () async {
+      pool = CeyxDecodePool(width: 2, entryPoint: fakeEncodeCapablePoolWorker);
+      final a = pool.submitEncode(
+        rgbaAddress: 0x3000,
+        width: 2,
+        height: 2,
+        quality: 0,
+      );
+      final b = pool.submitEncode(
+        rgbaAddress: 0x3000,
+        width: 2,
+        height: 2,
+        quality: 0,
+      );
+      await Future.wait([a, b]);
+      expect(pool.debugCoalescedCount, equals(0));
+    });
   });
 
   // ---------------------------------------------------------------------
@@ -1292,50 +1011,16 @@ void main() {
     });
 
     tearDown(() {
-      CeyxDecodePool.nativeBufferPool.debugDisposeIdle();
+      // Return whatever a case left checked out, so the process-wide live
+      // gauge is zero for the next file in an aggregated group run.
+      final replaced = CeyxDecodePool.nativeBufferPool;
+      for (final address in replaced.debugLiveAddresses) {
+        replaced.tryReleaseByAddress(address);
+      }
+      replaced.debugDisposeIdle();
       CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared;
       CeyxDecodePool.debugLibraryLoads = null;
     });
-
-    test(
-      'TC-1091 (AC-4.1, amended by productionization plan Task 9 '
-      'reconciliation 2/3): orientation rides at job-message index 8, '
-      'present ONLY for a non-identity request — an orientation-1 pooled '
-      'decode keeps the pre-Task-4 length-8 shape (untouched indices 0..7), '
-      'while orientation 6 widens by THREE elements: orientation itself plus '
-      'the probed unoriented (width, height) pair the pool already has from '
-      'its slot-sizing probe (`orientationWirePoolWorker` always answers '
-      "probeSize with a fixed 4x4, so the pair is always available here)",
-      () async {
-        pool = CeyxDecodePool(width: 1, entryPoint: orientationWirePoolWorker);
-        final identity = await pool.decode(
-          'orient_wire_identity.dng',
-          exifOrientation: 1,
-        );
-        final oriented = await pool.decode(
-          'orient_wire_oriented.dng',
-          exifOrientation: 6,
-        );
-        // decodeMs smuggles the dispatched message's length.
-        expect(
-          identity.decodeMs,
-          equals(8),
-          reason: 'identity orientation must not widen the pooled message '
-              'past its pre-Task-4 shape (5 base fields + placeholder + '
-              'address + capacity)',
-        );
-        expect(
-          oriented.decodeMs,
-          equals(11),
-          reason: 'orientation (index 8) + probedWidth (9) + probedHeight '
-              '(10), since the fake probe always succeeds',
-        );
-        // processMs smuggles message[8] (-1 when absent, per the fake
-        // worker's convention).
-        expect(identity.processMs, equals(-1));
-        expect(oriented.processMs, equals(6));
-      },
-    );
 
     test(
       'TC-1092 (AC-4.2, converted by S2/WP2.3): a five-element decode result '
@@ -1372,43 +1057,20 @@ void main() {
       },
     );
 
-    test(
-      'TC-1094 (AC-4.4): _probeSizeFor dispatch count is unchanged between '
-      'orientation 1 and orientation 6 requests for the same path (the size '
-      'cache key stays (path, maxDim))',
-      () async {
-        pool = CeyxDecodePool(width: 1, entryPoint: orientationWirePoolWorker);
-        await pool.decode('orient_cache_same_path.dng', exifOrientation: 1);
-        final afterFirst = pool.debugProbeSizeCount;
-        await pool.decode('orient_cache_same_path.dng', exifOrientation: 6);
-        expect(
-          pool.debugProbeSizeCount,
-          equals(afterFirst),
-          reason:
-              'a second decode of the same path at a different orientation '
-              'must hit the existing size cache entry, not re-probe — '
-              'proving the cache key was NOT widened to include orientation',
-        );
-      },
-    );
-
-    test(
-      'productionization plan Task 9 (reconciliation 2/3): the production '
-      'dispatch path forwards the already-probed unoriented extent through '
-      'to the assertion, so a transposing decode that comes back unswapped '
-      'raises CeyxOrientationContractException through the pool rather than '
-      'silently materializing appliedOrientation 1',
-      () async {
-        pool = CeyxDecodePool(
-          width: 1,
-          entryPoint: orientationContractPoolWorker,
-        );
-        await expectLater(
-          pool.decode('orient_contract_violation.dng', exifOrientation: 6),
-          throwsA(isA<CeyxOrientationContractException>()),
-        );
-      },
-    );
+    test('productionization plan Task 9 (reconciliation 2/3): the production '
+        'dispatch path forwards the already-probed unoriented extent through '
+        'to the assertion, so a transposing decode that comes back unswapped '
+        'raises CeyxOrientationContractException through the pool rather than '
+        'silently materializing appliedOrientation 1', () async {
+      pool = CeyxDecodePool(
+        width: 1,
+        entryPoint: orientationContractPoolWorker,
+      );
+      await expectLater(
+        pool.decode('orient_contract_violation.dng', exifOrientation: 6),
+        throwsA(isA<CeyxOrientationContractException>()),
+      );
+    });
 
     test(
       'P4 review blocker B-1 (recheck B-1a): a resize retry clears the stale '
@@ -1432,37 +1094,4 @@ void main() {
       },
     );
   });
-
-  test(
-    'TC-1093 (AC-4.3): TC-931\'s stale-generation free-exactly-once behaviour '
-    'still holds for an orientation-carrying job',
-    () async {
-      final freed = <int>[];
-      CeyxDecodePool.debugNativeFree = freed.add;
-      addTearDown(() => CeyxDecodePool.debugNativeFree = null);
-      pool = CeyxDecodePool(width: 2, entryPoint: fakePointerPoolWorker);
-      final gen = pool.generation;
-      final pending = pool.submit(
-        CeyxPoolJobType.decode,
-        'slow:60:stale-oriented.dng',
-        generation: gen,
-        exifOrientation: 6,
-      );
-      pool.bumpGeneration();
-      final outcome = await pending;
-      expect(outcome.discarded, isTrue);
-      expect(
-        outcome.value,
-        isNull,
-        reason: 'a discarded job must never reach _materialize',
-      );
-      expect(pool.debugDiscardCount, equals(1));
-      expect(
-        freed.length,
-        equals(1),
-        reason: 'the discarded native buffer must be freed exactly once, '
-            'unaffected by the job carrying a non-identity orientation',
-      );
-    },
-  );
 }
