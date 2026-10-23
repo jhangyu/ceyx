@@ -1471,6 +1471,46 @@ def t_dist_equivalence(ctx: Ctx):
     return ctx.run(ctx.py("native/tests/run_dist_equivalence.py", *dist_equivalence_argv(ctx)))
 
 
+GPU_GATE_SKIP_RC = 77  # native/tests/run_gpu_gates.py + run_parallel_bench.py gate: declared skip
+THROUGHPUT_BASELINE = "native/tests/data/throughput_baseline.json"
+
+
+def t_gpu_gate(label: str, script_args: list):
+    """Gate that needs the built decoder library and a GPU. rc 77 from the
+    script is a declared skip (its reason line is echoed), anything else nonzero is a FAIL."""
+    def action(ctx: Ctx):
+        if ctx.host == LINUX_X64:
+            emit(f"::error::PREPUSH_UNIMPLEMENTED(test-gate-{label}): no native build leg is implemented for a Linux host")
+            return 3
+        argv = ctx.py(*script_args)
+        emit(f"PREPUSH_EXEC: {' '.join(argv)}")
+        rc, out = capture(argv, ctx.clone, env=ctx.base_env())
+        sys.stdout.write(out)
+        if rc == GPU_GATE_SKIP_RC:
+            reason = next((l for l in out.splitlines() if "SKIP" in l), "declared skip")
+            return (SKIP, reason)
+        return rc
+    return action
+
+
+def gpu_gate_steps(host: str) -> list:
+    build = build_dir_for(host)
+    suffix = ".exe" if os.name == "nt" else ""
+    return [
+        Step("test-gate-throughput", "run_parallel_bench.py gate: img/s at widths 1/2/4 vs recorded host baseline",
+             ALL_HOSTS, t_gpu_gate("throughput", [
+                 "native/tests/run_parallel_bench.py", "gate", "--baseline", THROUGHPUT_BASELINE,
+                 "--dng-binary", f"{build}/test_concurrent_decode{suffix}",
+                 "--raw-binary", f"{build}/probe_concurrent_raw{suffix}"]), group="test"),
+        Step("test-gate-bit-exact", "run_gpu_gates.py bit-exact: natural vs CEYX_GPU_MEMORY_MODEL=discrete output",
+             ALL_HOSTS, t_gpu_gate("bit-exact", ["native/tests/run_gpu_gates.py", "bit-exact", "--build-dir", build]),
+             group="test"),
+        Step("test-gate-idle-memory", "run_gpu_gates.py idle-memory: device allocated size back to floor after idle shrink",
+             ALL_HOSTS, t_gpu_gate("idle-memory", ["native/tests/run_gpu_gates.py", "idle-memory", "--build-dir", build]),
+             group="test"),
+    ]
+
+
 def t_flutter(subdir: str):
     def action(ctx: Ctx):
         where = ctx.clone / subdir
@@ -1588,6 +1628,7 @@ def build_steps(clone: Path, host: str) -> list:
         Step("test-dist-equivalence", "gates.py runner native/tests/run_dist_equivalence.py", ALL_HOSTS,
              t_dist_equivalence, group="test"),
     ]
+    steps += gpu_gate_steps(host)
     try:
         _, manual = gate_runners(clone)
     except (OSError, KeyError, SyntaxError) as exc:
