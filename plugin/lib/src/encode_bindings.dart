@@ -19,7 +19,7 @@ typedef CeyxEncodeJpegRgba8Native =
       ffi.Int32 height,
       ffi.Int32 quality,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 typedef CeyxEncodeJpegRgba8Dart =
     int Function(
@@ -28,7 +28,7 @@ typedef CeyxEncodeJpegRgba8Dart =
       int height,
       int quality,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 
 typedef CeyxEncodeWebpRgba8Native = CeyxEncodeJpegRgba8Native;
@@ -46,10 +46,10 @@ typedef CeyxEncodeRgba8Native =
       ffi.Pointer<ffi.Uint8> rgba,
       ffi.Int32 width,
       ffi.Int32 height,
-      ffi.Pointer<CeyxEncodeOptions> opts,
-      ffi.Pointer<CeyxEncodeMetadata> meta,
+      ffi.Pointer<CeyxEncodeOptions> options,
+      ffi.Pointer<CeyxEncodeMetadata> metadata,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 typedef CeyxEncodeRgba8Dart =
     int Function(
@@ -57,10 +57,10 @@ typedef CeyxEncodeRgba8Dart =
       ffi.Pointer<ffi.Uint8> rgba,
       int width,
       int height,
-      ffi.Pointer<CeyxEncodeOptions> opts,
-      ffi.Pointer<CeyxEncodeMetadata> meta,
+      ffi.Pointer<CeyxEncodeOptions> options,
+      ffi.Pointer<CeyxEncodeMetadata> metadata,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 
 /// Dart mirror of `CeyxEncodeErrorCode` (ceyx_encode_api.h). Any value or
@@ -74,12 +74,12 @@ abstract final class CeyxEncodeErrorCode {
   static const int encodeFailed = -405;
   static const int unsupported = -406;
   static const int unknownException = -407;
-  /* --- appended 2026-08-30, codec expansion. Append-only: never renumber. --- */
+  /* --- appended with the multi-format codec expansion. Append-only: never renumber. --- */
   static const int badOptions = -408;
   static const int metadataRejected = -409;
   static const int badFormat = -410;
   static const int losslessUnsupported = -411;
-  /* --- appended 2026-09-20, planar yuv420 encode. Append-only. --- */
+  /* --- appended with the planar yuv420 encode. Append-only. --- */
   static const int badBufferSize = -412;
 }
 
@@ -91,7 +91,7 @@ typedef CeyxEncodeJpegYuv420Native =
       ffi.Int32 height,
       ffi.Int32 quality,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 typedef CeyxEncodeJpegYuv420Dart =
     int Function(
@@ -101,7 +101,7 @@ typedef CeyxEncodeJpegYuv420Dart =
       int height,
       int quality,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>> out,
-      ffi.Pointer<ffi.Size> outLen,
+      ffi.Pointer<ffi.Size> outputLength,
     );
 
 /// Bindings to the encode entry points of `dng_decoder_native`.
@@ -144,11 +144,11 @@ class CeyxEncodeBindings {
   final CeyxEncodeFreeDart free;
   final CeyxEncodeErrorNameDart _errorName;
 
-  /// Generic multi-format encode (2026-08-30 codec expansion).
+  /// Generic multi-format encode.
   final CeyxEncodeRgba8Dart encode;
   final CeyxEncodeSupportsDart supports;
 
-  /// Planar yuv420 JPEG encode (2026-09-20 direct-encode contract).
+  /// Planar yuv420 JPEG encode.
   final CeyxEncodeJpegYuv420Dart jpegYuv420;
 
   /// Human-readable name for a [CeyxEncodeErrorCode] value, matching the
