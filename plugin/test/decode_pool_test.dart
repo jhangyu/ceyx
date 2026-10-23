@@ -32,7 +32,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     return;
   }
   if (nativeSlotTarget > 0) {
-    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
+    poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0, 0, 0]);
   }
   final jobs = ReceivePort();
   jobs.listen((Object? message) {
@@ -46,7 +46,7 @@ void fakePoolWorker(List<Object?> bootstrap) {
     // RangeError inside the worker isolate and kill it (errorsAreFatal) — the
     // pool would then report a respawn instead of a slot ack.
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -108,7 +108,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
 
   void boot() {
     if (nativeSlotTarget > 0) {
-      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, nativeSlotTarget, 0, 0, 0, 0, 0]);
     }
     final jobs = ReceivePort();
     jobs.listen((Object? message) {
@@ -118,7 +118,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
         return;
       }
       if (msg[0] == kMsgConfigSlots) {
-        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+        poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
         return;
       }
       final requestId = msg[1] as int;
@@ -277,7 +277,7 @@ void orientationWirePoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -332,7 +332,7 @@ void orientationContractPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;
@@ -409,7 +409,7 @@ void resizeThenSwappedPoolWorker(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;

@@ -286,6 +286,14 @@ class DngDecoderService {
     return _bindings.recommendedSlotsForPixels(pixels);
   }
 
+  /// Slots that actually run at once for a frame of [pixels]: the configured
+  /// count limited by free device memory (extra decodes queue). Display only;
+  /// the user's setting is never clamped. Pass 0 for the default 61 MP frame.
+  int nativeEffectiveSlots({int pixels = 0}) {
+    if (!_initialized) initialize();
+    return _bindings.effectiveSlotsForPixels(pixels);
+  }
+
   /// Pixel count of recommendation class [index] (0 = 24 MP, 1 = 61 MP,
   /// 2 = 108 MP).
   int nativeRecommendationClassPixels(int index) {

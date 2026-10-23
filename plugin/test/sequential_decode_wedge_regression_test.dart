@@ -40,7 +40,7 @@ void sequentialDecodeWedgeWorkerEntryPoint(List<Object?> bootstrap) {
       return;
     }
     if (msg[0] == kMsgConfigSlots) {
-      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0]);
+      poolPort.send(<Object?>[kMsgSlotsAck, msg[1] as int, 0, 0, 0, 0]);
       return;
     }
     final requestId = msg[1] as int;

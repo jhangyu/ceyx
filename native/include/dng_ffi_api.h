@@ -90,6 +90,13 @@ int32_t dng_decode_configured_slots(void);
 /// the pixel counts are exported below so it need not hardcode them.
 int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels);
 
+/// The slot count that actually runs at once for a frame of `pixels`:
+/// min(configured slots, max(1, device memory budget / decode footprint)).
+/// Decodes beyond it queue for free device memory. DISPLAY ONLY: the configured
+/// value is never clamped by it (ruling r-6). Equals the configured count when
+/// the device memory budget is unknown. Pass 0 for the 61 MP sizing frame.
+int32_t dng_decode_effective_slots_for_pixels(int64_t pixels);
+
 /// The three resolution classes the settings UI displays, in pixels.
 /// 0 = 24 MP (6000x4000), 1 = 61 MP (9504x6336, the default), 2 = 108 MP
 /// (12000x9000). Returns 0 for an unknown index.

@@ -24,6 +24,7 @@
 #include "dng_halide_device.h"
 // The user's GPU device preference (ceyx_gpu_set_device_preference).
 #include "gpu_capability.h"
+#include "../pipeline/device_memory_admission.h"
 
 #include <atomic>
 #include <cstdio>
@@ -258,6 +259,12 @@ CEYX_FFI_EXPORT int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels) 
                         : static_cast<size_t>(pixels);
   return static_cast<int32_t>(
       PipelineConfig::decodeRecommendedSlotsForPixels(px));
+}
+
+// min(configured slots, max(1, device memory budget / decode footprint)).
+// Display only: the configured value above is never clamped by it.
+CEYX_FFI_EXPORT int32_t dng_decode_effective_slots_for_pixels(int64_t pixels) {
+  return ceyx::decode_effective_slots_for_pixels(pixels);
 }
 
 CEYX_FFI_EXPORT int32_t ceyx_gpu_set_device_preference(int32_t preference) {
