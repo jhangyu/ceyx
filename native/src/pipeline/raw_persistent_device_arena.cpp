@@ -1,21 +1,16 @@
-// raw_persistent_device_arena.cpp — C1 implementation. See
-// native/include/raw_persistent_device_arena.h for the design.
+// raw_persistent_device_arena.cpp — see native/include/raw_persistent_device_arena.h
+// for the design.
 //
-// PLATFORM SHAPE: the Metal body below is guarded by
-// `#if defined(__APPLE__)`, exactly as
-// dng_metal_context.cpp and render_parameter_upload_cache.cpp are. Every other
-// target compiles the portable stub at the bottom, where
-// raw_persistent_device_arena_for_current_lane() returns nullptr and every call
-// site keeps today's behaviour verbatim — which is also the universal failure
-// behaviour (plan §3.4: no arena is always correct, only slower). The counters
-// and the lane-identity derivation exist on both platforms so the probe export
-// has one definition everywhere.
+// PLATFORM SHAPE: one implementation for every GPU backend. The only per-API
+// code is the allocation adapter (gpu_device_allocation_create / _release):
+// Metal newBufferWithLength:options:, Vulkan vkCreateBuffer + vkAllocateMemory.
+// Both give the same observable behaviour: a device buffer of the requested
+// visibility that halide_device_wrap_native can bind. Binding, copies, roles,
+// lanes and counters go through the backend-neutral Halide device API.
 //
-// REUSE SAFETY (plan §8.2 hazard 2), recorded at the definition site as the
-// plan requires and not only in the document: reusing a region for frame N+1
-// before frame N's command buffer completes would corrupt frame N. That
-// handshake exists implicitly today because the shared Stage4 call blocks until
-// the GPU command completes (raw_gpu_pipeline.cpp:897-902). ANY future change
+// REUSE SAFETY: reusing a region for frame N+1 before frame N's GPU work
+// completes would corrupt frame N. That handshake exists implicitly today
+// because Stage4 blocks until the GPU command completes. ANY future change
 // making Stage4 non-blocking invalidates arena reuse.
 
 #include "raw_persistent_device_arena.h"
@@ -24,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 
 // Lane identity needs the platform's own thread-identity call. POSIX has
@@ -36,10 +32,32 @@
 #include <pthread.h>
 #endif
 
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+// Types only: every Vulkan entry point is resolved through the loader the
+// Halide runtime itself uses, as dng_halide_device.cpp does.
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
+#include "HalideRuntimeVulkan.h"
+// Not declared in the public Halide v21.0.0 header; an extern "C" WEAK
+// definition in the Vulkan runtime (halide_runtime_fork/upstream/vulkan_interface.h).
+extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
+#elif defined(__APPLE__)
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include "HalideRuntime.h"
+#include "dng_metal_context.h"
+#else
+#error "raw_persistent_device_arena.cpp: no GPU backend (Metal or the Vulkan runtime fork)"
+#endif
+
+#include "HalideRuntime.h"
+#include "dng_halide_device.h"
 #include "dng_pipeline_config.h"
+#include "gpu_capability.h"
+#include "gpu_transfer_counters.h"
 
 // The lane ceiling must be the slot machinery's own absolute cap, not a second
-// number that can drift away from it (plan §2.1).
+// number that can drift away from it.
 static_assert(ceyx::kRawDeviceArenaMaximumLaneCount ==
                   PipelineConfig::kAbsoluteMaxDecodeSlots,
               "kRawDeviceArenaMaximumLaneCount must equal "
@@ -56,21 +74,18 @@ std::atomic<uint64_t> g_binding_count{0};
 std::atomic<uint64_t> g_resident_device_bytes{0};
 std::atomic<size_t> g_live_lane_count{0};
 
-// Idle-release counters. Same shape and same reason
-// as the five above.
+// Idle-release counters. Same shape and same reason as the five above.
 std::atomic<uint64_t> g_shrink_call_count{0};
 std::atomic<uint64_t> g_shrink_lanes_released{0};
 std::atomic<uint64_t> g_shrink_lanes_refused{0};
 std::atomic<uint64_t> g_shrink_bytes_released{0};
 
 // 0 means "never configured": the budget then falls back to the absolute
-// ceiling. Relaxed, exactly like g_configured_slots (dng_pipeline.cpp:421-426):
-// a lane reading a stale budget for one decode gets a correct-but-different
-// arena decision, never an incorrect decode.
+// ceiling. Relaxed, exactly like g_configured_slots (dng_pipeline.cpp): a lane
+// reading a stale budget for one decode gets a correct-but-different arena
+// decision, never an incorrect decode.
 std::atomic<size_t> g_configured_lane_count{0};
 
-// [[maybe_unused]]: these three helpers serve the Metal body only; the portable
-// stub below compiles without them.
 // UNCONFIGURED DEFAULT:
 // when nothing has called raw_persistent_device_arena_configure_lane_count(),
 // this deliberately returns the absolute ceiling rather than some smaller
@@ -81,7 +96,7 @@ std::atomic<size_t> g_configured_lane_count{0};
 // only bounds how many *distinct* lanes may hold an arena at once; it is not
 // a pre-allocation and an unconfigured process at low concurrency pays
 // nothing for the lanes it never uses.
-[[maybe_unused]] size_t lane_count_budget() {
+size_t lane_count_budget() {
   const size_t configured = g_configured_lane_count.load(std::memory_order_relaxed);
   if (configured == 0 || configured > kRawDeviceArenaMaximumLaneCount) {
     return kRawDeviceArenaMaximumLaneCount;
@@ -89,7 +104,7 @@ std::atomic<size_t> g_configured_lane_count{0};
   return configured;
 }
 
-[[maybe_unused]] const char *region_name(RawDeviceArenaRegion region) {
+const char *region_name(RawDeviceArenaRegion region) {
   switch (region) {
     case RawDeviceArenaRegion::kSourceMosaicRegion:
       return "source_mosaic";
@@ -97,6 +112,12 @@ std::atomic<size_t> g_configured_lane_count{0};
       return "stage_three_rgb16";
     case RawDeviceArenaRegion::kDestinationRgba8Region:
       return "destination_rgba8";
+    case RawDeviceArenaRegion::kUploadDeviceRegion:
+      return "upload_device";
+    case RawDeviceArenaRegion::kStageThreePingPongRegion:
+      return "stage_three_ping_pong";
+    case RawDeviceArenaRegion::kOpcodeListTwoScratchRegion:
+      return "opcode_list_two_scratch";
   }
   return "unknown";
 }
@@ -105,7 +126,7 @@ std::atomic<size_t> g_configured_lane_count{0};
 // var): every event it reports — allocation, growth, binding failure, release —
 // is rare by construction, and the "gate forced off" style evidence depends on
 // the lines being readable without opting in. Steady-state decodes emit nothing.
-[[maybe_unused]] void log_arena_event(const char *event, RawDecodeLaneIdentifier lane_identifier,
+void log_arena_event(const char *event, RawDecodeLaneIdentifier lane_identifier,
                      RawDeviceArenaRegion region, size_t byte_count) {
   std::fprintf(stderr,
                "[RawPersistentDeviceArena] event=%s lane_identifier=0x%llx "
@@ -121,13 +142,336 @@ std::atomic<size_t> g_configured_lane_count{0};
   std::fflush(stderr);
 }
 
+size_t round_up_to_arena_alignment(size_t byte_count) {
+  const size_t alignment = kRawDeviceArenaAlignmentBytes;
+  const size_t remainder = byte_count % alignment;
+  if (remainder == 0) return byte_count;
+  return byte_count + (alignment - remainder);
+}
+
 }  // namespace
 
+// ---------------------------------------------------------------------------
+// Per-API allocation adapter. Same observable behaviour on every backend.
+// ---------------------------------------------------------------------------
+
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+
+namespace {
+
+constexpr VkBufferUsageFlags kArenaBufferUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                                 VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+struct VulkanAllocationFunctions {
+  VkDevice device = VK_NULL_HANDLE;
+  PFN_vkCreateBuffer create_buffer = nullptr;
+  PFN_vkDestroyBuffer destroy_buffer = nullptr;
+  PFN_vkGetBufferMemoryRequirements get_buffer_memory_requirements = nullptr;
+  PFN_vkAllocateMemory allocate_memory = nullptr;
+  PFN_vkFreeMemory free_memory = nullptr;
+  PFN_vkBindBufferMemory bind_buffer_memory = nullptr;
+  PFN_vkMapMemory map_memory = nullptr;
+  VkPhysicalDeviceMemoryProperties memory_properties{};
+};
+
+// Leaked like every lock on the device path (teardown order).
+std::mutex &vulkan_functions_lock() {
+  static std::mutex *lock = new std::mutex();
+  return *lock;
+}
+
+template <typename Function>
+bool load_device_function(PFN_vkGetDeviceProcAddr get, VkDevice device, const char *name,
+                          Function *out) {
+  *out = reinterpret_cast<Function>(get(device, name));
+  return *out != nullptr;
+}
+
+// The function table of Halide's current VkDevice, loaded on first use and
+// again if the runtime recreated its device. Copied out under the lock, so a
+// caller never reads a table that another thread is rewriting.
+bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
+  halide_vulkan_memory_allocator *allocator = nullptr;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t queue_family_index = 0;
+  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+  if (halide_vulkan_acquire_context(nullptr, &allocator, &instance, &device, &physical_device,
+                                    &queue, &queue_family_index, &messenger, true) != 0) {
+    return false;
+  }
+  halide_vulkan_release_context(nullptr, instance, device, queue, messenger);
+
+  std::lock_guard<std::mutex> guard(vulkan_functions_lock());
+  static VulkanAllocationFunctions *cached = new VulkanAllocationFunctions();
+  if (cached->device != device) {
+    auto get_instance = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        halide_vulkan_get_symbol(nullptr, "vkGetInstanceProcAddr"));
+    if (get_instance == nullptr) return false;
+    auto get_device = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+        get_instance(instance, "vkGetDeviceProcAddr"));
+    auto get_memory_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
+        get_instance(instance, "vkGetPhysicalDeviceMemoryProperties"));
+    if (get_device == nullptr || get_memory_properties == nullptr) return false;
+    VulkanAllocationFunctions loaded;
+    loaded.device = device;
+    const bool complete =
+        load_device_function(get_device, device, "vkCreateBuffer", &loaded.create_buffer) &&
+        load_device_function(get_device, device, "vkDestroyBuffer", &loaded.destroy_buffer) &&
+        load_device_function(get_device, device, "vkGetBufferMemoryRequirements",
+                             &loaded.get_buffer_memory_requirements) &&
+        load_device_function(get_device, device, "vkAllocateMemory", &loaded.allocate_memory) &&
+        load_device_function(get_device, device, "vkFreeMemory", &loaded.free_memory) &&
+        load_device_function(get_device, device, "vkBindBufferMemory",
+                             &loaded.bind_buffer_memory) &&
+        load_device_function(get_device, device, "vkMapMemory", &loaded.map_memory);
+    if (!complete) return false;
+    get_memory_properties(physical_device, &loaded.memory_properties);
+    *cached = loaded;
+  }
+  *out = *cached;
+  return true;
+}
+
+// First memory type allowed by `type_bits` that has every `required` flag and
+// none of the `avoided` flags; else the first that has every `required` flag.
+int32_t find_memory_type(const VkPhysicalDeviceMemoryProperties &properties,
+                         uint32_t type_bits, VkMemoryPropertyFlags required,
+                         VkMemoryPropertyFlags preferred, VkMemoryPropertyFlags avoided) {
+  for (int pass = 0; pass < 2; ++pass) {
+    const VkMemoryPropertyFlags wanted = pass == 0 ? (required | preferred) : required;
+    const VkMemoryPropertyFlags excluded = pass == 0 ? avoided : 0;
+    for (uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
+      if ((type_bits & (1u << index)) == 0) continue;
+      const VkMemoryPropertyFlags flags = properties.memoryTypes[index].propertyFlags;
+      if ((flags & wanted) == wanted && (flags & excluded) == 0) {
+        return static_cast<int32_t>(index);
+      }
+    }
+  }
+  return -1;
+}
+
+}  // namespace
+
+bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
+                                  GpuDeviceAllocation *out) {
+  if (out == nullptr || byte_count == 0) return false;
+  VulkanAllocationFunctions functions;
+  if (!vulkan_allocation_functions(&functions)) return false;
+
+  VkBufferCreateInfo buffer_info{};
+  buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+  buffer_info.size = static_cast<VkDeviceSize>(byte_count);
+  buffer_info.usage = kArenaBufferUsage;
+  buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  if (functions.create_buffer(functions.device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) {
+    return false;
+  }
+  VkMemoryRequirements requirements{};
+  functions.get_buffer_memory_requirements(functions.device, buffer, &requirements);
+
+  // Host-visible: coherent, so CPU writes need no flush. A unified device
+  // prefers a device-local host-visible type (read at device speed); a
+  // discrete device keeps staging out of device-local (BAR) memory.
+  // Device-only: device-local.
+  const bool unified = gpu_capability_record().unified_memory;
+  const VkMemoryPropertyFlags required =
+      host_visible ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                   : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  const VkMemoryPropertyFlags preferred =
+      (host_visible && unified) ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
+  const VkMemoryPropertyFlags avoided =
+      (host_visible && !unified) ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
+  const int32_t memory_type = find_memory_type(
+      functions.memory_properties, requirements.memoryTypeBits, required, preferred, avoided);
+  if (memory_type < 0) {
+    functions.destroy_buffer(functions.device, buffer, nullptr);
+    return false;
+  }
+
+  VkMemoryAllocateInfo allocate_info{};
+  allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  allocate_info.allocationSize = requirements.size;
+  allocate_info.memoryTypeIndex = static_cast<uint32_t>(memory_type);
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  if (functions.allocate_memory(functions.device, &allocate_info, nullptr, &memory) !=
+      VK_SUCCESS) {
+    functions.destroy_buffer(functions.device, buffer, nullptr);
+    return false;
+  }
+  void *host = nullptr;
+  if (functions.bind_buffer_memory(functions.device, buffer, memory, 0) != VK_SUCCESS ||
+      (host_visible &&
+       (functions.map_memory(functions.device, memory, 0, VK_WHOLE_SIZE, 0, &host) !=
+            VK_SUCCESS ||
+        host == nullptr))) {
+    functions.destroy_buffer(functions.device, buffer, nullptr);
+    functions.free_memory(functions.device, memory, nullptr);  // also unmaps
+    return false;
+  }
+
+  out->buffer = reinterpret_cast<uint64_t>(buffer);
+  out->memory = reinterpret_cast<uint64_t>(memory);
+  out->host = host;
+  out->byte_count = byte_count;
+  out->host_visible = host_visible;
+  return true;
+}
+
+void gpu_device_allocation_release(GpuDeviceAllocation *allocation) {
+  if (allocation == nullptr || allocation->buffer == 0) return;
+  VulkanAllocationFunctions functions;
+  // The context exists: this allocation was made on it. Every Halide Vulkan
+  // entry point waits for its own GPU work, so nothing queued still uses it.
+  if (vulkan_allocation_functions(&functions)) {
+    functions.destroy_buffer(functions.device, reinterpret_cast<VkBuffer>(allocation->buffer),
+                             nullptr);
+    // Freeing mapped memory unmaps it implicitly (vkFreeMemory).
+    functions.free_memory(functions.device,
+                          reinterpret_cast<VkDeviceMemory>(allocation->memory), nullptr);
+  }
+  *allocation = GpuDeviceAllocation{};
+}
+
+#elif defined(__APPLE__)
+
+namespace {
+
+using ObjectiveCSendNoArgument = void *(*)(void *, SEL);
+using ObjectiveCSendVoidNoArgument = void (*)(void *, SEL);
+using ObjectiveCSendNewBuffer = void *(*)(void *, SEL, unsigned long, unsigned long);
+
+// MTLResourceStorageModeShared | MTLResourceCPUCacheModeDefaultCache == 0.
+// MTLResourceStorageModePrivate == MTLStorageModePrivate (2) <<
+// MTLResourceStorageModeShift (4) (MTLResource.h, macOS SDK 26.0).
+constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
+constexpr unsigned long kMetalResourceStorageModePrivateOptions = 2ul << 4;
+
+}  // namespace
+
+bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
+                                  GpuDeviceAllocation *out) {
+  if (out == nullptr || byte_count == 0) return false;
+  void *device = metal_shared_device_handle_ensure_created();
+  if (device == nullptr) return false;
+  void *buffer = reinterpret_cast<ObjectiveCSendNewBuffer>(objc_msgSend)(
+      device, sel_registerName("newBufferWithLength:options:"),
+      static_cast<unsigned long>(byte_count),
+      host_visible ? kMetalResourceStorageModeSharedOptions
+                   : kMetalResourceStorageModePrivateOptions);
+  if (buffer == nullptr) return false;
+  void *host = nullptr;
+  if (host_visible) {
+    host = reinterpret_cast<ObjectiveCSendNoArgument>(objc_msgSend)(
+        buffer, sel_registerName("contents"));
+    if (host == nullptr) {
+      reinterpret_cast<ObjectiveCSendVoidNoArgument>(objc_msgSend)(buffer,
+                                                                   sel_registerName("release"));
+      return false;
+    }
+  }
+  out->buffer = reinterpret_cast<uint64_t>(buffer);
+  out->memory = 0;
+  out->host = host;
+  out->byte_count = byte_count;
+  out->host_visible = host_visible;
+  return true;
+}
+
+void gpu_device_allocation_release(GpuDeviceAllocation *allocation) {
+  if (allocation == nullptr || allocation->buffer == 0) return;
+  // A committed command buffer retains every buffer it references, so this
+  // drops only our reference.
+  reinterpret_cast<ObjectiveCSendVoidNoArgument>(objc_msgSend)(
+      reinterpret_cast<void *>(allocation->buffer), sel_registerName("release"));
+  *allocation = GpuDeviceAllocation{};
+}
+
+#endif  // allocation adapter
+
+// ---------------------------------------------------------------------------
+// Backend-neutral part.
+// ---------------------------------------------------------------------------
+
+int gpu_device_allocation_wrap(halide_buffer_t *halide_buffer,
+                               const GpuDeviceAllocation &allocation) {
+  const halide_device_interface_t *device_interface = dng_halide_gpu_device_interface();
+  if (halide_buffer == nullptr || halide_buffer->device != 0 || allocation.buffer == 0 ||
+      device_interface == nullptr) {
+    return halide_error_code_device_wrap_native_failed;
+  }
+  // halide_device_wrap_native sets device_interface before the backend wrap
+  // and does not restore it on failure; restore it here so a failed wrap
+  // leaves the buffer untouched.
+  const halide_device_interface_t *previous_interface = halide_buffer->device_interface;
+  const int result =
+      halide_device_wrap_native(nullptr, halide_buffer, allocation.buffer, device_interface);
+  if (result != halide_error_code_success) {
+    halide_buffer->device = 0;
+    halide_buffer->device_interface = previous_interface;
+  }
+  return result;
+}
+
+void gpu_device_allocation_detach(halide_buffer_t *halide_buffer) {
+  if (halide_buffer == nullptr) return;
+  halide_device_detach_native(nullptr, halide_buffer);
+}
+
+GpuBufferRole raw_device_arena_region_role(RawDeviceArenaRegion region) {
+  switch (region) {
+    case RawDeviceArenaRegion::kSourceMosaicRegion:
+      return GpuBufferRole::kUpload;
+    case RawDeviceArenaRegion::kDestinationRgba8Region:
+      return GpuBufferRole::kReadback;
+    case RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region:
+    case RawDeviceArenaRegion::kUploadDeviceRegion:
+    case RawDeviceArenaRegion::kStageThreePingPongRegion:
+    case RawDeviceArenaRegion::kOpcodeListTwoScratchRegion:
+      break;
+  }
+  return GpuBufferRole::kDeviceOnly;
+}
+
+bool gpu_buffer_role_is_host_visible(GpuBufferRole role) {
+  switch (role) {
+    case GpuBufferRole::kUpload:
+      return true;
+    case GpuBufferRole::kDeviceOnly:
+      return false;
+    case GpuBufferRole::kReadback:
+    case GpuBufferRole::kConstant:
+      break;
+  }
+  return gpu_capability_record().unified_memory;
+}
+
+int raw_device_arena_copy(halide_buffer_t *source, halide_buffer_t *destination) {
+  if (source == nullptr || destination == nullptr || source->device == 0 ||
+      destination->device == 0 || source->device_interface == nullptr ||
+      destination->device_interface != source->device_interface ||
+      (source->host != nullptr && source->host_dirty())) {
+    return halide_error_code_device_buffer_copy_failed;
+  }
+  const int result =
+      halide_buffer_copy(nullptr, source, destination->device_interface, destination);
+  if (result == halide_error_code_success) {
+    gpu_transfer_note(GpuTransferKind::kDeviceToDevice,
+                      static_cast<uint64_t>(destination->size_in_bytes()));
+  }
+  return result;
+}
+
 RawDecodeLaneIdentifier raw_persistent_device_arena_current_lane_identifier() {
-  // On Apple this must stay VALUE-IDENTICAL to dng_metal_context.cpp:475/541's
+  // On Apple this must stay VALUE-IDENTICAL to dng_metal_context.cpp's
   // sticky-queue key (reinterpret_cast<uintptr_t>(pthread_self())), so arena
-  // identity and queue identity cannot disagree (plan §8.2 hazard 1). The C3
-  // render-parameter cache derives its lane key by calling this function.
+  // identity and queue identity cannot disagree. The render-parameter cache
+  // derives its lane key by calling this function.
   //
   // PLATFORM SHAPE: reinterpret_cast is only legal here when pthread_t is a
   // pointer type (Apple, glibc). On bionic pthread_t is `long`, an
@@ -190,11 +534,11 @@ uint64_t raw_persistent_device_arena_shrink_bytes_released() {
 
 void raw_persistent_device_arena_configure_lane_count(size_t lane_count) {
   // Records the budget only; nothing is pre-allocated, because a thread
-  // identity does not exist before the thread runs (plan §2.2). A lane whose
+  // identity does not exist before the thread runs. A lane whose
   // index now sits above the budget releases its OWN regions at the start of
   // its next decode and then takes today's path — lanes are never destroyed
   // from another thread, mirroring DecodeSlotPool::trim_free_surplus_locked
-  // (decode_context.h:349-360). Cannot fail (plan §3.4 row 1).
+  // (decode_context.h). Cannot fail.
   size_t clamped = lane_count < 1 ? size_t{1} : lane_count;
   if (clamped > kRawDeviceArenaMaximumLaneCount) {
     clamped = kRawDeviceArenaMaximumLaneCount;
@@ -215,69 +559,15 @@ RawDeviceArenaRegionBinding::RawDeviceArenaRegionBinding(
 RawDeviceArenaRegionBinding::~RawDeviceArenaRegionBinding() {
   if (!bound_) return;
   // Detach, never device-free (invariant I-D). This runs on every exit path of
-  // the owning scope, which is the whole point of the RAII form (plan §8.2
-  // hazard 5).
+  // the owning scope, which is the whole point of the RAII form.
   arena_->detach_region(halide_buffer_);
 }
 
-}  // namespace ceyx
-
-#if defined(__APPLE__)
-
-#include <objc/message.h>
-#include <objc/runtime.h>
-
-#include "HalideRuntime.h"
-#include "HalideRuntimeMetal.h"
-
-#include "dng_metal_context.h"
-
-namespace ceyx {
 namespace {
 
-using ObjectiveCSendNoArgument = void *(*)(void *, SEL);
-using ObjectiveCSendVoidNoArgument = void (*)(void *, SEL);
-using ObjectiveCSendNewBuffer = void *(*)(void *, SEL, unsigned long,
-                                          unsigned long);
-
-// MTLResourceStorageModeShared | MTLResourceCPUCacheModeDefaultCache == 0.
-// Shared storage is what makes the wrapped-buffer copies no-ops on unified
-// memory (plan §3.1 "Storage mode"); it is valid on every Metal device, so
-// nothing here depends on the device being unified.
-constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
-
-void *allocate_metal_buffer(size_t byte_count) {
-  void *device = metal_shared_device_handle();
-  if (!device || byte_count == 0) return nullptr;
-  return reinterpret_cast<ObjectiveCSendNewBuffer>(objc_msgSend)(
-      device, sel_registerName("newBufferWithLength:options:"),
-      static_cast<unsigned long>(byte_count),
-      kMetalResourceStorageModeSharedOptions);
-}
-
-void release_metal_buffer(void *metal_buffer) {
-  if (!metal_buffer) return;
-  reinterpret_cast<ObjectiveCSendVoidNoArgument>(objc_msgSend)(
-      metal_buffer, sel_registerName("release"));
-}
-
-void *metal_buffer_contents(void *metal_buffer) {
-  if (!metal_buffer) return nullptr;
-  return reinterpret_cast<ObjectiveCSendNoArgument>(objc_msgSend)(
-      metal_buffer, sel_registerName("contents"));
-}
-
-size_t round_up_to_arena_alignment(size_t byte_count) {
-  const size_t alignment = kRawDeviceArenaAlignmentBytes;
-  const size_t remainder = byte_count % alignment;
-  if (remainder == 0) return byte_count;
-  return byte_count + (alignment - remainder);
-}
-
-// INTENTIONALLY LEAKED, for the reason dng_pipeline.cpp:236-243 and
-// dng_metal_context.cpp's pool_lock() document: Metal teardown runs from static
-// destructors / atexit, after a function-local static mutex in this TU would
-// already have been destroyed (plan §2.2 "Teardown: deliberate leak").
+// INTENTIONALLY LEAKED: GPU teardown runs from static destructors / atexit,
+// after a function-local static mutex in this TU would already have been
+// destroyed.
 std::mutex &lane_map_lock() {
   static std::mutex *lock = new std::mutex();
   return *lock;
@@ -302,127 +592,103 @@ RawPersistentDeviceArena::RawPersistentDeviceArena(
 
 RawPersistentDeviceArena::~RawPersistentDeviceArena() { release_all_regions(); }
 
+void RawPersistentDeviceArena::drop_region_binding(ArenaRegionStorage &storage) {
+  if (storage.bound_halide_buffer == nullptr) return;
+  gpu_device_allocation_detach(storage.bound_halide_buffer);
+  storage.bound_halide_buffer = nullptr;
+  live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
+}
+
+bool RawPersistentDeviceArena::ensure_region_allocation(RawDeviceArenaRegion region,
+                                                        size_t required_byte_count,
+                                                        bool host_visible) {
+  ArenaRegionStorage &storage = regions_[static_cast<size_t>(region)];
+  if (storage.unavailable) return false;
+  GpuDeviceAllocation &current = storage.allocation;
+  if (current.buffer != 0 && current.byte_count >= required_byte_count &&
+      current.host_visible == host_visible) {
+    return true;
+  }
+
+  // A region changes visibility only when the capability record's effective
+  // answer changes (a test flipping the memory-model override); that is
+  // counted as a growth reallocation, never as a first allocation.
+  const bool is_growth = current.buffer != 0;
+
+  // A region carries at most one live binding, because a lane is
+  // single-threaded by construction. Drop it before the memory under it goes
+  // away, then free the old memory before allocating the new (lower peak).
+  drop_region_binding(storage);
+  g_resident_device_bytes.fetch_sub(current.byte_count, std::memory_order_relaxed);
+  gpu_device_allocation_release(&current);
+
+  const size_t allocation_byte_count = round_up_to_arena_alignment(required_byte_count);
+  if (!gpu_device_allocation_create(allocation_byte_count, host_visible, &current)) {
+    // Allocation failure degrades to no arena for this region, never to a
+    // decode error.
+    storage.unavailable = true;
+    log_arena_event("binding_failure", lane_identifier_, region, required_byte_count);
+    return false;
+  }
+  g_resident_device_bytes.fetch_add(allocation_byte_count, std::memory_order_relaxed);
+
+  // A growth reallocation is counted SEPARATELY and never folded into the
+  // allocation count, so the first-decode check stays judgeable.
+  if (is_growth) {
+    g_growth_reallocation_count.fetch_add(1, std::memory_order_relaxed);
+    log_arena_event("growth_reallocation", lane_identifier_, region, allocation_byte_count);
+  } else {
+    g_allocation_count.fetch_add(1, std::memory_order_relaxed);
+    log_arena_event("allocation", lane_identifier_, region, allocation_byte_count);
+  }
+  return true;
+}
+
 bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
                                            RawDeviceArenaRegion region,
                                            size_t required_byte_count) {
   if (halide_buffer == nullptr || required_byte_count == 0) return false;
   const size_t index = static_cast<size_t>(region);
   if (index >= kRawDeviceArenaRegionCount) return false;
-
   ArenaRegionStorage &storage = regions_[index];
   if (storage.unavailable) return false;
 
-  // halide_metal_wrap_buffer REQUIRES a null device field
-  // (HalideRuntimeMetal.h:41-47). A buffer that already carries device memory is
-  // not ours to rebind; the caller keeps today's path.
+  // Wrapping REQUIRES a null device field. A buffer that already carries
+  // device memory is not ours to rebind; the caller keeps today's path.
   if (halide_buffer->device != 0) return false;
 
-  if (storage.metal_buffer == nullptr ||
-      storage.byte_count < required_byte_count) {
-    const bool is_growth = storage.metal_buffer != nullptr;
+  // A device-only allocation has no CPU address: a host-backed buffer bound
+  // to it would send Halide's host<->device copy through a null address.
+  // Refused before allocating; the caller keeps today's path.
+  const bool host_visible =
+      gpu_buffer_role_is_host_visible(raw_device_arena_region_role(region));
+  if (!host_visible && halide_buffer->host != nullptr) return false;
 
-    // §3.3 step 1: a region carries at most one live binding, because a lane is
-    // single-threaded by construction. Drop it before the memory under it goes
-    // away.
-    if (storage.bound_halide_buffer != nullptr) {
-      halide_metal_detach_buffer(nullptr, storage.bound_halide_buffer);
-      storage.bound_halide_buffer = nullptr;
-      live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
-    }
+  if (!ensure_region_allocation(region, required_byte_count, host_visible)) return false;
 
-    const size_t allocation_byte_count =
-        round_up_to_arena_alignment(required_byte_count);
-    void *replacement = allocate_metal_buffer(allocation_byte_count);
-    if (replacement == nullptr) {
-      // Allocation failure degrades to no arena for this region, never to a
-      // decode error (plan §3.4).
-      release_metal_buffer(storage.metal_buffer);
-      g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                       std::memory_order_relaxed);
-      storage.metal_buffer = nullptr;
-      storage.byte_count = 0;
-      storage.unavailable = true;
-      log_arena_event("binding_failure", lane_identifier_, region,
-                      required_byte_count);
-      return false;
-    }
-
-    // Alignment is ASSERTED, not assumed (plan §3.1): C2's caller-destination
-    // wrapping depends on the same page-alignment property, so the two are
-    // checked by one rule. A misaligned buffer is treated as a failure rather
-    // than used, because silently proceeding would make that later check
-    // unreliable.
-    void *contents = metal_buffer_contents(replacement);
-    if (contents == nullptr ||
-        (reinterpret_cast<uintptr_t>(contents) %
-         kRawDeviceArenaAlignmentBytes) != 0) {
-      release_metal_buffer(replacement);
-      release_metal_buffer(storage.metal_buffer);
-      g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                       std::memory_order_relaxed);
-      storage.metal_buffer = nullptr;
-      storage.byte_count = 0;
-      storage.unavailable = true;
-      log_arena_event("binding_failure", lane_identifier_, region,
-                      required_byte_count);
-      return false;
-    }
-
-    release_metal_buffer(storage.metal_buffer);
-    g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                     std::memory_order_relaxed);
-    storage.metal_buffer = replacement;
-    storage.byte_count = allocation_byte_count;
-    g_resident_device_bytes.fetch_add(allocation_byte_count,
-                                     std::memory_order_relaxed);
-
-    // A growth reallocation is counted SEPARATELY and never folded into the
-    // allocation count, so the first-decode check stays judgeable.
-    if (is_growth) {
-      g_growth_reallocation_count.fetch_add(1, std::memory_order_relaxed);
-      log_arena_event("growth_reallocation", lane_identifier_, region,
-                      allocation_byte_count);
-    } else {
-      g_allocation_count.fetch_add(1, std::memory_order_relaxed);
-      log_arena_event("allocation", lane_identifier_, region,
-                      allocation_byte_count);
-    }
-  }
-
-  // R2.5 review S-2: the growth branch above (:276-280) already detaches and
-  // decrements when it drops the old binding to reallocate. This is the
-  // symmetric case for a rebind that reuses the SAME region without growing
-  // it (sufficient capacity already, or the wrap below is being retried) — a
-  // still-live binding here must be detached and decremented the same way,
-  // otherwise live_binding_count_ drifts permanently positive and
+  // A still-live binding of another buffer on the SAME region (no growth
+  // happened) must be detached and decremented too, otherwise
+  // live_binding_count_ drifts permanently positive and
   // raw_persistent_device_arena_release_all_lanes() refuses forever.
-  if (storage.bound_halide_buffer != nullptr &&
-      storage.bound_halide_buffer != halide_buffer) {
-    halide_metal_detach_buffer(nullptr, storage.bound_halide_buffer);
-    storage.bound_halide_buffer = nullptr;
-    live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
+  if (storage.bound_halide_buffer != nullptr && storage.bound_halide_buffer != halide_buffer) {
+    drop_region_binding(storage);
   }
 
-  if (halide_metal_wrap_buffer(
-          nullptr, halide_buffer,
-          reinterpret_cast<uint64_t>(storage.metal_buffer)) != 0) {
-    // Wrap failure leaves halide_buffer untouched (the runtime does not modify
-    // it on failure) and the region intact for the next attempt; the call site
-    // proceeds un-wrapped, exactly as today.
-    log_arena_event("binding_failure", lane_identifier_, region,
-                    required_byte_count);
+  if (gpu_device_allocation_wrap(halide_buffer, storage.allocation) != 0) {
+    // Wrap failure leaves halide_buffer untouched and the region intact for
+    // the next attempt; the call site proceeds un-wrapped, exactly as today.
+    log_arena_event("binding_failure", lane_identifier_, region, required_byte_count);
     return false;
   }
 
   storage.bound_halide_buffer = halide_buffer;
-  // RELEASE, paired with the ACQUIRE load in has_live_binding(). WHAT THIS CLOSES: a binding established BEFORE another thread's
-  // has_live_binding() read is now guaranteed visible to that read, so an
-  // idle shrink can no longer miss an already-live binding through staleness
-  // alone. WHAT IT DOES NOT CLOSE, and must never be mistaken for: a binding
-  // that starts AFTER the read is still unseen. This is not a lock and not
-  // synchronisation of the shrink against an arriving decode — only the
-  // caller-side quiescence precondition (header clause (e)) excludes that
-  // case. Cost is nil on arm64.
+  // RELEASE, paired with the ACQUIRE load in has_live_binding(). WHAT THIS
+  // CLOSES: a binding established BEFORE another thread's has_live_binding()
+  // read is guaranteed visible to that read, so an idle shrink can no longer
+  // miss an already-live binding through staleness alone. WHAT IT DOES NOT
+  // CLOSE: a binding that starts AFTER the read is still unseen. This is not a
+  // lock; only the caller-side quiescence precondition (header clause (e))
+  // excludes that case.
   live_binding_count_.fetch_add(1, std::memory_order_release);
   g_binding_count.fetch_add(1, std::memory_order_relaxed);
   return true;
@@ -431,91 +697,19 @@ bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
 void *RawPersistentDeviceArena::ensure_region_host_pointer(
     RawDeviceArenaRegion region, size_t required_byte_count) {
   if (required_byte_count == 0) return nullptr;
-  const size_t index = static_cast<size_t>(region);
-  if (index >= kRawDeviceArenaRegionCount) return nullptr;
-
-  ArenaRegionStorage &storage = regions_[index];
-  if (storage.unavailable) return nullptr;
-
-  if (storage.metal_buffer == nullptr ||
-      storage.byte_count < required_byte_count) {
-    const bool is_growth = storage.metal_buffer != nullptr;
-
-    // Same rule as bind_region's growth branch: a region carries at most one
-    // live binding, and it must be dropped before the memory under it goes
-    // away.
-    if (storage.bound_halide_buffer != nullptr) {
-      halide_metal_detach_buffer(nullptr, storage.bound_halide_buffer);
-      storage.bound_halide_buffer = nullptr;
-      live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
-    }
-
-    const size_t allocation_byte_count =
-        round_up_to_arena_alignment(required_byte_count);
-    void *replacement = allocate_metal_buffer(allocation_byte_count);
-    if (replacement == nullptr) {
-      release_metal_buffer(storage.metal_buffer);
-      g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                       std::memory_order_relaxed);
-      storage.metal_buffer = nullptr;
-      storage.byte_count = 0;
-      storage.unavailable = true;
-      log_arena_event("binding_failure", lane_identifier_, region,
-                      required_byte_count);
-      return nullptr;
-    }
-
-    // Same alignment assertion as bind_region (plan §3.1): C2's
-    // caller-destination wrapping depends on the identical property, so both
-    // are checked by the one rule.
-    void *contents = metal_buffer_contents(replacement);
-    if (contents == nullptr ||
-        (reinterpret_cast<uintptr_t>(contents) %
-         kRawDeviceArenaAlignmentBytes) != 0) {
-      release_metal_buffer(replacement);
-      release_metal_buffer(storage.metal_buffer);
-      g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                       std::memory_order_relaxed);
-      storage.metal_buffer = nullptr;
-      storage.byte_count = 0;
-      storage.unavailable = true;
-      log_arena_event("binding_failure", lane_identifier_, region,
-                      required_byte_count);
-      return nullptr;
-    }
-
-    release_metal_buffer(storage.metal_buffer);
-    g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                     std::memory_order_relaxed);
-    storage.metal_buffer = replacement;
-    storage.byte_count = allocation_byte_count;
-    g_resident_device_bytes.fetch_add(allocation_byte_count,
-                                     std::memory_order_relaxed);
-
-    if (is_growth) {
-      g_growth_reallocation_count.fetch_add(1, std::memory_order_relaxed);
-      log_arena_event("growth_reallocation", lane_identifier_, region,
-                      allocation_byte_count);
-    } else {
-      g_allocation_count.fetch_add(1, std::memory_order_relaxed);
-      log_arena_event("allocation", lane_identifier_, region,
-                      allocation_byte_count);
-    }
-  }
-
-  return metal_buffer_contents(storage.metal_buffer);
+  if (static_cast<size_t>(region) >= kRawDeviceArenaRegionCount) return nullptr;
+  if (!gpu_buffer_role_is_host_visible(raw_device_arena_region_role(region))) return nullptr;
+  if (!ensure_region_allocation(region, required_byte_count, true)) return nullptr;
+  return regions_[static_cast<size_t>(region)].allocation.host;
 }
 
 void RawPersistentDeviceArena::detach_region(halide_buffer_t *halide_buffer) {
   if (halide_buffer == nullptr) return;
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
     if (regions_[i].bound_halide_buffer != halide_buffer) continue;
-    // halide_metal_detach_buffer drops the binding and leaves the MTLBuffer
-    // alive; halide_device_free here would destroy the arena region
-    // (invariant I-D).
-    halide_metal_detach_buffer(nullptr, halide_buffer);
-    regions_[i].bound_halide_buffer = nullptr;
-    live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
+    // Detach drops the binding and leaves the device buffer alive;
+    // halide_device_free here would destroy the arena region (invariant I-D).
+    drop_region_binding(regions_[i]);
     return;
   }
 }
@@ -538,20 +732,14 @@ bool RawPersistentDeviceArena::has_live_binding() const {
 void RawPersistentDeviceArena::release_all_regions() {
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
     ArenaRegionStorage &storage = regions_[i];
-    if (storage.bound_halide_buffer != nullptr) {
-      halide_metal_detach_buffer(nullptr, storage.bound_halide_buffer);
-      storage.bound_halide_buffer = nullptr;
-      live_binding_count_.fetch_sub(1, std::memory_order_relaxed);
+    drop_region_binding(storage);
+    if (storage.allocation.buffer != 0) {
+      const size_t byte_count = storage.allocation.byte_count;
+      gpu_device_allocation_release(&storage.allocation);
+      g_resident_device_bytes.fetch_sub(byte_count, std::memory_order_relaxed);
+      log_arena_event("release", lane_identifier_, static_cast<RawDeviceArenaRegion>(i),
+                      byte_count);
     }
-    if (storage.metal_buffer != nullptr) {
-      release_metal_buffer(storage.metal_buffer);
-      g_resident_device_bytes.fetch_sub(storage.byte_count,
-                                       std::memory_order_relaxed);
-      log_arena_event("release", lane_identifier_,
-                      static_cast<RawDeviceArenaRegion>(i), storage.byte_count);
-    }
-    storage.metal_buffer = nullptr;
-    storage.byte_count = 0;
     // A released region may be allocated again on a later bind; the
     // unavailable latch exists to stop retrying a FAILING allocation, not to
     // retire a healthy region.
@@ -562,26 +750,20 @@ void RawPersistentDeviceArena::release_all_regions() {
 uint64_t RawPersistentDeviceArena::resident_device_bytes() const {
   uint64_t total = 0;
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
-    total += static_cast<uint64_t>(regions_[i].byte_count);
+    total += static_cast<uint64_t>(regions_[i].allocation.byte_count);
   }
   return total;
 }
 
 RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
-  // Device acquisition CREATES the device when absent (first-decode null-device root cause). The
-  // plain metal_shared_device_handle() cannot be used here: the device is
-  // created lazily inside the first kernel dispatch, which happens LATER in the
-  // decode than this first-touch call, so on a lane's very first decode the
-  // plain accessor answers nullptr and that decode silently runs unarened. The
-  // observable symptom was warmup allocating nothing, the next (smaller) frame
-  // sizing the regions, and the largest frame then growing all three —
-  // allocation=3 with growth=3 where growth must be 0 after warmup.
-  //
-  // This is only reached on the GPU decode path, where device creation is
-  // imminent and intended; see dng_metal_context.h for why that keeps the plain
-  // accessor's no-side-effect contract intact. A genuinely Metal-less system
-  // still yields nullptr here, which is the normal no-arena answer.
-  if (metal_shared_device_handle_ensure_created() == nullptr) return nullptr;
+  // Device selection CREATES the device when absent. A plain "does a device
+  // exist yet" check cannot be used here: the device is created lazily inside
+  // the first kernel dispatch, which happens LATER in the decode than this
+  // first-touch call, so on a lane's very first decode it would answer "no"
+  // and that decode would silently run unarened. This is only reached on the
+  // GPU decode path, where device creation is imminent and intended. A system
+  // without a usable GPU still yields nullptr here, the normal no-arena answer.
+  if (!dng_halide_select_gpu_device()) return nullptr;
 
   const RawDecodeLaneIdentifier lane =
       raw_persistent_device_arena_current_lane_identifier();
@@ -592,8 +774,7 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
 
   {
     // The lock covers map lookup, insertion and bookkeeping ONLY, and is
-    // released before the caller does any Metal work — invariant I-B, the rule
-    // dng_metal_context.cpp:42-45 states and plan §8.2 hazard 4 binds. The
+    // released before the caller does any GPU work (invariant I-B). The
     // returned arena is touched only by its own lane, so it needs no lock of
     // its own (invariant I-A: one lane key, one owner, raw pointer handed only
     // to the calling thread's own entry).
@@ -610,7 +791,7 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
       const size_t next_index = map.size();
       if (next_index >= budget) {
         // Beyond the ceiling: this lane gets no arena and takes today's
-        // behaviour, which is always correct and merely slower (plan §2.1).
+        // behaviour, which is always correct and merely slower.
         return nullptr;
       }
       auto *created = new (std::nothrow) RawPersistentDeviceArena(lane);
@@ -623,9 +804,8 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
 
   if (surplus_lane) {
     // A lane marked surplus releases its OWN buffers at the start of its next
-    // decode, before any binding, and then takes today's path (plan §2.2
-    // "Shrink on a mid-session lane-width change"). The release runs with no
-    // lock held and only ever on the owning thread.
+    // decode, before any binding, and then takes today's path. The release
+    // runs with no lock held and only ever on the owning thread.
     arena->release_all_regions();
     return nullptr;
   }
@@ -635,15 +815,13 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
 void raw_persistent_device_arena_release_all_lanes() {
   // Test/reset entry. Every lane's regions are released here rather than by
   // their owning threads, which is safe only because callers use this between
-  // decodes to establish a known baseline (plan §2.2); it is not a concurrent
-  // teardown path.
+  // decodes to establish a known baseline; it is not a concurrent teardown
+  // path.
   //
-  // QUIESCENCE GUARD (R2 N1): deleting another thread's arena while that
-  // thread still holds a live RawDeviceArenaRegionBinding would dangle the
-  // binding's pointer (its destructor would call detach_region on freed
-  // memory). Rather than resting on this comment alone, refuse the whole
-  // call mechanically whenever any lane reports has_live_binding(); the
-  // quiescent case (no in-flight decode) keeps exactly today's behaviour.
+  // QUIESCENCE GUARD: deleting another thread's arena while that thread still
+  // holds a live RawDeviceArenaRegionBinding would dangle the binding's
+  // pointer (its destructor would call detach_region on freed memory). Refuse
+  // the whole call mechanically whenever any lane reports has_live_binding().
   std::lock_guard<std::mutex> guard(lane_map_lock());
   auto &map = lane_map();
   for (const auto &entry : map) {
@@ -657,40 +835,32 @@ void raw_persistent_device_arena_release_all_lanes() {
     }
   }
   for (auto &entry : map) {
-    delete entry.second.arena;  // destructor releases the three regions
+    delete entry.second.arena;  // destructor releases every region
   }
   map.clear();
   g_live_lane_count.store(0, std::memory_order_relaxed);
 }
 
-namespace {
-
-RawArenaShrinkOutcome shrink_to_lane_floor_impl(size_t floor) {
-  // IDLE RELEASE. The full contract — floor semantics, the legal
-  // zero floor, the all-zeros no-op, "objects are never destroyed", and the
-  // caller-side quiescence precondition — is stated once on the declaration in
+RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(size_t floor) {
+  g_shrink_call_count.fetch_add(1, std::memory_order_relaxed);
+  // IDLE RELEASE. The full contract — floor semantics, the legal zero floor,
+  // the all-zeros no-op, "objects are never destroyed", and the caller-side
+  // quiescence precondition — is stated once on the declaration in
   // raw_persistent_device_arena.h and is not restated here.
   //
-  // NO NEW RELEASE LOGIC IS WRITTEN. Each lane goes through the SAME
-  // release_all_regions() the surplus-lane path in
-  // raw_persistent_device_arena_for_current_lane() already calls: it detaches
-  // (never device-frees, invariant I-D), releases the MTLBuffer, decrements
-  // g_resident_device_bytes, logs an event=release line per region, and
-  // clears `unavailable` so a later bind re-allocates rather than staying
-  // retired.
+  // Each lane goes through the SAME release_all_regions() the surplus-lane path
+  // in raw_persistent_device_arena_for_current_lane() calls: it detaches (never
+  // device-frees, invariant I-D), frees the device buffer, decrements
+  // g_resident_device_bytes, logs an event=release line per region, and clears
+  // `unavailable` so a later bind re-allocates rather than staying retired.
   //
-  // LOCK NOTE (invariant I-B deserves a second look here, and the answer is
-  // recorded in code rather than only in the plan): release_all_regions()
-  // does call into Metal while lane_map_lock() is held. That is not GPU work
-  // — it is a CFRelease-class teardown of a buffer with no live binding and
-  // no in-flight command buffer, both guaranteed by the caller's quiescence
-  // precondition plus the has_live_binding() backstop below.
-  // raw_persistent_device_arena_release_all_lanes() already destroys arenas
-  // under this same lock, so no new precedent is set. Holding the lock across
-  // the release is what PREVENTS a concurrently-arriving for_current_lane()
-  // from observing a half-released arena; dropping it to "avoid Metal under a
-  // lock" would introduce exactly that window. Do not change this without
-  // replacing that guarantee.
+  // LOCK NOTE: release_all_regions() calls the GPU API while lane_map_lock() is
+  // held. That is not GPU work — it frees buffers with no live binding and no
+  // in-flight work, both guaranteed by the caller's quiescence precondition
+  // plus the has_live_binding() backstop below. Holding the lock across the
+  // release is what PREVENTS a concurrently-arriving for_current_lane() from
+  // observing a half-released arena. Do not change this without replacing
+  // that guarantee.
   RawArenaShrinkOutcome outcome;
 
   std::lock_guard<std::mutex> guard(lane_map_lock());
@@ -720,13 +890,11 @@ RawArenaShrinkOutcome shrink_to_lane_floor_impl(size_t floor) {
 
   // One fetch_add each, after the loop: the counters are a report, never a
   // running commentary another thread could read mid-pass.
-  g_shrink_lanes_released.fetch_add(
-      static_cast<uint64_t>(outcome.lanes_released),
-      std::memory_order_relaxed);
-  g_shrink_lanes_refused.fetch_add(
-      static_cast<uint64_t>(outcome.lanes_refused), std::memory_order_relaxed);
-  g_shrink_bytes_released.fetch_add(outcome.bytes_released,
+  g_shrink_lanes_released.fetch_add(static_cast<uint64_t>(outcome.lanes_released),
                                     std::memory_order_relaxed);
+  g_shrink_lanes_refused.fetch_add(static_cast<uint64_t>(outcome.lanes_refused),
+                                   std::memory_order_relaxed);
+  g_shrink_bytes_released.fetch_add(outcome.bytes_released, std::memory_order_relaxed);
 
   std::fprintf(stderr,
                "[RawPersistentDeviceArena] event=shrink_to_lane_floor "
@@ -738,8 +906,6 @@ RawArenaShrinkOutcome shrink_to_lane_floor_impl(size_t floor) {
   return outcome;
 }
 
-}  // namespace
-
 size_t raw_persistent_device_arena_resident_lane_count() {
   // DERIVED, not cached (see the header). Walks the map under its lock and
   // counts arenas that actually hold device bytes.
@@ -750,77 +916,6 @@ size_t raw_persistent_device_arena_resident_lane_count() {
     if (entry.second.arena->resident_device_bytes() > 0) ++count;
   }
   return count;
-}
-
-}  // namespace ceyx
-
-#else  // portable stub
-
-namespace ceyx {
-
-RawPersistentDeviceArena::RawPersistentDeviceArena(
-    RawDecodeLaneIdentifier lane_identifier)
-    : lane_identifier_(lane_identifier) {
-  // The lane identifier only feeds the Metal body's log lines; reading it here
-  // keeps the field from looking dead on non-Metal targets.
-  (void)lane_identifier_;
-}
-
-RawPersistentDeviceArena::~RawPersistentDeviceArena() = default;
-
-// No halide_metal_wrap_buffer exists off Metal (plan §2.5), so there is nothing
-// to bind: every caller keeps today's behaviour verbatim.
-bool RawPersistentDeviceArena::bind_region(halide_buffer_t *, RawDeviceArenaRegion,
-                                           size_t) {
-  return false;
-}
-
-void RawPersistentDeviceArena::detach_region(halide_buffer_t *) {}
-
-// No MTLBuffer / shared-storage memory exists off Metal (plan §2.5): every
-// caller keeps today's behaviour verbatim.
-void *RawPersistentDeviceArena::ensure_region_host_pointer(
-    RawDeviceArenaRegion, size_t) {
-  return nullptr;
-}
-
-bool RawPersistentDeviceArena::owns_buffer(const halide_buffer_t *) const {
-  return false;
-}
-
-void RawPersistentDeviceArena::release_all_regions() {}
-
-bool RawPersistentDeviceArena::has_live_binding() const { return false; }
-
-uint64_t RawPersistentDeviceArena::resident_device_bytes() const { return 0; }
-
-RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
-  return nullptr;
-}
-
-void raw_persistent_device_arena_release_all_lanes() {}
-
-// The arena is a Metal zero-copy accelerator; off Metal it never binds, and the
-// equivalent device memory lives in the Halide pool, released by funnel step 3.
-// This leg's arena half of the shrink therefore has nothing to release.
-namespace {
-RawArenaShrinkOutcome shrink_to_lane_floor_impl(size_t) { return {}; }
-}  // namespace
-
-size_t raw_persistent_device_arena_resident_lane_count() { return 0; }
-
-}  // namespace ceyx
-
-#endif  // __APPLE__
-
-namespace ceyx {
-
-// Shared across every leg (PARITY.md clause 1): the call counter moves here,
-// outside both branches, so ceyx_debug_arena_shrink_counters is never blind
-// off Metal.
-RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(size_t floor) {
-  g_shrink_call_count.fetch_add(1, std::memory_order_relaxed);
-  return shrink_to_lane_floor_impl(floor);
 }
 
 }  // namespace ceyx
