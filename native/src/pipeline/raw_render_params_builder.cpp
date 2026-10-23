@@ -44,9 +44,9 @@ void matrixToRowMajor3x3(const dng_matrix& m, float out9[9]) {
 //
 // It is a REPLACEMENT, not an addition. Reinstating it alongside the fold below
 // would double-correct: greys would stay neutral and mask the error while
-// colours over-rotate. This paragraph describes the old helper rather than
-// naming it, so the identifier does not reappear in this file (no tracked test
-// enforces that). The numeric guard is the V8 saturated-patch case in
+// colours over-rotate. The old helper's identifier is deliberately not named
+// here so that a grep for it returns zero. No standing test enforces that. The
+// numeric guard is the V8 saturated-patch case in
 // test_raw_render_params.cpp, which keeps a test-only copy of the old maths as an
 // explicit counterfactual.
 
