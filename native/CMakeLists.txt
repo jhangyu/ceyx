@@ -70,7 +70,7 @@ endif()
 add_compile_definitions(qDNGLittleEndian=1)
 
 # =============================================================================
-# Modular build description (2026-08-25 Ceyx restructure, Round 1 Stream 1B).
+# Modular build description.
 # The fragments below are include()d, never add_subdirectory()'d: they share
 # this scope's variables (SRC_DIR, INC_DIR, THIRD_PARTY_DIR, HALIDE_DIR,
 # HALIDE_OUTPUT_DIR, DNG_AOT_LIB_EXT, ...) and reference each other's targets
@@ -84,7 +84,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party.cmake)
 # Options
 # =============================================================================
 # =============================================================================
-# P17 T1: Generic RAW frontend (LibRaw + bundled RawSpeed3)
+# Generic RAW frontend (LibRaw + bundled RawSpeed3)
 # =============================================================================
 # LibRaw + RawSpeed3 are always built, on every platform; there is no option.
 # The add_subdirectory/target wiring is deferred to just above the libraw_smoke
@@ -104,7 +104,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party.cmake)
 option(DNG_ENABLE_HEIF
        "Build the HEIC/HEIF decode route (libheif + libde265, dynamically linked)" ON)
 
-# --- Phase 14: Cross-compile and AOT target options ---
+# --- Cross-compile and AOT target options ---
 option(DNG_HOST_GENERATORS_ONLY
        "Only build host-side Halide generators and run AOT (Stage 1 of cross-compile)"
        OFF)
@@ -119,11 +119,11 @@ set(DNG_PREBUILT_AOT_DIR "" CACHE PATH
 set(DNG_AOT_TARGET_OVERRIDE "" CACHE STRING
     "Override AOT target string (e.g. arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query)")
 
-# R3-3: Halide Vulkan runtime fork with VkPipelineCache cross-launch
+# Halide Vulkan runtime fork with VkPipelineCache cross-launch
 # persistence (Android only). OFF = stock runtime, feature cleanly absent.
 # See native/halide_runtime_fork/README.md.
 option(DNG_VK_PIPELINE_CACHE
-       "R3-3: fork the Halide Vulkan runtime to persist VkPipelineCache across launches (Android only; OFF = stock runtime)"
+       "Fork the Halide Vulkan runtime to persist VkPipelineCache across launches (Android only; OFF = stock runtime)"
        ON)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pipeline.cmake)
@@ -155,7 +155,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/encode.cmake)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/jxl.cmake)
 
-# T6 (2026-10-02): three fragments, in this exact order — generic_raw.cmake
+# Three fragments, in this exact order — generic_raw.cmake
 # must run after tests_early.cmake's Android test targets (pre-shim
 # JPEG_LIBRARIES) and before tests.cmake. See generic_raw.cmake's header.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests_early.cmake)

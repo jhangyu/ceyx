@@ -12,7 +12,7 @@
 # missing runtime -- was silently skipped. The result was a green build whose
 # dng_decoder_native.dll imports libomp140.x86_64.dll while that DLL was
 # never staged or shipped: an artifact that cannot load on a user's machine.
-# The import-closure gate (WI-4) caught it, which is the gate working as
+# The import-closure gate caught it, which is the gate working as
 # designed; this file removes the cause.
 #
 # Two structural rules follow from that incident, and both are enforced

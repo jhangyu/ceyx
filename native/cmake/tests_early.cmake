@@ -1,7 +1,6 @@
 # tests_early.cmake - Android cross-build tests and host test targets (part 1)
 #
-# Extracted verbatim from native/CMakeLists.txt (pre-split lines 938-1753)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# Extracted verbatim from native/CMakeLists.txt. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
 
@@ -17,11 +16,11 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
 find_package(Threads REQUIRED)
 
 # =============================================================================
-# T1 (2026-10-02 techdebt campaign): ONE declaration of what a statically
+# ONE declaration of what a statically
 # linked pipeline test compiles and links.
 #
 # Several test executables compile the DNG pipeline sources directly instead
-# of linking dng_decoder_native (the R2-T2 note at test_concurrent_decode says
+# of linking dng_decoder_native (the note at test_concurrent_decode says
 # why that shape exists). Each used to carry a hand-copied source list and a
 # hand-copied link block; drift between those copies already invalidated one
 # run of evidence. The lists and the link sequence now live here once.
@@ -85,7 +84,7 @@ function(ceyx_link_pipeline_static target)
     add_dependencies(${target} dng_render_aot_target)
     add_dependencies(${target} dng_opcode_polynomial_aot_target)
     add_dependencies(${target} dng_opcode_polynomial3_aot_target)
-    # T20-fix F1 / mem8 v3 T12: dng_render_halide.cpp dispatches the fused
+    # dng_render_halide.cpp dispatches the fused
     # Bayer pair and the yuv420 Stage-4 variant, so every target compiling it
     # links them, exactly as ffi.cmake does for the shipping library.
     target_link_libraries(${target}
@@ -95,7 +94,7 @@ function(ceyx_link_pipeline_static target)
         add_dependencies(${target} ${DNG_FUSED_BAYER_AOT_TARGETS})
         add_dependencies(${target} dng_render_yuv420_aot_target)
     endif()
-    # F-T4-1: the split branch of dng_render_halide.cpp calls
+    # The split branch of dng_render_halide.cpp calls
     # dng_render_stage4_split(), so split-kernel builds link that pair here
     # too, mirroring ffi.cmake.
     if(DNG_STAGE4_SPLIT_KERNEL)
@@ -134,13 +133,13 @@ function(ceyx_link_pipeline_static_android target)
     if(DNG_USE_LIBJPEG)
         target_link_libraries(${target} PRIVATE ${JPEG_LIBRARIES})
     endif()
-    # T20-fix F1 / mem8 v3 T12: see ceyx_link_pipeline_static above.
+    # See ceyx_link_pipeline_static above.
     target_link_libraries(${target} PRIVATE
         ${DNG_FUSED_BAYER_AOT_LIBS}
         ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
 endfunction()
 
-# Phase 14 W0 acceptance smoke: Android cross-build test binary for ADB.
+# Android cross-build test binary for ADB.
 # Full host test targets stay under the NOT DNG_CROSS_BUILD block below.
 if(ANDROID AND DNG_CROSS_BUILD)
     add_executable(test_android_vulkan_capability
@@ -165,10 +164,10 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
     add_dependencies(test_decode_android test_android_vulkan_capability)
 
-    # P14-W4-4 measurement: Android cross-build of the production C ABI harness.
-    # Drives the FFI entry dng_decode_and_process -> dng_pipeline_decode_to_rgb
-    # -> decodeStages -> runHalideStage3And4Fused (the device-handoff path that
-    # test_decode_android bypasses). Lets us measure on cc5bf709 whether device
+    # Measurement: Android cross-build of the production C ABI harness.
+    # Drives dng_decoder_warmup_for_size, ceyx_probe_output_size and
+    # ceyx_decode_into_buffer (the device-handoff path that
+    # test_decode_android bypasses). Lets us measure whether device
     # handoff actually triggers and what [Stage4-Perf] FromDevice: reports.
     # Measurement-only target; no kernel / device-ownership code is touched.
     add_executable(dng_ffi_harness_android tests/dng_ffi_harness.cpp
@@ -226,7 +225,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${VULKAN_LIBRARY}
         ${LOG_LIBRARY})
 
-    # Task 10 (2026-09-19, cpu-levers second-client campaign): Android
+    # Android
     # cross-build of the same probe_concurrent_raw.cpp driver already used for
     # the Metal 1-vs-N-client wall-clock measurement (host target at line
     # ~1793 below, host-only guard). No source-file changes -- identical
@@ -235,14 +234,13 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # same production FFI entry (raw_pipeline_decode_file_into) as the .so
     # already pushed to jniLibs. Coarse-grained (whole-decode wall_ms) only:
     # this device has no per-kernel Vulkan timing (raw_gpu_timing_probe.cpp's
-    # CEYX_GPU_TIMING is Metal-only, stubbed to "disabled" off-Apple) -- see
-    # docs/logs/2026-09-19/cpu-levers-final-breakdown.md Task 10 gap report.
+    # CEYX_GPU_TIMING is Metal-only, stubbed to "disabled" off-Apple).
     add_executable(probe_concurrent_raw_android tests/probe_concurrent_raw.cpp)
     target_include_directories(probe_concurrent_raw_android PRIVATE ${INC_DIR})
     target_link_libraries(probe_concurrent_raw_android PRIVATE dng_decoder_native)
     add_dependencies(probe_concurrent_raw_android dng_decoder_native)
 
-    # mem8 v3 T12 milestone 4, on-device leg (2026-09-20): Android cross-build
+    # On-device leg of the yuv420 output suite: Android cross-build
     # of the SAME tests/test_stage4_yuv420_output.cpp the host target below
     # builds. No source-file change -- identical sources, linked against the
     # shipped dng_decoder_native SHARED lib exactly as the host target does, so
@@ -274,7 +272,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
     add_dependencies(test_stage4_yuv420_output_android dng_decoder_native)
 
     # ------------------------------------------------------------------------
-    # R3-3: Halide Vulkan runtime fork (VkPipelineCache persistence).
+    # Halide Vulkan runtime fork (VkPipelineCache persistence).
     # See native/halide_runtime_fork/README.md for the weak-override mechanism.
     # The fork object is post-processed with llvm-objcopy --weaken: the fork TU
     # and halide_runtime.a both define ~271 internal helper methods STRONG
@@ -282,7 +280,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # internal headers); weakening the fork object lets the archive win those
     # (ABI-identical v21 sources) while the weak-vs-weak vulkan entry points
     # resolve to the fork (objects precede archives on the link line —
-    # validated by scripts/tmp/r3_3_link_probe.sh disassembly evidence).
+    # validated by disassembly).
     # ------------------------------------------------------------------------
     if(DNG_VK_PIPELINE_CACHE)
         set(DNG_VK_FORK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/halide_runtime_fork)
@@ -302,14 +300,14 @@ if(ANDROID AND DNG_CROSS_BUILD)
             OUTPUT ${DNG_VK_FORK_WEAK_OBJ}
             COMMAND ${CMAKE_OBJCOPY} --weaken $<TARGET_OBJECTS:halide_vulkan_fork> ${DNG_VK_FORK_WEAK_OBJ}
             DEPENDS halide_vulkan_fork $<TARGET_OBJECTS:halide_vulkan_fork>
-            COMMENT "R3-3: weakening Halide Vulkan fork object (avoid dup-strong collisions with halide_runtime.a)"
+            COMMENT "Weakening Halide Vulkan fork object (avoid dup-strong collisions with halide_runtime.a)"
             VERBATIM)
         add_custom_target(halide_vulkan_fork_weak DEPENDS ${DNG_VK_FORK_WEAK_OBJ})
 
         # dng_decoder_native (production .so) + the three Android test
         # binaries link halide_runtime.a directly, so all four need the fork
         # object — otherwise the FFI harness would benchmark the stock runtime.
-        # T6: this attaches the fork object to the SHIPPED dng_decoder_native.
+        # This attaches the fork object to the SHIPPED dng_decoder_native.
         # It stays in this test file because the fork object is defined only
         # in this Android-cross block; moving it would change execution order.
         foreach(_dng_vkpc_tgt
@@ -326,8 +324,8 @@ if(ANDROID AND DNG_CROSS_BUILD)
 endif()
 
 # =============================================================================
-# Linux port (2026-08-28, plan T4). Two additive pieces, no existing block
-# edited (plan T4 criterion 5 / spec A7 contract: an `if(APPLE)` block is never
+# Linux port. Two additive pieces, no existing block
+# edited (an `if(APPLE)` block is never
 # widened in place — that is how macOS regresses).
 #
 # 1. DNG_LINUX_TEST_LIBS: the Linux counterpart of the `${COREFOUNDATION_LIBRARY}
@@ -372,7 +370,7 @@ endif()
 
 # =============================================================================
 # Test targets — only built for native host builds (not cross-compile, not
-# generator-only). Phase 14: guarded to prevent Android/cross-compile breakage.
+# generator-only). Guarded to prevent Android/cross-compile breakage.
 # =============================================================================
 if(NOT DNG_CROSS_BUILD)
 
@@ -398,19 +396,19 @@ if(DNG_ENABLE_HEIF)
     target_link_libraries(test_heif_color PRIVATE dng_decoder_native)
 endif()
 
-# Phase 13 encode route: RGBA8 -> JPEG/WebP C ABI harness. Links the shipped
+# Encode route: RGBA8 -> JPEG/WebP C ABI harness. Links the shipped
 # dylib (not the TU) so the gate proves the EXPORTED symbols, which is what the
 # Dart FFI lookup resolves.
 add_executable(ceyx_encode_harness tests/ceyx_encode_harness.cpp)
 target_include_directories(ceyx_encode_harness PRIVATE ${INC_DIR})
 target_link_libraries(ceyx_encode_harness PRIVATE dng_decoder_native)
 
-# P17 T2: plain-C raw pipeline contract ABI test (raw_pipeline_contract.h).
+# Plain-C raw pipeline contract ABI test (raw_pipeline_contract.h).
 # Pure header test, no LibRaw/decoder dependency.
 add_executable(test_raw_contract_abi tests/test_raw_contract_abi.cpp)
 target_include_directories(test_raw_contract_abi PRIVATE ${INC_DIR})
 
-# P17 R2/T5: magic-byte RawFileRouter test. src/pipeline/raw_file_router.cpp is
+# Magic-byte RawFileRouter test. src/pipeline/raw_file_router.cpp is
 # already swept into dng_decoder_native by the file(GLOB_RECURSE
 # NATIVE_SOURCES ...) above; no LibRaw/DNG SDK/Halide dependency.
 add_executable(test_raw_file_router
@@ -418,7 +416,7 @@ add_executable(test_raw_file_router
     src/pipeline/raw_file_router.cpp)
 target_include_directories(test_raw_file_router PRIVATE ${INC_DIR})
 
-# P17 R2/T3: layout classification + RawGpuInput validator test.
+# Layout classification + RawGpuInput validator test.
 # src/pipeline/raw_contract_validate.cpp is already swept into dng_decoder_native by
 # the GLOB_RECURSE above.
 add_executable(test_raw_layout_contract
@@ -426,16 +424,15 @@ add_executable(test_raw_layout_contract
     src/pipeline/raw_contract_validate.cpp)
 target_include_directories(test_raw_layout_contract PRIVATE ${INC_DIR})
 
-# native-rotation spec Task 1: pure 8-case EXIF orientation pass. No
-# Halide/DNG-SDK/LibRaw dependency (deliberately standalone, spec §1.1/Task 1
-# constraint), so this links directly against the one source file rather than
+# Pure 8-case EXIF orientation pass. No
+# Halide/DNG-SDK/LibRaw dependency (deliberately standalone), so this links directly against the one source file rather than
 # the whole decoder library, same pattern as test_raw_layout_contract above.
 add_executable(test_ceyx_orient
     tests/test_ceyx_orient.cpp
     tests/oracle/ceyx_orient_oracle.cpp)
 target_include_directories(test_ceyx_orient PRIVATE ${INC_DIR})
 
-# Round 1 Task 1.2: histogram-based auto-exposure estimator, plain math over a
+# Histogram-based auto-exposure estimator, plain math over a
 # caller-supplied buffer view -- no LibRaw/Halide/DNG SDK dependency, so this
 # links directly against the two sources rather than the whole decoder
 # library, same pattern as test_raw_layout_contract above.
@@ -444,7 +441,7 @@ add_executable(test_raw_auto_exposure
     src/pipeline/raw_auto_exposure.cpp)
 target_include_directories(test_raw_auto_exposure PRIVATE ${INC_DIR})
 
-# P17 R2/T8: shared Stage4 core + LibRaw RenderParams builder test.
+# Shared Stage4 core + LibRaw RenderParams builder test.
 # src/pipeline/raw_render_params_builder.cpp is already swept into
 # dng_decoder_native by the GLOB_RECURSE above.
 add_executable(test_raw_render_params tests/test_raw_render_params.cpp)
@@ -458,8 +455,7 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_raw_render_params PRIVATE ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# GPU copy elimination campaign (plan docs/logs/2026-09-11): AC5 param-cache
-# counter gate and the AC4 reference-hash baseline driver. Both link the
+# Param-cache counter gate and the reference-hash baseline driver. Both link the
 # production dylib and are driven locally, never in CI.
 add_executable(test_render_parameter_cache tests/test_render_parameter_cache.cpp)
 target_include_directories(test_render_parameter_cache PRIVATE ${INC_DIR})
@@ -473,13 +469,13 @@ add_executable(raw_corpus_ev_gate tests/raw_corpus_ev_gate.cpp)
 target_include_directories(raw_corpus_ev_gate PRIVATE ${INC_DIR})
 target_link_libraries(raw_corpus_ev_gate PRIVATE dng_decoder_native)
 
-# AC1 gate (plan §9.1): per-lane persistent device arena allocation counters.
+# Per-lane persistent device arena allocation counters.
 add_executable(test_persistent_device_arena tests/test_persistent_device_arena.cpp)
 target_include_directories(test_persistent_device_arena PRIVATE ${INC_DIR})
 target_link_libraries(test_persistent_device_arena PRIVATE dng_decoder_native)
 
-# T1 gate (mem8 SR-1): arena idle release down to a lane floor. Needs
-# ${HALIDE_DIR}/include on top of ${INC_DIR}, unlike its AC1 sibling above,
+# Arena idle release down to a lane floor. Needs
+# ${HALIDE_DIR}/include on top of ${INC_DIR}, unlike its sibling above,
 # because S3 constructs a halide_buffer_t of its own to hold a live region
 # binding open across a shrink call.
 add_executable(test_persistent_device_arena_shrink
@@ -489,8 +485,7 @@ target_include_directories(test_persistent_device_arena_shrink PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_persistent_device_arena_shrink PRIVATE dng_decoder_native)
 
-# T3 gate (mem8 SR-6): DNG-route DecodeContext idle decommit, cases D1-D6 plus
-# acceptance item 2. Needs ${SRC_DIR}/pipeline for decode_context.h and
+# DNG-route DecodeContext idle decommit, cases D1-D6. Needs ${SRC_DIR}/pipeline for decode_context.h and
 # ${HALIDE_DIR}/include for the HalideBuffer.h that header pulls in.
 # It constructs its OWN small DecodeSlotPool and never calls decodeSlotPool():
 # touching the process-wide accessor would mmap 8 x 1.5 GiB just to run a test.
@@ -501,9 +496,9 @@ target_include_directories(test_dng_slot_decommit PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_dng_slot_decommit PRIVATE dng_decoder_native)
 
-# Memory-reclamation campaign M1: the idle funnel's shared telemetry on every
-# leg. F1 needs no GPU/file; F2-F4 take one decodable RAW as argv[1].
-# memreclaim F8 calls the adapter's prepare_slot_reuse directly (an internal
+# The idle funnel's shared telemetry on every
+# leg. The first case needs no GPU/file; the rest take one decodable RAW as argv[1].
+# The last case calls the adapter's prepare_slot_reuse directly (an internal
 # symbol, not exported from the DLL), so the adapter TU is compiled in too.
 add_executable(test_idle_funnel tests/test_idle_funnel.cpp src/ffi/heap_page_return.cpp)
 target_include_directories(test_idle_funnel PRIVATE
@@ -518,7 +513,7 @@ add_dependencies(test_idle_funnel dng_decoder_native)
 add_executable(test_virtual_region tests/test_virtual_region.cpp)
 target_include_directories(test_virtual_region PRIVATE ${SRC_DIR}/pipeline ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
-# T3-real gate (mem8 SR-6): the same funnel, driven by a REAL DNG decode
+# The same funnel, driven by a REAL DNG decode
 # through the shipping FFI entry instead of a synthetic arena. Closes the one
 # gap the sibling gate above structurally cannot: that the production decode
 # path reaches the state the guard is meant to detect.
@@ -533,14 +528,14 @@ target_include_directories(test_dng_slot_decommit_real PRIVATE
 target_link_libraries(test_dng_slot_decommit_real PRIVATE dng_decoder_native)
 add_dependencies(test_dng_slot_decommit_real dng_decoder_native)
 
-# Multi-lane RAW concurrency gate (R2.5): per-lane arena isolation under
-# concurrent generic-RAW decodes; prerequisite evidence for C2's under-load AC4.
+# Multi-lane RAW concurrency gate: per-lane arena isolation under
+# concurrent generic-RAW decodes.
 add_executable(test_concurrent_raw_decode tests/test_concurrent_raw_decode.cpp)
 target_include_directories(test_concurrent_raw_decode PRIVATE ${INC_DIR})
 target_link_libraries(test_concurrent_raw_decode PRIVATE dng_decoder_native)
 
-# R3-T4: C2 zero-copy capability-gate path gate -- forced-fallback (AC6) and
-# alignment-degraded (AC4 run 3) destination paths, both bit-exact-checked
+# Zero-copy capability-gate path gate -- forced-fallback and
+# alignment-degraded destination paths, both bit-exact-checked
 # against a natural-gate reference and both asserted via the
 # ceyx_debug_zero_copy_capability_counters probe. Same link shape as
 # test_concurrent_raw_decode above: calls only through raw_pipeline_decode_
@@ -554,8 +549,8 @@ target_include_directories(test_zero_copy_capability_paths PRIVATE
     ${INC_DIR} ${SRC_DIR}/pipeline)
 target_link_libraries(test_zero_copy_capability_paths PRIVATE dng_decoder_native)
 
-# R3-T4 close-out: under-load gate for the WRAPPED destination path
-# specifically (team-lead's final-round item) -- a sibling of
+# Under-load gate for the WRAPPED destination path
+# specifically -- a sibling of
 # test_concurrent_raw_decode, not a rewrite of it (that target stays
 # untouched per this task's original instructions). Every lane here uses a
 # posix_memalign'd, page-aligned destination, so it is the driver that can
@@ -570,7 +565,7 @@ target_include_directories(test_concurrent_raw_decode_wrapped PRIVATE
 target_link_libraries(test_concurrent_raw_decode_wrapped PRIVATE dng_decoder_native)
 
 # -----------------------------------------------------------------------------
-# B1 fix (2026-08-26, round-1 review): the LibRaw/RawSpeed3 wiring below is NOT
+# The LibRaw/RawSpeed3 wiring below is NOT
 # a test dependency — it supplies dng_decoder_native's own usage requirements
 # (libraw/ include path, the `raw` static lib) for
 # src/pipeline/libraw_frontend.cpp, which is always in NATIVE_SOURCES —
@@ -589,7 +584,7 @@ target_link_libraries(test_concurrent_raw_decode_wrapped PRIVATE dng_decoder_nat
 # the host command order byte-identical; only the cross path gains it.
 endif() # NOT DNG_CROSS_BUILD (host test targets, part 1 of 2)
 
-# T6 (2026-10-02 techdebt campaign) re-guard: the `if(NOT DNG_HOST_GENERATORS_ONLY)`
+# Re-guard: the `if(NOT DNG_HOST_GENERATORS_ONLY)`
 # block opened at the top of this file is closed here and re-opened at the
 # top of generic_raw.cmake, because CMake requires flow-control blocks to
 # balance within one file. The condition is unchanged in between.

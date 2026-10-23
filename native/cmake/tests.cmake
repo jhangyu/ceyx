@@ -1,13 +1,13 @@
 # tests.cmake - host test executables (part 2)
 #
-# T6 (2026-10-02 techdebt campaign): part 1 (Android cross tests and the
+# Part 1 (Android cross tests and the
 # first host tests) lives in tests_early.cmake; the production generic-RAW
 # wiring that used to sit between the two parts lives in generic_raw.cmake.
 
 # Re-guard (split mechanics): see the end of generic_raw.cmake.
 if(NOT DNG_HOST_GENERATORS_ONLY)
 
-# B1 fix: host-only guard reopened; everything from here on is test-target
+# Host-only guard reopened; everything from here on is test-target
 # territory again. The `endif()` at the very bottom of this file closes it.
 if(NOT DNG_CROSS_BUILD)
 
@@ -30,10 +30,10 @@ if(NOT DNG_CROSS_BUILD)
     target_link_libraries(test_normalize_model_race PRIVATE libraw_vendored)
     target_link_libraries(test_normalize_model_race PRIVATE Threads::Threads)
 
-    # P17 T7: the single LibRaw -> RawGpuInput adapter and its test.
-    # (F-R4-05: the round-4 EXISTS guard is gone — the sources are committed,
+    # The single LibRaw -> RawGpuInput adapter and its test.
+    # (No EXISTS guard — the sources are committed,
     # and a guarded target drops silently with no red signal.)
-    # Round 1 Task 1.7: libraw_gpu_input_adapter.cpp now calls
+    # libraw_gpu_input_adapter.cpp calls
     # raw_build_render_params/raw_render_eval_from_params (DNG SDK, and
     # transitively dng_render_halide.cpp's toIdentityHueSatMap/Curve and the
     # Halide AOT archives) to drive the auto-exposure bisection's render_eval
@@ -54,7 +54,7 @@ if(NOT DNG_CROSS_BUILD)
         target_link_libraries(test_libraw_adapter PRIVATE ${DNG_LINUX_TEST_LIBS})
     endif()
 
-    # P17 T10: the generic RAW route end to end. Links the production dylib on
+    # The generic RAW route end to end. Links the production dylib on
     # purpose, so the exported C ABI and the SHARED RGBA pool are the ones under
     # test rather than a second copy (spec 13.1).
     add_executable(test_raw_end_to_end tests/test_raw_end_to_end.cpp)
@@ -116,14 +116,13 @@ target_include_directories(test_device_handoff PRIVATE
     ${HALIDE_DIR}/include)
 ceyx_link_pipeline_static(test_device_handoff)
 
-# ceyx-gpu-orient productionization plan Task 5 / gate G-A: PRODUCTION Metal
-# fused Stage4 EXIF-orientation gate (docs/logs/2026-09-07/
-# gpu_orient_productionization_plan.md). Dispatches dng_render_stage4 and
+# PRODUCTION Metal fused Stage4 EXIF-orientation gate.
+# Dispatches dng_render_stage4 and
 # dng_render_stage4_scaled_preavg directly (not through the host bridge, so
 # device_interface/device can be inspected before copy_to_host()), and uses
 # native/tests/oracle/ceyx_orient_oracle.cpp as the CPU oracle (plan ruling on
-# spec D1(d): ceyx_orient.cpp/.h survive Task 9 as a TEST-ONLY oracle, moved
-# out of native/src/ in Task 9 Step 9.2 so it no longer ships in the dylib).
+# ceyx_orient.cpp/.h survive as a TEST-ONLY oracle, moved
+# out of native/src/ so it no longer ships in the dylib).
 # Source set and link list mirror test_device_handoff above; this is
 # macOS/Metal only (G-14: not added to CI, not gated on Vulkan/Android).
 add_executable(test_stage4_oriented tests/test_stage4_oriented.cpp
@@ -151,10 +150,10 @@ add_dependencies(test_stage4_oriented dng_warp_aot_target)
 add_dependencies(test_stage4_oriented dng_render_aot_target)
 add_dependencies(test_stage4_oriented dng_opcode_polynomial_aot_target)
 add_dependencies(test_stage4_oriented dng_opcode_polynomial3_aot_target)
-# T20-fix F1: see the test_device_handoff block above.
+# See the test_device_handoff block above.
 target_link_libraries(test_stage4_oriented
     ${DNG_FUSED_BAYER_AOT_LIBS}
-        # mem8 v3 T12: the yuv420 output variant of the SAME Stage-4 family.
+        # The yuv420 output variant of the SAME Stage-4 family.
         # Required on every target that compiles dng_render_halide.cpp, for
         # exactly the reason the fused archive above is (ffi.cmake links it
         # into the shipping library the same way).
@@ -170,19 +169,19 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_stage4_oriented ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# Task 2 (mutex rework): concurrent-vs-serial byte-for-byte correctness gate.
+# Concurrent-vs-serial byte-for-byte correctness gate.
 # Source set and link list mirror test_device_handoff above — this target also
 # compiles the pipeline sources directly, so it needs the identical AOT
 # archives and dependency chain (including both DNG_STAGE4_SPLIT_KERNEL
 # branches and the platform link libs).
-# R2-T2 (2026-09-05, parallel-decode campaign): this target is STATICALLY linked
+# This target is STATICALLY linked
 # and lists its pipeline sources by hand, so — unlike the dylib, where
 # pipeline.cmake's GLOB_RECURSE sweeps src/pipeline/*.cpp in automatically — the
-# two campaign override TUs must be named here or the binary silently contains
-# NEITHER (R2-T1 FINDING 3: every colour-identity run before this line was driven
-# by a binary with zero queue-pool symbols, so AC5 had never been checked against
-# the changed code path). dng_metal_context.cpp = R1-T2's per-thread
-# MTLCommandQueue pool; dng_copy_lock.cpp = R2-T2's striped device-copy locks.
+# two override TUs must be named here or the binary silently contains
+# NEITHER (a colour-identity run driven by a binary with zero queue-pool
+# symbols says nothing about the changed code path). dng_metal_context.cpp =
+# the per-thread MTLCommandQueue pool; dng_copy_lock.cpp = the striped
+# device-copy locks.
 # Both are Apple-only via their own #if guards; elsewhere they are empty objects.
 add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_pipeline.cpp
@@ -230,7 +229,7 @@ target_link_libraries(test_slot_config dng_decoder_native)
 # EVIDENCE TRACK B: ThreadSanitizer cannot see this race — halide_runtime.a is
 # emitted by the Halide AOT generator and is never compiled by our toolchain, so
 # no flag can instrument the only object containing both racing accesses
-# (docs/logs/2026-09-05/item3-P0-result.md). The harness instead observes the
+# (measured). The harness instead observes the
 # race's precondition directly: how many threads are inside the bracket that
 # contains the racy block.
 #
@@ -265,7 +264,7 @@ if(APPLE)
     add_dependencies(test_metal_api_gate dng_demosaic_aot_target)
 endif()
 
-# R1-T3 (parallel-decode campaign): generic-RAW link closure for the dual-route.
+# Generic-RAW link closure for the dual-route.
 # The harness above compiles the DNG pipeline sources directly and does NOT link
 # dng_decoder_native, so reaching raw_pipeline_decode_file requires the generic
 # RAW sources here too. Without this, every non-DNG input fails -2
@@ -289,21 +288,17 @@ endif()
         src/pipeline/libraw_frontend.cpp
         src/pipeline/libraw_gpu_input_adapter.cpp
         # raw_gpu_pipeline.cpp's decodeFileImpl delegates DNG-probed inputs back
-        # to the DNG FFI. WP1 (2026-09-08): the gpu-orient campaign's T9 rewired
-        # this delegation onto ceyx_decode_into_buffer (ceyx_decode_into_ffi.cpp)
-        # — this comment previously named the old dng_decode_and_process_sized /
-        # dng_free_result symbols, and the actual symbol this target now needs
-        # was never added; nothing rebuilt this target since T9 to surface the
-        # gap. The harness never reaches that delegation — it routes DNG itself,
-        # before calling the RAW path — but the symbol must resolve.
+        # to the DNG FFI through ceyx_decode_into_buffer
+        # (ceyx_decode_into_ffi.cpp). The harness never reaches that
+        # delegation — it routes DNG itself, before calling the RAW path —
+        # but the symbol must resolve.
         # ceyx_decode_into_ffi.cpp itself calls raw_record_decode_into_diagnostics
         # (raw_ffi_api.cpp:109 / raw_ffi_api.h:104), so that file joins the link
-        # too. NOTE for WP5: raw_ffi_api.cpp also hosts raw_decode_and_process,
-        # which WP5 deletes — re-check this block when that lands.
+        # too.
         src/ffi/dng_ffi_api.cpp
         src/ffi/heap_page_return.cpp
         src/ffi/ceyx_decode_into_ffi.cpp
-        # T5b: the decode-into body moved to the pipeline layer.
+        # The decode-into body lives in the pipeline layer.
         src/pipeline/decode_into.cpp
         src/ffi/raw_ffi_api.cpp)
     target_link_libraries(test_concurrent_decode
@@ -316,7 +311,7 @@ endif()
         raw_xtrans_demosaic_aot_target
         raw_linear_rgb_normalize_aot_target)
 
-# Task 1 (mutex rework): concurrency probe over the already-lock-free RAW path.
+# Concurrency probe over the already-lock-free RAW path.
 # Measures Halide's own GPU serialisation with the DNG single-flight mutex out
 # of the picture. Not a correctness test; produces timings only.
 add_executable(probe_concurrent_raw tests/probe_concurrent_raw.cpp)
@@ -329,15 +324,14 @@ target_include_directories(probe_concurrent_raw PRIVATE
 target_link_libraries(probe_concurrent_raw dng_decoder_native)
 add_dependencies(probe_concurrent_raw dng_decoder_native)
 
-# R2-T3 (b): asserts the R1-T2 Metal queue pool actually pools (count > 1,
+# Asserts the Metal queue pool actually pools (count > 1,
 # never exceeding cap) during a real concurrent decode. Deliberately linked
 # against the dng_decoder_native SHARED library -- same pattern as
 # probe_concurrent_raw immediately above -- and NOT compiled from pipeline
-# .cpp sources directly, unlike test_concurrent_decode: r2t1-opus FINDING 3
-# (ceyx/tmp/verify/r2t1-instrument-validation.txt) established that the
-# latter pattern links ZERO queue-pool code, so a colour-identity/behavior
+# .cpp sources directly, unlike test_concurrent_decode: that
+# pattern links ZERO queue-pool code, so a colour-identity/behavior
 # green from it is not evidence about the actual shipping artifact. This
-# target's own binary is what R2-T3's nm marker check (AC4/AC5) must be run
+# target's own binary is what the nm marker check must be run
 # against, alongside the dylib itself.
 add_executable(test_metal_queue_pool tests/test_metal_queue_pool.cpp)
 target_include_directories(test_metal_queue_pool PRIVATE
@@ -350,7 +344,7 @@ target_link_libraries(test_metal_queue_pool dng_decoder_native)
 add_dependencies(test_metal_queue_pool dng_decoder_native)
 
 
-# R2 sized decode acceptance gate (AC5 extent / AC5-D crop-vs-scale / AC6 memory).
+# Sized decode acceptance gate (extent / crop-vs-scale / memory).
 # Drives the PRODUCTION sized entry (dng_pipeline_decode_to_rgb_sized) and
 # compares against a same-ordering CPU reference rendered through the production
 # Stage4 AOT. Like other tests that reach production render-param construction,
@@ -394,10 +388,10 @@ add_dependencies(test_sized_decode dng_render_aot_target)
 add_dependencies(test_sized_decode ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
 add_dependencies(test_sized_decode dng_opcode_polynomial_aot_target)
 add_dependencies(test_sized_decode dng_opcode_polynomial3_aot_target)
-# T20-fix F1: see the test_device_handoff block above.
+# See the test_device_handoff block above.
 target_link_libraries(test_sized_decode
     ${DNG_FUSED_BAYER_AOT_LIBS}
-        # mem8 v3 T12: the yuv420 output variant of the SAME Stage-4 family.
+        # The yuv420 output variant of the SAME Stage-4 family.
         # Required on every target that compiles dng_render_halide.cpp, for
         # exactly the reason the fused archive above is (ffi.cmake links it
         # into the shipping library the same way).
@@ -406,7 +400,7 @@ if(TARGET raw_bayer_fused_render_aot_target)
     add_dependencies(test_sized_decode ${DNG_FUSED_BAYER_AOT_TARGETS})
     add_dependencies(test_sized_decode dng_render_yuv420_aot_target)
 endif()
-# F-T4-1: tests/test_sized_decode.cpp #includes dng_render_halide.cpp (see the
+# tests/test_sized_decode.cpp #includes dng_render_halide.cpp (see the
 # add_executable note above), so the split archive is required here too.
 if(DNG_STAGE4_SPLIT_KERNEL)
     target_link_libraries(test_sized_decode ${DNG_STAGE4_SPLIT_AOT_LIBS})
@@ -452,7 +446,7 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_cfa_phase ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# P17 T9: fused normalize + Bayer demosaic AOT kernel vs same-algorithm CPU
+# Fused normalize + Bayer demosaic AOT kernel vs same-algorithm CPU
 # reference (>=99 dB / max_abs<=1) plus the constant-field phase oracle.
 add_executable(test_raw_bayer_kernel
     tests/test_raw_bayer_kernel.cpp
@@ -479,7 +473,7 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_raw_bayer_kernel ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# P17 T11: fused normalize + X-Trans 6x6 demosaic AOT kernel vs same-formula
+# Fused normalize + X-Trans 6x6 demosaic AOT kernel vs same-formula
 # CPU reference (>=99 dB / max_abs<=1), plus the 5x5 coverage property and the
 # constant-field oracle.
 add_executable(test_raw_xtrans_kernel
@@ -504,7 +498,7 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_raw_xtrans_kernel ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# P19 T7: linear-RGB normalize AOT kernel vs same-formula CPU reference
+# Linear-RGB normalize AOT kernel vs same-formula CPU reference
 # (>=99 dB / max_abs<=1), plus the constant-field oracle and a strided source.
 add_executable(test_raw_linear_rgb_kernel
     tests/test_raw_linear_rgb_kernel.cpp
@@ -547,9 +541,9 @@ target_include_directories(test_codec_jxl PRIVATE ${INC_DIR} ${SRC_DIR})
 target_link_libraries(test_codec_jxl PRIVATE dng_decoder_native)
 
 # ---------------------------------------------------------------------------
-# WP10 (AMENDMENT 3): ONE format-agnostic caller-owned-buffer gate.
+# ONE format-agnostic caller-owned-buffer gate.
 #
-# This replaces the two per-format targets AMENDMENT 2b needed
+# This replaces the two per-format targets that were once needed
 # (test_decode_into_buffer + test_raw_decode_into_buffer). A3 routes both
 # formats through a single entry pair, so there is one target, owned by one
 # member — the shared-file contention 2b required is designed out.
@@ -561,14 +555,14 @@ target_link_libraries(test_codec_jxl PRIVATE dng_decoder_native)
 # Placed INSIDE the NOT DNG_CROSS_BUILD guard: a target after that endif() would
 # be emitted for cross builds, which have no host runner.
 #
-# Linked against the SHARED library on purpose — rationale at tests.cmake
-# :1741-1749: compiling the pipeline sources into a test links none of the
-# shipping code, so a green from that shape says nothing about the artifact,
-# and WP10's whole risk is "the symbol is not in the shipped binary".
+# Linked against the SHARED library on purpose: compiling the pipeline sources
+# into a test links none of the shipping code, so a green from that shape says
+# nothing about the artifact, and the whole risk is "the symbol is not in the
+# shipped binary".
 # ---------------------------------------------------------------------------
-# --- mem8 v3 T12 milestone 4: the yuv420 output arm's correctness suite -----
-# Y1..Y9. Same shared-dylib linkage rationale as test_ceyx_decode_into below
-# and tests.cmake:1741-1749: compiling the pipeline sources into a test links
+# --- the yuv420 output arm's correctness suite -----
+# Same shared-dylib linkage rationale as test_ceyx_decode_into below:
+# compiling the pipeline sources into a test links
 # none of the shipping code, so a green from that shape says nothing about the
 # artifact -- and "the yuv420 symbol is not in the shipped binary" is exactly
 # the silently-absent-feature failure this campaign has already paid for.
@@ -591,9 +585,9 @@ target_include_directories(test_stage4_yuv420_output PRIVATE
 target_link_libraries(test_stage4_yuv420_output dng_decoder_native
                       ${JPEG_LIBRARIES})
 add_dependencies(test_stage4_yuv420_output dng_decoder_native)
-# --- end T12 milestone 4 ----------------------------------------------------
+# --- end yuv420 output arm suite --------------------------------------------
 
-# --- mem8 v3 T13: the yuv420 -> RGBA8 CONVERTER's own suite (C1..C5) -------
+# --- the yuv420 -> RGBA8 CONVERTER's own suite -------
 # Distinct target from test_stage4_yuv420_output on purpose: that one owns the
 # OUTPUT ARM (do the kernels write the right planes), this one owns the
 # CONVERTER alone (given planes, is the inverse libjpeg's, at every extent,
@@ -601,13 +595,13 @@ add_dependencies(test_stage4_yuv420_output dng_decoder_native)
 # linking the pipeline sources in would test none of the shipped binary.
 #
 # No libjpeg include/link: the suite's forward transform is deliberately an
-# INDEPENDENT transcription of the vendored sources (so C1 can fail), and its
+# INDEPENDENT transcription of the vendored sources (so it can fail), and its
 # real-output arm goes through the dylib's decode entries.
 add_executable(test_yuv420_to_rgba tests/test_yuv420_to_rgba.cpp)
 target_include_directories(test_yuv420_to_rgba PRIVATE ${INC_DIR} ${SRC_DIR})
 target_link_libraries(test_yuv420_to_rgba dng_decoder_native)
 add_dependencies(test_yuv420_to_rgba dng_decoder_native)
-# --- end T13 ----------------------------------------------------------------
+# --- end yuv420 converter suite ---------------------------------------------
 
 add_executable(test_ceyx_decode_into tests/test_ceyx_decode_into.cpp)
 target_include_directories(test_ceyx_decode_into PRIVATE
@@ -637,7 +631,7 @@ target_link_libraries(test_errmap_dst_too_small dng_decoder_native)
 add_dependencies(test_errmap_dst_too_small dng_decoder_native)
 # --- end r5 remediation Task #3 ---
 
-# --- R6 fix: decode-into path must populate legacy RAW diagnostics ---------
+# --- decode-into path must populate legacy RAW diagnostics ---------
 # It calls raw_last_diagnostics(), which is declared alongside
 # raw_ffi_api.cpp's other symbols. Same shared-dylib linkage rationale as
 # test_ceyx_decode_into and test_errmap_dst_too_small.
@@ -651,9 +645,9 @@ add_dependencies(test_errmap_dst_too_small dng_decoder_native)
         ${HALIDE_DIR}/include)
     target_link_libraries(test_raw_diagnostics_freshness dng_decoder_native)
     add_dependencies(test_raw_diagnostics_freshness dng_decoder_native)
-# --- end R6 fix ---
+# --- end decode-into diagnostics ---
 
-# --- Task 11: CI capability probe (orientation fusion) ---------------------
+# --- CI capability probe (orientation fusion) ---------------------
 # Deliberately NOT linked against dng_decoder_native: it dlopen's (LoadLibrary
 # on Windows) a library PATH given on argv at runtime instead, so the same
 # binary can probe either the just-built dylib or, locally, a fixture from an
@@ -666,7 +660,7 @@ add_executable(orient_capability_probe tests/orient_capability_probe.cpp)
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     target_link_libraries(orient_capability_probe PRIVATE ${CMAKE_DL_LIBS})
 endif()
-# CI FIX (Round 3, was CI-red): the probe's second Stage4 kernel check must
+# The probe's second Stage4 kernel check must
 # match whichever second kernel THIS platform actually built and linked into
 # dng_decoder_native (ffi.cmake links dng_render_stage4_scaled_preavg when
 # DNG_STAGE4_SPLIT_KERNEL is OFF, dng_render_stage4_split when it is ON --
@@ -677,7 +671,7 @@ endif()
 if(DNG_STAGE4_SPLIT_KERNEL)
     target_compile_definitions(orient_capability_probe PRIVATE ORIENT_PROBE_SPLIT_KERNEL=1)
 endif()
-# --- end Task 11 ---
+# --- end CI capability probe ---
 
 endif() # NOT DNG_CROSS_BUILD (test targets)
 

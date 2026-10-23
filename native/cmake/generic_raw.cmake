@@ -1,6 +1,6 @@
 # generic_raw.cmake - production LibRaw/RawSpeed3 wiring of dng_decoder_native
 #
-# T6 (2026-10-02 techdebt campaign): moved verbatim out of tests.cmake so the
+# Moved verbatim out of tests.cmake so the
 # shipped library's own generic-RAW dependencies are a top-level include and
 # cannot disappear with a "make tests optional" change. Included from
 # CMakeLists.txt AFTER tests_early.cmake and BEFORE tests.cmake, the exact
@@ -15,7 +15,7 @@
 # Re-guard (split mechanics): see the end of tests_early.cmake.
 if(NOT DNG_HOST_GENERATORS_ONLY)
 
-# P17 T1: Generic RAW frontend (LibRaw + bundled RawSpeed3) wiring, deferred
+# Generic RAW frontend (LibRaw + bundled RawSpeed3) wiring, deferred
 # until after Halide is fully configured (see the comment in CMakeLists.txt).
     set(LIBRAW_DIR ${THIRD_PARTY_DIR}/libraw)
     set(LIBRAW_CMAKE_OVERLAY_DIR ${THIRD_PARTY_DIR}/libraw-cmake)
@@ -35,7 +35,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
     # RawSpeed3 build policy (spec section 6.6): no OpenMP, no tools/tests/
     # benchmarks/fuzzers, and no standalone RawSpeed target exposed to the app.
     #
-    # R2 fix (F4, round-1 review): these used to be `CACHE ... FORCE` entries.
+    # These must not be `CACHE ... FORCE` entries.
     # A CMake cache is read at the *start* of every configure, including the
     # second and later ones over the same build dir — so cached values here
     # would already be set BEFORE find_package(Halide) on any reconfigure,
@@ -48,7 +48,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
     # normal variables and do not override them. No cache residue, so a
     # reconfigure starts from the same pre-find_package(Halide) state as a
     # fresh configure. See PROVENANCE.md "Local modifications" for the
-    # policy-floor and pugixml-download notes below (F6).
+    # policy-floor and pugixml-download notes below.
     if(POLICY CMP0077)
         cmake_policy(SET CMP0077 NEW)
     endif()
@@ -259,7 +259,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
 
         if(_ceyx_libomp_prefix)
             # Hint variables consumed by FindOpenMP. Plain set() on purpose:
-            # same directory-scope rationale as the R2/F4 note above, and these
+            # same directory-scope rationale as the note above, and these
             # must be visible to both subprojects' own find_package(OpenMP).
             if(EXISTS "${_ceyx_libomp_prefix}/lib/libomp.dylib")
                 # --- ONE OpenMP runtime image, project-wide (2026-08-27) ---
@@ -336,7 +336,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         endif()
     endif()
 
-    # F-T8b-2-STYLE FIX (2026-09-08, task #14 Part B): RawSpeed3 declares
+    # RawSpeed3 declares
     # `option(WITH_OPENMP "Enable OpenMP support." ON)`
     # (native/third_party/libraw/RawSpeed3/rawspeed/CMakeLists.txt:58) — the
     # IDENTICAL mechanism that made libraw-cmake's ENABLE_OPENMP a no-op
@@ -452,7 +452,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         # replayed at the start of every later configure, so the QUIET
         # find_package(JPEG) at third_party.cmake:83 would then report success
         # and skip building vendored libjpeg-turbo altogether — the same
-        # reconfigure-poisoning class as the F4 zlib/Halide hazard above.
+        # reconfigure-poisoning class as the zlib/Halide hazard above.
         # Same generated-shim technique as the pugixml shim further down.
         set(_dng_jpeg_shim_dir ${CMAKE_CURRENT_BINARY_DIR}/vendored-find-shims)
         file(MAKE_DIRECTORY ${_dng_jpeg_shim_dir})
@@ -474,10 +474,8 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         # arch-checked STATIC ${JPEG_LIBRARIES} from third_party.cmake's
         # elseif(APPLE) branch just above, a completely separate consumer).
         # That is confirmed, not assumed: inspecting the real committed
-        # decoder's load commands (native/scripts/tmp/real-artifact-check/
-        # libdng_decoder_native.dylib.deps.txt) shows @rpath/libjpeg.8.dylib
+        # decoder's load commands shows @rpath/libjpeg.8.dylib
         # as a direct dependency, while libheif.1.dylib's own deps
-        # (native/scripts/tmp/ci-t11-parity/libheif.1.dylib.build.otool.txt)
         # do NOT reference jpeg at all — ruling out "it's transitive via
         # HEIF" and pointing at RawSpeed3's own unshimmed dynamic resolution,
         # which propagates through LibRaw's static link into the shared
@@ -611,7 +609,7 @@ set(JPEG_VERSION 62)
 set(JPEG_VERSION_STRING \"62\")
 ")
         # W-CI2 (2026-08-28, Windows CI round 3): there is deliberately NO
-        # FindZLIB shim here. Round 2 added one and CI run 33176207480 proved it
+        # FindZLIB shim here. An earlier attempt added one and CI proved it
         # cannot work: RawSpeed3's CheckZLIB (cmake/Modules/CheckZLIB.cmake:57-66)
         # LINK-tests uncompress() and zError(), and the Windows zlib is an
         # in-tree FetchContent target (`zlibstatic`, third_party.cmake:41-56)
@@ -628,8 +626,8 @@ set(JPEG_VERSION_STRING \"62\")
         # path. RawSpeed3's own find_package(ZLIB) then resolves to that real
         # install and CheckZLIB link-tests a real archive.
         #
-        # Note the JPEG shim above has the same limitation -- run 33176207480
-        # logged "Looking for jpeg_mem_src - not found" -- but CheckJPEGSymbols
+        # Note the JPEG shim above has the same limitation -- the CI log
+        # showed "Looking for jpeg_mem_src - not found" -- but CheckJPEGSymbols
         # does NOT hard-error on it (no SEND_ERROR, unlike CheckZLIB), so
         # RawSpeed3 simply compiles its jpeg_mem_src_int fallback
         # (decompressors/JpegDecompressor.cpp:132-137). That is the same code
@@ -646,7 +644,7 @@ set(JPEG_VERSION_STRING \"62\")
     # for the *builder's* CPU. The AVX-512-capable GitHub runner that produced
     # the v0.1.19 Linux release baked EVEX-prefixed instructions into
     # libdng_decoder_native.so (254 disassembly lines, all in rawspeed/pugixml
-    # symbols; see docs/logs/2026-09-08/), some of them reached during ELF
+    # symbols), some of them reached during ELF
     # static init -- so dlopen() SIGILLs on any machine without AVX-512.
     #
     # This is the "guard written on the motivating platform, not on the real
@@ -746,7 +744,7 @@ set(JPEG_VERSION_STRING \"62\")
     # variable CACHE FORCE pre-empts that: our forced cache entry already
     # exists by the time LibRaw-cmake's non-FORCE `set(... CACHE ...)` runs,
     # so it is a no-op (existing cache entries are left alone without
-    # FORCE) and our value is used. This is unrelated to the F4 hazard
+    # FORCE) and our value is used. This is unrelated to the zlib/Halide hazard
     # (LIBRAW_PATH is a path string never consulted by zlib/Halide
     # discovery), so caching it does not reintroduce the reconfigure bug.
     set(LIBRAW_PATH ${LIBRAW_DIR} CACHE STRING "" FORCE)
@@ -765,7 +763,7 @@ set(JPEG_VERSION_STRING \"62\")
     # libraw-cmake silently builds serial, so the only trustworthy evidence
     # that this took effect is the "compiled with OpenMP support ... YES" line
     # at libraw-cmake/CMakeLists.txt:385 plus a timing measurement.
-    # F-T8b-2 FIX (2026-09-07): these MUST be FORCEd CACHE entries, not plain
+    # These MUST be FORCEd CACHE entries, not plain
     # set()s. libraw-cmake declares `option(ENABLE_OPENMP ... ON)`
     # (third_party/libraw-cmake/CMakeLists.txt:84) and CMP0077=NEW is NOT in
     # effect in that child directory scope, so option() CLEARS a plain normal
@@ -786,17 +784,17 @@ set(JPEG_VERSION_STRING \"62\")
     # entry while using ZERO OpenMP symbols (pure link-line residue), and
     # Android has no /system/lib64/libomp.so -- so dlopen(RTLD_NOW) failed with
     # 'library "libomp.so" not found' and the library could not load at all.
-    # Evidence: tmp/verify/orient_prod_t8b_so_refresh.txt, findings F-T8b-1/2.
+    # Evidence: a refreshed Android .so showed the DT_NEEDED entry.
     #
     # The FORCEd-CACHE pattern is the one mechanism proven to work here -- see
     # the identical ENABLE_LCMS fix at line ~1313, adopted after a plain set()
     # was measured NOT to work. option() leaves an existing cache entry alone.
     if(CEYX_ENABLE_DESKTOP_OPENMP)
         set(ENABLE_OPENMP ON CACHE BOOL
-            "LibRaw OpenMP: ON for desktop per the P17 policy (F-T8b-2)" FORCE)
+            "LibRaw OpenMP: ON for desktop per the OpenMP policy" FORCE)
     else()
         set(ENABLE_OPENMP OFF CACHE BOOL
-            "LibRaw OpenMP: OFF for mobile (Android/iOS) per the P17 policy (F-T8b-2)" FORCE)
+            "LibRaw OpenMP: OFF for mobile (Android/iOS) per the OpenMP policy" FORCE)
     endif()
     set(ENABLE_EXAMPLES OFF)
     set(LIBRAW_INSTALL OFF)
@@ -807,7 +805,7 @@ set(JPEG_VERSION_STRING \"62\")
     # already sweeps src/x3f/*.cpp into the `raw` target either way, so this is
     # purely the define.
     #
-    # R2-T3 X3FTOOLS FIX: the plain non-cache set() this used to be (see git
+    # The plain non-cache set() this used to be (see git
     # blame) is silently discarded on a VIRGIN configure. libraw-cmake's own
     # cmake_minimum_required() predates CMake 3.13, so CMP0077 defaults OLD
     # in that subdirectory scope; OLD behavior for option() REMOVES any
@@ -823,7 +821,7 @@ set(JPEG_VERSION_STRING \"62\")
     # exception above (:1009) -- our forced cache entry exists before
     # libraw-cmake's option() call runs, so that call's "only create if
     # absent" rule leaves it alone regardless of CMP0077 policy. This is
-    # unrelated to the F4 Halide/zlib ordering hazard: that hazard is about
+    # unrelated to the Halide/zlib ordering hazard: that hazard is about
     # variables Halide/zlib's own find_package() reads, and ENABLE_X3FTOOLS
     # is LibRaw-only. -DENABLE_X3FTOOLS=ON should still be passed on every
     # configure command as belt-and-braces until this fix is independently
@@ -831,7 +829,7 @@ set(JPEG_VERSION_STRING \"62\")
     set(ENABLE_X3FTOOLS ON CACHE BOOL "" FORCE)
 
     # --- LCMS2 forced OFF (OQ-N4 option Z, 2026-09-12) ----------------------
-    # WI-5 (docs/logs/2026-09-12/platform-parity-plan.md step 5.2b): lcms2 is
+    # lcms2 is
     # dead code on every platform -- it enters the build only through
     # LibRaw's ENABLE_LCMS, whose sole consumer is LibRaw::apply_profile(),
     # reachable only from dcraw_process(), which ceyx architecturally never
@@ -860,12 +858,12 @@ set(JPEG_VERSION_STRING \"62\")
     # The macos-x86_64 cross leg's capability assertion reads this line from
     # the configure log (it cannot dlopen a foreign-arch artifact) -- keep it
     # even though the deleted block's own "[ceyx] LCMS2: ..." status line is
-    # gone with the rest of that apparatus (WI-5 plan step 5.4).
+    # gone with the rest of that apparatus.
     message(STATUS "[ceyx] LCMS2: disabled (OQ-N4 option Z)")
 
     add_subdirectory(${LIBRAW_CMAKE_OVERLAY_DIR} libraw-cmake-build EXCLUDE_FROM_ALL)
 
-    # WI-5 step 5.2: propagate ENABLE_LCMS's effective value to ceyx's own
+    # Propagate ENABLE_LCMS's effective value to ceyx's own
     # target so ceyx_build_capabilities("ICC") reports a MEASURED answer,
     # not an asserted constant. Reading the variable here, immediately after
     # the add_subdirectory() above, is the only point where its effective
@@ -931,7 +929,7 @@ set(JPEG_VERSION_STRING \"62\")
     endif()
     target_link_libraries(raw PRIVATE rawspeed rawspeed_get_number_of_processor_cores)
 
-    # P17 R5 (F1): the vendored LibRaw static lib was re-exported wholesale
+    # The vendored LibRaw static lib was once re-exported wholesale
     # (431 symbols) by dng_decoder_native. Hidden visibility keeps LibRaw
     # internal to the dylib; our own extern "C" ABI is unaffected (it lives in
     # project TUs with default visibility). Property set here, not in the
@@ -953,7 +951,7 @@ set(JPEG_VERSION_STRING \"62\")
     target_include_directories(libraw_vendored INTERFACE ${LIBRAW_DIR})
     target_link_libraries(libraw_vendored INTERFACE raw)
 
-    # P17 T6: the single generic decoder owner. src/pipeline/libraw_frontend.cpp is
+    # The single generic decoder owner. src/pipeline/libraw_frontend.cpp is
     # already in NATIVE_SOURCES via GLOB_RECURSE, so dng_decoder_native only needs LibRaw's usage
     # requirements here. Keyword-less signature deliberately, to match the
     # existing target_link_libraries(dng_decoder_native dng_sdk) at ~line 368
