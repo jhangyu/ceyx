@@ -82,11 +82,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 1, "role": "adapter",
         "contract": "GPU timing probe backend binding"},
     "native/src/pipeline/raw_persistent_device_arena.cpp": {
-        "guard_lines": 3, "role": "accelerator",
-        "contract": "Metal zero-copy lane arena (A11 family); released by funnel step 1"},
-    "native/src/pipeline/render_parameter_upload_cache.cpp": {
-        "guard_lines": 1, "role": "accelerator",
-        "contract": "Metal C3 parameter cache; released by funnel step 3"},
+        "guard_lines": 4, "role": "adapter",
+        "contract": "device allocation of the per-lane arena and parameter cache (Metal newBufferWithLength Shared/Private, Vulkan vkCreateBuffer+vkAllocateMemory HOST_VISIBLE/DEVICE_LOCAL) and lane thread identity (pthread_self vs GetCurrentThreadId); released by funnel step 1"},
     "plugin/lib/src/dng_bindings.dart": {
         "guard_lines": 10, "role": "adapter",
         "contract": "native library file name and loader path per OS"},
