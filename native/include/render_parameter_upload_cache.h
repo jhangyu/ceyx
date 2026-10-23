@@ -1,19 +1,25 @@
 // render_parameter_upload_cache.h — per-lane cache of Stage4 render parameter
-// buffers.
+// buffers, on every GPU backend (Metal, Vulkan).
 //
 // WHY: Stage4 builds twelve tiny parameter buffers per decode
 // (in dng_render_halide.cpp) and marks every one host-dirty.
 // Each host-dirty buffer costs one device allocation plus one
-// synchronous host->device transfer on the thread's sticky Metal queue — the
-// "~12 tiny param uploads per image, each a commit+wait" this cache exists to
+// synchronous host->device transfer (Metal: a commit+wait on the thread's
+// sticky queue; Vulkan: a staging copy with a fence wait) — the
+// "~12 tiny param uploads per image" this cache exists to
 // remove. Ten of the twelve are byte-identical across every decode of the same
 // camera, so they only ever need to be uploaded once per lane.
 //
 // MECHANISM: one cache per decode lane, holding for each of the twelve buffers
-// the retained host copy of the last uploaded bytes, the cached MTLBuffer and
-// its byte length. A caller hands over the freshly built host bytes; the cache
-// answers with the MTLBuffer to wrap, having copied the bytes into it only when
-// they actually changed.
+// the retained host copy of the last uploaded bytes, the cached device
+// allocation and its byte length. A caller hands over the freshly built host
+// bytes; the cache binds (or answers with) the device buffer, having copied the
+// bytes into it only when they actually changed.
+//
+// RESIDENCY: the buffers have the kConstant role
+// (raw_persistent_device_arena.h). Unified arm: host-visible memory, filled
+// by memcpy. Discrete arm: device-only memory, filled by one device copy from
+// a host-visible staging allocation that is released right after.
 //
 // KEY IS CONTENT, NOT INTENT: the comparison is a 64-bit FNV-1a
 // digest used purely as a fast reject, followed by a memcmp against the
@@ -33,24 +39,25 @@
 // single-threaded, so the per-lane cache itself needs no synchronisation; only
 // the lane map does, and that lock is never held across GPU work.
 //
-// WRITE-ONCE DEVICE BUFFERS (R2.5, R1 review should-fix #2): a cached MTLBuffer
+// WRITE-ONCE DEVICE BUFFERS: a cached device buffer
 // is written exactly once — between its allocation and its first use — and is
-// NEVER rewritten. Every cache miss allocates a fresh MTLBuffer and drops this
+// NEVER rewritten. Every cache miss allocates a fresh buffer and drops this
 // cache's reference to the previous one. The hazard this removes is real and
-// failure-path only: a Stage4 that returns failure has committed its command
-// buffer WITHOUT waiting for completion, so that command buffer may still be
-// reading the parameter buffers when the next decode on the same lane misses.
-// Rewriting in place would race the GPU; allocating fresh cannot, because a
-// committed Metal command buffer retains every resource it references until it
-// completes, so the release below only drops OUR reference and never frees
-// bytes the GPU is still reading. Cost is bounded: misses are rare by design
+// failure-path only: on Metal a Stage4 that returns failure has committed its
+// command buffer WITHOUT waiting for completion, so that command buffer may
+// still be reading the parameter buffers when the next decode on the same lane
+// misses. Rewriting in place would race the GPU; allocating fresh cannot,
+// because a committed Metal command buffer retains every resource it
+// references until it completes, so the release only drops OUR reference.
+// (Every Halide Vulkan entry point waits for its own work, so Vulkan has no
+// such window.) Cost is bounded: misses are rare by design
 // (ten of the twelve buffers are byte-identical across decodes) and
 // each parameter buffer is tiny.
 //
 // NULLPTR IS ALWAYS LEGAL: render_parameter_cache_for_current_lane() returns
-// nullptr on non-Metal targets, when no Metal device exists, or on allocation
-// failure. Every call site must then take today's behaviour verbatim
-// (construct, set_host_dirty(), let Halide upload).
+// nullptr when no GPU device exists, or on allocation failure. Every call
+// site must then take today's behaviour verbatim (construct,
+// set_host_dirty(), let Halide upload).
 
 #ifndef RENDER_PARAMETER_UPLOAD_CACHE_H
 #define RENDER_PARAMETER_UPLOAD_CACHE_H
@@ -71,7 +78,7 @@ using RenderParameterLaneIdentifier = RawDecodeLaneIdentifier;
 RenderParameterLaneIdentifier render_parameter_cache_current_lane_identifier();
 
 // The twelve Stage4 parameter buffers, in a fixed
-// order. The index a caller passes to ensure_buffer_uploaded() is the buffer's
+// order. The index a caller passes to bind_parameter_buffer() is the buffer's
 // identity: it must be stable across decodes, because it is what makes "the
 // previous bytes of THIS buffer" well defined.
 enum class RenderParameterBufferIdentity : size_t {
@@ -100,37 +107,51 @@ class RenderParameterUploadCache {
   RenderParameterUploadCache &operator=(const RenderParameterUploadCache &) =
       delete;
 
-  // THE one entry point. Returns the MTLBuffer (as an opaque void*) holding
-  // `byte_length` bytes identical to `host_bytes`, uploading only when the
-  // bytes differ from what this lane last uploaded for this identity — or when
-  // the byte length changed, which guards a resized table.
-  //
-  // Returns nullptr when no device buffer could be provided; the caller then
-  // takes today's path for that buffer. A nullptr answer never leaves the cache
-  // in a state claiming the bytes are resident.
+  // THE entry point, every backend. Makes the device side of `buffer` a cached
+  // device buffer holding `byte_length` bytes identical to `host_bytes`,
+  // uploading only when the bytes differ from what this lane last uploaded for
+  // this identity — or when the byte length changed, which guards a resized
+  // table. `buffer` must have no device memory and must be exactly
+  // `byte_length` bytes. On true the buffer is bound and current (host_dirty
+  // cleared); the caller detaches it with gpu_device_allocation_detach (never
+  // halide_device_free) before the buffer dies. On false `buffer` is
+  // untouched and the caller takes today's path for it. A false answer never
+  // leaves the cache in a state claiming the bytes are resident.
   //
   // Increments render_parameter_uploads_performed() on a miss and
   // render_parameter_cache_hits() on a hit. Both counters are process-wide on
   // purpose: a "zero uploads" reading produced by code that never ran is
   // distinguishable from one produced by twelve cache hits.
+  bool bind_parameter_buffer(RenderParameterBufferIdentity buffer_identity,
+                             const void *host_bytes, size_t byte_length,
+                             halide_buffer_t *buffer);
+
+  // The same cache answered as the backend's native buffer handle
+  // (id<MTLBuffer> or VkBuffer) for call sites that still wrap it themselves.
+  // nullptr when no device buffer could be provided. Same counters.
   void *ensure_buffer_uploaded(RenderParameterBufferIdentity buffer_identity,
                                const void *host_bytes, size_t byte_length);
 
-  // Releases the twelve MTLBuffers and the retained host copies. Called from
-  // the same teardown path that frees a lane's other device resources.
+  // Releases the twelve device buffers and the retained host copies. Called
+  // from the same teardown path that frees a lane's other device resources.
   void reset_for_lane_teardown();
 
  private:
   struct CachedParameterBuffer {
-    // Retained MTLBuffer, or nullptr. Written exactly once, immediately after
+    // Empty or one device allocation. Written exactly once, immediately after
     // allocation — see WRITE-ONCE DEVICE BUFFERS in the file header. A miss
-    // replaces this pointer; it never rewrites the buffer it points at, so its
-    // allocated length and `byte_length` are the same number by construction.
-    void *metal_buffer = nullptr;
+    // replaces it; it never rewrites the buffer it holds.
+    GpuDeviceAllocation allocation;
     size_t byte_length = 0;             // bytes currently valid, 0 = empty
     uint64_t content_digest = 0;        // FNV-1a over those bytes
     std::vector<unsigned char> retained_host_copy;
   };
+
+  // The current allocation for these bytes (hit, or miss filled now), or
+  // nullptr when no device buffer could be provided.
+  const GpuDeviceAllocation *current_allocation(
+      RenderParameterBufferIdentity buffer_identity, const void *host_bytes,
+      size_t byte_length);
 
   CachedParameterBuffer entries_[kRenderParameterBufferCount];
 };
@@ -147,7 +168,7 @@ class RenderParameterUploadCache {
 // memcmp-matches the incoming bytes, so an inherited entry either matches the
 // new lane's bytes (and is correct to reuse) or misses (and is replaced). No
 // lane-specific state is inherited. The alternative — destroying caches at
-// thread exit — would run Metal releases from a thread-destructor while a
+// thread exit — would run GPU releases from a thread-destructor while a
 // failed decode's command buffer may still reference those buffers, the very
 // hazard the write-once rule exists to avoid.
 RenderParameterUploadCache *render_parameter_cache_for_current_lane();

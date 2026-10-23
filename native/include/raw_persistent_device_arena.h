@@ -1,13 +1,29 @@
 // raw_persistent_device_arena.h — per-lane persistent device regions for
-// generic-RAW decode.
+// every decode route, on every GPU backend (Metal, Vulkan).
 //
-// WHY: every generic-RAW decode implicitly device-mallocs and device-frees the
-// same three buffers — the uint16 mosaic source, the interleaved RGB16 Stage3
-// intermediate and the RGBA8 destination. The arena
-// holds those three device regions per decode lane for the process lifetime, so
+// WHY: every decode implicitly device-mallocs and device-frees the same
+// buffers — the uint16 mosaic source, the interleaved RGB16 Stage3
+// intermediate, the RGBA8 destination and their scratch partners. The arena
+// holds those device regions per decode lane for the process lifetime, so
 // a steady-state decode performs zero new device allocations. That delta is
 // exactly what the allocation-count gate measures, through
 // raw_persistent_device_arena_allocation_count() below.
+//
+// RESIDENCY ROLES: each region has one fixed GpuBufferRole
+// (raw_device_arena_region_role). The role and the capability record's
+// unified_memory answer choose the allocation, the same way on every backend:
+//   kUpload     host-visible on both arms. The CPU writes it; a unified GPU
+//               reads it in place; a discrete GPU copies it into
+//               kUploadDeviceRegion with raw_device_arena_copy.
+//   kDeviceOnly device-only on both arms (Metal Private, Vulkan DEVICE_LOCAL).
+//   kReadback   host-visible on the unified arm, device-only on the discrete
+//               arm (one raw_device_arena_copy into the caller's slot).
+//   kConstant   same rule as kReadback (render parameter tables, see
+//               render_parameter_upload_cache.h).
+// A device-only allocation has no CPU address, and the Halide Metal runtime
+// copies host<->device with memcpy through the buffer's CPU address. So a
+// device-only region binds only to a halide_buffer_t whose host is nullptr;
+// bind_region refuses any other buffer before allocating.
 //
 // LANE SCOPE: one arena per lane, keyed
 // on the calling thread's identity — on Apple that is bit-for-bit
@@ -47,23 +63,23 @@
 // from another thread. The registry (map plus mutex) is deliberately leaked at
 // teardown, exactly as decodeSlotPool() (dng_pipeline.cpp:236-247) and
 // dng_metal_context.cpp's pool_lock()/bindings()/queues() already are: running
-// arena destructors at static-destruction time would issue Metal release calls
-// with no defined ordering against Halide's own halide_metal_device_release,
-// which arrives from atexit (dng_metal_context.cpp:47-51). The OS reclaims the
-// device and its buffers at process exit.
+// arena destructors at static-destruction time would issue GPU release calls
+// with no defined ordering against Halide's own device release, which
+// arrives from atexit or ceyx_native_release_gpu. The OS reclaims the device
+// and its buffers at process exit.
 //
 // NULLPTR IS ALWAYS LEGAL: raw_persistent_device_arena_for_current_lane()
-// returns nullptr on non-Metal targets, when no Metal device exists, when the
-// lane ceiling is exceeded and on any allocation failure. Every call site must
-// then take today's path verbatim. AN ARENA FAILURE IS NEVER A DECODE FAILURE;
+// returns nullptr when no GPU device exists, when the lane ceiling is exceeded
+// and on any allocation failure. Every call site must then take today's path
+// verbatim. AN ARENA FAILURE IS NEVER A DECODE FAILURE;
 // kRawErrAllocationFailed keeps its existing meaning (a caller-destination
 // problem) and is not repurposed here.
 //
 // DETACH, NEVER DEVICE-FREE (invariant I-D): release goes through
-// halide_metal_detach_buffer, which drops the binding and leaves the MTLBuffer
-// alive. halide_device_free on a wrapped buffer would destroy the arena region.
-// Likewise no set_min / translate on a wrapped buffer (invariant I-C): those
-// trigger device_deallocate.
+// halide_device_detach_native, which drops the binding and leaves the device
+// buffer alive. halide_device_free on a wrapped buffer would destroy the arena
+// region. Likewise no set_min / translate on a wrapped buffer (invariant I-C):
+// those trigger device_deallocate.
 
 #ifndef RAW_PERSISTENT_DEVICE_ARENA_H
 #define RAW_PERSISTENT_DEVICE_ARENA_H
@@ -86,27 +102,74 @@ using RawDecodeLaneIdentifier = uintptr_t;
 
 RawDecodeLaneIdentifier raw_persistent_device_arena_current_lane_identifier();
 
-// The three device regions, one per buffer a decode would otherwise allocate.
+// The device regions, one per buffer a decode would otherwise allocate.
 enum class RawDeviceArenaRegion {
   kSourceMosaicRegion = 0,             // uint16 mosaic source, pixels * 2 bytes
   kStageThreeInterleavedRgb16Region = 1,  // uint16 interleaved x3, pixels * 6
   kDestinationRgba8Region = 2,         // uint8 interleaved x4, pixels * 4
+  kUploadDeviceRegion = 3,             // device copy of the source (discrete arm)
+  kStageThreePingPongRegion = 4,       // second Stage3 buffer (standalone warp)
+  kOpcodeListTwoScratchRegion = 5,     // OpcodeList2 output on the device
 };
 
-constexpr size_t kRawDeviceArenaRegionCount = 3;
+constexpr size_t kRawDeviceArenaRegionCount = 6;
+
+// Residency role of a GPU-visible buffer. See RESIDENCY ROLES above.
+enum class GpuBufferRole { kUpload, kDeviceOnly, kReadback, kConstant };
+
+// Fixed table: source = kUpload, destination = kReadback, every other region
+// = kDeviceOnly.
+GpuBufferRole raw_device_arena_region_role(RawDeviceArenaRegion region);
+
+// True when buffers of `role` get host-visible memory under the current
+// capability record (gpu_capability_record().unified_memory).
+bool gpu_buffer_role_is_host_visible(GpuBufferRole role);
+
+// One device allocation, made through the backend's own API: Metal
+// newBufferWithLength:options: (Shared or Private), Vulkan vkCreateBuffer +
+// vkAllocateMemory (HOST_VISIBLE | HOST_COHERENT, or DEVICE_LOCAL). This is
+// the only per-API code of the arena and of the parameter cache.
+struct GpuDeviceAllocation {
+  uint64_t buffer = 0;      // id<MTLBuffer> | VkBuffer; 0 = none
+  uint64_t memory = 0;      // VkDeviceMemory | 0
+  void *host = nullptr;     // CPU address when host-visible, else nullptr
+  size_t byte_count = 0;
+  bool host_visible = false;
+};
+
+// Allocates `byte_count` bytes on the process GPU device. Returns false, with
+// `out` untouched, when no device exists or the backend refuses.
+bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
+                                  GpuDeviceAllocation *out);
+// Frees the allocation (no-op on an empty one) and resets it. The caller
+// guarantees no queued GPU work still uses it, or (Metal) relies on a
+// committed command buffer retaining the buffer.
+void gpu_device_allocation_release(GpuDeviceAllocation *allocation);
+// Makes `allocation` the device side of `halide_buffer` (device must be 0).
+// 0 on success; on failure `halide_buffer` is left untouched.
+int gpu_device_allocation_wrap(halide_buffer_t *halide_buffer,
+                               const GpuDeviceAllocation &allocation);
+// Drops a wrap made by gpu_device_allocation_wrap. Never frees.
+void gpu_device_allocation_detach(halide_buffer_t *halide_buffer);
+
+// Device-to-device copy of `source` into `destination` through
+// halide_buffer_copy (Metal blit, Vulkan vkCmdCopyBuffer), counted as one
+// GpuTransferKind::kDeviceToDevice of destination's size. Both buffers must
+// already have device memory of the same backend, and `source` must not be
+// host-dirty. Returns the Halide error code (0 = copied). On Metal the copy is
+// committed without waiting; later work on the same thread is ordered after it.
+int raw_device_arena_copy(halide_buffer_t *source, halide_buffer_t *destination);
 
 // Lane ceiling. Deliberately the same constant the slot machinery caps on
 // (PipelineConfig::kAbsoluteMaxDecodeSlots); asserted equal in the
 // implementation so the two cannot drift apart silently.
 constexpr size_t kRawDeviceArenaMaximumLaneCount = 16;
 
-// Apple Silicon page size. newBufferWithLength:options: already returns
-// page-aligned storage, but the arena ASSERTS it rather than assuming it,
-// because caller-destination wrapping depends on the same property and the
-// two must be checked by one rule.
+// Apple Silicon page size. Region sizes are rounded up to it, and the host
+// pool aligns its slots to it (ceyx_decode_into.h).
 constexpr size_t kRawDeviceArenaAlignmentBytes = 16384;
 
-// The per-lane owner of the three device regions. Touched only by its own lane,
+// The per-lane owner of the device regions. Touched only by its own lane,
 // so it carries no lock of its own.
 class RawPersistentDeviceArena {
  public:
@@ -119,22 +182,24 @@ class RawPersistentDeviceArena {
   RawPersistentDeviceArena(const RawPersistentDeviceArena &) = delete;
   RawPersistentDeviceArena &operator=(const RawPersistentDeviceArena &) = delete;
 
-  // Wraps the region's MTLBuffer onto `halide_buffer` via
-  // halide_metal_wrap_buffer, growing (reallocating) the region first when
+  // Wraps the region's device buffer onto `halide_buffer` via
+  // halide_device_wrap_native, growing (reallocating) the region first when
   // `required_byte_count` exceeds its current size. Returns false on any
   // failure with `halide_buffer` left untouched, in which case the caller
-  // proceeds with the un-wrapped buffer exactly as today.
+  // proceeds with the un-wrapped buffer exactly as today. A region whose role
+  // is device-only under the current capability record refuses a buffer with
+  // a non-null host pointer (see RESIDENCY ROLES).
   bool bind_region(halide_buffer_t *halide_buffer, RawDeviceArenaRegion region,
                    size_t required_byte_count);
 
-  // halide_metal_detach_buffer; NEVER halide_device_free.
+  // halide_device_detach_native; NEVER halide_device_free.
   void detach_region(halide_buffer_t *halide_buffer);
 
   // Read-side counterpart of bind_region, for
-  // callers that need to memcpy into the region's CPU-visible
-  // (MTLStorageModeShared) memory BEFORE constructing a halide_buffer_t over
-  // it -- bind_region only ever writes a halide_buffer's `device` field, never
-  // `host`, so there is no way to reach the region's own memory through it.
+  // callers that need to memcpy into the region's CPU-visible memory BEFORE
+  // constructing a halide_buffer_t over it -- bind_region only ever writes a
+  // halide_buffer's `device` field, never `host`, so there is no way to reach
+  // the region's own memory through it.
   // Same grow-on-demand and failure semantics as bind_region: allocates the
   // region on first use, reallocates (grows) it when `required_byte_count`
   // exceeds its current size -- counted in the SAME allocation/growth
@@ -143,7 +208,9 @@ class RawPersistentDeviceArena {
   // and returns nullptr on any failure, in which case the caller proceeds
   // with today's path exactly as a false bind_region() return would mean
   // (an arena failure is never a decode failure). Never allocates
-  // or grows for a required_byte_count of 0.
+  // or grows for a required_byte_count of 0. Returns nullptr without
+  // allocating when the region's role is device-only under the current
+  // capability record.
   void *ensure_region_host_pointer(RawDeviceArenaRegion region,
                                    size_t required_byte_count);
 
@@ -153,12 +220,12 @@ class RawPersistentDeviceArena {
   // the caller has to remember to pass.
   bool owns_buffer(const halide_buffer_t *halide_buffer) const;
 
-  // Detaches any live binding and releases all three regions. Called when a
+  // Detaches any live binding and releases every region. Called when a
   // lane is marked surplus by a lane-width shrink and from
   // raw_persistent_device_arena_release_all_lanes().
   void release_all_regions();
 
-  // Currently held device bytes across this lane's three regions.
+  // Currently held device bytes across this lane's regions.
   uint64_t resident_device_bytes() const;
 
   // True when at least one region is currently wrapped onto a caller's
@@ -171,11 +238,17 @@ class RawPersistentDeviceArena {
 
  private:
   struct ArenaRegionStorage {
-    void *metal_buffer = nullptr;  // retained MTLBuffer, or nullptr
-    size_t byte_count = 0;         // allocated length of metal_buffer
+    GpuDeviceAllocation allocation;  // empty until first use
     halide_buffer_t *bound_halide_buffer = nullptr;  // at most one, see §3.3
     bool unavailable = false;  // a prior allocation failed; stop retrying
   };
+
+  // Makes `region` hold at least `required_byte_count` bytes of the given
+  // visibility, (re)allocating as needed. False latches `unavailable`.
+  bool ensure_region_allocation(RawDeviceArenaRegion region,
+                                size_t required_byte_count, bool host_visible);
+  // Drops the region's binding, if any (detach, never free).
+  void drop_region_binding(ArenaRegionStorage &storage);
 
   ArenaRegionStorage regions_[kRawDeviceArenaRegionCount];
   RawDecodeLaneIdentifier lane_identifier_ = 0;
