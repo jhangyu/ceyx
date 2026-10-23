@@ -60,15 +60,9 @@ REGISTRY: dict[str, dict] = {
     "native/src/pipeline/dng_metal_context.cpp": {
         "guard_lines": 3, "role": "adapter",
         "contract": "Metal queue pool / device context (A9); Metal adapter of the GPU capability record"},
-    "native/src/pipeline/dng_pipeline.cpp": {
-        "guard_lines": 4, "role": "parked",
-        "contract": "Windows include block (adapter) + Android-only verbose timing lines; not reclamation"},
     "native/src/pipeline/dng_render_halide.cpp": {
-        "guard_lines": 11, "role": "accelerator",
-        "contract": "Metal zero-copy destination wrap (A11); Android prewarm caches parked (A10)"},
-    "native/src/pipeline/dng_warp_halide.cpp": {
-        "guard_lines": 8, "role": "parked",
-        "contract": "Android prewarm caches parked (A10)"},
+        "guard_lines": 7, "role": "accelerator",
+        "contract": "Metal zero-copy destination wrap (A11)"},
     "native/src/pipeline/libraw_frontend.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "LibRaw open on Windows wide path"},
