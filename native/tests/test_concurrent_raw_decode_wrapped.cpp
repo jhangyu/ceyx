@@ -289,10 +289,10 @@ struct ZeroCopyCounters {
 
 ZeroCopyCounters read_zero_copy_counters() {
   ZeroCopyCounters c;
-  int32_t path_is_enabled = 0, override_state = 0;
+  int32_t unified_memory = 0, memory_model_override = 0;
   uint64_t source_mosaic_wrap_count = 0;
   const int32_t rc = ceyx_debug_zero_copy_capability_counters(
-      &path_is_enabled, &override_state, &c.destination_wrap_count,
+      &unified_memory, &memory_model_override, &c.destination_wrap_count,
       &c.destination_alignment_degradation_count, &source_mosaic_wrap_count);
   if (rc != 0) {
     std::printf(

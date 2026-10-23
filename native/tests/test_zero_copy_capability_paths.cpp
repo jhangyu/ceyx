@@ -17,8 +17,8 @@
 //     aligned-or-not — irrelevant, this run is not path-asserted) caller
 //     buffer. This is the baseline hash list every other run must equal.
 //   Phase 2 (forced fallback, AC6 / AC4 run 4): every corpus file decoded
-//     again with ceyx::set_zero_copy_capability_override_for_testing(kForcedOff)
-//     in effect. Asserts zero_copy_path_is_enabled()==false,
+//     again with ceyx::set_gpu_memory_model_override_for_testing(kForcedDiscrete)
+//     in effect. Asserts the record's unified_memory==false,
 //     destination_wrap_count delta==0, source_mosaic_wrap_count delta==0,
 //     hashes == phase-1 reference.
 //   Phase 3 (alignment-degraded, AC4 run 3 / AC6 second case): override
@@ -59,6 +59,7 @@
 #include <unistd.h>
 
 #include "dng_metal_context.h"
+#include "gpu_capability.h"
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
 #include "raw_persistent_device_arena.h"
@@ -196,8 +197,8 @@ class StderrCapture {
 };
 
 struct ZeroCopyCounters {
-  int32_t path_is_enabled = 0;
-  int32_t override_state = 0;
+  int32_t unified_memory = 0;
+  int32_t memory_model_override = 0;
   uint64_t destination_wrap_count = 0;
   uint64_t destination_alignment_degradation_count = 0;
   uint64_t source_mosaic_wrap_count = 0;
@@ -206,7 +207,7 @@ struct ZeroCopyCounters {
 ZeroCopyCounters read_zero_copy_counters() {
   ZeroCopyCounters c;
   const int32_t rc = ceyx_debug_zero_copy_capability_counters(
-      &c.path_is_enabled, &c.override_state, &c.destination_wrap_count,
+      &c.unified_memory, &c.memory_model_override, &c.destination_wrap_count,
       &c.destination_alignment_degradation_count,
       &c.source_mosaic_wrap_count);
   if (rc != 0) {
@@ -236,8 +237,8 @@ int main(int argc, char** argv) {
   // ---------------------------------------------------------------------
   // Phase 1: reference hashes at the gate's natural state.
   // ---------------------------------------------------------------------
-  ceyx::set_zero_copy_capability_override_for_testing(
-      ceyx::ZeroCopyCapabilityOverrideState::kNone);
+  ceyx::set_gpu_memory_model_override_for_testing(
+      ceyx::GpuMemoryModelOverride::kNone);
   std::vector<uint64_t> reference_hashes(corpus.size(), 0);
   bool reference_ok = true;
   for (size_t i = 0; i < corpus.size(); ++i) {
@@ -279,8 +280,8 @@ int main(int argc, char** argv) {
   // ---------------------------------------------------------------------
   // Phase 2: forced fallback (AC6 / AC4 run 4).
   // ---------------------------------------------------------------------
-  ceyx::set_zero_copy_capability_override_for_testing(
-      ceyx::ZeroCopyCapabilityOverrideState::kForcedOff);
+  ceyx::set_gpu_memory_model_override_for_testing(
+      ceyx::GpuMemoryModelOverride::kForcedDiscrete);
   const ZeroCopyCounters fallback_baseline = read_zero_copy_counters();
   bool fallback_ok = true;
   // R4-T4 S4: captured so phase 3 below can compare the alignment-degraded
@@ -322,12 +323,12 @@ int main(int argc, char** argv) {
         "AC6: every decode succeeds through the copy-based fallback with "
         "output identical to the AC4 baseline list");
   CHECK("forced_fallback_gate_reports_disabled",
-        fallback_after.path_is_enabled == 0 &&
-            fallback_after.override_state ==
+        fallback_after.unified_memory == 0 &&
+            fallback_after.memory_model_override ==
                 static_cast<int32_t>(
-                    ceyx::ZeroCopyCapabilityOverrideState::kForcedOff),
-        "zero_copy_path_is_enabled() must read false and the override state "
-        "must read forced_off through the SAME probe the gates read (the "
+                    ceyx::GpuMemoryModelOverride::kForcedDiscrete),
+        "the record's unified_memory must read false and the override state "
+        "must read forced discrete through the SAME probe the gates read (the "
         "gate must be genuinely off, not merely reported off)");
   CHECK("forced_fallback_took_no_destination_wrap",
         fallback_after.destination_wrap_count ==
@@ -352,8 +353,8 @@ int main(int argc, char** argv) {
         "a genuinely-gate-off hash for every corpus file; if phase 2 failed "
         "this phase cannot tell degraded-vs-different-path from "
         "degraded-vs-itself");
-  ceyx::set_zero_copy_capability_override_for_testing(
-      ceyx::ZeroCopyCapabilityOverrideState::kNone);
+  ceyx::set_gpu_memory_model_override_for_testing(
+      ceyx::GpuMemoryModelOverride::kNone);
   const ZeroCopyCounters degraded_baseline = read_zero_copy_counters();
   bool degraded_ok = true;
   int degraded_decode_count = 0;
@@ -415,8 +416,8 @@ int main(int argc, char** argv) {
   // wrapped path is EVER taken, so a build where the wrap silently always
   // refuses would pass every check so far (team-lead spot-check finding).
   // ---------------------------------------------------------------------
-  ceyx::set_zero_copy_capability_override_for_testing(
-      ceyx::ZeroCopyCapabilityOverrideState::kNone);
+  ceyx::set_gpu_memory_model_override_for_testing(
+      ceyx::GpuMemoryModelOverride::kNone);
   const ZeroCopyCounters wrapped_baseline = read_zero_copy_counters();
   bool wrapped_ok = true;
   int wrapped_decode_count = 0;

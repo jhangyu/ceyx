@@ -78,72 +78,10 @@ void *metal_shared_device_handle();
 // read only, and is released before the caller does any Metal work.
 void *metal_shared_device_handle_ensure_created();
 
-// ---------------------------------------------------------------------------
-// C2 zero-copy capability gate (GPU copy-elimination campaign, plan §4.1).
-//
-// ONE decision point: the probe runs inside ensure_device_locked(), i.e. at
-// device selection, and its verdict is computed once and never recomputed
-// (plan §2.3, §4.1.2). No other translation unit may call `hasUnifiedMemory`
-// itself; a second query site is a defect.
-//
-// The names below are FROZEN by plan §4.1.4 and §4.5 and are referenced
-// verbatim by other sections' acceptance criteria. Do not rename.
-// ---------------------------------------------------------------------------
-
-// How the effective mode was decided. Values are stable and are reported
-// verbatim through the debug counters probe, so they may be appended to but
-// never renumbered.
-enum class ZeroCopyCapabilityOverrideState : int {
-  kNone = 0,       // no override; the probe's verdict is used
-  kForcedOff = 1,  // behave as if the device reported non-unified memory
-  kForcedOn = 2,   // assert the unified path regardless of the probe
-};
-
-// THE single query every pipeline site uses to choose unified vs fallback.
-// Returns the EFFECTIVE mode: capability AND override already resolved.
-//
-// Side effect, deliberate and matching metal_shared_device_handle_ensure_created():
-// if no device exists yet this CREATES it (and thereby runs the probe), because
-// every caller is on the GPU decode path and a "not probed yet" answer of false
-// on a lane's first decode is exactly the class of defect that produced the
-// null-device-at-first-decode failure. It is never a lock-across-GPU-work:
-// the pool mutex covers device creation and the state read only.
-//
-// On non-Metal builds (non-Apple) this is defined to
-// return false unconditionally, so call sites need no `#if` (plan §4.6).
-bool zero_copy_path_is_enabled();
-
-// The RAW capability of the selected device, override-independent. Diagnostics
-// and the one-time log line only — the pipeline must NOT branch on this.
-// Observational, therefore side-effect-free: it never creates the device and
-// answers false before any decode has created one.
-bool metal_device_has_unified_memory();
-
-// In-process form of CEYX_ZERO_COPY_CAPABILITY_OVERRIDE, for a test binary that
-// cannot re-exec with a different environment. Must be called before the first
-// decode on any thread. It re-runs only the MODE RESOLUTION, never the device
-// selection, and never emits a second capability log line. An explicit call
-// takes precedence over the environment variable.
-void set_zero_copy_capability_override_for_testing(
-    ZeroCopyCapabilityOverrideState override_state);
-
-// Immutable snapshot of the capability gate, for the debug/probe FFI entry
-// ceyx_debug_zero_copy_capability_counters() (plan §4.5), which lives in the
-// FFI layer and is owned by another file. Observational and side-effect-free:
-// it never creates the device, so before any decode it reports the not-yet-
-// probed state (capability_probe_has_run=false, device_has_unified_memory=false,
-// and zero_copy_path_is_enabled false unless the in-process testing hook has
-// already forced it on). On non-Metal builds it always reports that state.
-struct ZeroCopyCapabilityStateSnapshot {
-  bool capability_probe_has_run = false;
-  bool device_has_unified_memory = false;
-  bool zero_copy_path_is_enabled = false;
-  int devices_enumerated = 0;
-  ZeroCopyCapabilityOverrideState capability_override_state =
-      ZeroCopyCapabilityOverrideState::kNone;
-};
-
-ZeroCopyCapabilityStateSnapshot zero_copy_capability_state_snapshot();
+// Device selection and the capability probe live in this TU's device creation
+// (ensure_device_locked); the result is the process GPU capability record, read
+// through gpu_capability.h. No other translation unit queries the MTLDevice
+// for capabilities.
 
 // ---------------------------------------------------------------------------
 // C2 counters (plan §4.5). FROZEN names, read by
@@ -197,10 +135,5 @@ void reset_zero_copy_counters_for_testing();
 // C-ABI content marker, so a built binary can be proven to contain this pool by
 // symbol (nm) rather than by mtime.
 extern "C" const char *ceyx_metal_queue_pool_v1(void);
-
-// C-ABI content marker for the C2 capability gate (plan §4.5), modelled on the
-// marker above: returns "ceyx_zero_copy_capability_v1". Defined on every
-// platform so `nm` can prove a built binary contains this slice.
-extern "C" const char *ceyx_zero_copy_capability_marker(void);
 
 #endif  // DNG_METAL_CONTEXT_H

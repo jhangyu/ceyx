@@ -95,6 +95,14 @@ int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels);
 /// (12000x9000). Returns 0 for an unknown index.
 int64_t dng_decode_recommendation_class_pixels(int32_t index);
 
+/// The user's GPU device preference, for machines with more than one GPU.
+/// `preference`: 0 = prefer the integrated GPU (default), 1 = prefer a
+/// discrete GPU. Removable GPUs are never selected. One device serves the
+/// whole process, chosen at the first decode; call this BEFORE the first
+/// decode or warmup. Returns 0 when applied, -1 when the device is already
+/// selected (nothing changes), -2 for an unknown value.
+int32_t ceyx_gpu_set_device_preference(int32_t preference);
+
 /// Total physical RAM in bytes, or 0 when it cannot be read. The ONE source
 /// for host apps.
 int64_t ceyx_physical_memory_bytes(void);

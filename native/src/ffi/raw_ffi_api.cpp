@@ -13,9 +13,10 @@
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
 
-// Zero-copy capability gate accessors, defined in
-// dng_metal_context.h/.cpp -- included for the
-// enabled/override half of ceyx_debug_zero_copy_capability_counters below.
+// The process GPU capability record -- the unified-memory/override half of
+// ceyx_debug_zero_copy_capability_counters below.
+#include "gpu_capability.h"
+// The zero-copy wrap/degradation counters.
 #include "dng_metal_context.h"
 
 // The three zero-copy wrap/degradation counters are
@@ -155,25 +156,24 @@ void raw_record_decode_timing_diagnostics(const RawTimingDiagnostics* timing) {
 // ---------------------------------------------------------------------------
 
 CEYX_FFI_EXPORT int32_t ceyx_debug_zero_copy_capability_counters(
-    int32_t* out_zero_copy_path_is_enabled,
-    int32_t* out_capability_override_state,
+    int32_t* out_unified_memory,
+    int32_t* out_memory_model_override,
     uint64_t* out_destination_wrap_count,
     uint64_t* out_destination_alignment_degradation_count,
     uint64_t* out_source_mosaic_wrap_count) {
-    if (!out_zero_copy_path_is_enabled && !out_capability_override_state &&
+    if (!out_unified_memory && !out_memory_model_override &&
         !out_destination_wrap_count && !out_destination_alignment_degradation_count &&
         !out_source_mosaic_wrap_count) {
         return -1;
     }
-    if (out_zero_copy_path_is_enabled || out_capability_override_state) {
-        const ceyx::ZeroCopyCapabilityStateSnapshot snapshot =
-            ceyx::zero_copy_capability_state_snapshot();
-        if (out_zero_copy_path_is_enabled) {
-            *out_zero_copy_path_is_enabled = snapshot.zero_copy_path_is_enabled ? 1 : 0;
+    if (out_unified_memory || out_memory_model_override) {
+        const ceyx::GpuCapabilityRecord record = ceyx::gpu_capability_record_snapshot();
+        if (out_unified_memory) {
+            *out_unified_memory = record.unified_memory ? 1 : 0;
         }
-        if (out_capability_override_state) {
-            *out_capability_override_state =
-                static_cast<int32_t>(snapshot.capability_override_state);
+        if (out_memory_model_override) {
+            *out_memory_model_override =
+                static_cast<int32_t>(record.memory_model_override);
         }
     }
     if (out_destination_wrap_count) {

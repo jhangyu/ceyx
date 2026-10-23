@@ -240,6 +240,10 @@ class _DecodeWorkerResult {
   }
 }
 
+/// Which GPU decodes on a machine with more than one. The index is the
+/// native value of `ceyx_gpu_set_device_preference`.
+enum CeyxGpuDevicePreference { preferIntegrated, preferDiscrete }
+
 /// High-level DNG decoding service.
 ///
 /// Uses dart:ffi to call native C++ code (DNG SDK + Halide pipeline).
@@ -288,6 +292,17 @@ class DngDecoderService {
   int configureNativeSlots(int requested) {
     if (!_initialized) initialize();
     return _bindings.dngDecodeConfigureSlots(requested < 1 ? 1 : requested);
+  }
+
+  /// Chooses which GPU decodes on a machine with more than one. Removable
+  /// GPUs are never used. The native device is PROCESS-global and is chosen
+  /// at the first decode or warmup, so call this before either.
+  ///
+  /// Returns true when applied, false when the device was already chosen
+  /// (the call then changes nothing).
+  bool setGpuDevicePreference(CeyxGpuDevicePreference preference) {
+    if (!_initialized) initialize();
+    return _bindings.ceyxGpuSetDevicePreference(preference.index) == 0;
   }
 
   /// The slot count the native layer is currently configured for.

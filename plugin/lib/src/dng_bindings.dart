@@ -185,6 +185,11 @@ typedef CeyxNativeReleaseGpuDart = void Function();
 typedef CeyxPhysicalMemoryBytesNative = ffi.Int64 Function();
 typedef CeyxPhysicalMemoryBytesDart = int Function();
 
+// GPU device preference (0 = prefer integrated, 1 = prefer discrete); returns
+// 0 applied, -1 device already selected, -2 unknown value.
+typedef CeyxGpuSetDevicePreferenceNative = ffi.Int32 Function(ffi.Int32 preference);
+typedef CeyxGpuSetDevicePreferenceDart = int Function(int preference);
+
 // The FORMAT-TAKING siblings of the three format-agnostic decode-into
 // entries, frozen in native/include/raw_ffi_api.h. The originals are
 // UNCHANGED and remain rgba8, so this block is additive:
@@ -316,6 +321,9 @@ class DngNativeBindings {
   /// `ceyx_physical_memory_bytes`: total physical RAM, 0 when unreadable.
   late final CeyxPhysicalMemoryBytesDart ceyxPhysicalMemoryBytes;
 
+  /// `ceyx_gpu_set_device_preference`: integrated vs discrete GPU choice.
+  late final CeyxGpuSetDevicePreferenceDart ceyxGpuSetDevicePreference;
+
   // --- the yuv420 arm ------------------------------------------
 
   /// Format-aware probe.
@@ -417,6 +425,11 @@ class DngNativeBindings {
           CeyxPhysicalMemoryBytesNative,
           CeyxPhysicalMemoryBytesDart
         >('ceyx_physical_memory_bytes');
+    ceyxGpuSetDevicePreference = _lib
+        .lookupFunction<
+          CeyxGpuSetDevicePreferenceNative,
+          CeyxGpuSetDevicePreferenceDart
+        >('ceyx_gpu_set_device_preference');
 
     ceyxProbeOutputSizeFormat = _lib
         .lookupFunction<

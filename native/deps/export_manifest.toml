@@ -82,6 +82,12 @@ source     = "native/src/ffi/encode_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/encode_bindings.dart"]
 
 [[symbol]]
+name       = "ceyx_gpu_set_device_preference"
+platforms  = "all"
+source     = "native/src/ffi/dng_ffi_api.cpp"
+dart_sites = ["plugin/lib/src/dng_bindings.dart"]
+
+[[symbol]]
 name       = "ceyx_native_idle_shrink"
 platforms  = "all"
 source     = "native/src/ffi/dng_ffi_api.cpp"

@@ -20,13 +20,12 @@
 #include "ceyx_orient.h"
 #include "dng_ffi_api.h"
 #include "dng_halide_device.h"
-// The single capability-gate query
-// (ceyx::zero_copy_path_is_enabled()) and the shared MTLDevice accessor used
-// to wrap the caller's own destination memory as an MTLBuffer. Defined in
-// native/src/pipeline/dng_metal_context.{h,cpp}; this
-// file only ever calls the published accessors, never re-derives the probe
-// (there is no second source of truth).
+// The shared MTLDevice accessor used to wrap the caller's own destination
+// memory as an MTLBuffer (native/src/pipeline/dng_metal_context.{h,cpp}).
 #include "dng_metal_context.h"
+// The process GPU capability record: the single unified-memory answer this
+// file reads (gpu_capability_record().unified_memory), never re-derived here.
+#include "gpu_capability.h"
 #include "dng_pipeline.h"
 #include "dng_render_params.h"
 #include "libraw_gpu_input_adapter.h"
@@ -647,7 +646,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // C2 (plan §4.1.4): the single capability-gate query. Computed once and
     // reused for both the source and destination decisions below, never
     // re-derived (plan §4.1.2).
-    const bool use_zero_copy = ceyx::zero_copy_path_is_enabled();
+    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
 
     // C2 (plan §4.2.1): on the unified path, memcpy the plane rows into the
@@ -1066,7 +1065,7 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     const RawRect& crop = input.default_crop;
 
     // C2 (plan §4.1.4): see runBayerBranch's identical comment.
-    const bool use_zero_copy = ceyx::zero_copy_path_is_enabled();
+    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
 
     // C2 (plan §4.2.1): see runBayerBranch's identical comment.
@@ -1243,7 +1242,7 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     const RawRect& crop = input.default_crop;
 
     // C2 (plan §4.1.4): see runBayerBranch's identical comment.
-    const bool use_zero_copy = ceyx::zero_copy_path_is_enabled();
+    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
 
     // C2 (plan §4.2.1): see runBayerBranch's identical comment. row_stride_bytes

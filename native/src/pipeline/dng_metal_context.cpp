@@ -78,13 +78,16 @@
 // metal_api_supports_set_bytes / metal_api_checked_device memo cache.
 // (Block authored by impl-copylock-opus; applied by lead-r1-opus.)
 #include "dng_metal_api_gate.h"
+// The process GPU capability record and the shared device selector; this TU is
+// the Metal adapter that fills it.
+#include "gpu_capability.h"
 
 struct halide_metal_device;
 struct halide_metal_command_queue;
 
 extern "C" void *MTLCreateSystemDefaultDevice(void);
 
-// C2 §4.1.1: macOS-only C entry point. Weak-imported so this TU also links (and
+// macOS-only C entry point. Weak-imported so this TU also links (and
 // takes the single-device path) on platforms that do not provide it, e.g. the
 // iOS-style SDKs where MTLCreateSystemDefaultDevice is the only device source.
 #if TARGET_OS_OSX
@@ -95,19 +98,21 @@ namespace {
 
 using MsgSend = void *(*)(void *, SEL);
 
-// C2 §4.1.1 ABI TRAP: `hasUnifiedMemory` returns objc BOOL (signed char on
-// arm64), NOT a pointer. Invoking it through the `MsgSend` alias above would
+// ABI TRAP: `hasUnifiedMemory`, `isRemovable` return objc BOOL (signed char on
+// arm64), NOT a pointer. Invoking them through the `MsgSend` alias above would
 // read a full pointer-width register whose upper bits are undefined on some
 // ABIs, i.e. a garbage verdict that happens to look plausible. Every
 // BOOL-returning selector in this TU goes through this cast instead.
 using MsgSendBool = bool (*)(void *, SEL);
 using MsgSendUnsignedLong = unsigned long (*)(void *, SEL);
+using MsgSendUnsignedLongLong = unsigned long long (*)(void *, SEL);
 using MsgSendObjectAtIndex = void *(*)(void *, SEL, unsigned long);
 using MsgSendConstCharPointer = const char *(*)(void *, SEL);
 
-// True when `object`'s class actually implements `selector`. hasUnifiedMemory
-// is macOS 10.15+ / iOS 13+; sending it blind to an older device object would
-// raise an unrecognized-selector exception rather than answer "not unified".
+// True when `object`'s class actually implements `selector`. Sending a selector
+// blind to an older device object (or to iOS, where isRemovable is
+// unavailable) would raise an unrecognized-selector exception rather than
+// answer "no".
 bool object_responds_to_selector(void *object, SEL selector) {
   if (!object) return false;
   // objc/runtime.h types `id` as `struct objc_object *`, which a `void *` does
@@ -118,10 +123,22 @@ bool object_responds_to_selector(void *object, SEL selector) {
   return class_getInstanceMethod(object_class, selector) != nullptr;
 }
 
-bool device_reports_unified_memory(void *device) {
-  SEL has_unified_memory = sel_registerName("hasUnifiedMemory");
-  if (!object_responds_to_selector(device, has_unified_memory)) return false;
-  return reinterpret_cast<MsgSendBool>(objc_msgSend)(device, has_unified_memory);
+bool device_bool_property(void *device, const char *selector_name) {
+  SEL selector = sel_registerName(selector_name);
+  if (!object_responds_to_selector(device, selector)) return false;
+  return reinterpret_cast<MsgSendBool>(objc_msgSend)(device, selector);
+}
+
+// The only `hasUnifiedMemory` query in the codebase. Consumers read the
+// capability record (gpu_capability.h), never the device.
+ceyx::GpuDeviceCandidate metal_device_candidate(void *device) {
+  ceyx::GpuDeviceCandidate candidate;
+  candidate.device_type = device_bool_property(device, "hasUnifiedMemory")
+                              ? ceyx::GpuDeviceType::kIntegrated
+                              : ceyx::GpuDeviceType::kDiscrete;
+  candidate.removable = device_bool_property(device, "isRemovable");
+  candidate.has_compute = true;  // every MTLDevice runs compute kernels
+  return candidate;
 }
 
 // INTENTIONALLY LEAKED (never destroyed). Halide's Metal teardown runs from
@@ -153,71 +170,28 @@ std::vector<void *> &queues() {
 void *g_device = nullptr;      // pool_lock()
 uint64_t g_round_robin = 0;    // pool_lock()
 
-// ---------------------------------------------------------------------------
-// C2 capability-gate state (plan §4.1.2). Single source of truth, all fields
-// guarded by pool_lock(), all written exactly once by run_capability_probe_locked()
-// except the override/mode pair, which set_zero_copy_capability_override_for_testing()
-// may re-resolve (mode only — never the device selection, never a second log line).
-// ---------------------------------------------------------------------------
-bool g_capability_probe_has_run = false;              // pool_lock()
-bool g_device_has_unified_memory = false;             // pool_lock()
-bool g_zero_copy_path_enabled = false;                // pool_lock()
-int g_devices_enumerated = 0;                         // pool_lock()
-ceyx::ZeroCopyCapabilityOverrideState g_capability_override_state =
-    ceyx::ZeroCopyCapabilityOverrideState::kNone;     // pool_lock()
-// Set by the in-process testing hook; makes it win over the environment
-// variable, which is otherwise read once at probe time.
-bool g_capability_override_set_explicitly = false;    // pool_lock()
-
-const char *override_state_name(ceyx::ZeroCopyCapabilityOverrideState state) {
-  switch (state) {
-    case ceyx::ZeroCopyCapabilityOverrideState::kForcedOff: return "forced_off";
-    case ceyx::ZeroCopyCapabilityOverrideState::kForcedOn: return "forced_on";
-    case ceyx::ZeroCopyCapabilityOverrideState::kNone: break;
+// Called under pool_lock() with g_device selected and retained. Fills the
+// process capability record from the device's own answers, exactly once
+// (ensure_device_locked() creates the device once).
+void publish_metal_capability_record(int devices_enumerated) {
+  const ceyx::GpuDeviceCandidate candidate = metal_device_candidate(g_device);
+  ceyx::GpuCapabilityRecord record;
+  record.api = "metal";
+  record.device_type = candidate.device_type;
+  record.device_reports_unified_memory =
+      candidate.device_type == ceyx::GpuDeviceType::kIntegrated;
+  record.removable = candidate.removable;
+  // MTLStorageModeShared is valid on every Metal device: the GPU can always
+  // read and write host-visible memory it allocated.
+  record.can_allocate_gpu_visible_host_memory = true;
+  SEL working_set_selector = sel_registerName("recommendedMaxWorkingSetSize");
+  if (object_responds_to_selector(g_device, working_set_selector)) {
+    record.device_memory_budget_bytes =
+        reinterpret_cast<MsgSendUnsignedLongLong>(objc_msgSend)(
+            g_device, working_set_selector);
   }
-  return "none";
-}
+  record.devices_enumerated = devices_enumerated;
 
-// CEYX_ZERO_COPY_CAPABILITY_OVERRIDE, plan §4.1.4. Read ONCE, at probe time —
-// never per decode, because a mode that can change between two kernels of one
-// decode is the same hazard the sticky-queue design above exists to prevent.
-ceyx::ZeroCopyCapabilityOverrideState read_capability_override_from_environment() {
-  const char *env = std::getenv("CEYX_ZERO_COPY_CAPABILITY_OVERRIDE");
-  if (!env || !env[0]) return ceyx::ZeroCopyCapabilityOverrideState::kNone;
-  if (std::strcmp(env, "forced_off") == 0) {
-    return ceyx::ZeroCopyCapabilityOverrideState::kForcedOff;
-  }
-  if (std::strcmp(env, "forced_on") == 0) {
-    return ceyx::ZeroCopyCapabilityOverrideState::kForcedOn;
-  }
-  // Any other value: use the probe (documented in §4.1.4 as "unset/any other").
-  return ceyx::ZeroCopyCapabilityOverrideState::kNone;
-}
-
-// Capability AND override resolved into the one effective mode. Called under
-// pool_lock().
-bool resolve_zero_copy_mode_locked() {
-  switch (g_capability_override_state) {
-    case ceyx::ZeroCopyCapabilityOverrideState::kForcedOff: return false;
-    case ceyx::ZeroCopyCapabilityOverrideState::kForcedOn: return true;
-    case ceyx::ZeroCopyCapabilityOverrideState::kNone: break;
-  }
-  return g_device_has_unified_memory;
-}
-
-// Called under pool_lock() with g_device already selected and retained.
-// Evaluates the capability once and emits the single pre-registered log line.
-void run_capability_probe_locked() {
-  if (g_capability_probe_has_run) return;
-  g_capability_probe_has_run = true;
-
-  g_device_has_unified_memory = device_reports_unified_memory(g_device);
-  if (!g_capability_override_set_explicitly) {
-    g_capability_override_state = read_capability_override_from_environment();
-  }
-  g_zero_copy_path_enabled = resolve_zero_copy_mode_locked();
-
-  const char *device_name = "unknown";
   SEL name_selector = sel_registerName("name");
   if (object_responds_to_selector(g_device, name_selector)) {
     void *name_object =
@@ -226,48 +200,41 @@ void run_capability_probe_locked() {
     if (object_responds_to_selector(name_object, utf8_selector)) {
       const char *utf8 = reinterpret_cast<MsgSendConstCharPointer>(objc_msgSend)(
           name_object, utf8_selector);
-      if (utf8 && utf8[0]) device_name = utf8;
+      if (utf8) {
+        std::snprintf(record.device_name, sizeof(record.device_name), "%s", utf8);
+      }
     }
   }
-
-  // Unconditional (NOT behind DNG_METAL_QUEUE_LOG) — the
-  // acceptance gates grep for this line, and the "gate forced off" evidence
-  // depends on reading the mode without setting an env var.
-  std::fprintf(stderr,
-               "zerocopy|ev=capability|device=%s|unified_memory=%d|"
-               "devices_enumerated=%d|mode=%s|override=%s\n",
-               device_name, g_device_has_unified_memory ? 1 : 0,
-               g_devices_enumerated,
-               g_zero_copy_path_enabled ? "unified" : "fallback",
-               override_state_name(g_capability_override_state));
-  std::fflush(stderr);
+  ceyx::publish_gpu_capability_record(record);
 }
 
-// C2 §4.1.1: prefer the integrated/unified device over the system default,
-// which on a dual-GPU Mac is typically the discrete one. Returns a device with
-// TWO retains owed to us (parity with the MTLCreateSystemDefaultDevice path
-// below, which is +1 from the constructor plus one explicit retain), or nullptr
-// when no unified device was found or enumeration is unavailable.
-// Called under pool_lock(); sets g_devices_enumerated.
-void *select_unified_device_locked() {
+// Enumerates every Metal device and applies the shared selector
+// (ceyx::select_gpu_device). Returns the chosen device with TWO retains owed to
+// us (parity with the MTLCreateSystemDefaultDevice path below, which is +1 from
+// the constructor plus one explicit retain), or nullptr when enumeration is
+// unavailable or no usable device exists. Sets *devices_enumerated.
+// Called under pool_lock().
+void *select_device_locked(ceyx::GpuDevicePreference preference,
+                           int *devices_enumerated) {
 #if TARGET_OS_OSX
   if (MTLCopyAllDevices == nullptr) return nullptr;  // weak-import absent
   void *devices = MTLCopyAllDevices();               // +1 NSArray
   if (!devices) return nullptr;
 
-  void *selected = nullptr;
   const unsigned long count = reinterpret_cast<MsgSendUnsignedLong>(objc_msgSend)(
       devices, sel_registerName("count"));
-  g_devices_enumerated = static_cast<int>(count);
+  *devices_enumerated = static_cast<int>(count);
   SEL object_at_index = sel_registerName("objectAtIndex:");
+  std::vector<void *> device_objects(count);
+  std::vector<ceyx::GpuDeviceCandidate> candidates(count);
   for (unsigned long i = 0; i < count; ++i) {
-    void *device = reinterpret_cast<MsgSendObjectAtIndex>(objc_msgSend)(
+    device_objects[i] = reinterpret_cast<MsgSendObjectAtIndex>(objc_msgSend)(
         devices, object_at_index, i);
-    if (device_reports_unified_memory(device)) {
-      selected = device;
-      break;
-    }
+    candidates[i] = metal_device_candidate(device_objects[i]);
   }
+  const int chosen = ceyx::select_gpu_device(
+      candidates.data(), static_cast<int>(count), preference);
+  void *selected = chosen >= 0 ? device_objects[static_cast<size_t>(chosen)] : nullptr;
   if (selected) {
     // The array owns the element; once we release the array the element could
     // go away. Retain twice, matching the deliberate over-retain at the
@@ -280,8 +247,10 @@ void *select_unified_device_locked() {
   reinterpret_cast<MsgSend>(objc_msgSend)(devices, sel_registerName("release"));
   return selected;
 #else
-  // iOS-style single-device platforms: no enumeration API, probe the default
-  // device directly (plan §4.1.1). g_devices_enumerated is set by the caller.
+  // iOS-style single-device platforms: no enumeration API; the caller takes
+  // the default device.
+  (void)preference;
+  (void)devices_enumerated;
   return nullptr;
 #endif
 }
@@ -331,23 +300,24 @@ bool logging_enabled() {
 // the system has no Metal device (caller then returns the stock error code and
 // never reports success with a null queue).
 bool ensure_device_locked() {
-  if (!g_device) {
-    // C2 §4.1.1: prefer an integrated/unified device over the system default.
-    g_device = select_unified_device_locked();  // already retained twice
-    if (!g_device) {
-      g_device = MTLCreateSystemDefaultDevice();
-      if (g_device) {
-        // MTLCreateSystemDefaultDevice returns +1; retain again so an autorelease
-        // pool draining on a decode thread can never take the process's device.
-        reinterpret_cast<MsgSend>(objc_msgSend)(g_device, sel_registerName("retain"));
-        if (g_devices_enumerated < 1) g_devices_enumerated = 1;
-      }
+  if (g_device) return true;
+  // The shared selector decides (default: integrated, never removable). Only
+  // when enumeration is unavailable does the system default device stand in.
+  int devices_enumerated = 0;
+  g_device = select_device_locked(ceyx::begin_gpu_device_selection(),
+                                  &devices_enumerated);  // retained twice
+  if (!g_device && devices_enumerated == 0) {
+    g_device = MTLCreateSystemDefaultDevice();
+    if (g_device) {
+      // MTLCreateSystemDefaultDevice returns +1; retain again so an autorelease
+      // pool draining on a decode thread can never take the process's device.
+      reinterpret_cast<MsgSend>(objc_msgSend)(g_device, sel_registerName("retain"));
+      devices_enumerated = 1;
     }
   }
-  // C2 §2.3: the capability gate is decided HERE and nowhere else — this is
-  // already the one place the process device is created, so the probe inherits
-  // that once-ness for free.
-  if (g_device) run_capability_probe_locked();
+  // The capability record is filled HERE and nowhere else — this is the one
+  // place the process device is created, so the record inherits that once-ness.
+  if (g_device) publish_metal_capability_record(devices_enumerated);
   return g_device != nullptr;
 }
 
@@ -413,59 +383,10 @@ void *metal_shared_device_handle_ensure_created() {
   return g_device;
 }
 
-bool zero_copy_path_is_enabled() {
-  std::lock_guard<std::mutex> g(pool_lock());
-  // Creating the device here is the documented, intended side effect: every
-  // caller is on the GPU decode path (see the header). Answering "false,
-  // not probed yet" on a lane's first decode is precisely the first-decode
-  // null-device defect shape — a first decode silently taking a different path than every
-  // subsequent one.
-  if (!g_capability_probe_has_run) {
-    if (!ensure_device_locked()) {
-      // No Metal device at all: the fallback path is the only correct answer,
-      // and nothing has been probed, so a later call still retries.
-      return false;
-    }
-  }
-  return g_zero_copy_path_enabled;
-}
-
-bool metal_device_has_unified_memory() {
-  // Observational: never creates the device (same rule as
-  // metal_shared_device_handle()); answers false before any decode.
-  std::lock_guard<std::mutex> g(pool_lock());
-  return g_device_has_unified_memory;
-}
-
-void set_zero_copy_capability_override_for_testing(
-    ZeroCopyCapabilityOverrideState override_state) {
-  std::lock_guard<std::mutex> g(pool_lock());
-  g_capability_override_set_explicitly = true;
-  g_capability_override_state = override_state;
-  // Re-resolve the MODE ONLY. Device selection is untouched, and no second
-  // capability log line is emitted (plan §4.1.3: exactly one).
-  g_zero_copy_path_enabled = resolve_zero_copy_mode_locked();
-}
-
-ZeroCopyCapabilityStateSnapshot zero_copy_capability_state_snapshot() {
-  std::lock_guard<std::mutex> g(pool_lock());
-  ZeroCopyCapabilityStateSnapshot snapshot;
-  snapshot.capability_probe_has_run = g_capability_probe_has_run;
-  snapshot.device_has_unified_memory = g_device_has_unified_memory;
-  snapshot.zero_copy_path_is_enabled = g_zero_copy_path_enabled;
-  snapshot.devices_enumerated = g_devices_enumerated;
-  snapshot.capability_override_state = g_capability_override_state;
-  return snapshot;
-}
-
 }  // namespace ceyx
 
 extern "C" const char *ceyx_metal_queue_pool_v1(void) {
   return "ceyx_metal_queue_pool_v1";
-}
-
-extern "C" const char *ceyx_zero_copy_capability_marker(void) {
-  return "ceyx_zero_copy_capability_v1";
 }
 
 extern "C" int halide_metal_acquire_context(void *user_context,
@@ -550,46 +471,6 @@ extern "C" int halide_metal_release_context(void *user_context) {
   // note in the header comment. Queues are retained for process lifetime, so
   // there is nothing to free here.
   return 0;
-}
-
-#else  // !(__APPLE__)
-
-// ---------------------------------------------------------------------------
-// Non-Metal builds (non-Apple). Plan §4.6: the C2
-// capability gate must still have a definition here, returning "fallback"
-// unconditionally, so that raw_gpu_pipeline.cpp contains NO `#if` — the branch
-// is a runtime bool on every platform and the "both paths identical output" check
-// stays a property of one source text. Vulkan has an equivalent capability
-// (halide_vulkan_wrap_* / VK_MEMORY_PROPERTY_HOST_VISIBLE); adopting it is
-// explicitly a later phase, not this slice.
-//
-// Everything else in this TU (the queue pool, the device accessors) remains
-// Metal-only, exactly as before.
-// ---------------------------------------------------------------------------
-
-#include "dng_metal_context.h"
-
-namespace ceyx {
-
-bool zero_copy_path_is_enabled() { return false; }
-
-bool metal_device_has_unified_memory() { return false; }
-
-void set_zero_copy_capability_override_for_testing(
-    ZeroCopyCapabilityOverrideState override_state) {
-  // No unified path exists to force on or off here; accepted and ignored so a
-  // shared test binary compiles and links on every platform.
-  (void)override_state;
-}
-
-ZeroCopyCapabilityStateSnapshot zero_copy_capability_state_snapshot() {
-  return ZeroCopyCapabilityStateSnapshot{};
-}
-
-}  // namespace ceyx
-
-extern "C" const char *ceyx_zero_copy_capability_marker(void) {
-  return "ceyx_zero_copy_capability_v1";
 }
 
 #endif  // __APPLE__
