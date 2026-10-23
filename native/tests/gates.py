@@ -67,7 +67,9 @@ GATES: dict[str, str] = {
     "test_render_parameter_cache": "manual:test_render_parameter_cache  (gpu-copy-elim AC5 §9.5; see header)",
     "test_linux_vulkan_capability": "manual:test_linux_vulkan_capability  (Linux+Vulkan only; spec A8 capability gate)",
     "test_raw_bayer_kernel_android": "manual:adb push + run on device (Android cross-build of test_raw_bayer_kernel)",
-    "probe_concurrent_raw_android": "manual:adb push + run on device (Android cross-build of probe_concurrent_raw)",
+    "probe_concurrent_raw_android": "runner:native/scripts/android_device_gates.py",
+    "test_concurrent_decode_android": "runner:native/scripts/android_device_gates.py",
+    "gpu_gate_device_driver_android": "runner:native/scripts/android_device_gates.py",
     "test_stage4_yuv420_output_android": "manual:adb push + run on device (Android cross-build of test_stage4_yuv420_output)",
 }
 

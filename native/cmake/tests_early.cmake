@@ -54,15 +54,6 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp)
-# The Android cross copies compile the first six only.
-set(CEYX_PIPELINE_STATIC_SOURCES_ANDROID
-    src/pipeline/dng_pipeline.cpp
-    src/pipeline/dng_halide_device.cpp
-    src/pipeline/gpu_capability.cpp
-    src/pipeline/dng_opcodelist2_halide.cpp
-    src/pipeline/dng_mosaic_halide.cpp
-    src/pipeline/dng_warp_halide.cpp
-    src/pipeline/dng_render_halide.cpp)
 
 # Host helper. Keyword-less target_link_libraries() signature, because
 # test_concurrent_decode receives further keyword-less calls later (generic-RAW
@@ -111,36 +102,6 @@ function(ceyx_link_pipeline_static target)
     endif()
 endfunction()
 
-# Android cross helper. PRIVATE signature, as those blocks always used.
-# Extra archives passed after the target name are linked immediately after
-# the split pair (test_decode_android passes the split probe archive).
-# JPEG_LIBRARIES is read at call time: the Android blocks run BEFORE the
-# generic-RAW FindJPEG shim, so they keep the pre-shim value, as before.
-function(ceyx_link_pipeline_static_android target)
-    target_link_libraries(${target} PRIVATE
-        dng_sdk
-        halide_runtime
-        ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
-        ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
-        ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT}
-        ${DNG_STAGE4_SPLIT_AOT_LIBS}
-        ${ARGN}
-        ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
-        ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
-        ${VULKAN_LIBRARY}
-        ${LOG_LIBRARY})
-    target_compile_definitions(${target} PRIVATE
-        DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE})
-    if(DNG_USE_LIBJPEG)
-        target_link_libraries(${target} PRIVATE ${JPEG_LIBRARIES})
-    endif()
-    # See ceyx_link_pipeline_static above.
-    target_link_libraries(${target} PRIVATE
-        ${DNG_FUSED_BAYER_AOT_LIBS}
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
-endfunction()
-
 # Android cross-build test binary for ADB.
 # Full host test targets stay under the NOT DNG_CROSS_BUILD block below.
 if(ANDROID AND DNG_CROSS_BUILD)
@@ -150,8 +111,10 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${VULKAN_LIBRARY}
         ${LOG_LIBRARY})
 
-    add_executable(test_decode_android tests/test_decode.cpp
-        ${CEYX_PIPELINE_STATIC_SOURCES_ANDROID})
+    # Links the shipped .so (it exports the pipeline and DNG SDK symbols on
+    # Android). A statically linked copy aborted at exit on Mali: the Halide
+    # Vulkan runtime destructor ran after the driver's own statics were gone.
+    add_executable(test_decode_android tests/test_decode.cpp)
     target_include_directories(test_decode_android PRIVATE
         ${INC_DIR}
         ${SRC_DIR}
@@ -162,7 +125,8 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${DNG_SDK_DIR}
         ${HALIDE_OUTPUT_DIR}
         ${HALIDE_DIR}/include)
-    ceyx_link_pipeline_static_android(test_decode_android
+    target_link_libraries(test_decode_android PRIVATE
+        dng_decoder_native
         ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
     add_dependencies(test_decode_android test_android_vulkan_capability)
 
@@ -172,32 +136,25 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # test_decode_android bypasses). Lets us measure whether device
     # handoff actually triggers and what [Stage4-Perf] FromDevice: reports.
     # Measurement-only target; no kernel / device-ownership code is touched.
-    add_executable(dng_ffi_harness_android tests/dng_ffi_harness.cpp
-        src/ffi/dng_ffi_api.cpp
-        src/ffi/heap_page_return.cpp
-        ${CEYX_PIPELINE_STATIC_SOURCES_ANDROID})
-    target_include_directories(dng_ffi_harness_android PRIVATE
-        ${INC_DIR}
-        ${SRC_DIR}
-        ${DNG_SDK_DIR}
-        ${HALIDE_OUTPUT_DIR}
-        ${HALIDE_DIR}/include)
-    ceyx_link_pipeline_static_android(dng_ffi_harness_android)
+    # Links the shipped .so, like the host dng_ffi_harness.
+    add_executable(dng_ffi_harness_android tests/dng_ffi_harness.cpp)
+    target_include_directories(dng_ffi_harness_android PRIVATE ${INC_DIR})
+    target_link_libraries(dng_ffi_harness_android PRIVATE dng_decoder_native)
 
     # Android cross-build of the device-handoff
     # PSNR gate (Stage3->Stage4 device-dirty handoff vs host-copy fallback), mirroring
     # dng_ffi_harness_android above but for tests/test_device_handoff.cpp. Uses the
     # Android/Vulkan Stage4 AOT variant (dng_render_stage4_split.a), not the Metal
     # one linked by the macOS-only test_device_handoff target below.
-    add_executable(test_device_handoff_android tests/test_device_handoff.cpp
-        ${CEYX_PIPELINE_STATIC_SOURCES_ANDROID})
+    # Links the shipped .so, which exports dng_pipeline_decode_to_rgb on Android.
+    add_executable(test_device_handoff_android tests/test_device_handoff.cpp)
     target_include_directories(test_device_handoff_android PRIVATE
         ${INC_DIR}
         ${SRC_DIR}
         ${DNG_SDK_DIR}
         ${HALIDE_OUTPUT_DIR}
         ${HALIDE_DIR}/include)
-    ceyx_link_pipeline_static_android(test_device_handoff_android)
+    target_link_libraries(test_device_handoff_android PRIVATE dng_decoder_native)
 
     # T-V0 (2026-09-19, spec-cpu-levers.md section 3.3b): Android cross-build of
     # the generic-RAW Bayer kernel oracle. The L3 staged producer

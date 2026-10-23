@@ -30,6 +30,9 @@
 //   6. New extern "C" exports: dng_vk_pipeline_cache_set_path / _save /
 //      _status / _loaded_bytes / _prepare (used by dng_ffi_api.cpp and
 //      dng_pipeline.cpp via weak references).
+//   7. halide_vulkan_cleanup (the at-exit destructor) is replaced by
+//      halide_vulkan_release_at_exit, registered with atexit at first context
+//      creation, so the exit release runs before the driver's own teardown.
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -70,6 +73,12 @@ extern "C" {
 
 // [CEYX-FORK] defined below; halide_vulkan_device_free forwards wrapped buffers to it
 WEAK int halide_vulkan_detach_vk_buffer(void *user_context, halide_buffer_t *buf);
+
+// [CEYX-FORK] Exit release (note 7). The runtime is freestanding, so the C
+// library's atexit is declared here.
+int atexit(void (*function)(void));
+WEAK void halide_vulkan_release_at_exit();
+WEAK bool halide_vulkan_release_at_exit_registered = false;
 
 // --------------------------------------------------------------------------
 
@@ -122,6 +131,12 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
         if (error_code != halide_error_code_success) {
             debug(user_context) << "halide_vulkan_acquire_context: FAILED to create context!\n";
             return error_code;
+        }
+        // [CEYX-FORK] Registered after the driver loaded and set up its
+        // statics, so the exit release runs before their teardown (note 7).
+        if (!halide_vulkan_release_at_exit_registered) {
+            halide_vulkan_release_at_exit_registered = true;
+            atexit(halide_vulkan_release_at_exit);
         }
     }
 
@@ -1530,27 +1545,27 @@ WEAK __attribute__((constructor)) void register_vulkan_allocation_pool() {
     halide_register_device_allocation_pool(&vulkan_allocation_pool);
 }
 
-WEAK __attribute__((destructor)) void halide_vulkan_cleanup() {
-    // NOTE: In some cases, we've observed the NVIDIA driver causing a segfault
-    //       at process exit.  It appears to be triggered by running multiple
-    //       processes that use the Vulkan API, whereupon, one of the libs in
-    //       their driver stack may crash inside the finalizer.  Unfortunately,
-    //       any attempt to avoid it may also crash, since the function pointers
-    //       obtained from the Vulkan loader appear to be invalid.
-    //
-    //       https://github.com/halide/Halide/issues/8497
-    //
-    //       So, we don't do any special handling here ... just clean up like
-    //       the other runtimes do.
-    //
+// --------------------------------------------------------------------------
+
+}  // namespace
+
+// [CEYX-FORK] Exit release replaces upstream's destructor (halide_vulkan_cleanup).
+// The destructor ran during process teardown after the driver could already
+// have destroyed its own statics: on the Mali driver (Android 16)
+// vkDestroyDevice then aborts with "pthread_mutex_lock called on a destroyed
+// mutex" (Halide issue 8497, closed upstream as a driver problem with no
+// runtime change). Exit handlers run in reverse order of registration, and
+// this one is registered in halide_vulkan_acquire_context right after the
+// context (and with it the driver) is created, so it runs before the driver's
+// teardown. Any exit handler registered earlier (for example a host's
+// atexit(ceyx_native_release_gpu)) then finds no context and makes no driver
+// call. Explicit release is unchanged: ceyx_native_release_gpu ->
+// halide_device_release -> halide_vulkan_device_release.
+WEAK void halide_vulkan_release_at_exit() {
     if (halide_vulkan_is_initialized()) {
         halide_vulkan_device_release(nullptr);
     }
 }
-
-// --------------------------------------------------------------------------
-
-}  // namespace
 
 // --------------------------------------------------------------------------
 

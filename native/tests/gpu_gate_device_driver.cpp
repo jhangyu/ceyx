@@ -1,0 +1,171 @@
+// gpu_gate_device_driver.cpp - on-device child for the bit-exact and
+// idle-memory gates of native/tests/run_gpu_gates.py, for hosts that have no
+// Python (Android). android_device_gates.py runs it over adb and hands its
+// WORKER_JSON line to the judging code of run_gpu_gates.py, so the judging
+// rules live in one place.
+//
+// Usage:
+//   gpu_gate_device_driver hash <out_dir> <file>...
+//       Decodes each file through the production C ABI and writes the output
+//       bytes to <out_dir>/output_<index>.rgba (the runner hashes them on the
+//       device). JSON: {"files": {path: {"rc": rc, "output": path_or_null}}}
+//   gpu_gate_device_driver memory <repeats> <file>...
+//       Device memory in use before the first decode, after <repeats> passes
+//       over the files, and after ceyx_native_idle_shrink(0). Device memory in
+//       use = this process's GPU memory total from Android GPU memory
+//       accounting (see DeviceMemoryInUse).
+//       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
+//       after_idle_bytes, files; or {"unavailable": reason}.
+// Exit 0 when the JSON line was printed; decode failures are reported in it.
+
+#include <unistd.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ceyx_decode_into.h"
+#include "dng_ffi_api.h"
+#include "raw_ffi_api.h"
+
+namespace {
+
+std::string json_string(const std::string &text) {
+  std::string quoted = "\"";
+  for (char character : text) {
+    if (character == '"' || character == '\\') quoted += '\\';
+    quoted += character;
+  }
+  return quoted + "\"";
+}
+
+// Returns the decode rc; fills `output` on success.
+int32_t decode_file(const char *path, std::vector<uint8_t> &output) {
+  int32_t width = 0;
+  int32_t height = 0;
+  int32_t rc = ceyx_probe_output_size(path, 0, &width, &height);
+  if (rc != 0 || width <= 0 || height <= 0) return rc != 0 ? rc : -1;
+  output.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 0);
+  DngResult *result = ceyx_decode_into_buffer(path, 0, output.data(), output.size());
+  rc = result != nullptr ? result->error_code : -1;
+  dng_free_result(result);
+  return rc;
+}
+
+// Android GPU memory accounting: the kernel's per-process GPU memory total
+// (gpu_mem_total tracepoint), as listed by `dumpsys gpu --gpumem`. A process
+// that holds no GPU memory is not listed, which reads as 0.
+// VK_EXT_memory_budget is not used: the Mali driver on the target phone does
+// not expose it.
+class DeviceMemoryInUse {
+ public:
+  DeviceMemoryInUse() {
+    if (read_all().find("Memory snapshot for GPU") == std::string::npos) {
+      unavailable_ = "dumpsys gpu --gpumem printed no GPU memory snapshot";
+    }
+  }
+
+  const char *unavailable() const { return unavailable_; }
+
+  uint64_t bytes() const {
+    const std::string text = read_all();
+    const std::string key = "Proc " + std::to_string(getpid()) + " total: ";
+    const size_t at = text.find(key);
+    return at == std::string::npos ? 0 : std::strtoull(text.c_str() + at + key.size(), nullptr, 10);
+  }
+
+ private:
+  static std::string read_all() {
+    std::string text;
+    FILE *pipe = popen("dumpsys gpu --gpumem", "r");
+    if (pipe == nullptr) return text;
+    char chunk[4096];
+    size_t got = 0;
+    while ((got = std::fread(chunk, 1, sizeof(chunk), pipe)) > 0) text.append(chunk, got);
+    pclose(pipe);
+    return text;
+  }
+
+  const char *unavailable_ = nullptr;
+};
+
+int run_hash(const std::string &out_dir, int file_count, char **files) {
+  std::string json = "{\"files\": {";
+  std::vector<uint8_t> output;
+  for (int index = 0; index < file_count; ++index) {
+    const int32_t rc = decode_file(files[index], output);
+    std::string written = "null";
+    if (rc == 0) {
+      const std::string path = out_dir + "/output_" + std::to_string(index) + ".rgba";
+      FILE *file = std::fopen(path.c_str(), "wb");
+      const bool ok = file != nullptr &&
+                      std::fwrite(output.data(), 1, output.size(), file) == output.size();
+      if (file != nullptr) std::fclose(file);
+      if (!ok) {
+        std::fprintf(stderr, "write failed %s\n", path.c_str());
+        return 1;
+      }
+      written = json_string(path);
+    }
+    json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " +
+            std::to_string(rc) + ", \"output\": " + written + "}";
+  }
+  std::printf("WORKER_JSON=%s}}\n", json.c_str());
+  return 0;
+}
+
+int run_memory(int repeats, int file_count, char **files) {
+  DeviceMemoryInUse query;
+  if (query.unavailable() != nullptr) {
+    std::printf("WORKER_JSON={\"unavailable\": %s, \"files\": {}}\n",
+                json_string(query.unavailable()).c_str());
+    return 0;
+  }
+  const uint64_t floor_bytes = query.bytes();
+  std::vector<int32_t> rcs(static_cast<size_t>(file_count), 0);
+  std::vector<uint8_t> output;
+  for (int pass = 0; pass < repeats; ++pass) {
+    for (int index = 0; index < file_count; ++index) {
+      rcs[static_cast<size_t>(index)] = decode_file(files[index], output);
+    }
+  }
+  std::vector<uint8_t>().swap(output);
+  const uint64_t after_decode_bytes = query.bytes();
+  const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  const uint64_t after_idle_bytes = query.bytes();
+  std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
+                     ", \"after_decode_bytes\": " + std::to_string(after_decode_bytes) +
+                     ", \"shrink_released_bytes\": " + std::to_string(released) +
+                     ", \"after_idle_bytes\": " + std::to_string(after_idle_bytes) +
+                     ", \"files\": {";
+  for (int index = 0; index < file_count; ++index) {
+    json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " +
+            std::to_string(rcs[static_cast<size_t>(index)]) + "}";
+  }
+  std::printf("WORKER_JSON=%s}}\n", json.c_str());
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 4) {
+    std::fprintf(stderr,
+                 "usage: %s hash <out_dir> <file>... | memory <repeats> <file>...\n",
+                 argv[0]);
+    return 2;
+  }
+  const std::string mode = argv[1];
+  int rc = 2;
+  if (mode == "hash") {
+    rc = run_hash(argv[2], argc - 3, argv + 3);
+  } else if (mode == "memory") {
+    rc = run_memory(std::atoi(argv[2]), argc - 3, argv + 3);
+  }
+  std::fflush(stdout);
+  ceyx_native_release_gpu();
+  return rc;
+}
