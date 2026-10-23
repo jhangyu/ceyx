@@ -3,7 +3,7 @@
 // WHAT THIS OBSERVES, and why it is not a proxy.
 // The defect is two unsynchronised stores inside Halide's _halide_metal_run,
 // executed only while the memo cache is unpopulated.  The preflight established
-// that ThreadSanitizer cannot see them — halide_runtime.a is emitted by the
+// that ThreadSanitizer cannot see them — libhalide_runtime.a is emitted by the
 // Halide AOT generator, never compiled by our toolchain, so no build flag can
 // instrument the only object containing both racing accesses (evidence:
 // docs/logs/2026-09-05/item3-P0-result.md).  This harness therefore measures the

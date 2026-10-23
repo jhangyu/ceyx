@@ -6,7 +6,7 @@
 // THE DEFECT (read out of the shipped runtime, not hypothesised)
 // =============================================================================
 // Halide v21's _halide_metal_run memoises one bit of API capability in two
-// process-global words.  Disassembled from halide_runtime.a with relocations:
+// process-global words.  Disassembled from libhalide_runtime.a with relocations:
 //
 //     e178  ldr  x8, [x25]     ; LOAD  metal_api_checked_device
 //     e188  cmp  x8, x0        ; is the memo for THIS device?

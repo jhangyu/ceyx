@@ -23,13 +23,13 @@ if(NOT DNG_CROSS_BUILD)
 endif()
 
 # Halide setup — We only need Halide::Runtime for AOT, but Halide::Halide is fine
-# W6 M-4: halide_runtime.a is the standalone Halide runtime (Metal/Vulkan backend
+# W6 M-4: libhalide_runtime.a is the standalone Halide runtime (Metal/Vulkan backend
 # symbols: _halide_copy_to_device, _halide_malloc, _halide_metal_run, etc.).
-# All AOT kernels use -no_runtime and link against halide_runtime.a.
+# All AOT kernels use -no_runtime and link against libhalide_runtime.a.
 target_include_directories(dng_decoder_native PUBLIC ${HALIDE_DIR}/include)
 
 # W6 M-4 completion: Halide::Halide (host libHalide, 196MB shared lib) is no longer
-# linked into dng_decoder_native. The standalone halide_runtime.a provides all AOT
+# linked into dng_decoder_native. The standalone libhalide_runtime.a provides all AOT
 # runtime symbols statically. Halide::Halide remains linked by generator executables
 # and test targets that use the Halide host API directly.
 
@@ -87,7 +87,7 @@ if(APPLE)
 elseif(ANDROID)
     find_library(VULKAN_LIBRARY vulkan)
     if(NOT VULKAN_LIBRARY)
-        message(FATAL_ERROR "Vulkan not found in NDK sysroot. Ensure ANDROID_PLATFORM >= android-24.")
+        message(FATAL_ERROR "Vulkan not found in NDK sysroot. Ensure ANDROID_PLATFORM >= android-29.")
     endif()
     find_library(LOG_LIBRARY log)
     target_link_libraries(dng_decoder_native ${VULKAN_LIBRARY} ${LOG_LIBRARY})
