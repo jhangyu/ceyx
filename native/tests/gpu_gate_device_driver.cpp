@@ -10,8 +10,10 @@
 //       bytes to <out_dir>/output_<index>.rgba (the runner hashes them on the
 //       device). JSON: {"files": {path: {"rc": rc, "output": path_or_null}}}
 //   gpu_gate_device_driver memory <repeats> <file>...
-//       Device memory in use before the first decode, after <repeats> passes
-//       over the files, and after ceyx_native_idle_shrink(0). Device memory in
+//       Device memory in use once the GPU device exists, before the first
+//       decode, after <repeats> passes
+//       over the files, and after ceyx_native_idle_shrink(0) once the reading
+//       has settled. Device memory in
 //       use = this process's GPU memory total from Android GPU memory
 //       accounting (see DeviceMemoryInUse).
 //       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
@@ -29,6 +31,7 @@
 
 #include "ceyx_decode_into.h"
 #include "dng_ffi_api.h"
+#include "gpu_capability.h"
 #include "raw_ffi_api.h"
 
 namespace {
@@ -117,6 +120,21 @@ int run_hash(const std::string &out_dir, int file_count, char **files) {
   return 0;
 }
 
+// The driver reports freed GPU memory asynchronously (measured on Mali:
+// 844 MiB right after the release, 18.5 MiB two seconds later), so the
+// reading is taken once two consecutive reads 250 ms apart agree, giving up
+// after 5 s with the last reading.
+uint64_t settled_bytes(const DeviceMemoryInUse &query) {
+  uint64_t previous = query.bytes();
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    usleep(250 * 1000);
+    const uint64_t current = query.bytes();
+    if (current == previous) return current;
+    previous = current;
+  }
+  return previous;
+}
+
 int run_memory(int repeats, int file_count, char **files) {
   DeviceMemoryInUse query;
   if (query.unavailable() != nullptr) {
@@ -124,6 +142,11 @@ int run_memory(int repeats, int file_count, char **files) {
                 json_string(query.unavailable()).c_str());
     return 0;
   }
+  // The floor is taken once the GPU device exists (the call creates it), as
+  // the host worker of run_gpu_gates.py does: the device itself is not a
+  // decode residual.
+  uint64_t device_bytes = 0;
+  (void)ceyx_debug_gpu_device_allocated_bytes(&device_bytes);
   const uint64_t floor_bytes = query.bytes();
   std::vector<int32_t> rcs(static_cast<size_t>(file_count), 0);
   std::vector<uint8_t> output;
@@ -135,7 +158,7 @@ int run_memory(int repeats, int file_count, char **files) {
   std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
   const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
-  const uint64_t after_idle_bytes = query.bytes();
+  const uint64_t after_idle_bytes = settled_bytes(query);
   std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
                      ", \"after_decode_bytes\": " + std::to_string(after_decode_bytes) +
                      ", \"shrink_released_bytes\": " + std::to_string(released) +

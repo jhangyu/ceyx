@@ -29,7 +29,6 @@ GATES: dict[str, str] = {
     "test_yuv420_to_rgba": LIBRARY,
     "test_codec_heif": LIBRARY,
     "test_heif_color": LIBRARY,
-    "ceyx_encode_harness": LIBRARY,
     # gpu-decode: device + samples, serial on one GPU.
     "test_decode": GPU_DECODE,
     "dng_ffi_harness": GPU_DECODE,
@@ -41,6 +40,7 @@ GATES: dict[str, str] = {
     "test_stage4_oriented": GPU_DECODE,
     "test_stage4_yuv420_output": GPU_DECODE,
     "test_render_parameter_cache": GPU_DECODE,
+    "ceyx_encode_harness": GPU_DECODE,
     # memory: the process is the measured object, so one process per case.
     "test_virtual_region": MEMORY,
     "test_dng_slot_decommit": MEMORY,

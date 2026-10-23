@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include "ceyx_decode_into.h"
 #include "dng_pipeline.h"
 #include "dng_pipeline_config.h"
 #include "pipeline/concurrent_dng_host.h"
@@ -136,10 +137,13 @@ std::atomic<size_t> g_dispatched{0};
 std::atomic<size_t> g_reclaimed{0};
 std::atomic<size_t> g_ownershipViolations{0};
 
-// Both routes now hand back a TEST-OWNED malloc'd buffer (the RAW route via
+// Both routes decode into a TEST-OWNED destination from ceyx_pool_aligned_alloc
+// (the GPU-visible host memory the Dart pool slots use, so the throughput gate
+// measures the production destination path, not the extra delivery copy a
+// plain malloc destination takes). The RAW route via
 // raw_pipeline_decode_file_into, the DNG route via
-// dng_pipeline_decode_to_rgb_into). Neither was ever handed to a pool, so both
-// are freed directly. There is no longer a pool-release arm here at all --
+// dng_pipeline_decode_to_rgb_into. Both are freed directly with
+// ceyx_pool_aligned_free. There is no longer a pool-release arm here at all --
 // deliberately, per invariant I1: releasing a caller-owned address into a
 // native pool is the exact corruption this campaign removes, so the code path
 // that could do it is gone rather than guarded.
@@ -148,7 +152,7 @@ void releaseResult(DngPipelineResult &r, uint8_t *callerOwnedBuf = nullptr) {
     if (r.rgba_ptr != nullptr && r.rgba_ptr != callerOwnedBuf) {
       g_ownershipViolations.fetch_add(1, std::memory_order_relaxed);
     }
-    std::free(callerOwnedBuf);
+    ceyx_pool_aligned_free(callerOwnedBuf);
     g_reclaimed.fetch_add(1, std::memory_order_relaxed);
     r.rgba_ptr = nullptr;
     return;
@@ -181,14 +185,14 @@ void releaseResult(DngPipelineResult &r, uint8_t *callerOwnedBuf = nullptr) {
 // releaseResult are shared verbatim. Ownership now DIFFERS by route: the DNG
 // branch hands back a pool-owned RGBA8 buffer released by
 // the native RGBA pool; the RAW branch (below) hands back a test-owned
-// malloc'd buffer via raw_pipeline_decode_file_into
-// that releaseResult must free() directly, never release to any
+// pool-aligned buffer via raw_pipeline_decode_file_into
+// that releaseResult must free directly, never release to any
 // pool — callers thread outCallerBuf through to releaseResult to keep that
 // distinction correct at every call site.
 //
 // The DNG branch is bit-for-bit the previous call and must stay so — the
 // frozen DNG colour baseline is validated against this binary.
-// outCallerBuf: set to the malloc'd buffer address when the RAW generic route
+// outCallerBuf: set to the caller-owned buffer address when the RAW generic route
 // is taken, nullptr otherwise (including every failure path and the DNG
 // branch). Callers MUST pass the returned value through to releaseResult
 // (never release it to any native pool directly) and MUST NOT free it themselves
@@ -210,7 +214,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
     // Migrated off the null-destination
     // raw_pipeline_decode_file, which reaches the RGBA pool's OWNING
     // checkout — a mode that must be unreachable. This is
-    // the last test-side caller of that route. Probe the extent, malloc a
+    // the last test-side caller of that route. Probe the extent, allocate a
     // test-owned buffer, decode into it via the caller-buffer sibling
     // (raw_gpu_pipeline.h) added in commit 20b041d.
     uint32_t probeW = 0, probeH = 0;
@@ -221,7 +225,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
       return false;
     }
     const size_t capacity = static_cast<size_t>(probeW) * probeH * 4;
-    uint8_t *buf = static_cast<uint8_t *>(std::malloc(capacity));
+    uint8_t *buf = static_cast<uint8_t *>(ceyx_pool_aligned_alloc(capacity));
     if (!buf) {
       r.error_code = static_cast<int32_t>(kRawErrAllocationFailed);
       return false;
@@ -231,7 +235,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
     const RawErrorCode rc =
         raw_pipeline_decode_file_into(path, develop, buf, capacity, raw);
     if (rc != kRawSuccess || !raw.rgba_ptr) {
-      std::free(buf);
+      ceyx_pool_aligned_free(buf);
       r.error_code = static_cast<int32_t>(rc);
       return false;
     }
@@ -248,7 +252,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
   // produces the specific error, rather than this harness inventing one.
   // Was dng_pipeline_decode_to_rgb_sized(path, 0, r), whose rgba_ptr came
   // from the native RGBA pool. With the pool retired, the DNG branch acquires
-  // its output the same way the RAW branch above already does: probe, malloc a
+  // its output the same way the RAW branch above already does: probe, allocate a
   // TEST-OWNED buffer, decode into it. Both routes now return caller-owned
   // memory, so releaseResult has exactly one ownership rule instead of two.
   //
@@ -264,14 +268,14 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
     }
     const size_t capacity =
         static_cast<size_t>(probe.width) * static_cast<size_t>(probe.height) * 4;
-    uint8_t *buf = static_cast<uint8_t *>(std::malloc(capacity));
+    uint8_t *buf = static_cast<uint8_t *>(ceyx_pool_aligned_alloc(capacity));
     if (!buf) {
       r.error_code = -12;   // allocation failure
       return false;
     }
     if (!dng_pipeline_decode_to_rgb_into(path, 0, buf, capacity, r) ||
         r.error_code != 0 || !r.rgba_ptr) {
-      std::free(buf);
+      ceyx_pool_aligned_free(buf);
       r.rgba_ptr = nullptr;
       return false;
     }
@@ -281,7 +285,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
       // leak or double-free.
       std::fprintf(stderr,
                    "[concurrent] DNG route did not use the caller's buffer\n");
-      std::free(buf);
+      ceyx_pool_aligned_free(buf);
       r.rgba_ptr = nullptr;
       r.error_code = -13;
       return false;
