@@ -38,6 +38,17 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    allocator before the debug messenger that reads it (use-after-free at
    device release), and `vk_setup_compute_pipeline` ignored its output
    parameter.
+6. **Exit release ordered before the driver's teardown.** Upstream's
+   `halide_vulkan_cleanup` destructor called `vkDestroyDevice` during process
+   teardown, after the driver could already have destroyed its own statics
+   (Mali on Android 16 aborts: "pthread_mutex_lock called on a destroyed
+   mutex"; Halide issue 8497, closed upstream with no runtime change). The fork
+   deletes it and registers `halide_vulkan_release_at_exit` with `atexit` once,
+   right after the first context creation. Exit handlers run in reverse order of
+   registration, so the release runs before the driver's statics are destroyed,
+   and an earlier-registered host handler (`atexit(ceyx_native_release_gpu)`)
+   then finds no context and makes no driver call. Explicit release
+   (`ceyx_native_release_gpu` -> `halide_device_release`) is unchanged.
 
 ## Provenance & layout
 
