@@ -14,11 +14,11 @@ import 'package:ceyx/ceyx.dart';
 /// getter it read no longer exists, so the claim is dropped here rather than
 /// left advertising output the tool cannot produce.
 ///
-/// Run order is deliberate. The worker path frees its native buffer in a
-/// `finally`, so the pool assertion after it is DETERMINISTIC and is the hard
-/// gate. The zero-copy path hands its buffer to a NativeFinalizer, which only
-/// runs on GC — Dart offers no way to force it, so that number is reported,
-/// never gated (see the plan's Deviation 4).
+/// Run order is deliberate. The pool-worker path is released explicitly
+/// (`releaseToPool`), so the pool assertion after it is DETERMINISTIC and is
+/// the hard gate. The synchronous path's buffer is returned by the pool safety
+/// net only on GC — Dart offers no way to force it, so that number is
+/// reported, never gated (see the plan's Deviation 4).
 void _fail(String what) {
   print('[ASSERT FAIL] $what');
   exit(1);
@@ -84,10 +84,11 @@ Future<void> main(List<String> args) async {
   try {
     // 1) Worker decode: deterministic native free in its finally block.
     final workerSw = Stopwatch()..start();
-    final workerImage = await service.decodeOnWorker(path);
+    final workerImage = await CeyxDecodePool.shared.decode(path);
     workerSw.stop();
     print('[WORKER] dart_total_ms=${workerSw.elapsedMilliseconds}');
     _assertValidImage(workerImage, 'worker decode');
+    workerImage.releaseToPool();
 
     // WP5: was service.poolCheckedOut, the native pool gauge, which is deleted
     // along with the pool it counted. CeyxNativeBufferPool.debugTotalLiveAddresses

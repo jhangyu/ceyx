@@ -30,16 +30,17 @@ void main() {
   });
 
   test(
-    'decodeOnWorker() renders raw_sample.arw and leaves the pool empty',
+    'decode() renders raw_sample.arw and leaves the pool empty after release',
     () async {
       final service = DngDecoderService(libraryPath: dylibPath);
-      final image = await service.decodeOnWorker(arwPath);
+      final image = service.decode(arwPath);
 
       expect(image.width, greaterThan(0));
       expect(image.height, greaterThan(0));
       expect(image.rgbaData.length, image.width * image.height * 4);
-      // The worker path frees the native buffer deterministically in its
-      // finally block, so this assertion does not depend on GC.
+      image.releaseToPool();
+      // The explicit release returns the slot deterministically, so this
+      // assertion does not depend on GC.
       // WP5: was service.poolCheckedOut (the native pool gauge, now deleted
       // with the pool). CeyxNativeBufferPool.debugTotalLiveAddresses is the
       // user-designated equivalent-strength replacement and has MORE reach:

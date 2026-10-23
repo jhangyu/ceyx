@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:ceyx/src/dng_decoder_service.dart';
+import 'package:ceyx/src/decode_pool.dart';
 import 'support/native_fixtures.dart';
 
 /// Covers the sized-decode path end-to-end.
@@ -31,14 +31,18 @@ void main() {
   });
 
   test(
-    'decodeOnWorker(maxDim: 0) and (maxDim: -1) still use the old entry '
+    'pool decode(maxDim: 0) and (maxDim: -1) still use the old entry '
     'regardless of sized-symbol availability (0/negative = "no request", '
     'never forwarded to native)',
     () async {
-      final service = DngDecoderService(libraryPath: dylibPath);
-      final baseline = await service.decodeOnWorker(samplePath);
-      final zero = await service.decodeOnWorker(samplePath, maxDim: 0);
-      final negative = await service.decodeOnWorker(samplePath, maxDim: -1);
+      final pool = CeyxDecodePool(width: 1, libraryPath: dylibPath);
+      addTearDown(pool.dispose);
+      final baseline = await pool.decode(samplePath);
+      final zero = await pool.decode(samplePath, maxDim: 0);
+      final negative = await pool.decode(samplePath, maxDim: -1);
+      addTearDown(baseline.releaseToPool);
+      addTearDown(zero.releaseToPool);
+      addTearDown(negative.releaseToPool);
 
       expect(zero.width, equals(baseline.width));
       expect(zero.height, equals(baseline.height));

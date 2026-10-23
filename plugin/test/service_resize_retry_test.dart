@@ -44,18 +44,4 @@ void main() {
     expect(CeyxNativeBufferPool.shared.debugCheckedOut, 0,
         reason: 'the abandoned undersized buffer must not stay checked out');
   }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
-
-  test('decodeForTransfer() survives the same disagreement', () {
-    final service = DngDecoderService(libraryPath: shippedDylibPath)..initialize();
-    final truth = service.probeOutputSize(losslessDngSamplePath);
-    DngDecoderService.debugProbeOutputSizeOverride = (width: 16, height: 16);
-
-    // decodeForTransfer returns the wire list, not a DngImage:
-    // [rgba, width, height, decodeMs, processMs].
-    final wire = service.decodeForTransfer(losslessDngSamplePath);
-
-    expect(wire[1], truth!.width);
-    expect(CeyxNativeBufferPool.shared.debugCheckedOut, 0,
-        reason: 'the transferable route copies out and returns both buffers');
-  }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
 }

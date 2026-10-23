@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:ffi';
+import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart' show calloc, malloc;
 import 'package:meta/meta.dart';
@@ -587,6 +588,43 @@ class CeyxNativeBufferPool {
     buffer._released = true;
     _returnToFreeList(buffer);
     return true;
+  }
+
+  /// The one return-only safety net for every pixel view this pool hands out.
+  /// Keyed on (pool, buffer, the checkout it was armed for): the pool reuses
+  /// buffer instances, so an address alone cannot tell "still mine" from
+  /// "someone else's now".
+  static final Finalizer<(CeyxNativeBufferPool, CeyxNativeBuffer, int)>
+  _viewSafetyNet =
+      Finalizer<(CeyxNativeBufferPool, CeyxNativeBuffer, int)>((armed) {
+        armed.$1.releaseFromFinalizer(armed.$2, armed.$3);
+      });
+
+  /// External [Uint8List] view of the first [length] bytes of the checked-out
+  /// [buffer], plus the explicit end-of-consumption `release`. The pixels stay
+  /// in native memory: nothing is copied into the Dart heap and the Dart GC
+  /// never owns the bytes. `release` disarms the safety net BEFORE returning
+  /// the slot, so a later collection of the view cannot reclaim the slot under
+  /// its next owner.
+  ({Uint8List bytes, void Function() release}) viewOf(
+    CeyxNativeBuffer buffer,
+    int length,
+  ) {
+    assert(length <= buffer.capacity);
+    final bytes = Pointer<Uint8>.fromAddress(buffer.address).asTypedList(length);
+    _viewSafetyNet.attach(bytes, (
+      this,
+      buffer,
+      buffer.checkoutGeneration,
+    ), detach: bytes);
+    return (
+      bytes: bytes,
+      release: () {
+        _viewSafetyNet.detach(bytes);
+        noteSafetyNetDetach();
+        release(buffer);
+      },
+    );
   }
 
   /// Looks up the live buffer for [address], or null when this pool does not

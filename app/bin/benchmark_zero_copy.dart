@@ -59,7 +59,7 @@ void main(List<String> args) async {
       (_) => ticks += 1,
     );
     final stopwatch = Stopwatch()..start();
-    final image = await service.decodeOnWorker(dngPath);
+    final image = await CeyxDecodePool.shared.decode(dngPath);
     stopwatch.stop();
     ticker.cancel();
 
@@ -75,6 +75,7 @@ void main(List<String> args) async {
 
     final sum = image.rgbaData[0] + image.rgbaData[1];
     print('Sample pixel sum: $sum');
+    image.releaseToPool();
     return;
   }
 

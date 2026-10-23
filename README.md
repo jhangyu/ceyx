@@ -141,13 +141,15 @@ unsupported (`ceyx_still_decode_supports(kCeyxFormatJpeg)` returns 0): this surf
 no libjpeg decode arm, and Flutter's own engine already decodes JPEG, so answering "yes"
 here would be a lie the capability model can't afford. `CeyxStillDecoderService` exposes
 `probeOnWorker` (dimensions without a full decode) and
-`decodeOnWorker(path, {maxDim})` on a worker isolate, returning Dart-owned RGBA8 (or null
-on any failure). Unlike
+`decodeOnWorker(path, {maxDim})` on a worker isolate, returning RGBA8 in a native pool
+buffer (an external view, never a Dart-heap copy; call `CeyxStillImage.releaseToPool()`
+when done), or null on any failure. Unlike
 EXIF-tagged JPEG, container transforms (rotation/mirroring) are applied *during* decode,
 so the returned orientation is always 1 and the pixels are already display-ready.
 
-**Encode** (`CeyxEncodeService`, native `encode_ffi_api.cpp`) takes RGBA8 in and produces
-encoded bytes on a worker isolate, with optional EXIF/XMP/ICC metadata passthrough.
+**Encode** (`CeyxEncodeService`, native `encode_ffi_api.cpp`) takes the address of an
+RGBA8 native buffer (a decoded frame's `nativeAddress`) and produces
+encoded bytes on a worker isolate, reading the pixels in place, with optional EXIF/XMP/ICC metadata passthrough.
 Per-format availability is a compile-time build gate, queried at runtime via
 `CeyxEncodeService.supports(CeyxImageFormat)`:
 
@@ -385,16 +387,17 @@ is served from the pool rather than allocated fresh each decode. Requests above 
 are served outside the pool and simply freed on release. The result `Uint8List` is a
 zero-copy view over that buffer via `asTypedList` — no `memcpy` on the success path — and
 the *intended* return route is an explicit `DngImage.releaseToPool()` call that hands the
-buffer straight back to the free list. A `NativeFinalizer` is still attached, but only as
-a safety net for callers that forget to release explicitly; in normal operation
+buffer straight back to the free list. A return-only Dart `Finalizer` is attached as
+a safety net for callers that forget to release explicitly (it returns the slot to the
+pool and never frees it); in normal operation
 `debugFinalizerReleases` stays at zero, and a non-zero value in a test is treated as a
 defect, not an expected code path. The surrounding `DngResult` struct (not the RGBA data)
 is still freed via `dng_free_result` in a `finally` block.
 
-**Worker-isolate path.** A pool-backed buffer is tied to the isolate that acquired it and
-cannot safely cross an isolate boundary, so `decodeOnWorker` copies into Dart-owned bytes
-and moves them with `TransferableTypedData`, returning the pooled buffer to its isolate's
-pool before the worker isolate exits.
+**Worker-isolate path.** `CeyxDecodePool` acquires the slot on the pool's isolate, the
+worker decodes into it, and only the slot's address crosses the isolate boundary. No
+decoded pixel is ever copied into the Dart heap, so the Dart GC never owns or moves a
+pixel buffer.
 
 **Idle shrink and OS-level memory return.** The shared pool does not just sit at its
 fixed slot count forever: after a tunable period of continuous decode quiescence (5s in
@@ -725,15 +728,15 @@ surface, grouped by area:
 import 'package:ceyx/ceyx.dart';
 
 Future<void> decodeOneFile(String filePath) async {
-  final decoder = DngDecoderService();
-
   try {
-    // Runs the native decode on a worker isolate so the UI isolate keeps painting;
-    // the result carries Dart-owned bytes, safe to cross isolates.
-    final DngImage image = await decoder.decodeOnWorker(filePath);
+    // Runs the native decode on a pool worker isolate so the UI isolate keeps
+    // painting; only the native buffer's address crosses isolates.
+    final DngImage image = await CeyxDecodePool.shared.decode(filePath);
     print('${image.width}x${image.height}, '
         'decode ${image.decodeMs}ms, process ${image.processMs}ms');
-    // image.rgbaData is a Uint8List of width * height * 4 bytes (RGBA8888).
+    // image.rgbaData is an external Uint8List view of width * height * 4 bytes
+    // (RGBA8888) over a pool slot. Return the slot when done:
+    image.releaseToPool();
   } on DngDecodeException catch (e) {
     print('Decode failed: ${e.errorCode} ${e.message}');
   }
