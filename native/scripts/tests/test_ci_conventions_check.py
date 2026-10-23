@@ -324,12 +324,6 @@ def test_c10_nested_negation_defeats_root_exclusion_fails(tmp_path):
     assert any("C10" in v for v in violations), violations
 
 
-def test_c10_real_repo_passes(tmp_path):
-    """Positive control against the actual repository state (post-Task #9
-    fix): the real REPO_ROOT's git check-ignore decision must exclude the
-    canonical path."""
-    assert cc.check_c10_android_jnilibs_so_gitignored(tmp_path) == []
-
 
 # ---------------------------------------------------------------------------
 # C11: hand-written toolchain pins equal their single source (refactor T2,

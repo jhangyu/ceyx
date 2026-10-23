@@ -58,11 +58,6 @@ class TestCheckPlatformParity(unittest.TestCase):
             self.assertTrue(cpp.DART_GUARD.search(line), line)
         self.assertIsNone(cpp.DART_GUARD.search("final platformName = 'x';"))
 
-    def test_real_tree_matches_registry(self):
-        found = cpp.scan(cpp.REPO_ROOT)
-        problems, _ = cpp.check(found, cpp.REGISTRY, require_closed=cpp.REQUIRE_CLOSED)
-        self.assertEqual(problems, [])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,7 +143,9 @@ bool checkResolver(const Phase& phase) {
 
 }  // namespace
 
-int main() {
+int test_cfa_phase_main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     std::printf("=== CFA phase coverage (%dx%d synthetic, 4 Bayer phases) ===\n",
                 kWidth, kHeight);
 

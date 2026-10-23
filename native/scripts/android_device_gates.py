@@ -14,11 +14,24 @@ Cases:
   bit-exact    native/tests/run_gpu_gates.py bit-exact judging; natural and
                forced children are gpu_gate_device_driver_android on the device.
                Compares the two modes itself, so it runs once (mode=both).
-  idle-memory  native/tests/run_gpu_gates.py idle-memory judging; device memory
+  idle-memory  native/tests/run_gpu_gates.py idle-memory judging, both modes (mode=both); device memory
                in use = the process's total in `dumpsys gpu --gpumem` (Android
                GPU memory accounting; the Mali driver lacks VK_EXT_memory_budget).
-  throughput   native/tests/run_parallel_bench.py gate measurement and judging,
+  transfer-bytes
+               native/tests/run_gpu_gates.py transfer-bytes judging and its
+               expectation table; natural and forced children are the driver's
+               transfer mode on the device. Judges both modes itself (mode=both).
+  throughput   native/tests/run_parallel_bench.py measurement and judging,
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
+  kernels, stage4-oriented, stage4-yuv420
+               the Android builds of ceyx_kernel_tests, test_stage4_oriented
+               and test_stage4_yuv420_output, run on the device (default mode
+               only: the bit-exact case already compares the two modes).
+               Exit 0 plus a "[<X> SUMMARY] executed=<n>" line with n > 0 passes.
+
+Setup, done once per run: the adb serial (--serial, required when more than
+one authorized device is attached: two phones never turn into a guess), the
+Android build of every target (--build) and one push of every binary and sample.
 
 Pre-registered rules added by this runner (each gate's own rules stay in its
 script and are reused unchanged):
@@ -39,6 +52,7 @@ every run pushes everything again, so nothing has to stay on the device).
 import argparse
 import json
 import os
+import re
 import shlex
 import statistics
 import subprocess
@@ -50,19 +64,35 @@ sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402
 import run_gpu_gates  # noqa: E402
 import run_parallel_bench  # noqa: E402
+import run_tests  # noqa: E402
 
 SKIP_RC = 77
 REMOTE_ROOT = "/data/local/tmp/ceyx-gates"
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
+# Vulkan pipeline cache file, one per run (REMOTE_ROOT is removed at the end): every device process reuses it.
+PIPELINE_CACHE = f"DNG_VK_PIPELINE_CACHE_PATH={REMOTE_ROOT}/vk_pipeline_cache.bin"
 CAPABILITY_MARK = "gpu|ev=capability|"
 MODES = ("default", "discrete")
-CASES = ("matrix", "bit-exact", "idle-memory", "throughput")
 BUILD_DIR_DEFAULT = "native/build-android/android-arm64"
 DRIVER = "gpu_gate_device_driver_android"
+# Plain on-device test binaries: case -> (binary, argv after it, repo-relative paths mapped to the device).
+DEVICE_TESTS = {
+    "kernels": ("ceyx_kernel_tests_android", ()),
+    "stage4-oriented": ("test_stage4_oriented_android", ("image_samples/lossless_dng_sample.dng", "--repeat", "1")),
+    "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
+}
+# Samples the device tests open by repo-relative path; they run from REMOTE_ROOT, where stage() pushes them.
+DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng",
+                       "image_samples/raw_sample.arw", "image_samples/raw_corpus/fuji_xt3.raf",
+                       "image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f")
+CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
+BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
            "test_device_handoff_android", "probe_concurrent_raw_android",
-           "test_concurrent_decode_android", DRIVER)
-OWN_BINARIES = (DRIVER, "test_concurrent_decode_android", "probe_concurrent_raw_android")
+           "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
+OWN_BINARIES = (DRIVER, "test_concurrent_decode_android", "probe_concurrent_raw_android",
+                *(binary for binary, _args in DEVICE_TESTS.values()))
+SUMMARY_RE = re.compile(r"^\[[^\]]+ SUMMARY\] executed=(\d+)", re.MULTILINE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -94,14 +124,15 @@ class Device:
         if proc.returncode != 0:
             raise RuntimeError(f"adb push failed: {local}\n{proc.stdout}{proc.stderr}")
 
-    def launch_command(self, argv, forced=None):
-        """Shell text that runs a local binary path (mapped) with mapped path arguments."""
+    def launch_command(self, argv, forced=None, cwd=None):
+        """Shell text that runs a local binary path (mapped) with mapped path arguments,
+        from cwd (default: the device build directory)."""
         forced = self.forced if forced is None else forced
         lib_dir = self.remote(self.build_dir)
         mapped = [self.remote(a) if os.path.isabs(str(a)) and Path(os.path.abspath(a)).is_relative_to(ROOT)
                   else str(a) for a in argv]
-        env = f"export {ENV_NAME}=discrete ; " if forced else ""
-        return (f"cd {shlex.quote(lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
+        env = f"export {PIPELINE_CACHE} ; " + (f"export {ENV_NAME}=discrete ; " if forced else "")
+        return (f"cd {shlex.quote(cwd or lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
                 + " ".join(shlex.quote(m) for m in mapped))
 
     def wait_exit(self, binary):
@@ -145,7 +176,8 @@ def make_device_child(device, sink):
         out_dir = ROOT / device.build_dir / ("output_forced" if forced else "output_natural")
         forced = forced or device.forced
         device.shell(f"rm -rf {shlex.quote(device.remote(out_dir))} ; mkdir -p {shlex.quote(device.remote(out_dir))}")
-        argv = [binary, "hash", out_dir, *corpus] if mode == "hash" else [binary, "memory", args.repeats, *corpus]
+        argv = {"hash": [binary, "hash", out_dir, *corpus], "transfer": [binary, "transfer", *corpus]}.get(
+            mode, [binary, "memory", args.repeats, *corpus])
         proc = device.shell(device.launch_command(argv, forced=forced), check=False)
         device.wait_exit(binary)
         sink.append(proc.stdout + proc.stderr)
@@ -163,6 +195,10 @@ def make_device_child(device, sink):
                     digest = device.shell(f"sha256sum {shlex.quote(entry['output'])}").stdout.split()[0]
                 files[str(local)] = {"rc": entry["rc"], "sha256": digest}
             payload["files"] = files
+        elif payload is not None and mode == "transfer":
+            # Keys back to local paths, as run_gpu_gates.judge_transfer looks them up.
+            payload["files"] = {str(local): payload["files"][remote_key]
+                                for local, remote_key in zip(corpus, payload["files"])}
         device.shell(f"rm -rf {shlex.quote(device.remote(out_dir))}", check=False)
         return proc.returncode, payload, proc.stderr
     return run_child
@@ -187,6 +223,16 @@ def case_idle_memory(device, args, log):
     rc = run_gpu_gates.gate_idle_memory(gpu_gate_namespace(args))
     log.write("\n".join(sink))
     return rc, "\n".join(sink)
+
+
+def case_transfer_bytes(device, args, log):
+    sink = []
+    run_gpu_gates.run_child = make_device_child(device, sink)
+    namespace = gpu_gate_namespace(args)
+    namespace.corpus = list(run_gpu_gates.TRANSFER_ROUTES.values())
+    rc = run_gpu_gates.gate_transfer_bytes(namespace)
+    log.write("\n".join(sink))
+    return rc
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +343,7 @@ def case_matrix(device, args, log, mode):
             "--android-test-decode", f"{args.build_dir}/test_decode_android",
             "--android-ffi-harness", f"{args.build_dir}/dng_ffi_harness_android",
             "--android-device-handoff-harness", f"{args.build_dir}/test_device_handoff_android",
-            "--android-include-lossy", "--repeat", "1"]
+            "--android-include-lossy", "--repeat", "1", "--env", PIPELINE_CACHE]
     if mode == "discrete":
         argv += ["--env", f"{ENV_NAME}=discrete"]
     proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, creationflags=NO_WINDOW)
@@ -305,6 +351,28 @@ def case_matrix(device, args, log, mode):
     summary = [l for l in proc.stdout.splitlines() if l.startswith("[MATRIX")]
     print("\n".join(summary[-3:]))
     return proc.returncode, proc.stdout + proc.stderr
+
+
+def case_device_test(device, case, log):
+    binary, arguments = DEVICE_TESTS[case]
+    argv = [ROOT / device.build_dir / binary, *(ROOT / a if (ROOT / a).is_file() else a for a in arguments)]
+    proc = device.shell(device.launch_command(argv, cwd=REMOTE_ROOT), check=False)
+    device.wait_exit(argv[0])
+    text = proc.stdout + proc.stderr
+    log.write(text)
+    executed = [int(n) for n in SUMMARY_RE.findall(proc.stdout)]
+    rc = proc.returncode
+    # The same pass-line table as the host runner: the Android build shares the host test's source.
+    pass_line = run_tests.PASS_LINES.get(binary.removesuffix("_android"))
+    if rc == 0 and pass_line is not None:
+        if not re.search(pass_line, text, re.MULTILINE):
+            print(f"{binary}: exit 0 but the pass line {pass_line!r} is missing (vacuous run)")
+            rc = 1
+    elif rc == 0 and (not executed or max(executed) == 0):
+        print(f"{binary}: exit 0 but no SUMMARY line with executed > 0 (vacuous run)")
+        rc = 1
+    print("\n".join(l for l in text.splitlines() if "SUMMARY" in l or l.startswith(("VERDICT", "STAGE4_ORIENTED_RESULT")))[-2000:])
+    return rc
 
 
 def build(args):
@@ -328,7 +396,8 @@ def stage(device, args):
     # The matrix stages its own binaries and samples under REMOTE_ROOT/matrix.
     files = [build_dir / t for t in OWN_BINARIES] + sorted(build_dir.glob("*.so"))
     samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT}
-                     | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]})
+                     | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]}
+                     | {ROOT / f for f in DEVICE_TEST_SAMPLES})
     missing = [str(f) for f in files + samples if not f.is_file()] + ([] if libcxx else ["libc++_shared.so"])
     if missing:
         raise RuntimeError(f"missing input {missing}")
@@ -346,7 +415,8 @@ def resolve_ndk(requested):
     return str(found) if found else ""
 
 
-def main():
+def main(argv=None, announce=print):
+    """announce(text) is called exactly once, with the setup result (or why it did not happen)."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--serial", default=os.environ.get("ADB_SERIAL"))
     ap.add_argument("--adb", default=run_decode_matrix.shutil.which("adb") or "")
@@ -358,41 +428,48 @@ def main():
     ap.add_argument("--baseline", default=str(ROOT / "native/tests/data/throughput_baseline.json"))
     ap.add_argument("--log-dir", default="native/scripts/tmp/android_gates/logs", help="repo-relative")
     ap.add_argument("--keep", action="store_true", help="leave the device directory in place")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     serials = authorized_serials(args.adb)
     if args.serial:
         serials = [s for s in serials if s == args.serial]
     if not serials and not args.serial:
-        print(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
+        announce(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
         return SKIP_RC
     if len(serials) != 1:
         # More than one phone without --serial, or the requested serial is
         # absent: a gate the caller expects to run must not turn into a skip.
-        print(f"GATE android-device FAIL: need exactly one authorized adb device"
-              f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
+        announce(f"GATE android-device FAIL: need exactly one authorized adb device"
+                 f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
         return 1
     args.android_ndk = resolve_ndk(args.android_ndk)
     if not args.android_ndk:
-        print("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
+        announce("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
         return 1
     if args.build and build(args) != 0:
+        announce("GATE android-device FAIL: Android build failed")
         return 1
     device = Device(args.adb, serials[0], args.build_dir)
     log_dir = ROOT / args.log_dir
     os.makedirs(log_dir, exist_ok=True)
     stage(device, args)
+    announce(f"device={serials[0]} ndk={args.android_ndk} build={args.build_dir} staged={REMOTE_ROOT}")
 
     results = []
     try:
         for case in args.cases:
-            for mode in (["both"] if case == "bit-exact" else args.modes):
+            modes = ["both"] if case in BOTH_MODE_CASES else ["default"] if case in DEVICE_TESTS else args.modes
+            for mode in modes:
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
                 print(f"=== CASE {case} mode={mode}", flush=True)
                 with open(log_path, "w") as log:
                     if case == "bit-exact":
                         rc, text = case_bit_exact(device, args, log), None
+                    elif case == "transfer-bytes":
+                        rc, text = case_transfer_bytes(device, args, log), None
+                    elif case in DEVICE_TESTS:
+                        rc, text = case_device_test(device, case, log), None
                     elif case == "idle-memory":
                         rc, text = case_idle_memory(device, args, log)
                     elif case == "throughput":
@@ -400,7 +477,7 @@ def main():
                     else:
                         rc, text = case_matrix(device, args, log, mode)
                 if text is not None:
-                    ok, detail = mode_exercised(text, mode)
+                    ok, detail = mode_exercised(text, "discrete" if mode == "both" else mode)
                     print(f"capability {'ok' if ok else 'FAIL'}: {detail}")
                     if not ok:
                         rc = 1

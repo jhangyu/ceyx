@@ -586,7 +586,7 @@ RawErrorCode runSyntheticLinearRgb(std::vector<uint8_t>& rgba,
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int test_raw_end_to_end_main(int argc, char** argv) {
     const char* manifest = "native/tests/raw_corpus_manifest.json";
     const char* hashes_path = "native/tests/raw_bayer_output_hashes.json";
     bool record_hashes = false;

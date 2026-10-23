@@ -397,7 +397,7 @@ def _pe_dump_imports(
         if prefix:
             # Inside the transitive walk the fallback notice is a PLAIN
             # prefixed line, not a `::notice::`: `::notice::` matches
-            # markerdiff's marker pattern (`markerdiff.MARKER_RE`), so one
+            # the CI marker line shape, so one
             # per visited module would make the step's marker multiset depend
             # on how many companions the graph happens to contain.
             report.plain(f"{prefix}notice: {message}")
@@ -454,14 +454,11 @@ def _pe_transitive_closure(root_body: str, staged_dir: str, decoder_name: str, a
 
     OUTPUT SHAPE, DELIBERATE: each sub-module's gate output is re-printed with
     a LOWERCASE `transitive(<module>):` prefix, so none of those lines matches
-    markerdiff's marker pattern (`markerdiff.MARKER_RE`, anchored on an
-    uppercase `NAME=`).
+    the CI marker line shape (anchored on an uppercase `NAME=`).
     The evidence stays in the job log, but the step's MARKER multiset is
     unchanged -- one `IMPORT_CLOSURE_RC`, aggregated over the whole walk,
-    rather than one per visited module. That keeps AC-2 zero-delta without a
-    `markerdiff.EXPECTED_ADDITIONS` ledger entry (another owner's file) and
-    without weakening the gate: a transitive failure still fails the step
-    through the aggregated RC."""
+    rather than one per visited module, without weakening the gate: a
+    transitive failure still fails the step through the aggregated RC."""
     # Case-insensitive, for the same reason the Windows allowlist is (see
     # assert_import_closure.CASE_INSENSITIVE_PLATFORMS): an import table may
     # spell a staged companion in any case. Under a case-SENSITIVE match the
@@ -496,7 +493,7 @@ def _pe_transitive_closure(root_body: str, staged_dir: str, decoder_name: str, a
             dump_path,
             # Lowercased marker names on purpose: see this function's output
             # note. `report.marker` prints them verbatim, and a lowercase name
-            # is not a marker to markerdiff.
+            # is not a CI marker.
             primary_marker=f"transitive({module}): dependents_rc",
             fallback_marker=f"transitive({module}): objdump_rc",
             subject=f" on {module}",
@@ -637,11 +634,6 @@ def _import_closure_windows(arch: str) -> int:
 # commit -- this project's standing rule is that a superseded module's tests
 # and docs go with it, no tombstones. Equivalent coverage lives in
 # `ci/minruntime.py`'s own `_from_dump` and `test_minruntime.py`.
-# `test_dispatch.py`'s `TestMinRuntimeDispatchGeneralised` no longer spies on
-# this module's `min_runtime` attribute at all -- it asserts the attribute
-# does not exist, which is a STRONGER regression guard than "was not called"
-# (a future revert cannot recreate the function without the deletion itself
-# being noticed).
 
 
 def assert_exports(

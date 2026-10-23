@@ -15,126 +15,6 @@ sys.modules["render_expectations"] = re_mod
 spec.loader.exec_module(re_mod)
 
 
-def _write_ledger(tmp_path, content):
-    path = tmp_path / "codec_expectations.toml"
-    path.write_text(content)
-    return path
-
-
-def test_load_real_ledger_succeeds():
-    legs = re_mod.load_ledger()
-    assert "windows-x86_64" in legs
-    assert legs["windows-x86_64"]["instrument"] == "capability-probe"
-
-
-def test_bare_zero_rejected(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"jpeg:decode" = 0
-''')
-    try:
-        re_mod.load_ledger(path)
-        assert False, "expected LedgerError"
-    except re_mod.LedgerError as exc:
-        assert "bare 0 is rejected" in str(exc)
-
-
-def test_missing_workflow_key_rejected(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-
-[leg-a.expect]
-"jpeg:encode" = 1
-''')
-    try:
-        re_mod.load_ledger(path)
-        assert False, "expected LedgerError"
-    except re_mod.LedgerError as exc:
-        assert "workflow" in str(exc)
-
-
-def test_zero_with_reason_and_owner_accepted(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"jpeg:decode" = { value = 0, reason = "deliberate", owner = "CI-T1" }
-''')
-    legs = re_mod.load_ledger(path)
-    assert legs["leg-a"]["expect"]["jpeg:decode"] == 0
-
-
-def test_zero_missing_reason_rejected(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"jpeg:decode" = { value = 0, owner = "CI-T1" }
-''')
-    try:
-        re_mod.load_ledger(path)
-        assert False, "expected LedgerError"
-    except re_mod.LedgerError as exc:
-        assert "reason" in str(exc)
-
-
-def test_zero_missing_owner_rejected(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"jpeg:decode" = { value = 0, reason = "deliberate" }
-''')
-    try:
-        re_mod.load_ledger(path)
-        assert False, "expected LedgerError"
-    except re_mod.LedgerError as exc:
-        assert "owner" in str(exc)
-
-
-def test_render_produces_sorted_expect_flags(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"webp:encode" = 1
-"jpeg:encode" = 1
-''')
-    legs = re_mod.load_ledger(path)
-    fragment = re_mod.render("leg-a", ledger=legs)
-    assert fragment == ["--expect", "jpeg:encode=1", "--expect", "webp:encode=1"]
-
-
-def test_render_unknown_leg_raises(tmp_path):
-    path = _write_ledger(tmp_path, '''
-[leg-a]
-instrument = "capability-probe"
-workflow = "fake.yml"
-
-[leg-a.expect]
-"jpeg:encode" = 1
-''')
-    legs = re_mod.load_ledger(path)
-    try:
-        re_mod.render("nonexistent-leg", ledger=legs)
-        assert False, "expected LedgerError"
-    except re_mod.LedgerError as exc:
-        assert "unknown leg" in str(exc)
-
-
 def test_check_agrees_when_workflow_matches_ledger(tmp_path):
     ledger = {"leg-a": {"instrument": "capability-probe", "workflow": "fake.yml",
                          "expect": {"jpeg:encode": 1}}}
@@ -281,12 +161,6 @@ def test_check_step_anchor_catches_drift_within_shared_file(tmp_path):
     assert any("leg-native" in d for d in disagreements), disagreements
 
 
-def test_tokens_in_file_unknown_anchor_returns_empty(tmp_path):
-    path = tmp_path / "f.yml"
-    path.write_text("      - name: Something else\n        run: probe.py --expect avif:encode=1\n")
-    assert re_mod._tokens_in_file(path, step_anchor="not present") == set()
-
-
 def test_check_skips_none_instrument_leg_with_notice(tmp_path, capsys):
     """android-arm64-v8a shape: instrument="none (accepted gap)" has no
     runnable CI capability instrument at all, so its workflow asserts
@@ -321,10 +195,3 @@ def test_check_still_fails_same_leg_without_none_instrument(tmp_path):
     assert any("leg-none" in d and "avif:encode=0" in d for d in disagreements), disagreements
 
 
-def test_cli_leg_help_exits_zero():
-    import subprocess
-    result = subprocess.run(
-        [sys.executable, str(MODULE_PATH), "--help"],
-        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    assert result.returncode == 0

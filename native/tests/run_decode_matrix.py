@@ -281,7 +281,7 @@ class DeviceHandoffResult:
 
 @dataclass
 class CfaCheckResult:
-    """2026-08-16 CFA phase gates (four-phase unit check + BGGR color check).
+    """Result of one harness case (CFA colour, sized decode, Stage4 oriented, encode).
 
     `status` is one of PASS / FAIL / SKIP. SKIP is used when the binary or the
     BGGR sample is absent and was not explicitly requested; it never
@@ -435,20 +435,16 @@ _DEFAULT_ANDROID_FFI_HARNESS = (
 _DEFAULT_ANDROID_DEVICE_HANDOFF_HARNESS = (
     "native/build-android/android-arm64/test_device_handoff_android"
 )
-# 2026-08-16 CFA phase gates.
-_DEFAULT_CFA_PHASE_BIN = "native/build/test_cfa_phase"
+# 2026-08-16 CFA colour gate.
 _DEFAULT_CFA_COLOR_BIN = "native/build/test_cfa_color"
 # BGGR sample (CFAPattern 2,1,1,0) from the in-repo, git-ignored image_samples/.
 # Absent -> the case prints SKIP and does not fail.
 _DEFAULT_BGGR_SAMPLE = "image_samples/bayer_conc_a.dng"
-_CFA_PHASE_PASS_RE = re.compile(r"^\[CFA PHASE\] ALL PASS\s*$")
 _CFA_COLOR_RE = re.compile(r"^\[CFA COLOR\]\s+(.*)\[(PASS|FAIL)\]\s*$")
 # R2 sized decode gate (AC5 output extent / AC5-D crop-vs-scale / AC6 memory).
 _DEFAULT_SIZED_DECODE_BIN = "native/build/test_sized_decode"
 # ceyx-gpu-orient productionization plan Task 5 / gate G-A.
 _DEFAULT_STAGE4_ORIENTED_BIN = "native/build/test_stage4_oriented"
-_DEFAULT_ABI_LAYOUT_BIN = "native/build/test_abi_layout"
-_DEFAULT_PRODUCTION_DYLIB = "native/build/libdng_decoder_native.dylib"
 # Decision 4-b (2026-10-02): verify_yuv420_encode.py gates ceyx_encode_harness's
 # dumped JPEG pairs; wired into this LOCAL runner only (CI stays compile-only).
 _DEFAULT_ENCODE_HARNESS = "native/build/ceyx_encode_harness"
@@ -489,25 +485,6 @@ def _parse_attached_devices(adb: str) -> tuple[list[str], str]:
         if len(parts) >= 2 and parts[1] == "device":
             devices.append(parts[0])
     return devices, proc.stdout
-
-
-def _adb_device_attached(adb: str) -> bool:
-    """Best-effort check for at least one authorized ADB device.
-
-    Returns False (never raises) when adb is missing/not on PATH, the
-    `adb devices` invocation fails, or no device is currently in the
-    'device' state. Used only to decide whether `--platform all` should
-    gracefully skip Android cases; the explicit `--platform android` path
-    still hard-fails via `_resolve_serial`/`ap.error` so an explicit
-    request is never silently skipped.
-    """
-    if not adb:
-        return False
-    try:
-        devices, _raw = _parse_attached_devices(adb)
-    except (RuntimeError, OSError):
-        return False
-    return bool(devices)
 
 
 def _resolve_serial(adb: str, requested: Optional[str]) -> str:
@@ -629,7 +606,6 @@ def _adb_stage_binaries(
     adb: str,
     serial: str,
     test_decode_local: Path,
-    probe_local: Optional[Path],
     shared_libs: list[Path],
     lossless_local: Path,
     lossy_local: Path,
@@ -640,15 +616,13 @@ def _adb_stage_binaries(
     Steps:
     1. adb shell rm -rf <remote_dir> && mkdir -p <remote_dir>/artifacts <remote_dir>/samples
     2. adb push test_decode_android -> <remote_dir>/
-    3. adb push test_android_vulkan_capability -> <remote_dir>/ (if exists)
-    4. adb push shared libs -> <remote_dir>/ (if any)
-    5. adb push lossless.dng -> <remote_dir>/samples/
-    6. adb push lossy.dng -> <remote_dir>/samples/
+    3. adb push shared libs -> <remote_dir>/ (if any)
+    4. adb push lossless.dng -> <remote_dir>/samples/
+    5. adb push lossy.dng -> <remote_dir>/samples/
     """
     remote_artifacts = f"{remote_dir}/artifacts"
     remote_samples = f"{remote_dir}/samples"
     remote_bin = f"{remote_dir}/test_decode_android"
-    remote_probe = f"{remote_dir}/test_android_vulkan_capability"
 
     # Clean and create directories
     _adb_cmd(adb, serial, "shell",
@@ -659,11 +633,6 @@ def _adb_stage_binaries(
     _adb_cmd(adb, serial, "push", str(test_decode_local), remote_bin)
     _adb_cmd(adb, serial, "shell", f"chmod 755 {shlex.quote(remote_bin)}")
 
-    # Push probe binary (optional)
-    if probe_local and probe_local.exists():
-        _adb_cmd(adb, serial, "push", str(probe_local), remote_probe)
-        _adb_cmd(adb, serial, "shell", f"chmod 755 {shlex.quote(remote_probe)}")
-
     # Push shared libraries if this build needs any sidecar .so files.
     for lib in shared_libs:
         _adb_cmd(adb, serial, "push", str(lib), f"{remote_dir}/{lib.name}")
@@ -671,22 +640,6 @@ def _adb_stage_binaries(
     # Push DNG samples
     _adb_cmd(adb, serial, "push", str(lossless_local), f"{remote_samples}/{lossless_local.name}")
     _adb_cmd(adb, serial, "push", str(lossy_local), f"{remote_samples}/{lossy_local.name}")
-
-
-def _adb_run_vulkan_probe(adb: str, serial: str, remote_dir: str) -> None:
-    """Run Vulkan capability probe on device. Raise RuntimeError if fails."""
-    remote_probe = f"{remote_dir}/test_android_vulkan_capability"
-    probe_cmd = (
-        f"cd {shlex.quote(remote_dir)} && "
-        f"export LD_LIBRARY_PATH={shlex.quote(remote_dir)}:$LD_LIBRARY_PATH && "
-        f"{shlex.quote(remote_probe)}"
-    )
-    probe_proc = _adb_cmd(adb, serial, "shell", probe_cmd, check=False)
-    if probe_proc.returncode != 0:
-        raise RuntimeError(
-            "Android Vulkan capability probe failed; "
-            "device cannot run the configured Halide Vulkan AOT target"
-        )
 
 
 def _adb_pidof(adb: str, serial: str, process_name: str) -> list[str]:
@@ -1357,7 +1310,7 @@ def _run_android_device_handoff(
 
 
 # ---------------------------------------------------------------------------
-# CFA phase gates (2026-08-16)
+# Harness cases
 # ---------------------------------------------------------------------------
 
 def _run_sized_decode_case(cwd: Path, binary: Path, dng_path: str) -> CfaCheckResult:
@@ -1456,41 +1409,6 @@ def _run_stage4_oriented_case(cwd: Path, binary: Path, dng_path: str, repeat: in
     )
 
 
-def _run_cfa_phase_case(cwd: Path, binary: Path) -> CfaCheckResult:
-    """Run the four-Bayer-phase synthetic unit check (test_cfa_phase).
-
-    Requires exit 0 AND the '[CFA PHASE] ALL PASS' marker: exit code alone is
-    not enough of a contract for a tool whose whole job is asserting pixels.
-    """
-    proc = subprocess.run(
-        [str(binary)],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    output = proc.stdout
-    all_pass = any(_CFA_PHASE_PASS_RE.match(line) for line in output.splitlines())
-    if proc.returncode != 0 or not all_pass:
-        print(output, end="" if output.endswith("\n") else "\n")
-        return CfaCheckResult(
-            name="CFA phase (RGGB/BGGR/GRBG/GBRG)",
-            status="FAIL",
-            detail=f"exit={proc.returncode} all_pass_marker={all_pass}",
-        )
-    detail = next(
-        (line for line in output.splitlines() if line.startswith("[CFA PHASE] ALL PASS")),
-        "ALL PASS",
-    )
-    print(f"[CFA PHASE GATE] {detail}")
-    return CfaCheckResult(
-        name="CFA phase (RGGB/BGGR/GRBG/GBRG)",
-        status="PASS",
-        detail="all four phases exact on both the Halide AOT kernel and the CPU reference",
-    )
-
-
 def _run_encode_yuv420_case(
     cwd: Path, harness: Path, real_frame: str, dump_dir: Path
 ) -> CfaCheckResult:
@@ -1532,104 +1450,6 @@ def _run_encode_yuv420_case(
                               detail=f"verify_yuv420_encode exit={verify_proc.returncode}")
     return CfaCheckResult(name=_ENCODE_CASE_NAME, status="PASS",
                           detail="every dumped yuv420/rgba8 pair agreed")
-
-
-def _run_abi_layout_case(cwd: Path, binary: Path) -> CfaCheckResult:
-    """S-3: run test_abi_layout (native/tests/test_abi_layout.cpp), which pins
-    DngResult / CeyxStillResult / CeyxEncodeOptions offsets and
-    sizes at runtime (mirroring dng_bindings.dart's DngResult struct, per
-    project rule G-17). Requires exit 0 AND the 'ABI_LAYOUT_OK' marker —
-    exit code alone is not enough of a contract for a tool whose whole job is
-    asserting offsets (same rationale as the CFA-phase / sized-decode gates).
-    """
-    proc = subprocess.run(
-        [str(binary)],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    output = proc.stdout
-    ok = any(line.strip() == "ABI_LAYOUT_OK" for line in output.splitlines())
-    if proc.returncode != 0 or not ok:
-        print(output, end="" if output.endswith("\n") else "\n")
-        return CfaCheckResult(
-            name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
-            status="FAIL",
-            detail=f"exit={proc.returncode} ok_marker={ok}",
-        )
-    print("[ABI LAYOUT GATE] ABI_LAYOUT_OK")
-    return CfaCheckResult(
-        name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
-        status="PASS",
-        detail="every pinned struct offset/size and error-code value matched",
-    )
-
-
-def _run_orient_symbol_absence_case(
-    cwd: Path, dylib_path: Path, nm_out_path: Path
-) -> CfaCheckResult:
-    """S-2: assert the oracle-only orientation symbol never re-enters the
-    shipped production dylib (native/include/ceyx_orient.h's
-    CEYX_ORIENT_ORACLE_ONLY contract), with a positive control proving the
-    instrument can find symbols in this exact file.
-
-    CRITICAL: nm output is written to `nm_out_path` and searched in Python —
-    never `nm | grep -q` in a pipefail shell, where a FOUND symbol makes nm
-    die on SIGPIPE and inverts the check (see run_decode_matrix.py caller for
-    the red-state proof this was checked against).
-    """
-    name = "Orient symbol absence (ceyx_orient_rgba not in production dylib)"
-    if not dylib_path.exists():
-        return CfaCheckResult(
-            name=name, status="SKIP", detail=f"dylib not built: {dylib_path}"
-        )
-    proc = subprocess.run(
-        ["nm", "-gU", str(dylib_path)],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    nm_out_path.parent.mkdir(parents=True, exist_ok=True)
-    nm_out_path.write_text(proc.stdout, encoding="utf-8")
-    if proc.returncode != 0:
-        return CfaCheckResult(
-            name=name, status="FAIL",
-            detail=f"nm exit={proc.returncode}; see {nm_out_path}",
-        )
-    lines = nm_out_path.read_text(encoding="utf-8").splitlines()
-    forbidden_present = any("ceyx_orient_rgba" in line for line in lines)
-    control_present = any(
-        "ceyx_decode_into_buffer_oriented" in line for line in lines
-    )
-    if forbidden_present:
-        return CfaCheckResult(
-            name=name, status="FAIL",
-            detail=(
-                "ceyx_orient_rgba found exported in production dylib "
-                f"({dylib_path}); CEYX_ORIENT_ORACLE_ONLY violated. See {nm_out_path}"
-            ),
-        )
-    if not control_present:
-        return CfaCheckResult(
-            name=name, status="FAIL",
-            detail=(
-                "positive control ceyx_decode_into_buffer_oriented NOT found in "
-                f"{dylib_path} — the instrument cannot find symbols in this file, "
-                f"so the absence above is not trustworthy. See {nm_out_path}"
-            ),
-        )
-    print(
-        "[ORIENT SYMBOL GATE] ceyx_orient_rgba absent; "
-        "ceyx_decode_into_buffer_oriented present (positive control OK)"
-    )
-    return CfaCheckResult(
-        name=name, status="PASS",
-        detail="oracle symbol absent from shipped dylib; positive control present",
-    )
 
 
 def _run_cfa_color_case(
@@ -2845,22 +2665,7 @@ def main() -> int:
         default=False,
         help="Disable the device handoff harness case even if the default binary exists.",
     )
-    # --- CFA phase gates (2026-08-16) ---
-    ap.add_argument(
-        "--cfa-phase-harness",
-        default="",
-        help=(
-            "Four-Bayer-phase unit check binary (relative to repo-root). "
-            f"Auto-enabled when the default build output exists ({_DEFAULT_CFA_PHASE_BIN}); "
-            "pass --no-cfa-phase-harness to skip explicitly."
-        ),
-    )
-    ap.add_argument(
-        "--no-cfa-phase-harness",
-        action="store_true",
-        default=False,
-        help="Disable the four-phase CFA unit check even if the default binary exists.",
-    )
+    # --- Harness cases ---
     ap.add_argument(
         "--cfa-color-harness",
         default="",
@@ -2904,41 +2709,6 @@ def main() -> int:
         action="store_true",
         default=False,
         help="Disable the Stage4 oriented gate even if the default binary exists.",
-    )
-    ap.add_argument(
-        "--abi-layout-harness",
-        default="",
-        help=(
-            "S-3: test_abi_layout binary (relative to repo-root), pinning "
-            "DngResult/CeyxStillResult/CeyxEncodeOptions offsets and "
-            "sizes at runtime (project rule G-17). Auto-enabled when the default "
-            f"build output exists ({_DEFAULT_ABI_LAYOUT_BIN}); pass "
-            "--no-abi-layout-harness to skip explicitly."
-        ),
-    )
-    ap.add_argument(
-        "--no-abi-layout-harness",
-        action="store_true",
-        default=False,
-        help="Disable the ABI layout gate even if the default binary exists.",
-    )
-    ap.add_argument(
-        "--orient-symbol-absence-gate",
-        default="",
-        help=(
-            "S-2: production dylib path (relative to repo-root) to check for "
-            "absence of the oracle-only ceyx_orient_rgba symbol, with a positive "
-            "control (ceyx_decode_into_buffer_oriented) that must be present. "
-            "Auto-enabled when the default build output exists "
-            f"({_DEFAULT_PRODUCTION_DYLIB}); pass --no-orient-symbol-absence-gate "
-            "to skip explicitly."
-        ),
-    )
-    ap.add_argument(
-        "--no-orient-symbol-absence-gate",
-        action="store_true",
-        default=False,
-        help="Disable the orient symbol-absence gate even if the default dylib exists.",
     )
     ap.add_argument(
         "--encode-harness",
@@ -3051,9 +2821,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--platform",
-        choices=("all", "macos", "android"),
-        default="all",
-        help="Which platform(s) to test: all (default), macos, or android.",
+        choices=("host", "android"),
+        default="host",
+        help="host (default): the build host's binaries; android: the attached device over adb.",
     )
     ap.add_argument(
         "--android-cooldown-sec",
@@ -3116,41 +2886,15 @@ def main() -> int:
     root = Path(args.repo_root).resolve()
 
     # --- Platform flags ---
-    requested_android_test_decode = args.android_test_decode
+    # One platform per run: the host matrix runs from the gpu-decode test
+    # group, the Android matrix from the phone group (run_tests.py), so the
+    # matrix never runs twice in one test run.
     if not args.android_test_decode:
         args.android_test_decode = _DEFAULT_ANDROID_TEST_DECODE
-    default_android_bin = (root / args.android_test_decode).resolve()
-    android_enabled = args.platform == "android" or (
-        args.platform == "all" and default_android_bin.exists()
-    )
-    macos_enabled = args.platform in ("all", "macos")
-    if args.platform == "all" and not android_enabled:
-        if requested_android_test_decode:
-            # An explicit --android-test-decode path is a statement of
-            # intent, not a best-effort probe. Silently falling back to
-            # macOS-only here reopens the dead-gate failure mode (missing
-            # binary + no output + green report), so hard-fail instead of
-            # printing [SKIP] and continuing.
-            ap.error(
-                f"--android-test-decode explicitly requested but not found: "
-                f"{default_android_bin}"
-            )
-        else:
-            print(f"[SKIP] Android binary not found; skipping Android: {default_android_bin}")
-            _record_skip("android", "android-binary-absent", declared=True)
+    android_enabled = args.platform == "android"
+    macos_enabled = args.platform == "host"
 
-    # `--platform all` (default) is a best-effort "test whatever is
-    # available" mode: if the Android binary exists but no ADB device is
-    # attached/authorized (or adb itself is missing), skip Android cases
-    # gracefully instead of hard-failing the whole matrix run. An explicit
-    # `--platform android` request is unaffected and still hard-fails below
-    # (via _resolve_serial / ap.error) when no device is available.
-    if args.platform == "all" and android_enabled and not _adb_device_attached(args.adb):
-        print("[SKIP] no ADB device attached; skipping Android cases")
-        _record_skip("android", "no-adb-device", declared=True)
-        android_enabled = False
-
-    # Validate macOS binary only when macOS testing is enabled
+    # Validate the host binary only when the host matrix runs
     bin_path = None
     if macos_enabled:
         bin_path = (root / args.test_decode).resolve()
@@ -3232,6 +2976,7 @@ def main() -> int:
     sha_entries_by_id: dict[str, dict[str, str]] = {}
 
     agg_results: list[AggResult] = []
+    host_case_failures = 0  # host cases that errored; the run continues past them
     if macos_enabled:
         for case_name, cmd, env in cases:
             runs: list[RunResult] = []
@@ -3249,8 +2994,11 @@ def main() -> int:
                     run = _run_case(artifact_dir, cmd, case_name, env)
                     runs.append(run)
                 except RuntimeError as exc:
+                    # A failed host case is counted and the run goes on, so one
+                    # failure never hides the harness cases after it.
                     print(f"  ERROR: {exc}")
-                    raise SystemExit(1)
+                    host_case_failures += 1
+                    break
 
                 if fixture_key is not None:
                     case_artifact_map = _stage_halide_artifacts(
@@ -3292,7 +3040,8 @@ def main() -> int:
                         root,
                     )
 
-            agg_results.append(AggResult(case_name=case_name, runs=runs))
+            if runs:
+                agg_results.append(AggResult(case_name=case_name, runs=runs))
 
     # --- Android test execution ---
     android_agg_results: list[AggResult] = []
@@ -3365,15 +3114,11 @@ def main() -> int:
             shared_libs.append(libcxx)
             seen_libs.add(resolved)
 
-        # Probe binary (optional but recommended)
-        probe_bin = android_bin.parent / "test_android_vulkan_capability"
-
         # Push files to device
         print("[INFO] Pushing binaries and samples to Android device...")
         try:
             _adb_stage_binaries(
                 adb, android_serial, android_bin,
-                probe_bin if probe_bin.exists() else None,
                 shared_libs,
                 Path(lossless), Path(lossy),
                 args.android_remote_dir,
@@ -3381,18 +3126,6 @@ def main() -> int:
         except subprocess.CalledProcessError as exc:
             print(f"  ERROR: ADB staging failed: {exc}")
             raise SystemExit(1)
-
-        # Vulkan capability check
-        if probe_bin.exists():
-            print("[INFO] Running Vulkan capability probe...")
-            try:
-                _adb_run_vulkan_probe(adb, android_serial, args.android_remote_dir)
-            except RuntimeError as exc:
-                print(f"  ERROR: {exc}")
-                raise SystemExit(1)
-        else:
-            print(f"[SKIP] Vulkan capability probe binary not found; skipping probe: {probe_bin}")
-            _record_skip("android-vulkan-probe", "binary-not-built", declared=True)
 
         # Build and run Android cases
         remote_lossless = f"{args.android_remote_dir}/samples/{Path(lossless).name}"
@@ -3592,7 +3325,7 @@ def main() -> int:
                     _record_skip("device-handoff-lossy", result.skip_reason)
         except RuntimeError as exc:
             print(f"  ERROR: {exc}")
-            raise SystemExit(1)
+            host_case_failures += 1
 
     ffi_results: list[FfiAggResult] = []
     if macos_enabled and args.ffi_harness:
@@ -3619,7 +3352,8 @@ def main() -> int:
                 )
             except RuntimeError as exc:
                 print(f"  ERROR: {exc}")
-                raise SystemExit(1)
+                host_case_failures += 1
+                continue
             for i in range(args.repeat):
                 print(f"[FFI {i+1}/{args.repeat}] {sample_name}")
                 try:
@@ -3627,7 +3361,8 @@ def main() -> int:
                                         dng_path, ffi_env, ffi_artifact_dir)
                 except RuntimeError as exc:
                     print(f"  ERROR: {exc}")
-                    raise SystemExit(1)
+                    host_case_failures += 1
+                    break
                 runs.append(run)
                 # C4 (plan §6.5/§6.7): print per RAW case only -- empty on DNG
                 # cases and on any RAW case run without CEYX_RAW_TIMING_LOG=1.
@@ -3645,7 +3380,8 @@ def main() -> int:
                         for k in ordered_keys if k in run.raw_timing
                     )
                     print(f"  [RawTiming] {fields}")
-            ffi_results.append(FfiAggResult(sample_name=sample_name, runs=runs))
+            if runs:
+                ffi_results.append(FfiAggResult(sample_name=sample_name, runs=runs))
 
         # R2.5-T6 (plan §6.5, R1 parking item): generic RAW-route FFI case,
         # so [RawTiming] appears in matrix output. Same harness/ABI as the
@@ -3679,7 +3415,8 @@ def main() -> int:
                         )
                     except RuntimeError as exc:
                         print(f"  ERROR: {exc}")
-                        raise SystemExit(1)
+                        host_case_failures += 1
+                        break
                     raw_runs.append(raw_run)
                     if raw_run.raw_timing:
                         ordered_keys = (
@@ -3704,40 +3441,17 @@ def main() -> int:
                             "[RawTiming] line (CEYX_RAW_TIMING_LOG=1 was set) "
                             "-- instrumentation regression."
                         )
-                        raise SystemExit(1)
-                ffi_results.append(FfiAggResult(sample_name=raw_sample_name, runs=raw_runs))
-                if raw_runs and all(run.rgb_match_skipped for run in raw_runs):
-                    # Declared: no staged Halide test-render baseline exists for
-                    # the RAW route by design (_stage_ffi_test_render is
-                    # DNG-only). The case executed and its contract passed;
-                    # only this sub-check has nothing to compare against.
-                    _record_skip("ffi-raw-rgb-match", "no-raw-baseline-by-design",
-                                 declared=True)
+                        host_case_failures += 1
+                if raw_runs:
+                    ffi_results.append(FfiAggResult(sample_name=raw_sample_name, runs=raw_runs))
         else:
             _record_skip("ffi-raw", "opted-out")
 
-    # --- CFA phase gates (2026-08-16) ---
+    # --- Harness cases ---
     # Same auto-enable pattern as the FFI / handoff harnesses: run when the
     # default binary exists, [SKIP] when it does not.
     cfa_results: list[CfaCheckResult] = []
     if macos_enabled:
-        if args.no_cfa_phase_harness:
-            _record_skip("cfa-phase", "opted-out")
-        else:
-            cfa_phase_bin, skip_result = _resolve_optional_harness(
-                ap, root,
-                requested_path=args.cfa_phase_harness,
-                default_path=_DEFAULT_CFA_PHASE_BIN,
-                case_name="cfa-phase",
-                not_found_error="CFA phase harness not found",
-                skip_message_prefix="[SKIP] CFA phase harness not built; skipping",
-                result_name="CFA phase (RGGB/BGGR/GRBG/GBRG)",
-            )
-            if skip_result is not None:
-                cfa_results.append(skip_result)
-            else:
-                cfa_results.append(_run_cfa_phase_case(root, cfa_phase_bin))
-
         if not args.no_bggr_case:
             requested_bggr = bool(args.bggr_sample)
             bggr_sample = Path(args.bggr_sample or _DEFAULT_BGGR_SAMPLE)
@@ -3818,48 +3532,6 @@ def main() -> int:
         else:
             _record_skip("stage4-oriented", "opted-out")
 
-        # S-3: ABI layout gate. Same auto-enable/SKIP contract as the harnesses
-        # above: a gate nobody knows to invoke is a gate that silently stops
-        # being run, so it is registered here rather than left standalone.
-        if not args.no_abi_layout_harness:
-            abi_layout_bin, skip_result = _resolve_optional_harness(
-                ap, root,
-                requested_path=args.abi_layout_harness,
-                default_path=_DEFAULT_ABI_LAYOUT_BIN,
-                case_name="abi-layout",
-                not_found_error="ABI layout harness not found",
-                skip_message_prefix="[SKIP] ABI layout harness not built; skipping",
-                result_name="ABI layout (DngResult/CeyxStillResult/CeyxEncodeOptions)",
-            )
-            if skip_result is not None:
-                cfa_results.append(skip_result)
-            else:
-                cfa_results.append(_run_abi_layout_case(root, abi_layout_bin))
-        else:
-            _record_skip("abi-layout", "opted-out")
-
-        # S-2: orient symbol-absence gate. Same auto-enable/SKIP contract.
-        if not args.no_orient_symbol_absence_gate:
-            orient_dylib, skip_result = _resolve_optional_harness(
-                ap, root,
-                requested_path=args.orient_symbol_absence_gate,
-                default_path=_DEFAULT_PRODUCTION_DYLIB,
-                case_name="orient-symbol-absence",
-                not_found_error="Production dylib not found",
-                skip_message_prefix="[SKIP] Production dylib not built; skipping orient symbol-absence gate",
-                result_name="Orient symbol absence (ceyx_orient_rgba not in production dylib)",
-                missing_kind="dylib",
-            )
-            if skip_result is not None:
-                cfa_results.append(skip_result)
-            else:
-                nm_out_path = artifact_dir / "orient_symbol_nm_output.txt"
-                cfa_results.append(
-                    _run_orient_symbol_absence_case(root, orient_dylib, nm_out_path)
-                )
-        else:
-            _record_skip("orient-symbol-absence", "opted-out")
-
         # Decision 4-b: yuv420 encode content gate. Same auto-enable/SKIP
         # contract as the harnesses above; every SKIP here is non-declared.
         requested_encode_harness = bool(args.encode_harness)
@@ -3939,7 +3611,7 @@ def main() -> int:
         + sum(1 for result in handoff_results if result.status != "SKIP")
         + sum(1 for check in cfa_results if check.status != "SKIP")
     )
-    failed = sum(1 for check in cfa_results if check.status == "FAIL")
+    failed = sum(1 for check in cfa_results if check.status == "FAIL") + host_case_failures
     if gate_failed and failed == 0:
         failed = 1  # PSNR gate failure (the PSNR loop tracks a flag, not a count)
     if not sha_ok:

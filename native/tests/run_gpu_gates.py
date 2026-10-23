@@ -15,9 +15,12 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                      ignored by a build that does not implement it);
                   2. every file must decode (rc 0) in both children;
                   3. the SHA-256 of every output must be equal.
-  idle-memory   One child process: allocated-size floor before the first decode,
+  idle-memory   Two child processes, natural and CEYX_GPU_MEMORY_MODEL=discrete,
+                each judged alone: allocated-size floor before the first decode,
                 decode burst, ceyx_native_idle_shrink(0), allocated size again.
-                Pass iff after - floor <= --tolerance-mib (default 16).
+                Pass iff after - floor <= --tolerance-mib (default 16) in both;
+                the forced child fails when its capability record reports
+                unified_memory=1 (override not honoured).
                 Allocated size = ceyx_debug_gpu_device_allocated_bytes (Metal
                 MTLDevice.currentAllocatedSize; Vulkan VK_EXT_memory_budget
                 heapUsage summed over device-local heaps), the same call on every
@@ -45,6 +48,16 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                 (its mosaic is not 2 B/px). "down" sums D2H and D2D because the
                 device-to-host-slot copy is counted as either kind depending on
                 how the slot is bound. No threshold is tuned after seeing numbers.
+
+  all           The three gates above from two child processes, natural and
+                forced-discrete. Each child: allocated-size floor, the
+                --repeats decode burst over the corpus (hashes from its first
+                pass), the transfer-bytes decodes, allocated size after
+                decoding, ceyx_native_idle_shrink(0), allocated size again.
+                bit-exact compares the two children, transfer-bytes judges
+                each, idle-memory judges each. Every rule above
+                is unchanged; exit 1 if any gate fails, else 77 if any gate
+                declared a skip, else 0.
 
 The children are this same script with --worker, so the library is loaded in
 the process whose allocations are measured.
@@ -139,6 +152,19 @@ def device_allocated_bytes(lib):
     return value.value if lib.ceyx_debug_gpu_device_allocated_bytes(ctypes.byref(value)) == 0 else None
 
 
+def transfer_decodes(lib, files):
+    """Per file: a warm-up decode (not counted), counter reset, the counted decode."""
+    out = {}
+    for f in files:
+        decode_file(lib, f)
+        lib.ceyx_debug_gpu_transfer_counters_reset()
+        rc, _digest, width, height = decode_file(lib, f)
+        bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
+        lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
+        out[f] = {"rc": rc, "px": width * height, "bytes": list(bytes_out)}
+    return out
+
+
 def worker(args):
     lib = load_library(library_path(args.build_dir))
     files = [os.path.join(ROOT, f) for f in args.corpus]
@@ -148,26 +174,22 @@ def worker(args):
             rc, digest, _w, _h = decode_file(lib, f)
             out["files"][f] = {"rc": rc, "sha256": digest}
     elif args.mode == "transfer":
-        for f in files:
-            decode_file(lib, f)  # warm-up, not counted
-            lib.ceyx_debug_gpu_transfer_counters_reset()
-            rc, _digest, width, height = decode_file(lib, f)
-            bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
-            lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
-            out["files"][f] = {"rc": rc, "px": width * height, "bytes": list(bytes_out)}
-    else:
+        out["files"] = transfer_decodes(lib, files)
+    else:  # memory, or all = memory with the hashes and the transfer decodes folded in
         floor = device_allocated_bytes(lib)
         if floor is None:
             out["unavailable"] = f"ceyx_debug_gpu_device_allocated_bytes answered -1 on {platform.system()}"
-        else:
-            out["floor_bytes"] = floor
-            for _ in range(args.repeats):
-                for f in files:
-                    rc, _digest, _w, _h = decode_file(lib, f)
-                    out["files"][f] = {"rc": rc}
-            out["after_decode_bytes"] = device_allocated_bytes(lib)
-            out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0, None, None, 0)
-            out["after_idle_bytes"] = device_allocated_bytes(lib)
+        out["floor_bytes"] = floor
+        for _ in range(args.repeats):
+            for f in files:
+                rc, digest, _w, _h = decode_file(lib, f)
+                entry = out["files"].setdefault(f, {"rc": rc, "sha256": digest})
+                entry["rc"] = entry["rc"] or rc
+        if args.mode == "all":
+            out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_ROUTES.values()])
+        out["after_decode_bytes"] = device_allocated_bytes(lib)
+        out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0, None, None, 0)
+        out["after_idle_bytes"] = device_allocated_bytes(lib)
     print("WORKER_JSON=" + json.dumps(out), flush=True)
     lib.ceyx_native_release_gpu()
     return 0
@@ -189,9 +211,9 @@ def run_child(args, mode, forced):
     return proc.returncode, payload, proc.stderr
 
 
-def gate_bit_exact(args):
-    rc_n, natural, _err_n = run_child(args, "hash", forced=False)
-    rc_f, forced, err_f = run_child(args, "hash", forced=True)
+def judge_bit_exact(natural_run, forced_run):
+    """Each run = (rc, payload, stderr) of a child whose payload["files"] holds rc + sha256 per file."""
+    (rc_n, natural, _err_n), (rc_f, forced, err_f) = natural_run, forced_run
     if rc_n != 0 or natural is None or rc_f != 0 or forced is None:
         print(f"GATE bit-exact FAIL: worker crashed (natural rc={rc_n} forced rc={rc_f})\n{err_f[-2000:]}")
         return 1
@@ -216,31 +238,41 @@ def gate_bit_exact(args):
     return 1 if bad else 0
 
 
-def gate_idle_memory(args):
-    rc, payload, err = run_child(args, "memory", forced=False)
+def judge_idle_memory(run, tolerance_mib, forced):
+    label = "forced-discrete" if forced else "natural"
+    rc, payload, err = run
     if rc != 0 or payload is None:
-        print(f"GATE idle-memory FAIL: worker crashed rc={rc}\n{err[-2000:]}")
+        print(f"GATE idle-memory FAIL: {label} worker crashed rc={rc}\n{err[-2000:]}")
+        return 1
+    if forced and capability_unified(err) is not False:
+        print(f"GATE idle-memory FAIL: override not honoured - {ENV_NAME}=discrete child printed no "
+              "capability line with unified_memory=0")
         return 1
     if "unavailable" in payload:
-        print(f"GATE idle-memory SKIP: {payload['unavailable']}")
+        print(f"GATE idle-memory SKIP: {label} {payload['unavailable']}")
         return SKIP_RC
     if any(v["rc"] != 0 for v in payload["files"].values()):
-        print(f"GATE idle-memory FAIL: a decode failed {payload['files']}")
+        print(f"GATE idle-memory FAIL: {label} a decode failed {payload['files']}")
         return 1
     mib = 1 << 20
     floor, peak, after = payload["floor_bytes"], payload["after_decode_bytes"], payload["after_idle_bytes"]
     if peak is None or after is None:
-        print("GATE idle-memory FAIL: the allocated-size query stopped answering after the first decode")
+        print(f"GATE idle-memory FAIL: {label} the allocated-size query stopped answering after the first decode")
         return 1
-    print(f"idle-memory floor={floor / mib:.1f}MiB after_decode={peak / mib:.1f}MiB "
+    print(f"idle-memory {label} floor={floor / mib:.1f}MiB after_decode={peak / mib:.1f}MiB "
           f"after_idle={after / mib:.1f}MiB shrink_released={payload['shrink_released_bytes'] / mib:.1f}MiB")
     if peak <= floor:
-        print("GATE idle-memory FAIL: allocated size did not rise during decodes - instrument cannot see the allocation")
+        print(f"GATE idle-memory FAIL: {label} allocated size did not rise during decodes - "
+              "instrument cannot see the allocation")
         return 1
     over = (after - floor) / mib
-    ok = over <= args.tolerance_mib
-    print(f"GATE idle-memory {'PASS' if ok else 'FAIL'}: residual {over:.1f}MiB, tolerance {args.tolerance_mib}MiB")
+    ok = over <= tolerance_mib
+    print(f"GATE idle-memory {'PASS' if ok else 'FAIL'} {label}: residual {over:.1f}MiB, tolerance {tolerance_mib}MiB")
     return 0 if ok else 1
+
+
+def idle_verdict(rcs):
+    return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
 
 
 def expected_transfer(unified, px):
@@ -258,46 +290,78 @@ def capability_unified(stderr_text):
     return None
 
 
-def gate_transfer_bytes(args):
+def judge_transfer(run, forced, counted):
+    """Mismatch count of one child; counted(payload) = its per-file transfer entries."""
+    label = "forced-discrete" if forced else "natural"
+    rc, payload, err = run
+    if rc != 0 or payload is None:
+        print(f"GATE transfer-bytes FAIL: {label} worker crashed rc={rc}\n{err[-2000:]}")
+        return 1
+    unified = capability_unified(err)
+    if unified is None:
+        print(f"GATE transfer-bytes FAIL: {label} child printed no 'ev=capability' line, the arm is unknown")
+        return 1
+    if forced and unified:
+        print(f"GATE transfer-bytes FAIL: override not honoured - {ENV_NAME}=discrete child reports unified_memory=1")
+        return 1
+    arm = "unified" if unified else "discrete"
     bad = 0
-    for forced in (False, True):
-        label = "forced-discrete" if forced else "natural"
-        rc, payload, err = run_child(args, "transfer", forced=forced)
-        if rc != 0 or payload is None:
-            print(f"GATE transfer-bytes FAIL: {label} worker crashed rc={rc}\n{err[-2000:]}")
-            return 1
-        unified = capability_unified(err)
-        if unified is None:
-            print(f"GATE transfer-bytes FAIL: {label} child printed no 'ev=capability' line, the arm is unknown")
-            return 1
-        if forced and unified:
-            print(f"GATE transfer-bytes FAIL: override not honoured - {ENV_NAME}=discrete child reports unified_memory=1")
-            return 1
-        arm = "unified" if unified else "discrete"
-        for route, relative in TRANSFER_ROUTES.items():
-            entry = payload["files"][os.path.join(ROOT, relative)]
-            if entry["rc"] != 0:
-                print(f"GATE transfer-bytes FAIL: {label} {route} decode rc={entry['rc']}")
-                bad += 1
-                continue
-            counters = entry["bytes"]
-            observed = (counters[KIND_HOST_TO_DEVICE], counters[KIND_DEVICE_TO_HOST] + counters[KIND_DEVICE_TO_DEVICE],
-                        counters[KIND_CPU_COPY])
-            expected = expected_transfer(unified, entry["px"])
-            for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
-                ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
-                print(f"transfer-bytes {label} arm={arm} route={route} {name} expected={want} observed={got} "
-                      f"{'ok' if ok else 'MISMATCH'}")
-                bad += 0 if ok else 1
+    for route, relative in TRANSFER_ROUTES.items():
+        entry = counted(payload)[os.path.join(ROOT, relative)]
+        if entry["rc"] != 0:
+            print(f"GATE transfer-bytes FAIL: {label} {route} decode rc={entry['rc']}")
+            bad += 1
+            continue
+        counters = entry["bytes"]
+        observed = (counters[KIND_HOST_TO_DEVICE], counters[KIND_DEVICE_TO_HOST] + counters[KIND_DEVICE_TO_DEVICE],
+                    counters[KIND_CPU_COPY])
+        expected = expected_transfer(unified, entry["px"])
+        for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
+            ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
+            print(f"transfer-bytes {label} arm={arm} route={route} {name} expected={want} observed={got} "
+                  f"{'ok' if ok else 'MISMATCH'}")
+            bad += 0 if ok else 1
+    return bad
+
+
+def transfer_verdict(bad):
     print(f"GATE transfer-bytes {'FAIL' if bad else 'PASS'} mismatches={bad}")
     return 1 if bad else 0
 
 
+def gate_bit_exact(args):
+    return judge_bit_exact(run_child(args, "hash", forced=False), run_child(args, "hash", forced=True))
+
+
+def gate_idle_memory(args):
+    return idle_verdict([judge_idle_memory(run_child(args, "memory", forced=forced), args.tolerance_mib, forced)
+                         for forced in (False, True)])
+
+
+def gate_transfer_bytes(args):
+    return transfer_verdict(sum(judge_transfer(run_child(args, "transfer", forced=forced), forced,
+                                               lambda payload: payload["files"]) for forced in (False, True)))
+
+
+def gate_all(args):
+    natural, forced = run_child(args, "all", forced=False), run_child(args, "all", forced=True)
+    rcs = [judge_bit_exact(natural, forced),
+           transfer_verdict(sum(judge_transfer(run, is_forced, lambda payload: payload["transfer"])
+                                for run, is_forced in ((natural, False), (forced, True)))),
+           idle_verdict([judge_idle_memory(natural, args.tolerance_mib, False),
+                         judge_idle_memory(forced, args.tolerance_mib, True)])]
+    return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
+
+
+GATES = {"bit-exact": gate_bit_exact, "idle-memory": gate_idle_memory,
+         "transfer-bytes": gate_transfer_bytes, "all": gate_all}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("gate", nargs="?", choices=("bit-exact", "idle-memory", "transfer-bytes"))
+    ap.add_argument("gate", nargs="?", choices=tuple(GATES))
     ap.add_argument("--worker", action="store_true")
-    ap.add_argument("--mode", choices=("hash", "memory", "transfer"))
+    ap.add_argument("--mode", choices=("hash", "memory", "transfer", "all"))
     ap.add_argument("--corpus", nargs="+", default=CORPUS_DEFAULT, help="repo-relative files")
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
     ap.add_argument("--repeats", type=int, default=REPEATS_DEFAULT)
@@ -313,8 +377,7 @@ def main():
     if missing or not os.path.isfile(library_path(args.build_dir)):
         print(f"GATE {args.gate} FAIL: missing input {missing or library_path(args.build_dir)}")
         sys.exit(1)
-    sys.exit({"bit-exact": gate_bit_exact, "idle-memory": gate_idle_memory,
-              "transfer-bytes": gate_transfer_bytes}[args.gate](args))
+    sys.exit(GATES[args.gate](args))
 
 
 if __name__ == "__main__":

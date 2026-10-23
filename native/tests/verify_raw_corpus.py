@@ -29,7 +29,7 @@ VALID_ERRORS = {"kRawSuccess", "kRawErrProbeFailed", "kRawErrParseFailed",
 
 
 def load_corpus(manifest_path=MANIFEST):
-    """Importable by run_raw_matrix.py."""
+    """Importable by run_tests.py."""
     with open(manifest_path, encoding="utf-8") as handle:
         return json.load(handle)["samples"]
 

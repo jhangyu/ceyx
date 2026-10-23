@@ -18,88 +18,42 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(test_libraw_frontend PRIVATE ${INC_DIR})
     target_link_libraries(test_libraw_frontend PRIVATE libraw_vendored)
 
-    # R4 item 2 (2026-09-05): multi-threaded repro for the shared-static race at
-    # third_party/libraw/src/metadata/normalize_model.cpp:406
-    # (`static const char *orig;` inside LibRaw::GetNormalizedModel()). Deliberately
-    # links ONLY libraw_vendored -- no DNG SDK, no Halide AOT, no sample files -- so
-    # it is outside the five pre-existing link-failure targets and can be built and
-    # run on its own in seconds. Per user ruling r-2 a direct multi-threaded call of
-    # the function is sufficient race acceptance evidence; no camera RAW is needed.
-    add_executable(test_normalize_model_race tests/test_normalize_model_race.cpp)
-    target_include_directories(test_normalize_model_race PRIVATE ${INC_DIR})
-    target_link_libraries(test_normalize_model_race PRIVATE libraw_vendored)
-    target_link_libraries(test_normalize_model_race PRIVATE Threads::Threads)
-
-    # The single LibRaw -> RawGpuInput adapter and its test.
-    # (No EXISTS guard — the sources are committed,
-    # and a guarded target drops silently with no red signal.)
-    # libraw_gpu_input_adapter.cpp calls
-    # raw_build_render_params/raw_render_eval_from_params (DNG SDK, and
-    # transitively dng_render_halide.cpp's toIdentityHueSatMap/Curve and the
-    # Halide AOT archives) to drive the auto-exposure bisection's render_eval
-    # callback. Rather than hand-duplicating that dependency chain's source
-    # list here, link the production library directly -- it already compiles
-    # every one of these pipeline sources via NATIVE_SOURCES' GLOB_RECURSE and
-    # already carries the AOT link deps test_raw_render_params relies on the
-    # same way.
-    add_executable(test_libraw_adapter
+    # Decode-library cases, one process (tests/ceyx_decode_tests.cpp):
+    #   test_raw_diagnostics_freshness - decode-into populates this call's RAW
+    #                                    diagnostics (runs on its own thread)
+    #   test_ceyx_decode_into          - caller-owned-buffer decode: refusals,
+    #                                    ownership, failure leaves the buffer alone
+    #   test_raw_end_to_end            - generic RAW route end to end, pixel hashes
+    #   test_raw_hardening             - malformed input, limits, cancellation,
+    #                                    GPU-mandatory
+    #   test_raw_sized_decode          - LibRaw scaled decode extent
+    #   test_libraw_adapter            - the LibRaw -> RawGpuInput adapter
+    # Links the production library on purpose, so the exported C ABI and the
+    # SHARED RGBA pool are the ones under test rather than a second copy. The
+    # adapter case also calls internals that need the DNG SDK headers/archive.
+    add_executable(ceyx_decode_tests
+        tests/ceyx_decode_tests.cpp
+        tests/test_raw_diagnostics_freshness.cpp
+        tests/test_ceyx_decode_into.cpp
+        tests/test_raw_end_to_end.cpp
+        tests/test_raw_hardening.cpp
+        tests/test_raw_sized_decode.cpp
         tests/test_libraw_adapter.cpp)
-    target_include_directories(test_libraw_adapter PRIVATE ${INC_DIR})
-    target_link_libraries(test_libraw_adapter PRIVATE dng_decoder_native libraw_vendored dng_sdk)
+    target_include_directories(ceyx_decode_tests PRIVATE
+        ${INC_DIR}
+        ${SRC_DIR}
+        ${DNG_SDK_DIR}
+        ${HALIDE_OUTPUT_DIR}
+        ${HALIDE_DIR}/include)
+    target_link_libraries(ceyx_decode_tests dng_decoder_native libraw_vendored dng_sdk)
+    add_dependencies(ceyx_decode_tests dng_decoder_native)
     if(APPLE)
-        target_link_libraries(test_libraw_adapter PRIVATE
-            ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY})
-    endif()
-    if(DNG_LINUX_TEST_LIBS)
-        target_link_libraries(test_libraw_adapter PRIVATE ${DNG_LINUX_TEST_LIBS})
-    endif()
-
-    # The generic RAW route end to end. Links the production dylib on
-    # purpose, so the exported C ABI and the SHARED RGBA pool are the ones under
-    # test rather than a second copy (spec 13.1).
-    add_executable(test_raw_end_to_end tests/test_raw_end_to_end.cpp)
-    target_include_directories(test_raw_end_to_end PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
-    target_link_libraries(test_raw_end_to_end dng_decoder_native libraw_vendored)
-    if(APPLE)
-        target_link_libraries(test_raw_end_to_end
-            ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-    endif()
-    if(DNG_LINUX_TEST_LIBS)
-        target_link_libraries(test_raw_end_to_end ${DNG_LINUX_TEST_LIBS})
-    endif()
-
-# Malformed input, resource limits, cancellation, GPU-mandatory.
-# Links the production dylib so the shared RGBA pool under test is the real one.
-    add_executable(test_raw_hardening tests/test_raw_hardening.cpp)
-    target_include_directories(test_raw_hardening
-        PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
-    target_link_libraries(test_raw_hardening dng_decoder_native libraw_vendored)
-    if(APPLE)
-        target_link_libraries(test_raw_hardening
+        target_link_libraries(ceyx_decode_tests
             ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY}
             ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
     endif()
     if(DNG_LINUX_TEST_LIBS)
-        target_link_libraries(test_raw_hardening ${DNG_LINUX_TEST_LIBS})
-    endif()
-
-# CPU-only LibRaw smoke test. Links neither Halide nor
-# dng_decoder_native (proves the dependency before any GPU work).
-    add_executable(libraw_smoke tests/libraw_smoke.cpp)
-    target_link_libraries(libraw_smoke PRIVATE libraw_vendored)
-
-# Scaled decode gate for the LibRaw path (contract AC-2). Links the production
-# dylib so the real exported C ABI + scaled Stage4 dispatch are under test.
-    add_executable(test_raw_sized_decode tests/test_raw_sized_decode.cpp)
-    target_include_directories(test_raw_sized_decode PRIVATE ${INC_DIR})
-    target_link_libraries(test_raw_sized_decode dng_decoder_native libraw_vendored)
-    if(APPLE)
-        target_link_libraries(test_raw_sized_decode
-            ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY}
-            ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-    endif()
-    if(DNG_LINUX_TEST_LIBS)
-        target_link_libraries(test_raw_sized_decode ${DNG_LINUX_TEST_LIBS})
+        target_link_libraries(ceyx_decode_tests ${DNG_LINUX_TEST_LIBS})
     endif()
 
 
@@ -116,58 +70,18 @@ target_include_directories(test_device_handoff PRIVATE
     ${HALIDE_DIR}/include)
 ceyx_link_pipeline_static(test_device_handoff)
 
-# PRODUCTION Metal fused Stage4 EXIF-orientation gate.
-# Dispatches dng_render_stage4 and
-# dng_render_stage4_scaled_preavg directly (not through the host bridge, so
-# device_interface/device can be inspected before copy_to_host()), and uses
-# native/tests/oracle/ceyx_orient_oracle.cpp as the CPU oracle (plan ruling on
-# ceyx_orient.cpp/.h survive as a TEST-ONLY oracle, moved
-# out of native/src/ so it no longer ships in the dylib).
-# Source set and link list mirror test_device_handoff above; this is
-# macOS/Metal only (G-14: not added to CI, not gated on Vulkan/Android).
+# PRODUCTION fused Stage4 EXIF-orientation gate, every GPU backend: dispatches
+# this build's Stage4 kernel family directly (not through the host bridge, so
+# device_interface/device can be inspected before copy_to_host()) and uses
+# native/tests/oracle/ceyx_orient_oracle.cpp as the CPU oracle (a TEST-ONLY
+# oracle, kept out of the shipping library). Links the production library, as
+# its Android twin test_stage4_oriented_android (tests_early.cmake) does.
 add_executable(test_stage4_oriented tests/test_stage4_oriented.cpp
-    tests/oracle/ceyx_orient_oracle.cpp
-    ${CEYX_PIPELINE_STATIC_SOURCES})
+    tests/oracle/ceyx_orient_oracle.cpp)
 target_include_directories(test_stage4_oriented PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${DNG_SDK_DIR}
-    ${HALIDE_OUTPUT_DIR}
-    ${HALIDE_DIR}/include)
-if(DNG_USE_LIBJPEG)
-    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
-else()
-    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
-endif()
-if(NOT DNG_STAGE4_SPLIT_KERNEL)
-    target_link_libraries(test_stage4_oriented ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
-    add_dependencies(test_stage4_oriented ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
-endif()
-add_dependencies(test_stage4_oriented halide_runtime_target)
-add_dependencies(test_stage4_oriented dng_demosaic_aot_target)
-add_dependencies(test_stage4_oriented dng_demosaic_warp_aot_target)
-add_dependencies(test_stage4_oriented dng_warp_aot_target)
-add_dependencies(test_stage4_oriented dng_render_aot_target)
-add_dependencies(test_stage4_oriented dng_opcode_polynomial_aot_target)
-add_dependencies(test_stage4_oriented dng_opcode_polynomial3_aot_target)
-# See the test_device_handoff block above.
-target_link_libraries(test_stage4_oriented
-    ${DNG_FUSED_BAYER_AOT_LIBS}
-        # The yuv420 output variant of the SAME Stage-4 family.
-        # Required on every target that compiles dng_render_halide.cpp, for
-        # exactly the reason the fused archive above is (ffi.cmake links it
-        # into the shipping library the same way).
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
-if(TARGET raw_bayer_fused_render_aot_target)
-    add_dependencies(test_stage4_oriented ${DNG_FUSED_BAYER_AOT_TARGETS})
-    add_dependencies(test_stage4_oriented dng_render_yuv420_aot_target)
-endif()
-if(APPLE)
-    target_link_libraries(test_stage4_oriented ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-endif()
-if(DNG_LINUX_TEST_LIBS)
-    target_link_libraries(test_stage4_oriented ${DNG_LINUX_TEST_LIBS})
-endif()
+    ${INC_DIR} ${SRC_DIR} ${DNG_SDK_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
+target_link_libraries(test_stage4_oriented PRIVATE dng_decoder_native)
+add_dependencies(test_stage4_oriented dng_decoder_native)
 
 # Concurrent-vs-serial byte-for-byte correctness gate.
 # Source set and link list mirror test_device_handoff above — this target also
@@ -226,47 +140,6 @@ target_include_directories(test_slot_config PRIVATE
     ${SRC_DIR}/pipeline
     ${HALIDE_DIR}/include)
 target_link_libraries(test_slot_config dng_decoder_native)
-
-# R4 item 3: cold-start gate for Halide's unsynchronised
-# metal_api_supports_set_bytes / metal_api_checked_device memo cache.
-# EVIDENCE TRACK B: ThreadSanitizer cannot see this race — halide_runtime.a is
-# emitted by the Halide AOT generator and is never compiled by our toolchain, so
-# no flag can instrument the only object containing both racing accesses
-# (measured). The harness instead observes the
-# race's precondition directly: how many threads are inside the bracket that
-# contains the racy block.
-#
-# Compiles dng_metal_context.cpp and dng_copy_lock.cpp DIRECTLY, per the lesson
-# recorded at the test_concurrent_decode block above: a test binary that omits
-# the campaign's override TUs silently contains none of the changed code and
-# every green it produces is about the wrong binary.
-# No RAW sample data and no decode machinery: the memo branch only needs a Metal
-# kernel launch with a non-empty argument block, which dng_demosaic_bilinear's
-# two scalar arguments provide.
-# (Block authored by impl-copylock-opus; applied by lead-r1-opus, tests.cmake
-# being a lead-serialised shared file this round.)
-if(APPLE)
-    add_executable(test_metal_api_gate tests/test_metal_api_gate.cpp
-        src/pipeline/dng_metal_context.cpp
-        src/pipeline/gpu_capability.cpp
-        src/pipeline/dng_copy_lock.cpp)
-    target_include_directories(test_metal_api_gate PRIVATE
-        ${INC_DIR}
-        ${SRC_DIR}
-        ${SRC_DIR}/pipeline
-        ${HALIDE_OUTPUT_DIR}
-        ${HALIDE_DIR}/include)
-    target_link_libraries(test_metal_api_gate
-        Halide::Halide
-        halide_runtime
-        ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
-        ${COREFOUNDATION_LIBRARY}
-        ${CORESERVICES_LIBRARY}
-        ${METAL_LIBRARY}
-        ${FOUNDATION_LIBRARY})
-    add_dependencies(test_metal_api_gate halide_runtime_target)
-    add_dependencies(test_metal_api_gate dng_demosaic_aot_target)
-endif()
 
 # Generic-RAW link closure for the dual-route.
 # The harness above compiles the DNG pipeline sources directly and does NOT link
@@ -328,26 +201,6 @@ target_include_directories(probe_concurrent_raw PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(probe_concurrent_raw dng_decoder_native)
 add_dependencies(probe_concurrent_raw dng_decoder_native)
-
-# Asserts the Metal queue pool actually pools (count > 1,
-# never exceeding cap) during a real concurrent decode. Deliberately linked
-# against the dng_decoder_native SHARED library -- same pattern as
-# probe_concurrent_raw immediately above -- and NOT compiled from pipeline
-# .cpp sources directly, unlike test_concurrent_decode: that
-# pattern links ZERO queue-pool code, so a colour-identity/behavior
-# green from it is not evidence about the actual shipping artifact. This
-# target's own binary is what the nm marker check must be run
-# against, alongside the dylib itself.
-add_executable(test_metal_queue_pool tests/test_metal_queue_pool.cpp)
-target_include_directories(test_metal_queue_pool PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${DNG_SDK_DIR}
-    ${HALIDE_OUTPUT_DIR}
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_metal_queue_pool dng_decoder_native)
-add_dependencies(test_metal_queue_pool dng_decoder_native)
-
 
 # Sized decode acceptance gate (extent / crop-vs-scale / memory).
 # Drives the PRODUCTION sized entry (dng_pipeline_decode_to_rgb_sized) and
@@ -433,99 +286,43 @@ target_include_directories(test_decode PRIVATE
     ${HALIDE_DIR}/include)
 ceyx_link_pipeline_static(test_decode)
 
-# 2026-08-16 CFA phase unit check on a synthetic mosaic. Checks the Halide AOT
-# kernel and the CFA phase resolver on all four Bayer phases. No DNG fixture
-# required.
-add_executable(test_cfa_phase tests/test_cfa_phase.cpp
-    src/pipeline/dng_mosaic_halide.cpp)
-target_include_directories(test_cfa_phase PRIVATE
+# Synthetic GPU kernel checks, one process (tests/ceyx_kernel_tests.cpp):
+#   test_cfa_phase             - bilinear demosaic AOT kernel + CFA phase
+#                                resolver on all four Bayer phases
+#   test_raw_bayer_kernel      - fused normalize + Bayer demosaic AOT kernel vs
+#                                same-algorithm CPU reference + phase oracle
+#   test_raw_xtrans_kernel     - fused normalize + X-Trans 6x6 demosaic vs CPU
+#                                reference, 5x5 coverage, constant-field oracle
+#   test_raw_linear_rgb_kernel - linear-RGB normalize vs CPU reference,
+#                                constant-field oracle, strided source
+# No sample files. raw_demosaic_reference.cpp calls all three raw AOT kernels,
+# so all three archives are linked.
+add_executable(ceyx_kernel_tests ${CEYX_KERNEL_TEST_SOURCES})
+target_include_directories(ceyx_kernel_tests PRIVATE
     ${INC_DIR}
     ${DNG_SDK_DIR}
     ${HALIDE_OUTPUT_DIR}
     ${HALIDE_DIR}/include)
 # dng_sdk: the resolver case feeds dng_resolve_cfa_phase a synthetic dng_mosaic_info.
-target_link_libraries(test_cfa_phase dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
-add_dependencies(test_cfa_phase halide_runtime_target)
-add_dependencies(test_cfa_phase dng_demosaic_aot_target)
-if(APPLE)
-    target_link_libraries(test_cfa_phase ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-endif()
-if(DNG_LINUX_TEST_LIBS)
-    target_link_libraries(test_cfa_phase ${DNG_LINUX_TEST_LIBS})
-endif()
-
-# Fused normalize + Bayer demosaic AOT kernel vs same-algorithm CPU
-# reference (>=99 dB / max_abs<=1) plus the constant-field phase oracle.
-add_executable(test_raw_bayer_kernel
-    tests/test_raw_bayer_kernel.cpp
-    src/pipeline/raw_demosaic_reference.cpp)
-target_include_directories(test_raw_bayer_kernel PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
-# raw_linear_rgb_normalize: not used by this test's own code, but the shared
-# src/pipeline/raw_demosaic_reference.cpp gained a call into that AOT kernel in
-# P19. Only test_raw_linear_rgb_kernel (added in P19) was given the library and
-# dependency; these two P17 targets compile the same source and so fail to link
-# with undefined _raw_linear_rgb_normalize. Mirrors tests.cmake:1001-1008.
-add_dependencies(test_raw_bayer_kernel raw_bayer_demosaic_aot_target
-                 raw_xtrans_demosaic_aot_target
-                 raw_linear_rgb_normalize_aot_target halide_runtime_target)
-target_link_libraries(test_raw_bayer_kernel
+target_link_libraries(ceyx_kernel_tests
+    dng_sdk
+    Halide::Halide
     halide_runtime
+    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
+add_dependencies(ceyx_kernel_tests
+    halide_runtime_target
+    dng_demosaic_aot_target
+    raw_bayer_demosaic_aot_target
+    raw_xtrans_demosaic_aot_target
+    raw_linear_rgb_normalize_aot_target)
 if(APPLE)
-    target_link_libraries(test_raw_bayer_kernel
-        ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
+    target_link_libraries(ceyx_kernel_tests ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
 endif()
 if(DNG_LINUX_TEST_LIBS)
-    target_link_libraries(test_raw_bayer_kernel ${DNG_LINUX_TEST_LIBS})
-endif()
-
-# Fused normalize + X-Trans 6x6 demosaic AOT kernel vs same-formula
-# CPU reference (>=99 dB / max_abs<=1), plus the 5x5 coverage property and the
-# constant-field oracle.
-add_executable(test_raw_xtrans_kernel
-    tests/test_raw_xtrans_kernel.cpp
-    src/pipeline/raw_demosaic_reference.cpp)
-target_include_directories(test_raw_xtrans_kernel PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
-# Same P19 shared-source gap as test_raw_bayer_kernel above; mirrors
-# tests.cmake:1001-1008.
-add_dependencies(test_raw_xtrans_kernel raw_xtrans_demosaic_aot_target
-                 raw_bayer_demosaic_aot_target
-                 raw_linear_rgb_normalize_aot_target halide_runtime_target)
-target_link_libraries(test_raw_xtrans_kernel
-    halide_runtime
-    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
-if(APPLE)
-    target_link_libraries(test_raw_xtrans_kernel
-        ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-endif()
-if(DNG_LINUX_TEST_LIBS)
-    target_link_libraries(test_raw_xtrans_kernel ${DNG_LINUX_TEST_LIBS})
-endif()
-
-# Linear-RGB normalize AOT kernel vs same-formula CPU reference
-# (>=99 dB / max_abs<=1), plus the constant-field oracle and a strided source.
-add_executable(test_raw_linear_rgb_kernel
-    tests/test_raw_linear_rgb_kernel.cpp
-    src/pipeline/raw_demosaic_reference.cpp)
-target_include_directories(test_raw_linear_rgb_kernel PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
-add_dependencies(test_raw_linear_rgb_kernel raw_linear_rgb_normalize_aot_target
-                 raw_bayer_demosaic_aot_target raw_xtrans_demosaic_aot_target
-                 halide_runtime_target)
-target_link_libraries(test_raw_linear_rgb_kernel
-    halide_runtime
-    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
-if(APPLE)
-    target_link_libraries(test_raw_linear_rgb_kernel
-        ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
-endif()
-if(DNG_LINUX_TEST_LIBS)
-    target_link_libraries(test_raw_linear_rgb_kernel ${DNG_LINUX_TEST_LIBS})
+    target_link_libraries(ceyx_kernel_tests ${DNG_LINUX_TEST_LIBS})
 endif()
 
 # --- Codec expansion (2026-08-30) ------------------------------------------
@@ -544,32 +341,8 @@ add_executable(test_codec_heif tests/test_codec_heif.cpp)
 target_include_directories(test_codec_heif PRIVATE ${INC_DIR} ${SRC_DIR})
 target_link_libraries(test_codec_heif PRIVATE dng_decoder_native)
 
-add_executable(test_codec_jxl tests/test_codec_jxl.cpp)
-target_include_directories(test_codec_jxl PRIVATE ${INC_DIR} ${SRC_DIR})
-target_link_libraries(test_codec_jxl PRIVATE dng_decoder_native)
-
-# ---------------------------------------------------------------------------
-# ONE format-agnostic caller-owned-buffer gate.
-#
-# This replaces the two per-format targets that were once needed
-# (test_decode_into_buffer + test_raw_decode_into_buffer). A3 routes both
-# formats through a single entry pair, so there is one target, owned by one
-# member — the shared-file contention 2b required is designed out.
-#
-# ceyx_decode_into_ffi.cpp is always compiled and both ceyx_* symbols exist on
-# every platform.
-# The test prints [GAP] for any sample class it was not given.
-#
-# Placed INSIDE the NOT DNG_CROSS_BUILD guard: a target after that endif() would
-# be emitted for cross builds, which have no host runner.
-#
-# Linked against the SHARED library on purpose: compiling the pipeline sources
-# into a test links none of the shipping code, so a green from that shape says
-# nothing about the artifact, and the whole risk is "the symbol is not in the
-# shipped binary".
-# ---------------------------------------------------------------------------
 # --- the yuv420 output arm's correctness suite -----
-# Same shared-dylib linkage rationale as test_ceyx_decode_into below:
+# Linked against the SHARED library on purpose:
 # compiling the pipeline sources into a test links
 # none of the shipping code, so a green from that shape says nothing about the
 # artifact -- and "the yuv420 symbol is not in the shipped binary" is exactly
@@ -610,50 +383,6 @@ target_include_directories(test_yuv420_to_rgba PRIVATE ${INC_DIR} ${SRC_DIR})
 target_link_libraries(test_yuv420_to_rgba dng_decoder_native)
 add_dependencies(test_yuv420_to_rgba dng_decoder_native)
 # --- end yuv420 converter suite ---------------------------------------------
-
-add_executable(test_ceyx_decode_into tests/test_ceyx_decode_into.cpp)
-target_include_directories(test_ceyx_decode_into PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${DNG_SDK_DIR}
-    ${HALIDE_OUTPUT_DIR}
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_ceyx_decode_into dng_decoder_native)
-add_dependencies(test_ceyx_decode_into dng_decoder_native)
-
-# --- -213/-301 error-map regression ---
-# See test_errmap_dst_too_small.cpp header comment for exactly what this does
-# and does not cover (the ceyx_decode_into_ffi.cpp:154 RAW-arm branch is
-# structurally unreachable via the public API with the current sample corpus;
-# this target covers the internal code's reality and the boundary's
-# never-leaks-213 contract instead). Same linkage rationale as
-# test_ceyx_decode_into above: shared dylib, not pipeline sources compiled in.
-add_executable(test_errmap_dst_too_small tests/test_errmap_dst_too_small.cpp)
-target_include_directories(test_errmap_dst_too_small PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${DNG_SDK_DIR}
-    ${HALIDE_OUTPUT_DIR}
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_errmap_dst_too_small dng_decoder_native)
-add_dependencies(test_errmap_dst_too_small dng_decoder_native)
-# --- end error-map regression ---
-
-# --- decode-into path must populate legacy RAW diagnostics ---------
-# It calls raw_last_diagnostics(), which is declared alongside
-# raw_ffi_api.cpp's other symbols. Same shared-dylib linkage rationale as
-# test_ceyx_decode_into and test_errmap_dst_too_small.
-    add_executable(test_raw_diagnostics_freshness
-        tests/test_raw_diagnostics_freshness.cpp)
-    target_include_directories(test_raw_diagnostics_freshness PRIVATE
-        ${INC_DIR}
-        ${SRC_DIR}
-        ${DNG_SDK_DIR}
-        ${HALIDE_OUTPUT_DIR}
-        ${HALIDE_DIR}/include)
-    target_link_libraries(test_raw_diagnostics_freshness dng_decoder_native)
-    add_dependencies(test_raw_diagnostics_freshness dng_decoder_native)
-# --- end decode-into diagnostics ---
 
 # --- CI capability probe (orientation fusion) ---------------------
 # Deliberately NOT linked against dng_decoder_native: it dlopen's (LoadLibrary

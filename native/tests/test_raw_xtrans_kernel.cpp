@@ -108,7 +108,9 @@ Stats compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b) {
 
 }  // namespace
 
-int main() {
+int test_raw_xtrans_kernel_main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     const float black_flat[1] = {512.0f};
     const float inv_range = 65535.0f / (16383.0f - 512.0f);
     const size_t out_elems = static_cast<size_t>(kW) * kH * 3;

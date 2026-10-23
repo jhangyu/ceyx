@@ -97,7 +97,6 @@ MUST_STAY: tuple = (
 # to check makes the ratchet's own size-pin assertion incapable of ever
 # failing -- anyone could add entries back to MUST_STAY and this check
 # would stay green, which is exactly the loosening the ratchet exists to
-# make visible (module docstring above, and markerdiff.py's assertion-vs-
-# observability split). Every push that shrinks MUST_STAY must update this
+# make visible (module docstring above). Every push that shrinks MUST_STAY must update this
 # literal in the same diff -- that edit IS the two-line reviewable pin.
 ALLOWLIST_SIZE_EXPECTED: int = 42

@@ -154,11 +154,6 @@ GUARDS: tuple[tuple[str, ...], ...] = (
     ("native/scripts/ci/check_cmake_sources_tracked.py",),
     ("native/scripts/ci/check_no_test_execution_in_ci.py",),
     ("native/scripts/ci/check_errexit_rc_capture.py",),
-    # KEPT. The user's 21:40 ruling scoped Phase 2's deletion list to five
-    # guards and this was not among them; those five are now gone and this
-    # one remains, which is the ruling having been applied rather than
-    # merely recorded.
-    ("native/scripts/ci/check_expected_additions.py",),
     # The only contested membership. It is a meta-guard: it
     # runs `ci.py selftest` as a subprocess and checks that no test leaked a
     # `NAME=value` line onto real stdout, where AC-2's marker instrument

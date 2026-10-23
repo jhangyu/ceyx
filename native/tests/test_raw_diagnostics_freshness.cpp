@@ -18,19 +18,20 @@
 // mirroring the deleted legacy entry's own unconditional write).
 //
 // This test proves freshness, not just presence: it asserts raw_last_
-// diagnostics() reports NOTHING before any call is made on this (fresh
-// process's) thread, then that the SOLE decode-into call this test makes is
+// diagnostics() reports NOTHING before any call is made on this (fresh,
+// case-private) thread, then that the SOLE decode-into call this test makes is
 // what populates it -- by requiring the reported raw_unpack_ms to equal this
 // exact call's own DngResult::decode_ms, a real measured duration that no
 // leftover/stale write could coincidentally reproduce.
 //
-// Usage: test_raw_diagnostics_freshness <generic-raw-sample>
+// Usage: ceyx_decode_tests --case test_raw_diagnostics_freshness <generic-raw-sample>
 // The sample MUST be a generic-RAW file (e.g. a Bayer .ARW) that takes the
 // generic-RAW route -- a .dng has no legacy RAW diagnostics
 // channel at all (raw_last_diagnostics is RAW-route-only by design), so it
 // cannot exercise what this test checks.
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 #include <vector>
 
 #include "ceyx_decode_into.h"
@@ -49,7 +50,7 @@ static int g_failures = 0;
     }                                                              \
   } while (0)
 
-int main(int argc, char **argv) {
+static int freshnessOnThisThread(int argc, char **argv) {
   if (argc < 2) {
     // A GAP is a failure, not a note -- an invocation with no sample must not
     // report RC=0 (same rule test_ceyx_decode_into.cpp's main() follows).
@@ -132,4 +133,13 @@ int main(int argc, char **argv) {
 
   std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures);
   return g_failures == 0 ? 0 : 1;
+}
+
+// The precondition "nothing recorded on this thread yet" holds only on a
+// thread no other case has decoded on, so the case runs on a thread of its own.
+int test_raw_diagnostics_freshness_main(int argc, char **argv) {
+  int rc = 1;
+  std::thread fresh([&] { rc = freshnessOnThisThread(argc, argv); });
+  fresh.join();
+  return rc;
 }

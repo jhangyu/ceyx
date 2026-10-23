@@ -1,5 +1,5 @@
-// gpu_gate_device_driver.cpp - on-device child for the bit-exact and
-// idle-memory gates of native/tests/run_gpu_gates.py, for hosts that have no
+// gpu_gate_device_driver.cpp - on-device child for the bit-exact, transfer-bytes
+// and idle-memory gates of native/tests/run_gpu_gates.py, for hosts that have no
 // Python (Android). android_device_gates.py runs it over adb and hands its
 // WORKER_JSON line to the judging code of run_gpu_gates.py, so the judging
 // rules live in one place.
@@ -10,12 +10,20 @@
 //       bytes to <out_dir>/output_<index>.rgba (the runner hashes them on the
 //       device). JSON: {"files": {path: {"rc": rc, "output": path_or_null}}}
 //   gpu_gate_device_driver memory <repeats> <file>...
-//       Device memory in use before the first decode, after <repeats> passes
-//       over the files, and after ceyx_native_idle_shrink(0). Device memory in
+//       Device memory in use once the GPU device exists, before the first
+//       decode, after <repeats> passes
+//       over the files, and after ceyx_native_idle_shrink(0) once the reading
+//       has settled. Device memory in
 //       use = this process's GPU memory total from Android GPU memory
 //       accounting (see DeviceMemoryInUse).
 //       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
 //       after_idle_bytes, files; or {"unavailable": reason}.
+//   gpu_gate_device_driver transfer <file>...
+//       Per file: one warm-up decode (not counted), counter reset, one counted
+//       decode, then ceyx_debug_gpu_transfer_counters.
+//       JSON: {"files": {path: {"rc": rc, "px": width*height,
+//       "bytes": [host_to_device, device_to_host, device_to_device, cpu_copy]}}}
+// Every decode writes a pool slot (ceyx_pool_aligned_alloc), as the host worker does.
 // Exit 0 when the JSON line was printed; decode failures are reported in it.
 
 #include <unistd.h>
@@ -29,6 +37,8 @@
 
 #include "ceyx_decode_into.h"
 #include "dng_ffi_api.h"
+#include "gpu_capability.h"
+#include "gpu_transfer_counters.h"
 #include "raw_ffi_api.h"
 
 namespace {
@@ -42,16 +52,23 @@ std::string json_string(const std::string &text) {
   return quoted + "\"";
 }
 
-// Returns the decode rc; fills `output` on success.
-int32_t decode_file(const char *path, std::vector<uint8_t> &output) {
+// Decodes into a pool slot (the production destination, as the host worker of
+// run_gpu_gates.py does), then copies the slot into `output` on success.
+// Returns the decode rc; `pixels` = width * height of the output.
+int32_t decode_file(const char *path, std::vector<uint8_t> &output, uint64_t *pixels = nullptr) {
   int32_t width = 0;
   int32_t height = 0;
   int32_t rc = ceyx_probe_output_size(path, 0, &width, &height);
   if (rc != 0 || width <= 0 || height <= 0) return rc != 0 ? rc : -1;
-  output.assign(static_cast<size_t>(width) * static_cast<size_t>(height) * 4, 0);
-  DngResult *result = ceyx_decode_into_buffer(path, 0, output.data(), output.size());
+  if (pixels != nullptr) *pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+  const size_t size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+  uint8_t *slot = static_cast<uint8_t *>(ceyx_pool_aligned_alloc(size));
+  if (slot == nullptr) return -1;
+  DngResult *result = ceyx_decode_into_buffer(path, 0, slot, size);
   rc = result != nullptr ? result->error_code : -1;
   dng_free_result(result);
+  if (rc == 0) output.assign(slot, slot + size);
+  ceyx_pool_aligned_free(slot);
   return rc;
 }
 
@@ -117,6 +134,41 @@ int run_hash(const std::string &out_dir, int file_count, char **files) {
   return 0;
 }
 
+// The driver reports freed GPU memory asynchronously (measured on Mali:
+// 844 MiB right after the release, 18.5 MiB two seconds later), so the
+// reading is taken once two consecutive reads 250 ms apart agree, giving up
+// after 5 s with the last reading.
+uint64_t settled_bytes(const DeviceMemoryInUse &query) {
+  uint64_t previous = query.bytes();
+  for (int attempt = 0; attempt < 20; ++attempt) {
+    usleep(250 * 1000);
+    const uint64_t current = query.bytes();
+    if (current == previous) return current;
+    previous = current;
+  }
+  return previous;
+}
+
+// Per file: one warm-up decode (not counted), counter reset, the counted decode.
+int run_transfer(int file_count, char **files) {
+  std::string json = "{\"files\": {";
+  std::vector<uint8_t> output;
+  for (int index = 0; index < file_count; ++index) {
+    decode_file(files[index], output);
+    ceyx_debug_gpu_transfer_counters_reset();
+    uint64_t pixels = 0;
+    const int32_t rc = decode_file(files[index], output, &pixels);
+    uint64_t bytes[4] = {};
+    uint64_t counts[4] = {};
+    ceyx_debug_gpu_transfer_counters(bytes, counts);
+    json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " + std::to_string(rc) +
+            ", \"px\": " + std::to_string(pixels) + ", \"bytes\": [" + std::to_string(bytes[0]) + ", " +
+            std::to_string(bytes[1]) + ", " + std::to_string(bytes[2]) + ", " + std::to_string(bytes[3]) + "]}";
+  }
+  std::printf("WORKER_JSON=%s}}\n", json.c_str());
+  return 0;
+}
+
 int run_memory(int repeats, int file_count, char **files) {
   DeviceMemoryInUse query;
   if (query.unavailable() != nullptr) {
@@ -124,6 +176,11 @@ int run_memory(int repeats, int file_count, char **files) {
                 json_string(query.unavailable()).c_str());
     return 0;
   }
+  // The floor is taken once the GPU device exists (the call creates it), as
+  // the host worker of run_gpu_gates.py does: the device itself is not a
+  // decode residual.
+  uint64_t device_bytes = 0;
+  (void)ceyx_debug_gpu_device_allocated_bytes(&device_bytes);
   const uint64_t floor_bytes = query.bytes();
   std::vector<int32_t> rcs(static_cast<size_t>(file_count), 0);
   std::vector<uint8_t> output;
@@ -135,7 +192,7 @@ int run_memory(int repeats, int file_count, char **files) {
   std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
   const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
-  const uint64_t after_idle_bytes = query.bytes();
+  const uint64_t after_idle_bytes = settled_bytes(query);
   std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
                      ", \"after_decode_bytes\": " + std::to_string(after_decode_bytes) +
                      ", \"shrink_released_bytes\": " + std::to_string(released) +
@@ -152,9 +209,9 @@ int run_memory(int repeats, int file_count, char **files) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 4) {
+  if (argc < 3) {
     std::fprintf(stderr,
-                 "usage: %s hash <out_dir> <file>... | memory <repeats> <file>...\n",
+                 "usage: %s hash <out_dir> <file>... | memory <repeats> <file>... | transfer <file>...\n",
                  argv[0]);
     return 2;
   }
@@ -164,6 +221,8 @@ int main(int argc, char **argv) {
     rc = run_hash(argv[2], argc - 3, argv + 3);
   } else if (mode == "memory") {
     rc = run_memory(std::atoi(argv[2]), argc - 3, argv + 3);
+  } else if (mode == "transfer") {
+    rc = run_transfer(argc - 2, argv + 2);
   }
   std::fflush(stdout);
   ceyx_native_release_gpu();

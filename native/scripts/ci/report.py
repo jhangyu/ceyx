@@ -2,11 +2,10 @@
 banners, and GitHub Actions annotations.
 
 Frozen interface: docs/logs/2026-09-13/pyci-plan.md WI-2. Every line format
-below is a contract that downstream markerdiff.py (WI-3) parses byte-exactly
-and that the AC-2 golden fixtures were captured against — a "helpful"
-reformat (added whitespace, a trailing period, `RC =` instead of `RC=`) is a
-silent regression that only a multiset marker diff against a real CI run
-would catch, so this module never varies its own format.
+below is a contract that workflow steps and CI log readers parse
+byte-exactly — a "helpful" reformat (added whitespace, a trailing period,
+`RC =` instead of `RC=`) is a silent regression, so this module never varies
+its own format.
 
 Why `flush=True` everywhere: this process interleaves its own prints with a
 child's inherited stdout (via run.py's subprocess calls sharing the parent's

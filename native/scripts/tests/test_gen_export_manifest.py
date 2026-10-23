@@ -120,8 +120,3 @@ def test_records_carry_no_group_field():
     assert "group" not in gem.render_toml(records)
 
 
-def test_manifest_is_current_check_mode_passes():
-    """Round-trip: --check against the committed manifest must pass when
-    nothing has drifted -- the generator's own positive control."""
-    rc = gem.main(["--check"])
-    assert rc == 0

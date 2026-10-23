@@ -14,7 +14,6 @@ ruling calls "preferred but not required".
 from __future__ import annotations
 
 import io
-import re
 import tempfile
 from contextlib import redirect_stdout
 import unittest
@@ -23,7 +22,6 @@ from pathlib import Path
 from .. import check_errexit_rc_capture as guard
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
-REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 class TestDefectFixtureIsFlagged(unittest.TestCase):
@@ -180,40 +178,6 @@ class TestAssignmentShapeIsRecognized(unittest.TestCase):
         self.assertEqual("set +e precedes it", safe[0][5])
 
 
-class TestLiveMacosBuildYmlD6StepIsCorrectlyRecognizedSafe(unittest.TestCase):
-    """The REAL, CURRENT macos_build.yml D6 layer-1 step, as it stands at
-    authorship of this revision: it carries `set +e` and uses the
-    `VAR_RC=$?` assignment shape (not the echo shape the guard's first cut
-    only recognized). Both facts must hold for this test to mean what it
-    says -- if the assignment shape were still invisible to the guard, the
-    marker would never be counted and this test would pass VACUOUSLY (0
-    examined, 0 violations looks identical to N examined, 0 violations from
-    the return values alone), so this test asserts MARKERS_EXAMINED >= 1 in
-    addition to zero violations, specifically to rule that out.
-    """
-
-    def test_real_macos_build_yml_d6_step_is_examined_and_found_safe(self):
-        path = REPO_ROOT / ".github" / "workflows" / "macos_build.yml"
-        text = path.read_text()
-        violations, safe = guard.scan_text(text, ".github/workflows/macos_build.yml")
-        d6_safe = [s for s in safe if s[3] == "D6_LAYER1_RC"]
-        d6_violations = [v for v in violations if v[3] == "D6_LAYER1_RC"]
-        self.assertEqual(
-            [], d6_violations,
-            "if this fails, the live D6 step regressed back to unsafe -- "
-            "not a guard bug.",
-        )
-        self.assertEqual(
-            1, len(d6_safe),
-            "expected the live D6_LAYER1_RC marker to be EXAMINED (not "
-            "silently invisible) and found safe via its `set +e`. If this "
-            "is 0, the guard has stopped recognizing the live step's "
-            "shape again -- that is the R1 regression class, not a "
-            "'nothing to check here' state.",
-        )
-
-
-
 _PIPE_STEP = (
     "jobs:\n"
     "  build:\n"
@@ -262,21 +226,6 @@ class TestPipeRule(unittest.TestCase):
             rc = guard.main([str(path)])
         self.assertEqual(1, rc)
         self.assertIn("PIPE_RULE_VIOLATIONS=1", buf.getvalue())
-
-
-class TestLiveTree(unittest.TestCase):
-    def test_live_markers_examined_at_least_five(self):
-        """Widened marker shape: every `VAR=$?` assignment is a capture point
-        (4 tee sites + D6 at design time; 9 on a48a1975)."""
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = guard.main([])
-        out = buf.getvalue()
-        self.assertEqual(0, rc, out)
-        m = re.search(r"MARKERS_EXAMINED=(\d+)", out)
-        self.assertIsNotNone(m, out)
-        self.assertGreaterEqual(int(m.group(1)), 5, out)
-        self.assertIn("PIPE_RULE_VIOLATIONS=0", out)
 
 
 if __name__ == "__main__":

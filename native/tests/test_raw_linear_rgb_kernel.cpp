@@ -45,7 +45,9 @@ double psnrU16(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
 
 }  // namespace
 
-int main() {
+int test_raw_linear_rgb_kernel_main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
     const uint32_t W = 129;   // deliberately not a multiple of the 16x16 tile
     const uint32_t H = 97;
     const float black[3] = {256.0f, 260.0f, 252.0f};

@@ -21,7 +21,6 @@ Frozen CLI surface (workflows depend on these exact strings --
 docs/logs/2026-09-13/pyci-plan.md WI-1):
 
     python3 native/scripts/ci.py selftest
-    python3 native/scripts/ci.py marker-diff --baseline F --candidate F [--leg L]
     python3 native/scripts/ci.py verify-artifact   --platform linux|windows [--arch A]
     python3 native/scripts/ci.py assert-pe-machine --platform windows --arch A --artifact-dir D
     python3 native/scripts/ci.py verify-artifact   --platform macos --arch A --dylib-path D
@@ -147,7 +146,6 @@ _CAPABILITY_VECTOR_PLATFORMS = frozenset({"linux", "macos", "windows"})
 # Subcommands that never take --platform at all.
 _PLATFORMLESS_COMMANDS = (
     "selftest",
-    "marker-diff",
     "assert-configure-log",
     "vcpkg-baseline",
     "vcpkg-bootstrap",
@@ -481,11 +479,6 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the committed-vs-rendered step NAME diff, both directions",
     )
-
-    md = sub.add_parser("marker-diff", help="multiset-diff two marker logs (C-G1)")
-    md.add_argument("--baseline", required=True)
-    md.add_argument("--candidate", required=True)
-    md.add_argument("--leg", default=None)
 
     def _verify_artifact_extra(sp):
         # macOS-only: its dylib has no static `targets.py` path (two
@@ -868,13 +861,6 @@ def dispatch(args: argparse.Namespace) -> int:
             (wf / name).write_text(text)
             print(f"RENDER_WROTE {name}")
         return 0
-    if args.command == "marker-diff":
-        import ci.markerdiff as markerdiff
-
-        return markerdiff.main(
-            ["--baseline", args.baseline, "--candidate", args.candidate]
-            + (["--leg", args.leg] if args.leg else [])
-        )
     # WI-36 (pyci python-ization campaign): the `_linux_only_commands`
     # scaffold that used to live here is RETIRED, not merely emptied.
     # Push 3 (WI-7/WI-8) introduced it to wire seven commands for Linux
@@ -893,8 +879,7 @@ def dispatch(args: argparse.Namespace) -> int:
     # a repo-wide grep for `_linux_only_commands` found the two lines
     # removed here as the ONLY live code reference -- every other hit
     # (this file's own historical comments elsewhere, allowlist.py:131's
-    # BLOCKED-entry prose, windows_build.yml:491's comment,
-    # test_dispatch.py's docstrings) is prose describing the mechanism,
+    # BLOCKED-entry prose, windows_build.yml:491's comment) is prose describing the mechanism,
     # not a consumer of it, and none breaks by its removal.
     # `import-closure` (WI-34, push 8 follow-on): generalised to linux AND
     # android via the same caller-supplied-artifact-dir/ndk-home redesign

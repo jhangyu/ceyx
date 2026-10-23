@@ -78,8 +78,7 @@ uploaded artifact rather than just a hypothesis about which ones failed.
 Then `PROBE_CODECS_RC=<n>` is BOTH appended to that file AND printed
 immediately (the `tee -a` behaviour), then the whole file is printed again
 (the `cat` replay) -- this is why `PROBE_CODECS_RC=<n>` appears in the
-emission list TWICE per run (C-G1); `markerdiff.py`'s multiset comparison
-depends on this exact count. On nonzero: `::error::probe_codecs exited <n>
+emission list TWICE per run (C-G1). On nonzero: `::error::probe_codecs exited <n>
 (nonzero bits = missing capabilities)` on STDOUT, not stderr (the original
 has no `>&2`). On zero, the verbatim tail line:
 `A-CAP-HEVC-ENC / A-CAP-AV1-ENC / A-CAP-HEVC-DEC / A-CAP-AV1-DEC all present: RC=0`

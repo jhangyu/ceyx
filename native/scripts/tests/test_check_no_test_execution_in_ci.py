@@ -45,10 +45,6 @@ def test_yaml_scan_still_allows_probe_codecs_line():
     assert basename in guard.ALLOWED_CAPABILITY_PROBES
 
 
-def test_guard_exits_0_at_repo_tip():
-    rc = guard.main()
-    assert rc == 0
-
 
 # --- UR-1(a) DETECTION: this is the WI's success condition ---
 

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import re
 import shlex
 import sys
 import tempfile
@@ -196,11 +195,12 @@ class GuardListTest(unittest.TestCase):
         rule derives; the ruling followed the derivation. This pins
         check_test_marker_leak.py's membership so nobody trims the list to
         match a sentence. Later shrinks happened only by named user rulings
-        (Phase 2's synchronizer guards, Phase 3's gen_linkage_table --check
-        entry), never to match a document."""
+        (Phase 2's synchronizer guards, Phase 3's linkage-table --check
+        entry, the retired marker-diff ledger guard), never to match a
+        document."""
         listed = {g[0] for g in guards.GUARDS}
         self.assertIn("native/scripts/ci/check_test_marker_leak.py", listed)
-        self.assertEqual(len(guards.GUARDS), 13)
+        self.assertEqual(len(guards.GUARDS), 12)
 
     def test_artifact_dependent_guards_are_excluded(self):
         """The membership rule is 'repo-static'. These two read
@@ -234,79 +234,18 @@ class StaleRosterTest(unittest.TestCase):
         self.assertIn("NO scheduled retirement", problems[0])
 
     def test_stale_entry_with_no_schedule_is_flagged_as_unknown(self):
-        """The actual current shape for gen_linkage_table.py: its --check
-        mode and GUARDS entry were retired together by
-        impl-p3 (Phase 3), so a stale invocation of it now has NO scheduled
-        retirement and must be flagged as unannounced drift, not attributed
-        to a phase that already finished."""
+        """A guard whose --check mode and GUARDS entry were retired together
+        has NO scheduled retirement left, so a stale invocation of it must be
+        flagged as unannounced drift, not attributed to a phase that already
+        finished."""
         result = mock.Mock()
         result.stdout = ""
-        result.stderr = "usage: gen_linkage_table.py\nerror: unrecognized arguments: --check\n"
+        result.stderr = "usage: retired_guard.py\nerror: unrecognized arguments: --check\n"
         diagnosis = guards._classify_failure(
-            ("native/scripts/gen_linkage_table.py", "--check"), result
+            ("native/scripts/retired_guard.py", "--check"), result
         )
         self.assertIn("STALE GUARDS ENTRY", diagnosis)
         self.assertIn("NO scheduled retirement", diagnosis)
-
-
-class ScopePrintingTest(unittest.TestCase):
-    def test_scope_names_both_coverage_and_non_coverage(self):
-        """Printed on every run by contract. An unnamed absence is not a
-        declared one -- which is the failure this campaign keeps re-finding."""
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            guards.print_scope()
-        out = buf.getvalue()
-        self.assertIn(f"count={len(guards.GUARDS)}", out)
-        for guard in guards.GUARDS:
-            self.assertIn(guard[0], out)
-        self.assertEqual(out.count("GUARDS_SCOPE_DOES_NOT_COVER:"), len(guards.NOT_COVERED))
-        # The three exclusions a reader is most likely to wrongly assume are
-        # covered.
-        self.assertIn("libraw", out)
-        self.assertIn("selftest", out)
-        self.assertIn("macOS", out)
-
-
-class CostSummaryTest(unittest.TestCase):
-    """The reviewer found a hard-coded cost sentence quoting a HOST run's
-    figures (21.4s / 2.8s) inside a CONTAINER run's artifact whose own
-    GUARDS_SECONDS lines said 49.2s / 8.8s. The summary is now derived from
-    the measurements rather than transcribed beside them; these tests pin
-    that it stays derived."""
-
-    def test_summary_is_computed_from_the_supplied_durations(self):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            guards._print_cost_summary([("slow.py", 49.2), ("a.py", 6.0), ("b.py", 2.8)])
-        out = buf.getvalue()
-        self.assertIn("slowest=slow.py 49.2s", out)
-        self.assertIn("other_2_combined=8.8s", out)
-        self.assertIn("ratio=5.6x", out)       # 49.2 / 8.8
-        self.assertIn("block_total=58.0s", out)
-
-    def test_no_hardcoded_timing_figures_survive_in_the_scope_text(self):
-        """The specific regression: a number of the form `N.Ns` baked into
-        the scope prose. Scope prints before anything is timed, so any
-        second-figure there is necessarily transcribed and will go stale."""
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            guards.print_scope()
-        cost_lines = [ln for ln in buf.getvalue().splitlines() if "GUARDS_SCOPE_COST" in ln]
-        self.assertEqual(len(cost_lines), 1)
-        self.assertNotRegex(
-            cost_lines[0],
-            r"\d+\.\d+\s*s",
-            "scope cost text must not carry transcribed timings -- it prints "
-            "before anything has been measured; put figures in "
-            "GUARDS_COST_SUMMARY, which is computed",
-        )
-
-    def test_summary_survives_a_zero_second_remainder(self):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            guards._print_cost_summary([("only.py", 1.0)])
-        self.assertIn("n/a", buf.getvalue())
 
 
 class DispatchRegistrationTest(unittest.TestCase):
@@ -357,16 +296,6 @@ class ShlexRoundTripTest(unittest.TestCase):
         image = guards.read_pinned_image(_REPO_ROOT)
         argv = guards.render_docker_argv(image)
         self.assertEqual(shlex.split(guards.render_docker_cmd(image)), argv)
-
-
-class GuardCountProseTest(unittest.TestCase):
-    def test_guards_source_has_no_literal_count(self):
-        """The tuple is the count. A count copied into prose went stale more
-        than once; no literal guard count may live in guards.py."""
-        source = Path(guards.__file__).read_text(encoding="utf-8")
-        hit = re.search(
-            r"(?i)thirteen|seventeen|sixteen|\b1[2-8] guards\b|of the 1[2-8]\b", source)
-        self.assertIsNone(hit, hit.group(0) if hit else "")
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -20,8 +21,6 @@ from unittest import mock
 from .. import run as run_module
 from .. import verify_artifact
 
-_HERE = Path(__file__).resolve().parent
-_GOLDEN_DIR = _HERE / "golden" / "expected"
 
 _SO = "native/build-linux/libdng_decoder_native.so"
 
@@ -141,37 +140,6 @@ class VerifyArtifactTests(unittest.TestCase):
         self.assertEqual(rc, 0, "nonzero ldd RC alone must not fail the gate (ported-as-is)")
         self.assertIn("RC=1", out)
 
-    def test_emission_matches_golden_verify_artifact(self):
-        def fake(argv, cwd=None, env=None):
-            if argv[0] == "file":
-                return _fake_run_result(
-                    returncode=0,
-                    stdout=f"{_SO}: ELF 64-bit LSB shared object, x86-64, dynamically linked\n",
-                )
-            if argv[0] == "nm":
-                return _fake_run_result(
-                    returncode=0,
-                    stdout=(
-                        "0000000000012340 T halide_vulkan_device_interface\n"
-                        "0000000000012350 T other_symbol\n"
-                    ),
-                )
-            if argv[0] == "ldd":
-                return _fake_run_result(
-                    returncode=0,
-                    stdout=(
-                        "linux-vdso.so.1 (0x00007fff)\n"
-                        "libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007f1)\n"
-                    ),
-                )
-            raise AssertionError(f"unexpected argv: {argv}")
-
-        with mock.patch.object(run_module, "run", side_effect=fake), _Cwd(self._tmp()):
-            rc, out, _ = _run_captured(verify_artifact.verify_artifact, "linux")
-        self.assertEqual(rc, 0)
-        expected = (_GOLDEN_DIR / "verify-artifact-linux.markers").read_text()
-        self.assertEqual(out, expected)
-
     # ---- S-B3 (import_closure) -----------------------------------------
 
     def test_import_closure_success(self):
@@ -215,31 +183,6 @@ class VerifyArtifactTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("IMPORT_CLOSURE_RC=1", out)
         self.assertIn("import-closure gate failed", err)
-
-    def test_emission_matches_golden_import_closure(self):
-        def fake_run(argv, cwd=None, env=None):
-            if argv[0] == "readelf":
-                return _fake_run_result(
-                    returncode=0,
-                    stdout=(
-                        "Dynamic section at offset 0x1000 contains 2 entries:\n"
-                        " 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n"
-                    ),
-                )
-            return _fake_run_result(
-                returncode=0,
-                stdout=(
-                    "IMPORT libc.so.6 -> OS_ALLOWLIST\n"
-                    "IMPORT_CLOSURE_RESULT=PASS\n"
-                    "IMPORT_CLOSURE PASS (linux): 1 imports, 0 staged companions\n"
-                ),
-            )
-
-        with mock.patch.object(run_module, "run", side_effect=fake_run), _Cwd(self._tmp()):
-            rc, out, _ = _run_captured(verify_artifact.import_closure, "linux")
-        self.assertEqual(rc, 0)
-        expected = (_GOLDEN_DIR / "import-closure-linux.markers").read_text()
-        self.assertEqual(out, expected)
 
     # ---- S-B3 android (WI-34, push 8 follow-on) -------------------------
 
@@ -563,8 +506,6 @@ class VerifyArtifactTests(unittest.TestCase):
         """AC-2 shape: the transitive walk must not multiply the step's
         markers. One `IMPORT_CLOSURE_RC=` for the whole graph, and no
         `transitive(...)` line may register as a marker at all."""
-        from .. import markerdiff
-
         dumps = {
             "dng_decoder_native.dll": "Dump of file x\n    DLL Name: heif.dll\n",
             "heif.dll": "Dump of file y\n    DLL Name: libde265.dll\n",
@@ -577,7 +518,7 @@ class VerifyArtifactTests(unittest.TestCase):
                 side_effect=self._windows_fake_run(dumps=dumps, gate_results={}),
             ):
                 _rc, out, _err = _run_captured(verify_artifact.import_closure, "windows", "x86_64")
-        markers = markerdiff.extract(out)
+        markers = [line for line in out.splitlines() if re.match(r"[A-Z][A-Z0-9_]*=", line)]
         self.assertEqual(
             len([m for m in markers if m.startswith("IMPORT_CLOSURE_RC=")]), 1
         )
@@ -772,23 +713,6 @@ class VerifyArtifactTests(unittest.TestCase):
         self.assertIn("ASSERT_EXPORTS_RC=1", out)
         self.assertIn("does not export the FFI surface", err)
 
-    def test_emission_matches_golden_assert_exports(self):
-        with _Cwd(self._tmp()):
-            Path("tmp").mkdir(exist_ok=True)
-            Path("tmp/nm_dynsyms.txt").write_text("... T foo\n")
-            with mock.patch.object(verify_artifact, "_assert_exports_script") as fake_script:
-                def fake_export_run(manifest_path, platform, dump_text):
-                    print("SYMBOL foo -> PRESENT")
-                    print("EXPORTS_RESULT=PASS")
-                    print("EXPORTS_CHECKED=1")
-                    return 0
-
-                fake_script.run.side_effect = fake_export_run
-                rc, out, _ = _run_captured(verify_artifact.assert_exports, "linux")
-        self.assertEqual(rc, 0)
-        expected = (_GOLDEN_DIR / "assert-exports-linux.markers").read_text()
-        self.assertEqual(out, expected)
-
     # ---- macOS staged-companion gates (arch + reachability + rpath) -------
 
     def _macos_companions(self):
@@ -938,19 +862,6 @@ class VerifyArtifactTests(unittest.TestCase):
             rc, out, _ = _run_captured(verify_artifact.assert_no_avx512, "linux")
         self.assertEqual(rc, 0)
         self.assertIn("RC=0 (avx512 gate)", out)
-
-    def test_emission_matches_golden_assert_no_avx512(self):
-        def fake_run(argv, cwd=None, env=None):
-            return _fake_run_result(
-                returncode=0,
-                stdout="AVX512-GATE: 0 evex lines found in libdng_decoder_native.so (PASS)\n",
-            )
-
-        with mock.patch.object(run_module, "run", side_effect=fake_run), _Cwd(self._tmp()):
-            rc, out, _ = _run_captured(verify_artifact.assert_no_avx512, "linux")
-        self.assertEqual(rc, 0)
-        expected = (_GOLDEN_DIR / "assert-no-avx512-linux.markers").read_text()
-        self.assertEqual(out, expected)
 
     def test_avx512_windows_scans_in_tree_libs(self):
         """Windows scans every in-tree .lib except generators and the import
