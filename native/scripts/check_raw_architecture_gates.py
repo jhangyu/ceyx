@@ -205,8 +205,16 @@ def check_rule8(scope=None):
 
 
 def check_rule9(scope=None):
-    return require_count("rule9", r"bool runRenderStage4HalideAot", 2,
-                          "one shared Stage4 core (plain + device forms)", scope)
+    # One Stage4 core: exactly one definition of the device runner (in a .cpp)
+    # and no host-source runner anywhere, including comments.
+    ok_host, lines = forbid("rule9", r"\brunRenderStage4HalideAot\b",
+                            "no host-source Stage4 runner", scope)
+    definitions = [h for h in scan(r"^bool runRenderStage4HalideAotFromDevice\(", scope)
+                   if h.split(":", 1)[0].endswith(".cpp")]
+    if len(definitions) != 1:
+        return False, lines + [f"[ArchGate] FAIL rule9 (exactly one device Stage4 runner "
+                               f"definition): found {len(definitions)}"] + [f"    {h}" for h in definitions]
+    return ok_host, lines + ["[ArchGate] rule9 -> PASS (exactly one device Stage4 runner definition: 1)"]
 
 
 def run_all_gates(native_dir=None, scope=None):

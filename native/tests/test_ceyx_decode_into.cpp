@@ -397,7 +397,7 @@ static void caseOrientedStep43(const char *path, const char *label) {
 // covers the success path, where the reason is trivially kNone.
 //
 // Three cases, per the bridge owner's recipe, calling the exported low-level
-// runner (runRenderStage4HalideAot, dng_render_params.h) directly:
+// runner (runRenderStage4HalideAotFromDevice, dng_render_params.h) directly:
 //   (a) overlapping src/dst -> false, reason == kOverlap
 //   (b) null dst -> false, reason == kNone (proves no over-claiming a reason
 //       for a non-orientation-specific refusal)
