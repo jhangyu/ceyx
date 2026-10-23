@@ -296,6 +296,83 @@ bool select_vulkan_device_and_publish() {
     return true;
 }
 
+// Live VK_EXT_memory_budget reading of the device the Halide runtime opened:
+// heapBudget of the largest device-local heap and heapUsage summed over the
+// device-local heaps. False when the runtime has no context yet (never creates
+// one) or the device cannot report a budget.
+bool query_vulkan_device_local_memory(uint64_t *budget_of_largest_heap, uint64_t *usage_sum) {
+    if (!halide_vulkan_is_initialized()) return false;
+    struct halide_vulkan_memory_allocator *allocator = nullptr;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDevice physical_device = VK_NULL_HANDLE;
+    VkQueue queue = VK_NULL_HANDLE;
+    uint32_t queue_family = 0;
+    VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    if (halide_vulkan_acquire_context(nullptr, &allocator, &instance, &device, &physical_device,
+                                      &queue, &queue_family, &messenger, false) != 0 ||
+        instance == VK_NULL_HANDLE || physical_device == VK_NULL_HANDLE) {
+        return false;
+    }
+    bool answered = false;
+    auto get_instance_proc_address = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        halide_vulkan_get_symbol(nullptr, "vkGetInstanceProcAddr"));
+    if (get_instance_proc_address != nullptr) {
+        auto enumerate_device_extensions =
+            vulkan_instance_function<PFN_vkEnumerateDeviceExtensionProperties>(
+                get_instance_proc_address, instance, "vkEnumerateDeviceExtensionProperties");
+        auto get_memory_properties_2 =
+            vulkan_instance_function<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                get_instance_proc_address, instance, "vkGetPhysicalDeviceMemoryProperties2");
+        if (get_memory_properties_2 == nullptr) {
+            get_memory_properties_2 =
+                vulkan_instance_function<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>(
+                    get_instance_proc_address, instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+        }
+        bool has_memory_budget = false;
+        uint32_t extension_count = 0;
+        if (enumerate_device_extensions != nullptr && get_memory_properties_2 != nullptr &&
+            enumerate_device_extensions(physical_device, nullptr, &extension_count, nullptr) ==
+                VK_SUCCESS) {
+            std::vector<VkExtensionProperties> extensions(extension_count);
+            enumerate_device_extensions(physical_device, nullptr, &extension_count,
+                                        extensions.data());
+            for (const VkExtensionProperties &extension : extensions) {
+                if (std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+                    has_memory_budget = true;
+                }
+            }
+        }
+        if (has_memory_budget) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+            budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+            VkPhysicalDeviceMemoryProperties2 memory{};
+            memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+            memory.pNext = &budget;
+            get_memory_properties_2(physical_device, &memory);
+            uint32_t largest_heap = memory.memoryProperties.memoryHeapCount;
+            uint64_t usage = 0;
+            for (uint32_t heap_index = 0; heap_index < memory.memoryProperties.memoryHeapCount;
+                 ++heap_index) {
+                const VkMemoryHeap &heap = memory.memoryProperties.memoryHeaps[heap_index];
+                if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) continue;
+                usage += budget.heapUsage[heap_index];
+                if (largest_heap == memory.memoryProperties.memoryHeapCount ||
+                    heap.size > memory.memoryProperties.memoryHeaps[largest_heap].size) {
+                    largest_heap = heap_index;
+                }
+            }
+            if (largest_heap < memory.memoryProperties.memoryHeapCount) {
+                *budget_of_largest_heap = budget.heapBudget[largest_heap];
+                *usage_sum = usage;
+                answered = true;
+            }
+        }
+    }
+    halide_vulkan_release_context(nullptr, instance, device, queue, messenger);
+    return answered;
+}
+
 bool select_vulkan_device_once() {
     // Leaked like every lock on the device path (teardown order). A failed
     // selection means no usable Vulkan device; it is not retried.
@@ -357,6 +434,51 @@ GpuCapabilityRecord gpu_capability_record() {
 }
 
 }  // namespace ceyx
+
+namespace {
+
+// The backend's live device-memory answer: budget and bytes in use. Returns
+// false when the backend cannot report usage (no device, or Vulkan without
+// VK_EXT_memory_budget); *budget_bytes then keeps the record's value.
+bool read_device_memory_now(uint64_t *budget_bytes, uint64_t *used_bytes) {
+    *budget_bytes = ceyx::gpu_capability_record().device_memory_budget_bytes;
+    switch (cached_backend()) {
+#if defined(__APPLE__)
+    case GpuBackend::kMetal:
+        return ceyx::metal_device_allocated_bytes(used_bytes);
+#endif
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+    case GpuBackend::kVulkan: {
+        uint64_t live_budget = 0;
+        if (!query_vulkan_device_local_memory(&live_budget, used_bytes)) return false;
+        *budget_bytes = live_budget;
+        return true;
+    }
+#endif
+    default:
+        return false;
+    }
+}
+
+}  // namespace
+
+namespace ceyx {
+
+uint64_t gpu_device_memory_budget_bytes_now() {
+    uint64_t budget_bytes = 0;
+    uint64_t used_bytes = 0;
+    if (!gpu_capability_record().device_selected) return 0;
+    read_device_memory_now(&budget_bytes, &used_bytes);
+    return budget_bytes;
+}
+
+}  // namespace ceyx
+
+extern "C" CEYX_FFI_EXPORT int32_t ceyx_debug_gpu_device_allocated_bytes(uint64_t *out) {
+    uint64_t budget_bytes = 0;
+    if (out == nullptr || !ceyx::gpu_capability_record().device_selected) return -1;
+    return read_device_memory_now(&budget_bytes, out) ? 0 : -1;
+}
 
 bool dng_halide_gpu_available() {
     return dng_halide_gpu_device_interface() != nullptr && dng_halide_select_gpu_device();

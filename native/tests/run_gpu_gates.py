@@ -18,9 +18,33 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
   idle-memory   One child process: allocated-size floor before the first decode,
                 decode burst, ceyx_native_idle_shrink(0), allocated size again.
                 Pass iff after - floor <= --tolerance-mib (default 16).
-                Allocated size = MTLDevice.currentAllocatedSize (Apple docs:
-                the memory the GPU device allocated for the process). Hosts
-                without an adapter for that query declare a skip.
+                Allocated size = ceyx_debug_gpu_device_allocated_bytes (Metal
+                MTLDevice.currentAllocatedSize; Vulkan VK_EXT_memory_budget
+                heapUsage summed over device-local heaps), the same call on every
+                host. A host whose adapter answers -1 declares a skip.
+  transfer-bytes
+                Two child processes, natural and CEYX_GPU_MEMORY_MODEL=discrete.
+                Each decodes every file once to warm the arena and parameter
+                cache (not counted), resets the counters, decodes once more and
+                reads ceyx_debug_gpu_transfer_counters.
+                Pre-registered expected bytes of that one decode, with
+                px = width * height of the output (PLAN.md "Copies per 24MP
+                decode": 48.7 MB up = 2 B/px mosaic, 97.3 MB down = 4 B/px RGBA).
+                The row (arm) is the capability record's effective memory model
+                printed by that child (unified_memory=1 -> unified, 0 -> discrete),
+                so a real discrete GPU is judged by its discrete row.
+                  arm        host_to_device  down (D2H + D2D)  cpu_copy
+                  unified    0               0                 2 * px
+                  discrete   2 * px          4 * px            2 * px
+                Every row has a non-zero value (cpu_copy), so counters that never
+                increment fail. Verdict per cell: expected 0 -> observed must be 0;
+                expected > 0 -> |observed - expected| <= 5% of expected (crop
+                margins and row padding). Routes (one file each): dng =
+                image_samples/lossless_dng_sample.dng, raw =
+                image_samples/raw_sample.arw. The lossy DNG route is not gated
+                (its mosaic is not 2 B/px). "down" sums D2H and D2D because the
+                device-to-host-slot copy is counted as either kind depending on
+                how the slot is bound. No threshold is tuned after seeing numbers.
 
 The children are this same script with --worker, so the library is loaded in
 the process whose allocations are measured.
@@ -46,6 +70,9 @@ CORPUS_DEFAULT = [
     "image_samples/bayer_conc_a.dng",
     "image_samples/raw_sample.arw",
 ]
+TRANSFER_ROUTES = {"dng": "image_samples/lossless_dng_sample.dng", "raw": "image_samples/raw_sample.arw"}
+TRANSFER_TOLERANCE = 0.05
+KIND_HOST_TO_DEVICE, KIND_DEVICE_TO_HOST, KIND_DEVICE_TO_DEVICE, KIND_CPU_COPY = range(4)
 
 
 class DngResult(ctypes.Structure):  # byte-exact with dng_ffi_api.h
@@ -72,46 +99,44 @@ def load_library(path):
     lib.ceyx_native_idle_shrink.restype = ctypes.c_int64
     lib.ceyx_native_release_gpu.argtypes = []
     lib.ceyx_native_release_gpu.restype = None
+    lib.ceyx_pool_aligned_alloc.argtypes = [ctypes.c_size_t]
+    lib.ceyx_pool_aligned_alloc.restype = ctypes.c_void_p
+    lib.ceyx_pool_aligned_free.argtypes = [ctypes.c_void_p]
+    lib.ceyx_pool_aligned_free.restype = None
+    lib.ceyx_debug_gpu_device_allocated_bytes.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+    lib.ceyx_debug_gpu_device_allocated_bytes.restype = ctypes.c_int32
+    lib.ceyx_debug_gpu_transfer_counters.argtypes = [ctypes.c_uint64 * 4, ctypes.c_uint64 * 4]
+    lib.ceyx_debug_gpu_transfer_counters.restype = ctypes.c_int32
+    lib.ceyx_debug_gpu_transfer_counters_reset.argtypes = []
+    lib.ceyx_debug_gpu_transfer_counters_reset.restype = None
     return lib
 
 
 def decode_file(lib, path):
-    """Returns (rc, sha256 hex or None)."""
+    """Decodes into a pool slot (the production destination).
+    Returns (rc, sha256 hex or None, width, height)."""
     width, height = ctypes.c_int32(), ctypes.c_int32()
     rc = lib.ceyx_probe_output_size(path.encode(), 0, ctypes.byref(width), ctypes.byref(height))
     if rc != 0 or width.value <= 0 or height.value <= 0:
-        return rc or -1, None
+        return rc or -1, None, 0, 0
     size = width.value * height.value * 4
-    buffer = ctypes.create_string_buffer(size)
-    result = lib.ceyx_decode_into_buffer(path.encode(), 0, buffer, size)
-    rc = result.contents.error_code if result else -1
-    lib.dng_free_result(result)
-    return rc, (hashlib.sha256(buffer.raw).hexdigest() if rc == 0 else None)
+    slot = lib.ceyx_pool_aligned_alloc(size)
+    if not slot:
+        return -1, None, width.value, height.value
+    try:
+        result = lib.ceyx_decode_into_buffer(path.encode(), 0, slot, size)
+        rc = result.contents.error_code if result else -1
+        lib.dng_free_result(result)
+        digest = hashlib.sha256(ctypes.string_at(slot, size)).hexdigest() if rc == 0 else None
+    finally:
+        lib.ceyx_pool_aligned_free(slot)
+    return rc, digest, width.value, height.value
 
 
-class AllocatedSizeQuery:
-    """Process GPU allocated bytes through the platform query, or None."""
-
-    def __init__(self):
-        self.device = None
-        if platform.system() != "Darwin":
-            return
-        metal = ctypes.CDLL("/System/Library/Frameworks/Metal.framework/Metal")
-        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
-        metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
-        objc.sel_registerName.restype = ctypes.c_void_p
-        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        objc.objc_msgSend.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        objc.objc_msgSend.restype = ctypes.c_uint64
-        self.device = metal.MTLCreateSystemDefaultDevice()
-        self.objc = objc
-        self.selector = objc.sel_registerName(b"currentAllocatedSize")
-
-    def available(self):
-        return bool(self.device)
-
-    def bytes(self):
-        return int(self.objc.objc_msgSend(self.device, self.selector))
+def device_allocated_bytes(lib):
+    """Process bytes allocated on the GPU device, or None when the host cannot answer."""
+    value = ctypes.c_uint64()
+    return value.value if lib.ceyx_debug_gpu_device_allocated_bytes(ctypes.byref(value)) == 0 else None
 
 
 def worker(args):
@@ -120,21 +145,29 @@ def worker(args):
     out = {"files": {}}
     if args.mode == "hash":
         for f in files:
-            rc, digest = decode_file(lib, f)
+            rc, digest, _w, _h = decode_file(lib, f)
             out["files"][f] = {"rc": rc, "sha256": digest}
+    elif args.mode == "transfer":
+        for f in files:
+            decode_file(lib, f)  # warm-up, not counted
+            lib.ceyx_debug_gpu_transfer_counters_reset()
+            rc, _digest, width, height = decode_file(lib, f)
+            bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
+            lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
+            out["files"][f] = {"rc": rc, "px": width * height, "bytes": list(bytes_out)}
     else:
-        query = AllocatedSizeQuery()
-        if not query.available():
-            out["unavailable"] = f"no allocated-size adapter on {platform.system()}"
+        floor = device_allocated_bytes(lib)
+        if floor is None:
+            out["unavailable"] = f"ceyx_debug_gpu_device_allocated_bytes answered -1 on {platform.system()}"
         else:
-            out["floor_bytes"] = query.bytes()
+            out["floor_bytes"] = floor
             for _ in range(args.repeats):
                 for f in files:
-                    rc, _digest = decode_file(lib, f)
+                    rc, _digest, _w, _h = decode_file(lib, f)
                     out["files"][f] = {"rc": rc}
-            out["after_decode_bytes"] = query.bytes()
+            out["after_decode_bytes"] = device_allocated_bytes(lib)
             out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0, None, None, 0)
-            out["after_idle_bytes"] = query.bytes()
+            out["after_idle_bytes"] = device_allocated_bytes(lib)
     print("WORKER_JSON=" + json.dumps(out), flush=True)
     lib.ceyx_native_release_gpu()
     return 0
@@ -196,6 +229,9 @@ def gate_idle_memory(args):
         return 1
     mib = 1 << 20
     floor, peak, after = payload["floor_bytes"], payload["after_decode_bytes"], payload["after_idle_bytes"]
+    if peak is None or after is None:
+        print("GATE idle-memory FAIL: the allocated-size query stopped answering after the first decode")
+        return 1
     print(f"idle-memory floor={floor / mib:.1f}MiB after_decode={peak / mib:.1f}MiB "
           f"after_idle={after / mib:.1f}MiB shrink_released={payload['shrink_released_bytes'] / mib:.1f}MiB")
     if peak <= floor:
@@ -207,11 +243,61 @@ def gate_idle_memory(args):
     return 0 if ok else 1
 
 
+def expected_transfer(unified, px):
+    """(host_to_device, down, cpu_copy) bytes - the pre-registered table in the header."""
+    return (0, 0, 2 * px) if unified else (2 * px, 4 * px, 2 * px)
+
+
+def capability_unified(stderr_text):
+    """unified_memory of the effective capability record, or None when no record line was printed."""
+    for line in stderr_text.splitlines():
+        if "ev=capability" in line:
+            for field in line.split("|"):
+                if field.startswith("unified_memory="):
+                    return field.split("=", 1)[1] == "1"
+    return None
+
+
+def gate_transfer_bytes(args):
+    bad = 0
+    for forced in (False, True):
+        label = "forced-discrete" if forced else "natural"
+        rc, payload, err = run_child(args, "transfer", forced=forced)
+        if rc != 0 or payload is None:
+            print(f"GATE transfer-bytes FAIL: {label} worker crashed rc={rc}\n{err[-2000:]}")
+            return 1
+        unified = capability_unified(err)
+        if unified is None:
+            print(f"GATE transfer-bytes FAIL: {label} child printed no 'ev=capability' line, the arm is unknown")
+            return 1
+        if forced and unified:
+            print(f"GATE transfer-bytes FAIL: override not honoured - {ENV_NAME}=discrete child reports unified_memory=1")
+            return 1
+        arm = "unified" if unified else "discrete"
+        for route, relative in TRANSFER_ROUTES.items():
+            entry = payload["files"][os.path.join(ROOT, relative)]
+            if entry["rc"] != 0:
+                print(f"GATE transfer-bytes FAIL: {label} {route} decode rc={entry['rc']}")
+                bad += 1
+                continue
+            counters = entry["bytes"]
+            observed = (counters[KIND_HOST_TO_DEVICE], counters[KIND_DEVICE_TO_HOST] + counters[KIND_DEVICE_TO_DEVICE],
+                        counters[KIND_CPU_COPY])
+            expected = expected_transfer(unified, entry["px"])
+            for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
+                ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
+                print(f"transfer-bytes {label} arm={arm} route={route} {name} expected={want} observed={got} "
+                      f"{'ok' if ok else 'MISMATCH'}")
+                bad += 0 if ok else 1
+    print(f"GATE transfer-bytes {'FAIL' if bad else 'PASS'} mismatches={bad}")
+    return 1 if bad else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("gate", nargs="?", choices=("bit-exact", "idle-memory"))
+    ap.add_argument("gate", nargs="?", choices=("bit-exact", "idle-memory", "transfer-bytes"))
     ap.add_argument("--worker", action="store_true")
-    ap.add_argument("--mode", choices=("hash", "memory"))
+    ap.add_argument("--mode", choices=("hash", "memory", "transfer"))
     ap.add_argument("--corpus", nargs="+", default=CORPUS_DEFAULT, help="repo-relative files")
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
     ap.add_argument("--repeats", type=int, default=REPEATS_DEFAULT)
@@ -221,11 +307,14 @@ def main():
         sys.exit(worker(args))
     if not args.gate:
         ap.error("gate required")
+    if args.gate == "transfer-bytes":
+        args.corpus = list(TRANSFER_ROUTES.values())
     missing = [f for f in args.corpus if not os.path.isfile(os.path.join(ROOT, f))]
     if missing or not os.path.isfile(library_path(args.build_dir)):
         print(f"GATE {args.gate} FAIL: missing input {missing or library_path(args.build_dir)}")
         sys.exit(1)
-    sys.exit({"bit-exact": gate_bit_exact, "idle-memory": gate_idle_memory}[args.gate](args))
+    sys.exit({"bit-exact": gate_bit_exact, "idle-memory": gate_idle_memory,
+              "transfer-bytes": gate_transfer_bytes}[args.gate](args))
 
 
 if __name__ == "__main__":

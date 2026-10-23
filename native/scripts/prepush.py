@@ -974,7 +974,8 @@ HOST_UNSUPPORTED: dict = {
             "references halide_metal_device_interface and the Metal-only AOT stage4 objects",
             must=(_undefined("halide_metal_device_interface"),),
             allowed=(_undefined("halide_metal_device_interface|dng_render_stage4_scaled_preavg|dng_render_stage4_split"
-                                "|dng_render_stage4_split_yuv420"),
+                                "|dng_render_stage4_split_yuv420|dng_render_stage4_split_scaled"
+                                "|dng_render_stage4_split_scaled_yuv420"),
                      r"FAILED: \[code=\d+\] test_stage4_oriented\.exe")),
         "decode-main:native/tests/run_decode_matrix.py": Unsupported(
             "metal-pinned-baseline",
@@ -993,18 +994,6 @@ HOST_UNSUPPORTED: dict = {
             "passes its Metal-identical self-gate (decode-main entry above)",
             must=(r"\[FFI lossy\] Halide test render missing",),
             allowed=(r"\[FFI lossy\] Halide test render missing", r"^PREPUSH_CASE_RESULT ffi-dng-lossy FAIL")),
-        "decode-case:sized-decode": Unsupported(
-            "windows-sized-decode-psnr",
-            "REAL Windows image-quality defect: Stage4 device handoff fails and the degraded host-copy fallback "
-            "drops the sized device route to 36-42 dB vs the CPU reference (AC5-D threshold 55 dB). High-priority "
-            "campaign item for the user's attention",
-            must=(r"device handoff Stage4 failed; using finish\(\)\+Stage4 host-copy path",
-                  r"^\s*FAIL AC5-D: [34]\d\.\d+ dB < 55\.00 dB threshold$"),
-            allowed=(r"^\s*FAIL AC5-D: [34]\d\.\d+ dB < 55\.00 dB threshold$", r"^\s*\[FAIL\]$", r"^OVERALL=FAIL$",
-                     r"^PREPUSH_CHILD_EXIT=1$",
-                     r"^PREPUSH_CASE_RESULT sized-decode FAIL -- exit=1 overall_pass=False "
-                     r"device_handoff_fell_back_to_host=True$"),
-            kind="known-defect"),
         "decode-case:orient-symbol-absence": Unsupported(
             "macho-nm-instrument",
             "run_decode_matrix.py _run_orient_symbol_absence_case lists exports with `nm -gU` (macOS nm; -U is Mach-O "
@@ -1507,6 +1496,9 @@ def gpu_gate_steps(host: str) -> list:
              group="test"),
         Step("test-gate-idle-memory", "run_gpu_gates.py idle-memory: device allocated size back to floor after idle shrink",
              ALL_HOSTS, t_gpu_gate("idle-memory", ["native/tests/run_gpu_gates.py", "idle-memory", "--build-dir", build]),
+             group="test"),
+        Step("test-gate-transfer-bytes", "run_gpu_gates.py transfer-bytes: per-decode bytes moved vs the pre-registered table",
+             ALL_HOSTS, t_gpu_gate("transfer-bytes", ["native/tests/run_gpu_gates.py", "transfer-bytes", "--build-dir", build]),
              group="test"),
     ]
 
