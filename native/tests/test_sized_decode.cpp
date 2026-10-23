@@ -286,9 +286,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    std::vector<uint16_t> stage3Workspace;
-    if (!dng_pipeline_run_stage3(host, *negative, true, nullptr,
-                                    &stage3Workspace)) {
+    if (!dng_pipeline_run_stage3(host, *negative, true, nullptr)) {
         printf("FAIL: dng_pipeline_run_stage3 failed\n");
         return 1;
     }
@@ -448,11 +446,9 @@ int main(int argc, char **argv) {
         // reference runs the exact colour math the kernel under test runs.
         const int rw = static_cast<int>(got.width);
         const int rh = static_cast<int>(got.height);
-        if (!runRenderStage4HalideAot(refSrc.data(), rw, rh, /*src_p=*/3,
-                                      /*src_row_step=*/rw * 3,
-                                      /*src_col_step=*/3,
-                                      /*src_plane_step=*/1, 1.0f / 65535.0f, rw,
-                                      rh, params, refDst.data())) {
+        if (!runRenderStage4HalideAotFromDevice(refSrc.raw_buffer(),
+                                                1.0f / 65535.0f, 0, 0, rw, rh,
+                                                rw, rh, params, refDst.data())) {
             printf("  FAIL: reference render failed\n\n");
             allPass = false;
             continue;

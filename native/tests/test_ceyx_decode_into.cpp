@@ -16,6 +16,18 @@
 #include "ceyx_orient.h"
 #include "dng_ffi_api.h"
 #include "dng_render_params.h"
+#include "HalideBuffer.h"
+
+// A host-backed interleaved RGB16 source for the Stage4 runner: the shape the
+// OpcodeList3 host step hands it. Every call below is refused before any GPU
+// work, so nothing is uploaded.
+static bool runStage4OnHostSource(uint16_t *src, uint8_t *dst,
+                                  const RenderParams &params) {
+  Halide::Runtime::Buffer<uint16_t> source =
+      Halide::Runtime::Buffer<uint16_t>::make_interleaved(src, 4, 4, 3);
+  return runRenderStage4HalideAotFromDevice(source.raw_buffer(), 1.0f, 0, 0, 4, 4,
+                                            4, 4, params, dst, nullptr, 1);
+}
 
 static int g_failures = 0;
 #define CHECK(cond, ...)                                                      \
@@ -427,12 +439,10 @@ static void caseStage4FailureReasonRedState(const char *good_path,
                                                  // check; default-constructed
                                                  // is fine (never reaches the
                                                  // Halide dispatch below it).
-    const bool ok = runRenderStage4HalideAot(
-        buf.data(), /*src_w=*/4, /*src_h=*/4, /*src_p=*/3,
-        /*src_row_step=*/0, /*src_col_step=*/0, /*src_plane_step=*/0,
-        /*src_scale=*/1.0f, /*dst_w=*/4, /*dst_h=*/4, params,
+    const bool ok = runStage4OnHostSource(
+        buf.data(),
         reinterpret_cast<uint8_t *>(buf.data()),   // dst aliases src exactly
-        /*ctx=*/nullptr, /*exif_orientation=*/1);
+        params);
     CHECK(!ok, "[%s] B-1a overlapping call unexpectedly succeeded", label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kOverlap,
           "[%s] B-1a expected kOverlap, got %d", label,
@@ -444,10 +454,7 @@ static void caseStage4FailureReasonRedState(const char *good_path,
     std::fprintf(stderr, "[%s] case=b (null dst) setup\n", label);
     std::vector<uint16_t> src(4 * 4 * 4, 0);
     RenderParams params{};
-    const bool ok = runRenderStage4HalideAot(
-        src.data(), 4, 4, 3, 0, 0, 0, 1.0f, 4, 4, params,
-        /*dst=*/nullptr, /*ctx=*/nullptr,
-        /*exif_orientation=*/1);
+    const bool ok = runStage4OnHostSource(src.data(), /*dst=*/nullptr, params);
     CHECK(!ok, "[%s] B-1b null-dst call unexpectedly succeeded", label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kNone,
           "[%s] B-1b expected kNone (no over-claim) for a non-orientation "
@@ -462,9 +469,8 @@ static void caseStage4FailureReasonRedState(const char *good_path,
     std::fprintf(stderr, "[%s] case=c (staleness reset, DNG) setup\n", label);
     std::vector<uint16_t> buf(4 * 4 * 4, 0);
     RenderParams params{};
-    const bool overlap_ok = runRenderStage4HalideAot(
-        buf.data(), 4, 4, 3, 0, 0, 0, 1.0f, 4, 4, params,
-        reinterpret_cast<uint8_t *>(buf.data()), nullptr, 1);
+    const bool overlap_ok = runStage4OnHostSource(
+        buf.data(), reinterpret_cast<uint8_t *>(buf.data()), params);
     CHECK(!overlap_ok, "[%s] B-1c setup overlap call unexpectedly succeeded",
           label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kOverlap,
@@ -496,9 +502,8 @@ static void caseStage4FailureReasonRedState(const char *good_path,
     std::fprintf(stderr, "[%s] case=e (staleness reset, RAW) setup\n", label);
     std::vector<uint16_t> buf(4 * 4 * 4, 0);
     RenderParams params{};
-    const bool overlap_ok = runRenderStage4HalideAot(
-        buf.data(), 4, 4, 3, 0, 0, 0, 1.0f, 4, 4, params,
-        reinterpret_cast<uint8_t *>(buf.data()), nullptr, 1);
+    const bool overlap_ok = runStage4OnHostSource(
+        buf.data(), reinterpret_cast<uint8_t *>(buf.data()), params);
     CHECK(!overlap_ok, "[%s] B-1e RAW setup overlap call unexpectedly succeeded",
           label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kOverlap,
@@ -540,9 +545,8 @@ static void caseStage4FailureReasonRedState(const char *good_path,
                  label);
     std::vector<uint16_t> buf(4 * 4 * 4, 0);
     RenderParams params{};
-    const bool overlap_ok = runRenderStage4HalideAot(
-        buf.data(), 4, 4, 3, 0, 0, 0, 1.0f, 4, 4, params,
-        reinterpret_cast<uint8_t *>(buf.data()), nullptr, 1);
+    const bool overlap_ok = runStage4OnHostSource(
+        buf.data(), reinterpret_cast<uint8_t *>(buf.data()), params);
     CHECK(!overlap_ok, "[%s] B-1f setup overlap call unexpectedly succeeded",
           label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kOverlap,
@@ -577,9 +581,8 @@ static void caseStage4FailureReasonRedState(const char *good_path,
                  label);
     std::vector<uint16_t> buf(4 * 4 * 4, 0);
     RenderParams params{};
-    const bool overlap_ok = runRenderStage4HalideAot(
-        buf.data(), 4, 4, 3, 0, 0, 0, 1.0f, 4, 4, params,
-        reinterpret_cast<uint8_t *>(buf.data()), nullptr, 1);
+    const bool overlap_ok = runStage4OnHostSource(
+        buf.data(), reinterpret_cast<uint8_t *>(buf.data()), params);
     CHECK(!overlap_ok, "[%s] B-1d setup overlap call unexpectedly succeeded",
           label);
     CHECK(dngRenderStage4LastFailureReason() == Stage4FailureReason::kOverlap,

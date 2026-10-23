@@ -10,11 +10,11 @@
 |------|------|
 | `dng_demosaic_warp.a/h` | Stage3 fused（fused demosaic + warp） |
 | `dng_render_stage4.a/h` | Stage4（Camera→sRGB + tone mapping） |
-| `rectilinear_warp.a/h` | Standalone warp baseline |
+| `rectilinear_warp.a/h` | Standalone WarpRectilinear for the OpcodeList3 host step |
+| `dng_demosaic_bilinear.a/h` | Stage3 bilinear demosaic on the device (OpcodeList3 not a sole WarpRectilinear) |
 
 ### Legacy / Reference AOT
 
 | 檔案 | 用途 |
 |------|------|
-| `dng_demosaic_bilinear.a/h` | Stage3 fallback（production correctness path） |
 | `dng_pipeline.a/h` | Phase 5 legacy pipeline |

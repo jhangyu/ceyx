@@ -110,11 +110,9 @@ struct StageTiming {
     double read_stage1_ms = 0;
     double build_stage2_ms = 0;
     double build_stage3_ms = 0;
-    double stage3_prealloc_ms = 0;
     double stage3_extract_stage2_ms = 0;
     double stage3_make_image_ms = 0;
     double stage3_direct_tile_ms = 0;
-    double stage3_workspace_acquire_ms = 0;
     double stage3_halide_kernel_ms = 0;
     double stage3_fused_demosaic_warp_ms = 0;
     double stage3_fast_warp_setup_ms = 0;
@@ -195,126 +193,26 @@ string opcodeName(uint32 opcodeID) {
     }
 }
 
-WarpRectilinearMode parseWarpMode(const string& mode) {
-    if (mode == "sdk") return WarpRectilinearMode::SDK;
-    if (mode == "halide-metal") return WarpRectilinearMode::HALIDE_METAL;
-    if (mode == "halide-gpu") return WarpRectilinearMode::HALIDE_GPU;
-    return WarpRectilinearMode::AUTO;
+// Stage4 render mode of the TEST run: "sdk" renders with the DNG SDK, any
+// other value with the GPU kernel. "halide-gpu" also selects the GPU PSNR
+// floor for lossy Stage4 (see main).
+enum class RenderMode { kSdk, kHalideMetal, kHalideGpu, kAuto };
+
+RenderMode parseRenderMode(const string& mode) {
+    if (mode == "sdk") return RenderMode::kSdk;
+    if (mode == "halide-metal") return RenderMode::kHalideMetal;
+    if (mode == "halide-gpu") return RenderMode::kHalideGpu;
+    return RenderMode::kAuto;
 }
 
-RenderHalideMode parseRenderMode(const string& mode) {
-    if (mode == "sdk") return RenderHalideMode::SDK;
-    if (mode == "halide-metal") return RenderHalideMode::HALIDE_METAL;
-    if (mode == "halide-gpu") return RenderHalideMode::HALIDE_GPU;
-    return RenderHalideMode::AUTO;
-}
-
-AutoPtr<dng_image> makeImageFromInterleaved(dng_host& host,
-                                            uint32_t width,
-                                            uint32_t height,
-                                            uint32_t planes,
-                                            const vector<uint16_t>& data) {
-    dng_point size(static_cast<int32>(height), static_cast<int32>(width));
-    AutoPtr<dng_image> image(host.Make_dng_image(dng_rect(size), planes, ttShort));
-
-    dng_pixel_buffer buffer;
-    buffer.fArea = image->Bounds();
-    buffer.fPlane = 0;
-    buffer.fPlanes = planes;
-    buffer.fPixelType = ttShort;
-    buffer.fPixelSize = sizeof(uint16_t);
-    buffer.fData = const_cast<uint16_t*>(data.data());
-    buffer.fRowStep = static_cast<int32>(width * planes);
-    buffer.fColStep = static_cast<int32>(planes);
-    buffer.fPlaneStep = 1;
-    image->Put(buffer);
-
-    return AutoPtr<dng_image>(image.Release());
-}
-
-bool applyOpcodeList3Custom(dng_host& host,
-                            dng_negative& negative,
-                            const dng_opcode_list& opcodeList3,
-                            WarpRectilinearMode warpMode,
-                            AutoPtr<dng_image>& image,
-                            vector<OpcodeTimingEntry>& opcodeTimings) {
-    opcodeTimings.clear();
-    opcodeTimings.reserve(opcodeList3.Count());
-
-    for (uint32_t opcodeIndex = 0; opcodeIndex < opcodeList3.Count(); ++opcodeIndex) {
-        dng_opcode& opcode = const_cast<dng_opcode&>(opcodeList3.Entry(opcodeIndex));
-        OpcodeTimingEntry timingEntry;
-        timingEntry.index = opcodeIndex;
-        timingEntry.opcode_id = opcode.OpcodeID();
-        timingEntry.opcode_name = opcodeName(opcode.OpcodeID());
-
-        auto opcodeStart = high_resolution_clock::now();
-        if (opcode.AboutToApply(host, negative)) {
-            bool applied = false;
-            if (opcode.OpcodeID() == dngOpcode_WarpRectilinear && warpMode != WarpRectilinearMode::SDK) {
-                const auto& warpOpcode = static_cast<const dng_opcode_WarpRectilinear&>(opcode);
-                applied = apply_warp_rectilinear_to_image(host, negative, warpOpcode, image, warpMode);
-                if (!applied) {
-                    cerr << "ERROR: WarpRectilinear " << warpRectilinearModeName(warpMode)
-                         << " failed; refusing CPU/SDK fallback\n";
-                    return false;
-                }
-            }
-
-            if (!applied) {
-                opcode.Apply(host, negative, image);
-                applied = true;
-            }
-            timingEntry.applied = applied;
-        }
-        auto opcodeEnd = high_resolution_clock::now();
-        timingEntry.elapsed_ms =
-            duration_cast<microseconds>(opcodeEnd - opcodeStart).count() / 1000.0;
-        opcodeTimings.push_back(timingEntry);
+const char* renderModeName(RenderMode mode) {
+    switch (mode) {
+        case RenderMode::kSdk: return "sdk";
+        case RenderMode::kHalideMetal: return "halide-metal";
+        case RenderMode::kHalideGpu: return "halide-gpu";
+        case RenderMode::kAuto: return "auto";
     }
-
-    return true;
-}
-
-bool applySingleWarpRectilinearInterleaved(dng_host& host,
-                                           dng_negative& negative,
-                                           const dng_opcode_WarpRectilinear& warpOpcode,
-                                           WarpRectilinearMode warpMode,
-                                           uint32_t width,
-                                           uint32_t height,
-                                           uint32_t planes,
-                                           vector<uint16_t>& interleavedData) {
-    if (warpMode == WarpRectilinearMode::SDK) {
-        return false;
-    }
-    if (interleavedData.empty()) {
-        return false;
-    }
-    if (interleavedData.size() != static_cast<size_t>(width) * height * planes) {
-        return false;
-    }
-
-    vector<uint16_t> warped;
-    WarpRectilinearParams params;
-    if (!extractWarpRectilinearParams(warpOpcode,
-                                      negative.PixelAspectRatio(),
-                                      params)) {
-        return false;
-    }
-
-    warped.assign(interleavedData.size(), 0);
-    if (!warp_rectilinear_halide(interleavedData.data(),
-                                 static_cast<int>(width),
-                                 static_cast<int>(height),
-                                 static_cast<int>(planes),
-                                 params,
-                                 warpMode,
-                                 warped.data())) {
-        return false;
-    }
-
-    interleavedData.swap(warped);
-    return true;
+    return "unknown";
 }
 
 // Save raw image data to file
@@ -472,8 +370,7 @@ StagePSNR testDNG(dng_host& host,
                   const string& dngPath,
                   const string& prefix,
                   bool generateBaseline,
-                  WarpRectilinearMode warpMode,
-                  RenderHalideMode renderMode) {
+                  RenderMode renderMode) {
     printBanner(prefix + " DNG Decoding Test");
 
     StageTiming timing;
@@ -520,11 +417,8 @@ StagePSNR testDNG(dng_host& host,
              << " (" << rawIFD.fPhotometricInterpretation << ")"
              << " (" << StageContract::decodePathName(decodePath) << ")\n";
         cout << "Mode: " << (generateBaseline ? "BASELINE (generate)" : "TEST (compare)") << "\n";
-        if (!generateBaseline && decodePath == StageContract::DecodePath::CFA_BAYER) {
-            cout << "WarpRectilinear mode: " << warpRectilinearModeName(warpMode) << "\n";
-        }
         if (!generateBaseline) {
-            cout << "Render mode: " << renderHalideModeName(renderMode) << "\n";
+            cout << "Render mode: " << renderModeName(renderMode) << "\n";
         }
         cout << "\n";
 
@@ -582,22 +476,12 @@ StagePSNR testDNG(dng_host& host,
         }
 
         // === Stage 2: BuildStage2Image ===
-        // Align with production FFI path (dng_pipeline_decode_to_rgb):
-        // 1) prewarm Metal polynomial3 pipeline at actual image size (lossy only)
-        // 2) enable device handoff so MapPolynomial defers scatter_poly3_to_image
+        // The PSNR compare reads the HOST Stage2 image, so the device-resident
+        // MapPolynomial handoff (production lossy route) stays disabled here.
         const bool isBayer = (decodePath == StageContract::DecodePath::CFA_BAYER);
-        const PipelineConfig pipelineConfig = PipelineConfig::loadFromEnv();
-        const bool enableStage2DeviceHandoff =
-            !isBayer && pipelineConfig.route.stage2_stage4_device_handoff;
-
         if (!isBayer) {
             halide_prewarm_polynomial3_for_size(
                 host, static_cast<int>(width), static_cast<int>(height));
-        }
-
-        if (enableStage2DeviceHandoff) {
-            halide_stage2_ol2_clear_device_handoff(host);
-            halide_stage2_ol2_set_device_handoff_enabled(host, true);
         }
 
         cout << "\n--- Stage 2: BuildStage2Image ---\n";
@@ -608,15 +492,6 @@ StagePSNR testDNG(dng_host& host,
         auto stage2End = high_resolution_clock::now();
         timing.build_stage2_ms = duration_cast<microseconds>(stage2End - stage2Start).count() / 1000.0;
         cout << "  Time: " << fixed << setprecision(2) << timing.build_stage2_ms << " ms\n";
-
-        if (enableStage2DeviceHandoff) {
-            // Restore host-side Stage2Image for contract check and PSNR comparison.
-            // This mirrors the restoreHostStage2 path in runLossyStage2Stage4DeviceHandoff
-            // when test_decode does not consume the device buffer directly.
-            halide_stage2_ol2_device_handoff_copy_to_host(host);
-            halide_stage2_ol2_set_device_handoff_enabled(host, false);
-            halide_stage2_ol2_clear_device_handoff(host);
-        }
 
         // Extract Stage 2 image data
         {
@@ -654,19 +529,6 @@ StagePSNR testDNG(dng_host& host,
         bool useHalideDemosaic = (decodePath == StageContract::DecodePath::CFA_BAYER) && !generateBaseline;
 
         vector<uint16_t> stage3Data;
-        if (useHalideDemosaic) {
-            // Pay the reusable 16-bit RGB workspace growth before the Stage3 timing window.
-            // The shared Stage3 entry must reuse this storage instead of allocating again.
-            const size_t preallocElements = static_cast<size_t>(width) * height * 3;
-            auto stage3PreallocStart = high_resolution_clock::now();
-            stage3Data.resize(preallocElements);
-            auto stage3PreallocEnd = high_resolution_clock::now();
-            timing.stage3_prealloc_ms =
-                duration_cast<microseconds>(stage3PreallocEnd - stage3PreallocStart).count() / 1000.0;
-            cerr << "[Stage3Prealloc] elements=" << preallocElements
-                 << " bytes=" << (preallocElements * sizeof(uint16_t))
-                 << " ms=" << fixed << setprecision(3) << timing.stage3_prealloc_ms << "\n";
-        }
 
         // === Stage 3: BuildStage3Image (Halide demosaic for Bayer in TEST mode) ===
         cout << "\n--- Stage 3: BuildStage3Image ---\n";
@@ -682,19 +544,17 @@ StagePSNR testDNG(dng_host& host,
         uint32_t s3w = 0, s3h = 0, s3p = 0, s3pt = 0;
         size_t s3ps = 0;
 
-        const bool useSharedStage3Pipeline = true;
         bool usedSharedStage3Pipeline = false;
-        if (useHalideDemosaic && useSharedStage3Pipeline) {
+        if (useHalideDemosaic) {
             usedSharedStage3Pipeline = true;
             cout << "  [Pipeline] Using shared Stage3 orchestration\n";
             DngPipelineStage3Timing sharedTiming;
-            if (!dng_pipeline_run_stage3(host, *negative, true, &sharedTiming, &stage3Data)) {
+            if (!dng_pipeline_run_stage3(host, *negative, true, &sharedTiming)) {
                 cerr << "ERROR: shared Pipeline Stage3 failed\n";
                 return failedResult;
             }
             timing.stage3_extract_stage2_ms = sharedTiming.extract_stage2_ms;
             timing.stage3_make_image_ms = sharedTiming.make_image_ms;
-            timing.stage3_workspace_acquire_ms = sharedTiming.workspace_acquire_ms;
             timing.stage3_halide_kernel_ms = sharedTiming.demosaic_ms;
             timing.stage3_fused_demosaic_warp_ms = sharedTiming.fused_demosaic_warp_ms;
             timing.stage3_fast_warp_setup_ms = sharedTiming.fast_warp_setup_ms;
@@ -704,7 +564,6 @@ StagePSNR testDNG(dng_host& host,
             const double sharedAccounted =
                 sharedTiming.extract_stage2_ms +
                 sharedTiming.make_image_ms +
-                sharedTiming.workspace_acquire_ms +
                 sharedTiming.demosaic_ms +
                 sharedTiming.fused_demosaic_warp_ms +
                 sharedTiming.fast_warp_setup_ms +
@@ -721,272 +580,6 @@ StagePSNR testDNG(dng_host& host,
                 duration_cast<microseconds>(stage3ExtractStage3End - stage3ExtractStage3Start).count() / 1000.0;
             stage3View = stage3Data.data();
             stage3Elements = stage3Data.size();
-        } else if (useHalideDemosaic) {
-            // Use Halide AOT Stage3 on Stage2 output. The fast path fuses
-            // demosaic + WarpRectilinear when OpcodeList3 permits it.
-            cout << "  [Halide] Using bilinear Stage3 path on Stage2 (Bayer CFA) + inject Stage3Image...\n";
-
-            // Extract Stage2 data for Halide input
-            auto stage3ExtractStage2Start = high_resolution_clock::now();
-            dng_image* stage2Img = const_cast<dng_image*>(negative->Stage2Image());
-            uint32_t s2w = 0, s2h = 0, s2p = 0, s2pt = 0;
-            size_t s2ps = 0;
-            vector<uint16_t> stage2Data;
-            const uint16_t* stage2View = nullptr;
-            std::unique_ptr<dng_const_tile_buffer> stage2BorrowedTile;
-
-            s2w = stage2Img->Width();
-            s2h = stage2Img->Height();
-            s2p = stage2Img->Planes();
-            s2pt = stage2Img->PixelType();
-            s2ps = stage2Img->PixelSize();
-
-            bool stage2Borrowed = false;
-            if (s2pt == ttShort && s2p == 1) {
-                auto borrowed = std::make_unique<dng_const_tile_buffer>(*stage2Img, stage2Img->Bounds());
-                const bool layoutOk =
-                    borrowed->fPixelType == ttShort &&
-                    borrowed->fPlanes == 1 &&
-                    borrowed->fRowStep == static_cast<int32>(s2w) &&
-                    borrowed->fColStep == 1 &&
-                    borrowed->fPlaneStep == 1;
-                if (layoutOk) {
-                    const uint16_t* borrowedPtr =
-                        borrowed->ConstPixel_uint16(borrowed->fArea.t, borrowed->fArea.l, 0);
-                    if (borrowedPtr) {
-                        stage2View = borrowedPtr;
-                        stage2BorrowedTile = std::move(borrowed);
-                        stage2Borrowed = true;
-                    }
-                }
-            }
-
-            if (!stage2Borrowed) {
-                extractImageData(stage2Img, stage2Data, s2w, s2h, s2p, s2pt, s2ps);
-                stage2View = stage2Data.data();
-            }
-            auto stage3ExtractStage2End = high_resolution_clock::now();
-            timing.stage3_extract_stage2_ms =
-                duration_cast<microseconds>(stage3ExtractStage2End - stage3ExtractStage2Start).count() / 1000.0;
-
-            // Create DNG image object from Halide output and inject back into negative
-            // so subsequent Render stage uses Halide Stage3 instead of rebuilding via DNG SDK.
-            dng_point stage3Size(static_cast<int32>(s2h), static_cast<int32>(s2w));
-            auto stage3MakeImageStart = high_resolution_clock::now();
-            AutoPtr<dng_image> halideStage3(host.Make_dng_image(dng_rect(stage3Size), 3, ttShort));
-            auto stage3MakeImageEnd = high_resolution_clock::now();
-            timing.stage3_make_image_ms =
-                duration_cast<microseconds>(stage3MakeImageEnd - stage3MakeImageStart).count() / 1000.0;
-
-            bool demosaicDirectToImage = false;
-
-            if (!demosaicDirectToImage) {
-                // Allocate output buffer for 3-plane RGB
-                size_t outputSize = static_cast<size_t>(s2w) * s2h * 3;
-                auto stage3ResizeStart = high_resolution_clock::now();
-                stage3Data.resize(outputSize);
-                auto stage3ResizeEnd = high_resolution_clock::now();
-                timing.stage3_workspace_acquire_ms =
-                    duration_cast<microseconds>(stage3ResizeEnd - stage3ResizeStart).count() / 1000.0;
-
-            } else {
-                cout << "  [Halide] Stage3 direct buffer path enabled (bit-exact)\n";
-            }
-
-            // Match BuildStage3Image behavior by applying OpcodeList3 before render/compare.
-            const dng_opcode_list& opcodeList3 = negative->OpcodeList3();
-            vector<OpcodeTimingEntry> opcodeTimings;
-            opcodeTimings.reserve(opcodeList3.Count());
-
-            // CFA phase from the file's CFAPattern (see dng_cfa_phase.h). The
-            // SDK reference honours it, so the Halide kernels below must too
-            // or the Stage3 PSNR comparison is meaningless on non-RGGB files.
-            int cfaRedX = 0;
-            int cfaRedY = 0;
-            {
-                const char* cfaReason = nullptr;
-                if (!dng_resolve_cfa_phase(*negative, cfaRedX, cfaRedY, &cfaReason)) {
-                    cout << "  [CFA] phase undetermined ("
-                         << (cfaReason ? cfaReason : "unknown")
-                         << "); assuming RGGB\n";
-                }
-                cout << "  [CFA] red_x=" << cfaRedX << " red_y=" << cfaRedY << "\n";
-            }
-
-            bool fastWarpApplied = false;
-            bool fusedDemosaicWarpApplied = false;
-            if (!demosaicDirectToImage &&
-                opcodeList3.Count() == 1 &&
-                opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear &&
-                warpMode != WarpRectilinearMode::SDK) {
-                auto fastWarpSetupStart = high_resolution_clock::now();
-                const auto& warpOpcode =
-                    static_cast<const dng_opcode_WarpRectilinear&>(opcodeList3.Entry(0));
-                WarpRectilinearParams warpParams;
-                const bool paramsOk = extractWarpRectilinearParams(warpOpcode,
-                                                                   negative->PixelAspectRatio(),
-                                                                   warpParams);
-                auto fastWarpSetupEnd = high_resolution_clock::now();
-                timing.stage3_fast_warp_setup_ms =
-                    duration_cast<microseconds>(fastWarpSetupEnd - fastWarpSetupStart).count() / 1000.0;
-
-                if (paramsOk) {
-                    OpcodeTimingEntry timingEntry;
-                    timingEntry.index = 0;
-                    timingEntry.opcode_id = dngOpcode_WarpRectilinear;
-                    timingEntry.opcode_name = opcodeName(dngOpcode_WarpRectilinear);
-                    auto fusedStart = high_resolution_clock::now();
-                    fusedDemosaicWarpApplied = demosaic_warp_rectilinear_halide(stage2View,
-                                                                                 static_cast<int>(s2w),
-                                                                                 static_cast<int>(s2h),
-                                                                                 warpParams,
-                                                                                 warpMode,
-                                                                                 stage3Data.data(),
-                                                                                 cfaRedX,
-                                                                                 cfaRedY);
-                    auto fusedEnd = high_resolution_clock::now();
-                    timing.stage3_fused_demosaic_warp_ms =
-                        duration_cast<microseconds>(fusedEnd - fusedStart).count() / 1000.0;
-                    if (fusedDemosaicWarpApplied) {
-                        timingEntry.applied = true;
-                        timingEntry.elapsed_ms = timing.stage3_fused_demosaic_warp_ms;
-                        opcodeTimings.push_back(timingEntry);
-                    } else {
-                        cerr << "WARN: fused demosaic+WarpRectilinear "
-                             << warpRectilinearModeName(warpMode)
-                             << " failed; trying separate demosaic + warp path\n";
-                    }
-                    fastWarpApplied = fusedDemosaicWarpApplied;
-                    if (fusedDemosaicWarpApplied) {
-                        cout << "  [Halide] Fused demosaic+WarpRectilinear path enabled\n";
-                    }
-                }
-            }
-
-            if (!demosaicDirectToImage && !fusedDemosaicWarpApplied) {
-                // Run Halide demosaic only when the fused demosaic+warp path did not
-                // already produce the final interleaved RGB Stage3 buffer.
-                auto stage3KernelStart = high_resolution_clock::now();
-                if (!demosaic_bilinear_halide_aot(stage2View, s2w, s2h, stage3Data.data(),
-                                                  cfaRedX, cfaRedY)) {
-                    cerr << "ERROR: Stage3 demosaic Halide AOT failed; refusing CPU fallback\n";
-                    return failedResult;
-                }
-                auto stage3KernelEnd = high_resolution_clock::now();
-                timing.stage3_halide_kernel_ms =
-                    duration_cast<microseconds>(stage3KernelEnd - stage3KernelStart).count() / 1000.0;
-            }
-
-            if (!demosaicDirectToImage &&
-                !fusedDemosaicWarpApplied &&
-                opcodeList3.Count() == 1 &&
-                opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear &&
-                warpMode != WarpRectilinearMode::SDK) {
-                const auto& warpOpcode =
-                    static_cast<const dng_opcode_WarpRectilinear&>(opcodeList3.Entry(0));
-                OpcodeTimingEntry timingEntry;
-                timingEntry.index = 0;
-                timingEntry.opcode_id = dngOpcode_WarpRectilinear;
-                timingEntry.opcode_name = opcodeName(dngOpcode_WarpRectilinear);
-                auto opcodeStart = high_resolution_clock::now();
-                const bool applied = applySingleWarpRectilinearInterleaved(host,
-                                                                           *negative,
-                                                                           warpOpcode,
-                                                                           warpMode,
-                                                                           s2w,
-                                                                           s2h,
-                                                                           3,
-                                                                           stage3Data);
-                auto opcodeEnd = high_resolution_clock::now();
-                timingEntry.applied = applied;
-                timingEntry.elapsed_ms =
-                    duration_cast<microseconds>(opcodeEnd - opcodeStart).count() / 1000.0;
-                opcodeTimings.push_back(timingEntry);
-                timing.stage3_apply_opcode3_ms = timingEntry.elapsed_ms;
-
-                if (!applied) {
-                    cerr << "ERROR: WarpRectilinear " << warpRectilinearModeName(warpMode)
-                         << " failed; refusing CPU/SDK fallback\n";
-                    return failedResult;
-                }
-                fastWarpApplied = applied;
-            }
-
-            // Put stage3Data (warped if fastWarpApplied, pre-warp otherwise) into halideStage3.
-            // Must happen after the fast warp so halideStage3 receives correct pixel data.
-            if (!demosaicDirectToImage) {
-                dng_pixel_buffer stage3Buffer;
-                stage3Buffer.fArea = halideStage3->Bounds();
-                stage3Buffer.fPlane = 0;
-                stage3Buffer.fPlanes = 3;
-                stage3Buffer.fPixelType = ttShort;
-                stage3Buffer.fPixelSize = 2;
-                stage3Buffer.fData = stage3Data.data();
-                stage3Buffer.fRowStep = static_cast<int32>(s2w * 3);
-                stage3Buffer.fColStep = 3;
-                stage3Buffer.fPlaneStep = 1;
-                auto stage3InjectStart = high_resolution_clock::now();
-                halideStage3->Put(stage3Buffer);
-                auto stage3InjectEnd = high_resolution_clock::now();
-                timing.stage3_inject_put_ms =
-                    duration_cast<microseconds>(stage3InjectEnd - stage3InjectStart).count() / 1000.0;
-            }
-
-            if (!fastWarpApplied) {
-                if (!opcodeTimings.empty()) {
-                    opcodeTimings.clear();
-                }
-                auto stage3OpcodeStart = high_resolution_clock::now();
-                if (!applyOpcodeList3Custom(host, *negative, opcodeList3, warpMode, halideStage3, opcodeTimings)) {
-                    cerr << "ERROR: applyOpcodeList3Custom failed\n";
-                    return failedResult;
-                }
-                auto stage3OpcodeEnd = high_resolution_clock::now();
-                timing.stage3_apply_opcode3_ms =
-                    duration_cast<microseconds>(stage3OpcodeEnd - stage3OpcodeStart).count() / 1000.0;
-
-                auto stage3ExtractStage3Start = high_resolution_clock::now();
-                extractImageData(halideStage3.Get(), stage3Data, s3w, s3h, s3p, s3pt, s3ps);
-                auto stage3ExtractStage3End = high_resolution_clock::now();
-                timing.stage3_extract_stage3_ms =
-                    duration_cast<microseconds>(stage3ExtractStage3End - stage3ExtractStage3Start).count() / 1000.0;
-                stage3View = stage3Data.data();
-                stage3Elements = stage3Data.size();
-            } else {
-                s3w = s2w;
-                s3h = s2h;
-                s3p = 3;
-                s3pt = ttShort;
-                s3ps = sizeof(uint16_t);
-                stage3View = stage3Data.data();
-                stage3Elements = stage3Data.size();
-            }
-
-            negative->SetStage3Image(halideStage3);
-
-            if (opcodeTimings.empty()) {
-                cout << "  [OpcodeList3] No opcodes\n";
-            } else {
-                cout << "  [OpcodeList3] " << opcodeTimings.size() << " opcode(s)\n";
-                double slowestMs = -1.0;
-                size_t slowestIndex = 0;
-                for (size_t i = 0; i < opcodeTimings.size(); ++i) {
-                    const auto& entry = opcodeTimings[i];
-                    cout << "    [" << entry.index << "] id=" << entry.opcode_id
-                         << " " << entry.opcode_name
-                         << " applied=" << (entry.applied ? "yes" : "no")
-                         << " time=" << fixed << setprecision(2) << entry.elapsed_ms << " ms\n";
-                    if (entry.elapsed_ms > slowestMs) {
-                        slowestMs = entry.elapsed_ms;
-                        slowestIndex = i;
-                    }
-                }
-                const auto& slowest = opcodeTimings[slowestIndex];
-                cout << "  [OpcodeList3] Slowest opcode: "
-                     << "[" << slowest.index << "] id=" << slowest.opcode_id
-                     << " " << slowest.opcode_name
-                     << " time=" << fixed << setprecision(2) << slowest.elapsed_ms << " ms\n";
-            }
         } else {
             // Use DNG SDK BuildStage3Image
             auto stage3SdkBuildStart = high_resolution_clock::now();
@@ -1012,7 +605,6 @@ StagePSNR testDNG(dng_host& host,
                 timing.stage3_extract_stage2_ms +
                 timing.stage3_make_image_ms +
                 timing.stage3_direct_tile_ms +
-                timing.stage3_workspace_acquire_ms +
                 timing.stage3_halide_kernel_ms +
                 timing.stage3_fused_demosaic_warp_ms +
                 timing.stage3_fast_warp_setup_ms +
@@ -1026,11 +618,9 @@ StagePSNR testDNG(dng_host& host,
                 timing.stage3_direct_tile_ms += timing.stage3_probe_unaccounted_ms;
                 timing.stage3_probe_unaccounted_ms = 0.0;
             }
-            cerr << "[Stage3Probe] prealloc=" << fixed << setprecision(3) << timing.stage3_prealloc_ms
-                 << " ms extractStage2=" << timing.stage3_extract_stage2_ms
+            cerr << "[Stage3Probe] extractStage2=" << fixed << setprecision(3) << timing.stage3_extract_stage2_ms
                  << " ms makeImage=" << timing.stage3_make_image_ms
                  << " ms directTile=" << timing.stage3_direct_tile_ms
-                 << " ms acquire=" << timing.stage3_workspace_acquire_ms
                  << " ms demosaic=" << timing.stage3_halide_kernel_ms
                  << " ms fused=" << timing.stage3_fused_demosaic_warp_ms
                  << " ms fastWarpSetup=" << timing.stage3_fast_warp_setup_ms
@@ -1119,36 +709,6 @@ StagePSNR testDNG(dng_host& host,
         const size_t rgbaScratchSize = static_cast<size_t>(width) * height * 4;
         vector<uint8_t> rgbaScratch(rgbaScratchSize, 0);
 
-#if defined(__ANDROID__)
-        // R3-4: prime the Android Stage4 host scratch pool (dng_render_halide.cpp)
-        // with an untimed throwaway
-        // render before the Stage4 timer starts below. The matrix binary spawns
-        // a fresh process per repeat, so without this warm-up pass the pool's
-        // very first acquire()+D2H write happens inside the timed Stage4 window
-        // and pays a process-cold first-touch page-fault cost that a long-lived
-        // production app process never pays repeatedly (it only pays this once,
-        // during its own startup dng_pipeline_warmup_for_size() call). This
-        // was flagged as a test-harness-only +4.6% nominal regression, not a
-        // production defect (Task_g2_impl.md known limitation #2,
-        // Task_round2_wrapup.md §4b). Mirroring that same warm-then-measure
-        // pattern here via one discarded call through the identical
-        // vector-overload API test_decode already uses below (same negative /
-        // same renderer settings, so the pool's cap exactly matches the real
-        // call's request and gets reused warm).
-        if (!generateBaseline && renderMode != RenderHalideMode::SDK) {
-            dng_render warmupRenderer(host, *negative);
-            warmupRenderer.SetMaximumSize(max(width, height));
-            warmupRenderer.SetFinalPixelType(ttByte);
-            warmupRenderer.SetFinalSpace(dng_space_sRGB::Get());
-            vector<uint8_t> warmupScratch(rgbaScratchSize, 0);
-            uint32_t warmupW = 0, warmupH = 0;
-            (void)render_stage4_halide(host, *negative, warmupRenderer, renderMode,
-                                       harnessConfig,
-                                       warmupScratch.data(), warmupScratch.size(),
-                                       warmupW, warmupH);
-        }
-#endif  // __ANDROID__
-
         cout << "\n--- Stage 4: Render (Tone Curve + Gamma + Color Space) ---\n";
         auto renderStart = high_resolution_clock::now();
 
@@ -1169,18 +729,17 @@ StagePSNR testDNG(dng_host& host,
         uint32_t outH = 0;
         bool renderOk = false;
 
-        const bool tryHalideRender = !generateBaseline && (renderMode != RenderHalideMode::SDK);
+        const bool tryHalideRender = !generateBaseline && (renderMode != RenderMode::kSdk);
         auto t_render_call_start = high_resolution_clock::now();
         if (tryHalideRender) {
-            renderOk = render_stage4_halide(host,
-                                            *negative,
-                                            renderer,
-                                            renderMode,
-                                            harnessConfig,
-                                            rgbaScratch.data(),
-                                            rgbaScratch.size(),
-                                            outW,
-                                            outH);
+            renderOk = render_stage4_halide_from_stage3_image(host,
+                                                              *negative,
+                                                              renderer,
+                                                              harnessConfig,
+                                                              rgbaScratch.data(),
+                                                              rgbaScratch.size(),
+                                                              outW,
+                                                              outH);
             if (!renderOk) {
                 cerr << "ERROR: Stage4 Halide render failed; refusing SDK fallback\n";
                 return failedResult;
@@ -1305,10 +864,8 @@ StagePSNR testDNG(dng_host& host,
             timing.stage3_sdk_build_ms > 0) {
             cout << "    Stage3 detail:\n";
             if (timing.stage3_halide_kernel_ms > 0 || timing.stage3_fused_demosaic_warp_ms > 0) {
-                cout << "      Prealloc(outside): " << fixed << setprecision(2) << timing.stage3_prealloc_ms << " ms\n";
                 cout << "      Extract Stage2: " << fixed << setprecision(2) << timing.stage3_extract_stage2_ms << " ms\n";
                 cout << "      Make Stage3 img: " << fixed << setprecision(2) << timing.stage3_make_image_ms << " ms\n";
-                cout << "      Stage3 acquire:  " << fixed << setprecision(2) << timing.stage3_workspace_acquire_ms << " ms\n";
                 cout << "      Halide kernel:   " << fixed << setprecision(2) << timing.stage3_halide_kernel_ms << " ms\n";
                 cout << "      Fused demosaic+warp: " << fixed << setprecision(2) << timing.stage3_fused_demosaic_warp_ms << " ms\n";
                 cout << "      Fast warp setup: " << fixed << setprecision(2) << timing.stage3_fast_warp_setup_ms << " ms\n";
@@ -1349,10 +906,9 @@ StagePSNR testDNG(dng_host& host,
 }
 
 void printUsage(const char* programName) {
-    cerr << "Usage: " << programName << " <dng_path> <mode> [warp_mode] [render_mode]\n";
+    cerr << "Usage: " << programName << " <dng_path> <mode> [render_mode]\n";
     cerr << "  dng_path: Path to DNG file (lossless or lossy)\n";
     cerr << "  mode: 'baseline' or 'test'\n";
-    cerr << "  warp_mode: 'auto', 'sdk', 'halide-metal', or 'halide-gpu' (test mode only)\n";
     cerr << "  render_mode: 'sdk', 'halide-metal', 'halide-gpu', or 'auto' (test mode only)\n";
     cerr << "\nExamples:\n";
     cerr << "  # Generate baseline reference outputs:\n";
@@ -1361,8 +917,8 @@ void printUsage(const char* programName) {
     cerr << "\n  # Test custom implementation against baseline:\n";
     cerr << "  " << programName << " image_samples/lossless_dng_sample.dng test\n";
     cerr << "  " << programName << " image_samples/lossy_dng_sample.dng test\n";
-    cerr << "  " << programName << " image_samples/lossless_dng_sample.dng test halide-metal halide-metal\n";
-    cerr << "  " << programName << " image_samples/lossless_dng_sample.dng test halide-gpu halide-gpu\n";
+    cerr << "  " << programName << " image_samples/lossless_dng_sample.dng test halide-metal\n";
+    cerr << "  " << programName << " image_samples/lossless_dng_sample.dng test halide-gpu\n";
 }
 
 int envIntOrDefault(const char* name, int fallback) {
@@ -1386,8 +942,7 @@ int main(int argc, char** argv) {
 
     string dngPath = argv[1];
     string mode = argv[2];
-    string warpModeArg = argc >= 4 ? argv[3] : "auto";
-    string renderModeArg = argc >= 5 ? argv[4] : "sdk";
+    string renderModeArg = argc >= 4 ? argv[3] : "sdk";
     gArtifactDir = fs::absolute(defaultArtifactDir()).lexically_normal();
     std::error_code mkdirError;
     fs::create_directories(gArtifactDir, mkdirError);
@@ -1400,8 +955,7 @@ int main(int argc, char** argv) {
     bool generateBaseline = (mode == "baseline");
     bool isLossless = dngPath.find("lossless") != string::npos;
     string prefix = isLossless ? "lossless" : "lossy";
-    WarpRectilinearMode warpMode = parseWarpMode(warpModeArg);
-    RenderHalideMode renderMode = parseRenderMode(renderModeArg);
+    RenderMode renderMode = parseRenderMode(renderModeArg);
 
     cout << string(70, '=') << "\n";
     cout << "  DNG SDK Decode Pipeline Test Tool\n";
@@ -1411,13 +965,9 @@ int main(int argc, char** argv) {
     cout << "Artifacts: " << gArtifactDir << "\n";
     cout << "Mode: " << (generateBaseline ? "BASELINE (generate reference)" : "TEST (compare to baseline)") << "\n";
     if (!generateBaseline) {
-        cout << "WarpRectilinear mode: " << warpRectilinearModeName(warpMode) << "\n";
-        cout << "Render mode: " << renderHalideModeName(renderMode) << "\n";
+        cout << "Render mode: " << renderModeName(renderMode) << "\n";
         cout << "GPU backend: " << dng_halide_gpu_backend_name() << "\n";
-        const bool gpuModeRequested =
-            warpMode != WarpRectilinearMode::SDK ||
-            renderMode != RenderHalideMode::SDK;
-        if (gpuModeRequested && !dng_halide_gpu_available()) {
+        if (!dng_halide_gpu_available()) {
             cerr << "ERROR: GPU backend unsupported ("
                  << dng_halide_gpu_backend_name()
                  << "); refusing CPU fallback\n";
@@ -1454,7 +1004,7 @@ int main(int argc, char** argv) {
     if (!isLossless) {
         // Lossy: Stage1-3 must be bit-exact (999dB); Stage4 depends on backend.
         thresholds.stage3 = 999.0;
-        thresholds.stage4 = (renderMode == RenderHalideMode::HALIDE_GPU) ? 75.0 : 999.0;
+        thresholds.stage4 = (renderMode == RenderMode::kHalideGpu) ? 75.0 : 999.0;
     }
 
     StagePSNR lastPsnr;
@@ -1470,7 +1020,7 @@ int main(int argc, char** argv) {
                 cout << "\n" << runLabel << "\n";
                 cout.flush();
             }
-            lastPsnr = testDNG(host, dngPath, prefix, generateBaseline, warpMode, renderMode);
+            lastPsnr = testDNG(host, dngPath, prefix, generateBaseline, renderMode);
             if (lastPsnr.failed) {
                 cerr << "[PSNR GATE] testDNG aborted (failed=true); treating as FAIL\n";
                 return 1;

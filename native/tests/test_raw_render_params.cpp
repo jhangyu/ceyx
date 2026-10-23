@@ -19,6 +19,7 @@
 #include "dng_color_space.h"
 #include "dng_render.h"
 #include "dng_render_params.h"
+#include "HalideBuffer.h"
 #include "libraw_frontend.h"
 #include "libraw_gpu_input_adapter.h"
 #include "raw_render_params_builder.h"
@@ -364,10 +365,12 @@ void checkNeutralRoundTrip(const char* id, const RenderParams& p) {
         }
     }
     std::vector<uint8_t> dst(static_cast<size_t>(w) * h * 4, 0);
-    const bool ok = runRenderStage4HalideAot(
-        src.data(), w, h, /*src_p=*/3, /*src_row_step=*/w * 3,
-        /*src_col_step=*/3, /*src_plane_step=*/1, 1.0f / 65535.0f, w, h, p,
-        dst.data());
+    // Host-backed source, uploaded by the runner (the OpcodeList3 host step's shape).
+    Halide::Runtime::Buffer<uint16_t> source =
+        Halide::Runtime::Buffer<uint16_t>::make_interleaved(src.data(), w, h, 3);
+    source.set_host_dirty();
+    const bool ok = runRenderStage4HalideAotFromDevice(
+        source.raw_buffer(), 1.0f / 65535.0f, 0, 0, w, h, w, h, p, dst.data());
 
     const size_t at = (static_cast<size_t>(h / 2) * w + w / 2) * 4;
     const int r = dst[at], g = dst[at + 1], b = dst[at + 2];
