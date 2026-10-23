@@ -195,6 +195,7 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_render_halide.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
+    src/pipeline/gpu_host_memory.cpp
     src/pipeline/gpu_transfer_counters.cpp)
 target_include_directories(test_concurrent_decode PRIVATE
     ${INC_DIR}
@@ -301,9 +302,6 @@ endif()
         src/ffi/dng_ffi_api.cpp
         src/ffi/heap_page_return.cpp
         src/ffi/ceyx_decode_into_ffi.cpp
-        # ceyx_pool_aligned_alloc/free allocate through the GPU-visible host
-        # memory provider.
-        src/pipeline/gpu_host_memory.cpp
         # The decode-into body lives in the pipeline layer.
         src/pipeline/decode_into.cpp
         src/pipeline/device_memory_admission.cpp
@@ -368,6 +366,7 @@ add_executable(test_sized_decode tests/test_sized_decode.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp
+    src/pipeline/gpu_host_memory.cpp
     src/pipeline/gpu_transfer_counters.cpp)
 target_include_directories(test_sized_decode PRIVATE
     ${INC_DIR}

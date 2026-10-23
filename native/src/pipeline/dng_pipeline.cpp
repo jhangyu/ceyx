@@ -41,6 +41,7 @@
 #include "dng_render_halide.h"
 #include "dng_warp_halide.h"
 #include "dng_halide_device.h"
+#include "gpu_host_memory.h"
 #include "raw_persistent_device_arena.h"
 
 namespace {
@@ -1093,15 +1094,18 @@ static void prewarmStage3And4ForSize(int32_t width, int32_t height) {
   // calloc: the zero pages arrive lazily on first touch (the upload).
   std::unique_ptr<uint16_t, decltype(&std::free)> mosaic(
       static_cast<uint16_t *>(std::calloc(pixels, sizeof(uint16_t))), &std::free);
-  std::unique_ptr<uint8_t[]> scratch(new (std::nothrow) uint8_t[pixels * 4]);
-  if (!mosaic || !scratch) return;
+  // A pool slot, so the prewarm takes the production destination arm.
+  ceyx::GpuHostAllocation scratch{};
+  if (!mosaic || !ceyx::gpu_host_memory_allocate(pixels * 4, &scratch)) return;
   const WarpRectilinearParams identity = identityWarpRectilinearParams();
   DngStage3DeviceHandle *stage3 = dng_stage3_device_dispatch(
       mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0);
-  if (stage3 == nullptr) return;
-  dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width,
-                                     height, scratch.get(), pixels * 4);
-  dng_stage3_device_release(stage3);
+  if (stage3 != nullptr) {
+    dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width, height,
+                                       static_cast<uint8_t *>(scratch.host), pixels * 4);
+    dng_stage3_device_release(stage3);
+  }
+  ceyx::gpu_host_memory_free(scratch.host);
 }
 
 bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {

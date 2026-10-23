@@ -54,6 +54,7 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp
+    src/pipeline/gpu_host_memory.cpp
     src/pipeline/gpu_transfer_counters.cpp)
 
 # Host helper. Keyword-less target_link_libraries() signature, because
@@ -443,30 +444,10 @@ add_executable(test_concurrent_raw_decode tests/test_concurrent_raw_decode.cpp)
 target_include_directories(test_concurrent_raw_decode PRIVATE ${INC_DIR})
 target_link_libraries(test_concurrent_raw_decode PRIVATE dng_decoder_native)
 
-# Zero-copy capability-gate path gate -- forced-fallback and
-# alignment-degraded destination paths, both bit-exact-checked
-# against a natural-gate reference and both asserted via the
-# ceyx_debug_zero_copy_capability_counters probe. Same link shape as
-# test_concurrent_raw_decode above: calls only through raw_pipeline_decode_
-# file_into, never compiles dng_render_halide.cpp directly, so the
-# "list render_parameter_upload_cache.cpp + raw_persistent_device_
-# arena.cpp + dng_metal_context.cpp" rule does not apply here -- one link
-# against the whole library covers it, same as its sibling gate.
-add_executable(test_zero_copy_capability_paths
-    tests/test_zero_copy_capability_paths.cpp)
-target_include_directories(test_zero_copy_capability_paths PRIVATE
-    ${INC_DIR} ${SRC_DIR}/pipeline)
-target_link_libraries(test_zero_copy_capability_paths PRIVATE dng_decoder_native)
-
-# Under-load gate for the WRAPPED destination path
-# specifically -- a sibling of
-# test_concurrent_raw_decode, not a rewrite of it (that target stays
-# untouched per this task's original instructions). Every lane here uses a
-# posix_memalign'd, page-aligned destination, so it is the driver that can
-# actually catch a missing/ineffective halide_device_sync fence under
-# concurrency (plan §8.2 item 3) -- test_concurrent_raw_decode's plain heap
-# buffers never reach the wrapped path at all. Same link shape as its
-# siblings above.
+# Under-load gate for decodes into GPU-visible pool slots
+# (ceyx_pool_aligned_alloc): the driver that catches a missing
+# halide_device_sync under concurrency, on success and kernel-failure returns.
+# Same link shape as its siblings above.
 add_executable(test_concurrent_raw_decode_wrapped
     tests/test_concurrent_raw_decode_wrapped.cpp)
 target_include_directories(test_concurrent_raw_decode_wrapped PRIVATE

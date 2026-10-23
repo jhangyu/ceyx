@@ -13,19 +13,6 @@
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
 
-// The process GPU capability record -- the unified-memory/override half of
-// ceyx_debug_zero_copy_capability_counters below.
-#include "gpu_capability.h"
-// The zero-copy wrap/degradation counters.
-#include "dng_metal_context.h"
-
-// The three zero-copy wrap/degradation counters are
-// already declared by the dng_metal_context.h include above -- this file
-// used to re-declare them here too, which is a silent-drift surface (any
-// future rename in dng_metal_context.h would not fail this translation unit
-// until link time). Removed; the include is the single declaration point.
-// Names and namespace remain FROZEN.
-
 // Same export decoration as src/ffi/dng_ffi_api.cpp, so this entry survives any
 // future visibility tightening on the dylib.
 #include "ceyx_ffi_export.h"
@@ -141,52 +128,6 @@ void raw_record_decode_timing_diagnostics(const RawTimingDiagnostics* timing) {
     recorded.struct_size = static_cast<uint32_t>(sizeof(RawTimingDiagnostics));
     g_last_timing_diagnostics = recorded;
     g_have_timing_diagnostics = true;
-}
-
-// ---------------------------------------------------------------------------
-// Zero-copy capability-gate probe. Debug/probe
-// surface only (see raw_ffi_api.h's contract comment): not Dart-visible,
-// nothing added to DngResult. State fields report the CURRENT gate state
-// (not a delta); the three counters are process-wide totals the gates read
-// as deltas across decodes, exactly like the arena/cache probes above.
-//
-// Null-pointer convention:
-// any out-pointer may be null and is then skipped; -1 only when all five
-// are null.
-// ---------------------------------------------------------------------------
-
-CEYX_FFI_EXPORT int32_t ceyx_debug_zero_copy_capability_counters(
-    int32_t* out_unified_memory,
-    int32_t* out_memory_model_override,
-    uint64_t* out_destination_wrap_count,
-    uint64_t* out_destination_alignment_degradation_count,
-    uint64_t* out_source_mosaic_wrap_count) {
-    if (!out_unified_memory && !out_memory_model_override &&
-        !out_destination_wrap_count && !out_destination_alignment_degradation_count &&
-        !out_source_mosaic_wrap_count) {
-        return -1;
-    }
-    if (out_unified_memory || out_memory_model_override) {
-        const ceyx::GpuCapabilityRecord record = ceyx::gpu_capability_record_snapshot();
-        if (out_unified_memory) {
-            *out_unified_memory = record.unified_memory ? 1 : 0;
-        }
-        if (out_memory_model_override) {
-            *out_memory_model_override =
-                static_cast<int32_t>(record.memory_model_override);
-        }
-    }
-    if (out_destination_wrap_count) {
-        *out_destination_wrap_count = ceyx::zero_copy_destination_wrap_count();
-    }
-    if (out_destination_alignment_degradation_count) {
-        *out_destination_alignment_degradation_count =
-            ceyx::zero_copy_destination_alignment_degradation_count();
-    }
-    if (out_source_mosaic_wrap_count) {
-        *out_source_mosaic_wrap_count = ceyx::zero_copy_source_mosaic_wrap_count();
-    }
-    return 0;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,62 +1,37 @@
-// test_concurrent_raw_decode_wrapped.cpp — under-load gate for the
-// UNIFIED-WRAPPED destination path specifically (R3-T4 close-out item,
-// GPU copy-elimination campaign, plan
-// docs/logs/2026-09-11/plan-gpu-copy-elimination.md §4.3, §8.2 item 3,
-// §9.4 "under-load repeat").
-//
-// WHY THIS EXISTS, SEPARATELY FROM test_concurrent_raw_decode.cpp: that gate
-// (deliberately left untouched, per this task's original instructions) uses
-// plain `std::vector<uint8_t>` destinations, which are essentially never
-// page-aligned, so every one of its decodes takes the unified-degraded or
-// fallback destination path -- it has never once exercised the WRAPPED path
-// under concurrency. The campaign's highest-severity hazard is exactly there:
-// `copy_to_host()` was the only GPU completion wait on this route (plan §4.3
-// "Removing copy_to_host() therefore removes the only synchronisation
-// point"); the wrapped path replaces it with an explicit
-// halide_device_sync, and per plan §8.2 item 3 a MISSING fence produces
-// correct output on an idle single-threaded machine and torn frames only
-// under concurrent load. Single-thread proof that the wrapped path fires and
-// is bit-exact already exists (native/tests/tmp/r3-close-ac2-aligned-
-// probe.txt, 7/7 unified=1); this driver is what a missing/ineffective fence
-// would actually be caught by.
+// test_concurrent_raw_decode_wrapped.cpp — under-load gate for decodes into
+// GPU-visible pool slots (ceyx_pool_aligned_alloc). On a unified device the
+// Stage4 kernel writes the slot itself, and halide_device_sync is the only wait
+// before the slot is handed back: a missing wait yields correct output on an
+// idle machine and torn frames only under concurrent load. On a discrete device
+// (CEYX_GPU_MEMORY_MODEL=discrete) the same gate covers the device copy into
+// the slot.
 //
 // PROCEDURE
 //   Phase 1 (serial reference): decode every corpus file once on the main
 //     thread into a plain heap buffer, hash the output. These are the
-//     single-lane reference hashes -- the WRAPPED path must reproduce them
-//     bit-for-bit, exactly as every other path in this campaign must.
-//   Phase 2 (counter baseline): read the zero-copy counters once, before any
-//     concurrent decode, so every assertion below is a DELTA.
-//   Phase 3 (concurrent, WRAPPED path forced by construction): N threads
-//     (>= 4, same floor as test_concurrent_raw_decode.cpp), each decoding
-//     every corpus file `repeat` times into its OWN posix_memalign'd
-//     destination (pointer aligned to kRawDeviceArenaAlignmentBytes,
-//     capacity rounded up to a page multiple) with
-//     develop.caller_destination_is_page_aligned=true, hashing each output
-//     and comparing to the phase-1 reference. A missing/ineffective
+//     single-lane reference hashes -- the slot decodes must reproduce them
+//     bit-for-bit.
+//   Phase 3 (concurrent): N threads (>= 4), each decoding every corpus file
+//     `repeat` times into its OWN pool slot, hashing each output and
+//     comparing to the phase-1 reference. A missing/ineffective
 //     halide_device_sync shows up here as a hash mismatch (a torn frame),
 //     not as a crash -- so the hash comparison IS the fence test.
 //
 // ASSERTIONS (all mandatory)
 //   (a) every concurrent decode succeeded and its hash equals the
 //       single-threaded reference for that file -- THE fence test;
-//   (b) destination_wrap_count delta == total successful concurrent
-//       decodes -- proves every one of those decodes actually took the
-//       wrapped path (not silently the degraded/fallback path, which would
-//       make (a) pass for the wrong reason -- this driver would then be
-//       testing nothing new over test_concurrent_raw_decode.cpp);
-//   (c) destination_alignment_degradation_count delta == 0 for the same
-//       reason, from the other side.
+//   (b) every concurrent decode took the same destination arm
+//       (RawTimingDiagnostics.unified_memory_path_active: 1 = the kernel wrote
+//       the slot), so (a) cannot pass on a mix of arms;
+//   (c) on the in-place arm no device-to-host or device-to-device bytes moved
+//       during phase 3 (ceyx_debug_gpu_transfer_counters).
 //
 //   Phase 4 (R4-T3, round-3 review finding S1 — THE ERROR-PATH fence test):
-//     phase 3 only ever exercises SUCCESSFUL wrapped decodes, so it cannot see
-//     the one exit the RAII design did not cover: the kernel-failure return.
-//     That return happens after halide_metal_run has already COMMITTED a
-//     command buffer writing the caller's pages; it used to detach the binding
-//     and hand an error back without waiting, after which the pipeline
-//     releases the caller's MTLBuffer and the caller is free to release or
-//     reuse the destination block — the GPU then writes memory that has been
-//     reclaimed. raw_ffi_api.h's lifetime contract promises the call "does not
+//     phase 3 only ever exercises SUCCESSFUL decodes, so it cannot see the
+//     kernel-failure return. That return happens after halide_metal_run has
+//     already COMMITTED a command buffer writing the slot; returning without
+//     waiting lets the caller release or reuse the slot while the GPU still
+//     writes it. raw_ffi_api.h's lifetime contract promises the call "does not
 //     return until all GPU work against the buffer has completed", with no
 //     error-path exception.
 //
@@ -65,14 +40,14 @@
 //     TEST-ONLY hook dngRenderStage4SetKernelFailureInjectionArmed(), which
 //     makes an otherwise successful dispatch report failure at exactly that
 //     post-submission position. N concurrent lanes each run one injected
-//     decode into their own aligned destination and, the instant the call
+//     decode into their own pool slot and, the instant the call
 //     returns, (i) snapshot the destination and (ii) after a settling delay
 //     hash it again.
 //
 //     ASSERTIONS (d) every injected decode returned an ERROR -- proves the
 //     injection is actually armed, so (e)/(f) are not passing vacuously;
-//     (e) the snapshot taken immediately after the failing return hashes equal
-//     to the phase-1 reference -- i.e. the frame was already fully written at
+//     (e) in-place arm only: the snapshot taken immediately after the failing
+//     return hashes equal to the phase-1 reference -- i.e. the frame was already fully written at
 //     return, which is only true if the GPU was retired before returning (an
 //     unretired command buffer yields a torn/partial frame, exactly the
 //     signature phase 3's fence mutation produced);
@@ -95,9 +70,10 @@
 #include <thread>
 #include <vector>
 
+#include "ceyx_decode_into.h"
+#include "gpu_transfer_counters.h"
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"
 #include "test_report.h"
 
 namespace {
@@ -109,9 +85,8 @@ void report(const char* name, bool ok, const char* detail) {
   test_report::report(kReportPrefix, name, ok, detail);
 }
 
-// FNV-1a 64, identical construction to test_concurrent_raw_decode.cpp and
-// test_zero_copy_capability_paths.cpp, so hashes are directly comparable
-// across all three drivers.
+// FNV-1a 64, identical construction to test_concurrent_raw_decode.cpp, so
+// hashes are directly comparable across the drivers.
 uint64_t hash_bytes(const uint8_t* data, size_t byte_count) {
   uint64_t h = 1469598103934665603ull;
   for (size_t i = 0; i < byte_count; ++i) {
@@ -121,92 +96,63 @@ uint64_t hash_bytes(const uint8_t* data, size_t byte_count) {
   return h;
 }
 
-size_t round_up_to_page(size_t value) {
-  const size_t page = ceyx::kRawDeviceArenaAlignmentBytes;
-  return ((value + page - 1) / page) * page;
-}
-
-RawDevelopParams develop_params(bool destination_is_page_aligned) {
+RawDevelopParams develop_params() {
   RawDevelopParams develop{};
   develop.exposure_ev = 0.0f;
   develop.tone_curve_strength = 1.0f;
   develop.output_space = kRawOutputColorSpaceSrgb;
   develop.max_output_long_edge = 0u;
   develop.auto_exposure_mode = kRawAutoExposureOff;
-  develop.caller_destination_is_page_aligned = destination_is_page_aligned;
   return develop;
 }
 
 struct DecodeOutcome {
   bool ok = false;
+  bool kernel_wrote_slot = false;
   uint64_t hash = 0;
   uint32_t width = 0;
   uint32_t height = 0;
 };
 
-// Plain heap reference decode (phase 1 only) -- deliberately NOT page-aligned
-// by construction, so it is a control for what the wrapped path must match,
-// never itself a wrapped decode.
-DecodeOutcome decode_and_hash_reference(const char* path) {
+// Probes the output size; 0 on failure.
+size_t probe_output_bytes(const char* path) {
+  uint32_t width = 0, height = 0;
+  if (raw_pipeline_probe_output_size(path, 0u, &width, &height) != kRawSuccess) return 0;
+  return static_cast<size_t>(width) * height * 4u;
+}
+
+// One decode into `destination` (capacity bytes), hashed.
+DecodeOutcome decode_and_hash(const char* path, uint8_t* destination, size_t capacity) {
   DecodeOutcome outcome;
-  const RawDevelopParams develop = develop_params(/*destination_is_page_aligned=*/false);
-  uint32_t probe_width = 0, probe_height = 0;
-  if (raw_pipeline_probe_output_size(path, develop.max_output_long_edge,
-                                     &probe_width, &probe_height) !=
-          kRawSuccess ||
-      probe_width == 0 || probe_height == 0) {
-    return outcome;
-  }
-  const size_t capacity = static_cast<size_t>(probe_width) * probe_height * 4u;
-  std::vector<uint8_t> destination(capacity);
   RawPipelineResult result{};
-  const RawErrorCode rc = raw_pipeline_decode_file_into(
-      path, develop, destination.data(), destination.size(), result);
+  const RawErrorCode rc =
+      raw_pipeline_decode_file_into(path, develop_params(), destination, capacity, result);
   if (rc != kRawSuccess || result.rgba_ptr == nullptr) return outcome;
   outcome.width = result.width;
   outcome.height = result.height;
-  outcome.hash = hash_bytes(destination.data(),
-                            static_cast<size_t>(result.width) * result.height *
-                                4u);
+  outcome.kernel_wrote_slot = result.timing.unified_memory_path_active == 1u;
+  outcome.hash =
+      hash_bytes(destination, static_cast<size_t>(result.width) * result.height * 4u);
   outcome.ok = true;
   return outcome;
 }
 
-// Wrapped-path decode: posix_memalign'd destination, page-multiple capacity,
-// develop.caller_destination_is_page_aligned=true -- the same recipe
-// test_zero_copy_capability_paths.cpp's single-threaded phase 4 uses,
-// run here from N concurrent threads instead of the main thread alone.
-DecodeOutcome decode_and_hash_wrapped(const char* path) {
-  DecodeOutcome outcome;
-  const RawDevelopParams develop = develop_params(/*destination_is_page_aligned=*/true);
-  uint32_t probe_width = 0, probe_height = 0;
-  if (raw_pipeline_probe_output_size(path, develop.max_output_long_edge,
-                                     &probe_width, &probe_height) !=
-          kRawSuccess ||
-      probe_width == 0 || probe_height == 0) {
-    return outcome;
-  }
-  const size_t need = static_cast<size_t>(probe_width) * probe_height * 4u;
-  const size_t aligned_capacity = round_up_to_page(need);
-  void* aligned_ptr = nullptr;
-  if (posix_memalign(&aligned_ptr, ceyx::kRawDeviceArenaAlignmentBytes,
-                     aligned_capacity) != 0 ||
-      aligned_ptr == nullptr) {
-    return outcome;
-  }
-  uint8_t* aligned_dst = static_cast<uint8_t*>(aligned_ptr);
-  RawPipelineResult result{};
-  const RawErrorCode rc = raw_pipeline_decode_file_into(
-      path, develop, aligned_dst, aligned_capacity, result);
-  if (rc == kRawSuccess && result.rgba_ptr != nullptr) {
-    outcome.width = result.width;
-    outcome.height = result.height;
-    outcome.hash = hash_bytes(
-        aligned_dst,
-        static_cast<size_t>(result.width) * result.height * 4u);
-    outcome.ok = true;
-  }
-  std::free(aligned_ptr);
+// Phase 1 reference: plain heap memory, which is not a pool slot.
+DecodeOutcome decode_and_hash_reference(const char* path) {
+  const size_t capacity = probe_output_bytes(path);
+  if (capacity == 0) return DecodeOutcome{};
+  std::vector<uint8_t> destination(capacity);
+  return decode_and_hash(path, destination.data(), destination.size());
+}
+
+// Phase 3: a pool slot, the production destination.
+DecodeOutcome decode_and_hash_into_slot(const char* path) {
+  const size_t capacity = probe_output_bytes(path);
+  if (capacity == 0) return DecodeOutcome{};
+  uint8_t* const slot = static_cast<uint8_t*>(ceyx_pool_aligned_alloc(capacity));
+  if (slot == nullptr) return DecodeOutcome{};
+  const DecodeOutcome outcome = decode_and_hash(path, slot, capacity);
+  ceyx_pool_aligned_free(slot);
   return outcome;
 }
 
@@ -227,31 +173,14 @@ struct InjectedFailureOutcome {
   uint64_t settled_hash = 0;
 };
 
-// One wrapped-path decode with the post-submission kernel failure ARMED.
-// Everything up to raw_pipeline_decode_file_into is identical to
-// decode_and_hash_wrapped above; what differs is what happens after it
-// returns.
+// One slot decode with the post-submission kernel failure ARMED.
 InjectedFailureOutcome decode_with_injected_kernel_failure(
     const char* path, uint64_t reference_hash) {
   InjectedFailureOutcome outcome;
-  const RawDevelopParams develop = develop_params(/*destination_is_page_aligned=*/true);
-  uint32_t probe_width = 0, probe_height = 0;
-  if (raw_pipeline_probe_output_size(path, develop.max_output_long_edge,
-                                     &probe_width, &probe_height) !=
-          kRawSuccess ||
-      probe_width == 0 || probe_height == 0) {
-    return outcome;
-  }
-  const size_t pixel_bytes =
-      static_cast<size_t>(probe_width) * probe_height * 4u;
-  const size_t aligned_capacity = round_up_to_page(pixel_bytes);
-  void* aligned_ptr = nullptr;
-  if (posix_memalign(&aligned_ptr, ceyx::kRawDeviceArenaAlignmentBytes,
-                     aligned_capacity) != 0 ||
-      aligned_ptr == nullptr) {
-    return outcome;
-  }
-  uint8_t* aligned_dst = static_cast<uint8_t*>(aligned_ptr);
+  const size_t pixel_bytes = probe_output_bytes(path);
+  if (pixel_bytes == 0) return outcome;
+  uint8_t* const slot = static_cast<uint8_t*>(ceyx_pool_aligned_alloc(pixel_bytes));
+  if (slot == nullptr) return outcome;
   // Allocated BEFORE the decode so the snapshot after it is a bare memcpy --
   // an allocation there would widen the post-return window this phase is
   // trying to measure.
@@ -259,11 +188,11 @@ InjectedFailureOutcome decode_with_injected_kernel_failure(
   outcome.setup_ok = true;
 
   RawPipelineResult result{};
-  const RawErrorCode rc = raw_pipeline_decode_file_into(
-      path, develop, aligned_dst, aligned_capacity, result);
+  const RawErrorCode rc =
+      raw_pipeline_decode_file_into(path, develop_params(), slot, pixel_bytes, result);
   // The instant the call returns: per the FFI lifetime contract there is now
   // no GPU work outstanding against these pages, error or not.
-  std::memcpy(snapshot.data(), aligned_dst, pixel_bytes);
+  std::memcpy(snapshot.data(), slot, pixel_bytes);
 
   outcome.decode_returned_error = (rc != kRawSuccess);
   outcome.snapshot_hash = hash_bytes(snapshot.data(), pixel_bytes);
@@ -271,36 +200,23 @@ InjectedFailureOutcome decode_with_injected_kernel_failure(
 
   // Settling window: generous relative to a single Stage4 dispatch, so a
   // command buffer that was still in flight at return has certainly landed by
-  // now. If the destination changed during it, the GPU wrote pages the caller
+  // now. If the slot changed during it, the GPU wrote pages the caller
   // already owns again -- the use-after-release itself, not a proxy for it.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  outcome.settled_hash = hash_bytes(aligned_dst, pixel_bytes);
+  outcome.settled_hash = hash_bytes(slot, pixel_bytes);
   outcome.no_bytes_written_after_return =
       (outcome.settled_hash == outcome.snapshot_hash);
 
-  std::free(aligned_ptr);
+  ceyx_pool_aligned_free(slot);
   return outcome;
 }
 
-struct ZeroCopyCounters {
-  uint64_t destination_wrap_count = 0;
-  uint64_t destination_alignment_degradation_count = 0;
-};
-
-ZeroCopyCounters read_zero_copy_counters() {
-  ZeroCopyCounters c;
-  int32_t unified_memory = 0, memory_model_override = 0;
-  uint64_t source_mosaic_wrap_count = 0;
-  const int32_t rc = ceyx_debug_zero_copy_capability_counters(
-      &unified_memory, &memory_model_override, &c.destination_wrap_count,
-      &c.destination_alignment_degradation_count, &source_mosaic_wrap_count);
-  if (rc != 0) {
-    std::printf(
-        "[ConcurrentRawDecodeWrapped] WARNING: zero-copy counter probe "
-        "returned %d\n",
-        (int)rc);
-  }
-  return c;
+// Device-to-host plus device-to-device bytes since the last reset.
+uint64_t device_readback_bytes() {
+  uint64_t bytes[4] = {}, counts[4] = {};
+  ceyx_debug_gpu_transfer_counters(bytes, counts);
+  return bytes[static_cast<int>(ceyx::GpuTransferKind::kDeviceToHost)] +
+         bytes[static_cast<int>(ceyx::GpuTransferKind::kDeviceToDevice)];
 }
 
 }  // namespace
@@ -359,37 +275,30 @@ int main(int argc, char** argv) {
   }
   CHECK("reference_decodes_ok", reference_ok,
         "every corpus file must decode single-threaded before the "
-        "concurrent wrapped-path hashes mean anything");
+        "concurrent slot hashes mean anything");
   if (!reference_ok) {
     std::printf("[ConcurrentRawDecodeWrapped] TOTAL failures=%d\n", failures);
     return 1;
   }
 
-  // Phase 2: counter baseline.
-  const ZeroCopyCounters baseline = read_zero_copy_counters();
-  std::printf(
-      "[ConcurrentRawDecodeWrapped] baseline: destination_wrap_count=%llu "
-      "destination_alignment_degradation_count=%llu\n",
-      (unsigned long long)baseline.destination_wrap_count,
-      (unsigned long long)baseline.destination_alignment_degradation_count);
-
-  // Phase 3: N concurrent lanes, every decode on the WRAPPED path.
+  // Phase 3: N concurrent lanes, every decode into a pool slot.
+  ceyx_debug_gpu_transfer_counters_reset();
   std::atomic<int> decode_failures{0};
   std::atomic<int> hash_mismatches{0};
   std::atomic<int> successful_decodes{0};
+  std::atomic<int> in_place_decodes{0};
   std::vector<std::thread> workers;
   workers.reserve(static_cast<size_t>(thread_count));
   for (int t = 0; t < thread_count; ++t) {
     workers.emplace_back([&, t]() {
       for (int pass = 0; pass < repeat; ++pass) {
         for (size_t i = 0; i < corpus.size(); ++i) {
-          // Staggered start, same reasoning as test_concurrent_raw_decode.cpp:
-          // lanes working on DIFFERENT frames at the same instant makes a
-          // cross-lane fence/ordering defect show up as a wrong hash rather
-          // than being hidden by lockstep identical writes.
+          // Staggered start: lanes working on DIFFERENT frames at the same
+          // instant make a cross-lane fence/ordering defect show up as a wrong
+          // hash rather than being hidden by lockstep identical writes.
           const size_t index = (i + static_cast<size_t>(t)) % corpus.size();
           const DecodeOutcome outcome =
-              decode_and_hash_wrapped(corpus[index].c_str());
+              decode_and_hash_into_slot(corpus[index].c_str());
           if (!outcome.ok) {
             std::printf(
                 "[ConcurrentRawDecodeWrapped] thread %d pass %d decode "
@@ -399,6 +308,9 @@ int main(int argc, char** argv) {
             continue;
           }
           successful_decodes.fetch_add(1, std::memory_order_relaxed);
+          if (outcome.kernel_wrote_slot) {
+            in_place_decodes.fetch_add(1, std::memory_order_relaxed);
+          }
           if (outcome.hash != reference_hashes[index]) {
             std::printf(
                 "[ConcurrentRawDecodeWrapped] thread %d pass %d HASH "
@@ -416,51 +328,42 @@ int main(int argc, char** argv) {
   }
   for (auto& worker : workers) worker.join();
 
-  const ZeroCopyCounters after = read_zero_copy_counters();
-  const int64_t wrap_delta =
-      static_cast<int64_t>(after.destination_wrap_count) -
-      static_cast<int64_t>(baseline.destination_wrap_count);
-  const int64_t degradation_delta =
-      static_cast<int64_t>(after.destination_alignment_degradation_count) -
-      static_cast<int64_t>(baseline.destination_alignment_degradation_count);
+  const uint64_t readback_bytes = device_readback_bytes();
   const int expected_decodes =
       thread_count * repeat * static_cast<int>(corpus.size());
+  const bool in_place_arm = in_place_decodes.load() > 0;
   std::printf(
-      "[ConcurrentRawDecodeWrapped] deltas: wrap=%lld degradation=%lld "
-      "successful_decodes=%d expected_decodes=%d\n",
-      (long long)wrap_delta, (long long)degradation_delta,
-      successful_decodes.load(), expected_decodes);
+      "[ConcurrentRawDecodeWrapped] arm=%s in_place_decodes=%d "
+      "successful_decodes=%d expected_decodes=%d readback_bytes=%llu\n",
+      in_place_arm ? "in-place" : "device-copy", in_place_decodes.load(),
+      successful_decodes.load(), expected_decodes,
+      (unsigned long long)readback_bytes);
 
-  CHECK("all_concurrent_wrapped_decodes_succeeded",
+  CHECK("all_concurrent_slot_decodes_succeeded",
         decode_failures.load() == 0 &&
             successful_decodes.load() == expected_decodes,
-        "every dispatched wrapped-path decode must succeed");
+        "every dispatched slot decode must succeed");
   char fence_detail[192];
   std::snprintf(fence_detail, sizeof(fence_detail),
                "THE fence test: a missing/ineffective halide_device_sync "
                "under concurrent load produces torn frames here, not a "
                "crash; observed: hash_mismatches=%d successful_decodes=%d",
                hash_mismatches.load(), successful_decodes.load());
-  CHECK("concurrent_wrapped_hashes_match_single_threaded_reference",
+  CHECK("concurrent_slot_hashes_match_single_threaded_reference",
         hash_mismatches.load() == 0, fence_detail);
-  char wrap_detail[192];
-  std::snprintf(wrap_detail, sizeof(wrap_detail),
-               "every concurrent decode in this driver supplies an aligned "
-               "destination, so ALL of them must take the wrapped path -- "
-               "observed: wrap_delta=%lld successful_decodes=%d",
-               (long long)wrap_delta, successful_decodes.load());
-  CHECK("wrap_delta_equals_successful_decodes",
-        wrap_delta == static_cast<int64_t>(successful_decodes.load()),
-        wrap_detail);
-  CHECK("no_alignment_degradation_under_load", degradation_delta == 0,
-        "the degraded-path counter must stay at 0 -- every decode here is "
-        "genuinely page-aligned, so degradation firing would mean the wrap "
-        "silently failed under concurrent load specifically");
+  CHECK("every_decode_took_one_destination_arm",
+        in_place_decodes.load() == 0 ||
+            in_place_decodes.load() == successful_decodes.load(),
+        "all slot decodes in one process must take the same destination arm");
+  CHECK("in_place_arm_moves_no_readback_bytes",
+        !in_place_arm || readback_bytes == 0,
+        "when the kernel writes the slot, no device-to-host or "
+        "device-to-device copy may run");
 
   // Phase 4 (R4-T3 / S1): the ERROR-path fence test. See the header comment.
   std::printf(
       "[ConcurrentRawDecodeWrapped] phase 4: injecting post-submission Stage4 "
-      "kernel failures on the wrapped path (S1)\n");
+      "kernel failures (S1)\n");
   dngRenderStage4SetKernelFailureInjectionArmed(1);
   CHECK("kernel_failure_injection_armed",
         dngRenderStage4KernelFailureInjectionIsArmed() == 1,
@@ -490,12 +393,14 @@ int main(int argc, char** argv) {
           injected_decodes_that_did_not_error.fetch_add(
               1, std::memory_order_relaxed);
         }
-        if (!outcome.snapshot_matches_reference) {
+        // Only the in-place arm writes the slot from the kernel; on the
+        // device-copy arm a failed kernel never reaches the copy.
+        if (in_place_arm && !outcome.snapshot_matches_reference) {
           std::printf(
               "[ConcurrentRawDecodeWrapped] thread %d S1 TORN FRAME AT ERROR "
-              "RETURN (%s) got=%016llx want=%016llx -- the destination was "
-              "not fully written when the failing call returned, i.e. GPU "
-              "work was still outstanding against the caller's pages\n",
+              "RETURN (%s) got=%016llx want=%016llx -- the slot was not fully "
+              "written when the failing call returned, i.e. GPU work was "
+              "still outstanding against it\n",
               t, corpus[index].c_str(),
               (unsigned long long)outcome.snapshot_hash,
               (unsigned long long)reference_hashes[index]);
@@ -505,7 +410,7 @@ int main(int argc, char** argv) {
           std::printf(
               "[ConcurrentRawDecodeWrapped] thread %d S1 USE-AFTER-RETURN "
               "WRITE (%s) snapshot=%016llx settled=%016llx -- the GPU wrote "
-              "the caller's pages AFTER the failing call returned\n",
+              "the slot AFTER the failing call returned\n",
               t, corpus[index].c_str(),
               (unsigned long long)outcome.snapshot_hash,
               (unsigned long long)outcome.settled_hash);
@@ -536,13 +441,13 @@ int main(int argc, char** argv) {
         "effect and the two assertions below prove nothing");
   CHECK("error_return_frame_is_complete_S1",
         injected_torn_frames.load() == 0,
-        "S1: a wrapped-destination decode that fails AFTER submission must "
-        "still retire the GPU before returning; a torn frame here means the "
-        "error path detached and returned with work in flight");
+        "S1: an in-place decode that fails AFTER submission must still retire "
+        "the GPU before returning; a torn frame here means the error path "
+        "returned with work in flight");
   CHECK("no_gpu_writes_after_error_return_S1",
         injected_late_writes.load() == 0,
-        "S1: nothing may be written into the caller's pages after the failing "
-        "call returns -- the caller is free to release them at that instant");
+        "S1: nothing may be written into the slot after the failing call "
+        "returns -- the caller is free to release it at that instant");
 
   return test_report::finish(kReportPrefix);
 }

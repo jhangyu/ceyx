@@ -40,10 +40,6 @@
 // slot count for per-decode buffer bookkeeping.
 #include "dng_pipeline.h"
 #include "dng_render_params.h"
-// zero_copy_note_destination_wrapped(). Declared for EVERY
-// platform, so this include needs no guard even though the wrap itself is
-// Metal-only.
-#include "dng_metal_context.h"
 #include "raw_persistent_device_arena.h"
 #include "dng_rect.h"
 #include "dng_render_stage4.h"
@@ -86,11 +82,9 @@
 #endif
 #include "dng_halide_device.h"
 #include "render_parameter_upload_cache.h"
-#if defined(__APPLE__)
-// Plan §5.3 (C3): wrap cached MTLBuffers onto the twelve Stage4 param
-// buffers. Same guard dng_metal_context.cpp:53 uses for its Metal-only body.
-#include "HalideRuntimeMetal.h"
-#endif
+#include "gpu_capability.h"
+#include "gpu_host_memory.h"
+#include "gpu_transfer_counters.h"
 
 // NOTE: the Android/Vulkan Stage4 kernel now writes interleaved
 // RGBA8 directly (same dst layout as macOS; construct re-verified 0-error on
@@ -764,7 +758,7 @@ Stage4FailureReason dngRenderStage4LastFailureReason() {
 // thread_local so overlapping decodes on different lanes cannot clobber each
 // other's reading, same discipline as g_stage4_failure_reason above. Reset to
 // 0.0 at entry of every runRenderStage4HalideAotFromDevice call; set to the
-// measured elapsed ms only when a copy_to_host actually runs.
+// measured elapsed ms only when a delivery copy actually runs.
 static thread_local double g_last_device_to_host_copy_ms = 0.0;
 
 // There is no dng_now_ms() in this tree (raw_gpu_pipeline.cpp and
@@ -781,14 +775,10 @@ double runRenderStage4LastDeviceToHostCopyMilliseconds() {
     return g_last_device_to_host_copy_ms;
 }
 
-// Per-decode "the caller destination wrap was actually used"
-// signal, thread_local for exactly the reason the device-to-host copy bracket above is — an
-// overlapping decode on another lane must not clobber this lane's reading.
-// This is deliberately NOT derived from zero_copy_destination_wrap_count():
-// that counter is process-wide and monotonic, so reading it per decode is a
-// cross-lane race that would attribute another lane's wrap to this decode.
-// Set only at the wrap-SUCCESS point, so a refused wrap reports false — which
-// is the truth: that decode took the arena/copy path.
+// Per-decode "the kernel wrote the caller's own pages" signal (a pool slot on
+// a unified device), thread_local for the same reason as the device-to-host
+// copy bracket above: an overlapping decode on another lane must not clobber
+// this lane's reading.
 static thread_local bool g_last_caller_destination_wrap_was_used = false;
 
 bool runRenderStage4LastCallerDestinationWrapWasUsed() {
@@ -805,8 +795,8 @@ bool runRenderStage4LastCallerDestinationWrapWasUsed() {
 // for the destination buffer.
 //
 // It is therefore ZERO in exactly three situations, and all three are honest:
-//   * the caller's own MTLBuffer was wrapped (the kernel wrote the caller's
-//     pages; nothing extra materialised);
+//   * the kernel wrote the caller's own pool slot (nothing extra
+//     materialised);
 //   * no device destination is involved at all;
 //   * the output format is yuv420, whose destination is three planes totalling
 //     1.5 B/px -- there is no RGBA8 scratch anywhere on that path.
@@ -885,88 +875,130 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
                : 0;
 }
 
-#if defined(__APPLE__)
-// RAII wrapper for the CALLER-supplied
-// destination MTLBuffer. The arena regions have RawDeviceArenaRegionBinding;
-// the caller-wrapped destination has no arena object, so it needs its own guard
-// in this translation unit. Same shape, same reason: a failure return that
-// skips the detach leaks the binding AND leaves the per-call
-// Halide::Runtime::Buffer destructor pointed at device memory it does not own.
-// I-D: detach, NEVER halide_device_free — the MTLBuffer belongs to the caller.
-struct CallerDestinationMetalBufferBinding {
-    halide_buffer_t* halide_buffer = nullptr;
-    bool bound = false;
-    // Has the caller's in-flight GPU work already
-    // been retired for this binding? Set ONLY by the explicit
-    // halide_device_sync at the old copy_to_host position on the success path.
-    // While false, the destructor below must do the waiting itself.
-    bool gpu_work_was_retired = false;
-
-    CallerDestinationMetalBufferBinding(halide_buffer_t* buffer,
-                                        void* caller_metal_buffer) {
-        if (buffer == nullptr || caller_metal_buffer == nullptr) {
-            return;
-        }
-        // halide_metal_wrap_buffer requires device == 0 (HalideRuntimeMetal.h:
-        // "The dev field ... must be NULL when this routine is called"), i.e.
-        // bind BEFORE anything device-mallocs — same contract the arena's
-        // bind_region enforces.
-        // A refusal means the decode silently took the arena/copy path even
-        // though the caller offered a zero-copy destination. Lead ruling
-        // 2026-09-11: the three §4.5 counter names are frozen, so the refusal
-        // is observable through this pre-registered log line instead of a
-        // fourth counter. Unconditional (not verbose-gated), same discipline as
-        // the arena's [RawPersistentDeviceArena] line, because a gate that has
-        // to set an env var to see a silent degradation will not see it.
-        if (buffer->device != 0) {
-            fprintf(stderr, "zerocopy|ev=destination_wrap_refused|reason=device_nonzero\n");
-            return;
-        }
-        const int wrap_rc = halide_metal_wrap_buffer(
-            nullptr, buffer, reinterpret_cast<uint64_t>(caller_metal_buffer));
-        if (wrap_rc != 0) {
-            fprintf(stderr, "zerocopy|ev=destination_wrap_refused|reason=wrap_rc_%d\n", wrap_rc);
-            return;
-        }
-        halide_buffer = buffer;
-        bound = true;
-    }
-
-    // Called at the ONE success-path sync site, after
-    // halide_device_sync has returned 0. Anything else — a kernel-failure
-    // return, a sync that itself failed, or any future early exit added
-    // between the kernel call and the success sync — leaves this false and is
-    // therefore covered by the destructor's wait below.
-    void note_gpu_work_retired() { gpu_work_was_retired = true; }
-
-    ~CallerDestinationMetalBufferBinding() {
-        if (bound && halide_buffer != nullptr) {
-            // Kernel-failure return:
-            // detaching is NOT waiting. Once this binding detaches, the
-            // pipeline releases the caller's MTLBuffer and the FFI hands an
-            // error back to Dart, which is free to release or reuse the
-            // destination pool block — while a command buffer committed by
-            // halide_metal_run may still be writing those very pages
-            // (dng_metal_context.cpp:22-27: run only COMMITS). That is a
-            // use-after-release, not stale pixels. raw_ffi_api.h's lifetime
-            // contract promises "does not return until all GPU work against
-            // the buffer has completed" with NO error-path exception, so the
-            // wait is made structural here rather than being replicated at
-            // each return statement: every exit after the kernel call runs
-            // this destructor, including exits added in the future.
-            if (!gpu_work_was_retired) {
-                (void)halide_device_sync(nullptr, halide_buffer);
+// Where Stage4 writes an RGBA8 frame. Decided once per decode, the same way
+// on every backend, from the capability record and from whether the caller's
+// memory is a GPU-visible pool slot (gpu_host_memory.h):
+//   unified device:  the kernel writes the slot itself (0 copies);
+//   discrete device: the kernel writes the lane's destination region in
+//                    device memory, then one device copy moves the frame into
+//                    the slot (1 DMA).
+// Caller memory that is not a pool slot is served through a temporary pool
+// allocation for this decode plus one memcpy into the caller's memory.
+// ponytail: per-decode allocation for non-slot callers (tests, harnesses);
+// production callers pass pool slots. Upgrade: those callers allocate slots.
+//
+// GPU work against a slot retires before the slot is released: after a
+// kernel failure the Metal command buffer may already be committed and still
+// writing the slot, and the caller may reuse the slot as soon as the decode
+// returns. So the destructor waits whenever the success path did not.
+//
+// The two Buffer members are declared before the arena binding, so the
+// binding detaches first; the slot binding is dropped in the destructor body,
+// before any Buffer destructs (a Buffer must never see a device handle it
+// does not own).
+class Stage4RgbaDestination {
+ public:
+    Stage4RgbaDestination(uint8_t* caller, int width, int height,
+                          ceyx::RawPersistentDeviceArena* arena)
+        : caller_(caller), byte_count_(static_cast<size_t>(width) * height * 4) {
+        ceyx::GpuHostAllocation found{};
+        size_t offset = 1;
+        uint8_t* slot = caller;
+        if (!ceyx::gpu_host_memory_find(caller, byte_count_, &found, &offset) || offset != 0) {
+            if (!ceyx::gpu_host_memory_allocate(byte_count_, &temporary_) ||
+                temporary_.device_buffer == 0) {
+                return;
             }
-            halide_metal_detach_buffer(nullptr, halide_buffer);
+            slot = static_cast<uint8_t*>(temporary_.host);
+        }
+        slot_view_ = Buffer<uint8_t>::make_interleaved(slot, width, height, 4);
+        if (ceyx::gpu_host_memory_bind_halide_buffer(slot_view_.raw_buffer(), slot) != 0) {
+            return;
+        }
+        slot_is_bound_ = true;
+        if (ceyx::gpu_capability_record().unified_memory) {
+            ready_ = true;
+            return;
+        }
+        uses_device_output_ = true;
+        device_output_ = Buffer<uint8_t>::make_interleaved(static_cast<uint8_t*>(nullptr),
+                                                           width, height, 4);
+        device_output_binding_.emplace(arena, device_output_.raw_buffer(),
+                                       ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
+                                       byte_count_);
+        // No lane arena: Halide allocates the device output for this decode.
+        ready_ = *device_output_binding_ ||
+                 device_output_.device_malloc(dng_halide_gpu_device_interface()) == 0;
+    }
+
+    ~Stage4RgbaDestination() {
+        if (slot_is_bound_) {
+            if (!gpu_work_retired_) {
+                (void)halide_device_sync(nullptr, slot_view_.raw_buffer());
+            }
+            ceyx::gpu_host_memory_unbind_halide_buffer(slot_view_.raw_buffer());
+        }
+        device_output_binding_.reset();
+        if (temporary_.host != nullptr) {
+            slot_view_ = Buffer<uint8_t>();
+            ceyx::gpu_host_memory_free(temporary_.host);
         }
     }
 
-    CallerDestinationMetalBufferBinding(const CallerDestinationMetalBufferBinding&) = delete;
-    CallerDestinationMetalBufferBinding& operator=(const CallerDestinationMetalBufferBinding&) = delete;
+    Stage4RgbaDestination(const Stage4RgbaDestination&) = delete;
+    Stage4RgbaDestination& operator=(const Stage4RgbaDestination&) = delete;
 
-    explicit operator bool() const { return bound; }
+    bool ready() const { return ready_; }
+
+    // The buffer the kernel writes: the slot itself, or the device output.
+    halide_buffer_t* kernel_output() {
+        return uses_device_output_ ? device_output_.raw_buffer() : slot_view_.raw_buffer();
+    }
+
+    // Device bytes this decode holds in addition to the caller's buffer.
+    uint64_t scratch_bytes() const {
+        const bool extra = uses_device_output_ ||
+                           temporary_.host != nullptr;
+        return extra ? byte_count_ : 0u;
+    }
+
+    // True when the kernel wrote the caller's own pages.
+    bool kernel_writes_caller_pages() const {
+        return !uses_device_output_ && temporary_.host == nullptr;
+    }
+
+    // After a successful kernel: the copy into the slot (discrete), the wait
+    // for the GPU, and the memcpy into non-slot caller memory. 0 on success.
+    int deliver() {
+        if (uses_device_output_) {
+            const int copy_rc = ceyx::raw_device_arena_copy(device_output_.raw_buffer(),
+                                                             slot_view_.raw_buffer());
+            if (copy_rc != 0) return copy_rc;
+        }
+        const int sync_rc = halide_device_sync(nullptr, slot_view_.raw_buffer());
+        if (sync_rc != 0) return sync_rc;
+        gpu_work_retired_ = true;
+        // Host and device are the same bytes: nothing owes a copy-back.
+        slot_view_.raw_buffer()->set_device_dirty(false);
+        if (temporary_.host != nullptr) {
+            std::memcpy(caller_, temporary_.host, byte_count_);
+            ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kCpuCopy, byte_count_);
+        }
+        return 0;
+    }
+
+ private:
+    uint8_t* caller_ = nullptr;
+    size_t byte_count_ = 0;
+    ceyx::GpuHostAllocation temporary_{};
+    Buffer<uint8_t> slot_view_;
+    Buffer<uint8_t> device_output_;
+    std::optional<ceyx::RawDeviceArenaRegionBinding> device_output_binding_;
+    bool uses_device_output_ = false;
+    bool slot_is_bound_ = false;
+    bool gpu_work_retired_ = false;
+    bool ready_ = false;
 };
-#endif  // __APPLE__
 
 // Stage3->Stage4 device handoff.
 // Android/Vulkan uses a host-side planar repack before Stage4. Other targets
@@ -992,7 +1024,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          DecodeContext* ctx,
                                          int32_t exif_orientation,
                                          ceyx::RawPersistentDeviceArena* persistent_device_arena,
-                                         void* caller_destination_metal_buffer,
                                          const FusedMosaicSource* fused_mosaic_source,
                                          int32_t output_format,
                                          const FusedLinearRgbSource* fused_linear_rgb_source) {
@@ -1058,10 +1089,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // gated identically on Metal and on Vulkan; there is no OS test and no
     // backend test anywhere in the yuv420 path. Two things are refused under
     // yuv420 on EVERY backend:
-    //   * the caller-MTLBuffer destination wrap — halide_metal_wrap_buffer
-    //     takes no offset, so three plane views over one MTLBuffer would all
-    //     alias offset 0. That is wrong pixels, not a slower path, so the wrap
-    //     is not expressible for a three-plane destination at all;
+    //   * writing the caller's pool slot in place — the backend wrap entries
+    //     take no offset, so three plane views over one slot would all alias
+    //     offset 0. That is wrong pixels, not a slower path;
     //   * the arena's kDestinationRgba8Region — it is RGBA8-sized. Plan step 6
     //     rules that it is left alone and that a yuv420 decode must size
     //     correctly or REFUSE; refusing is the sanctioned reading.
@@ -1150,13 +1180,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // Q2: these timepoints only feed the verbose-gated [Stage4-Perf] print
     // below; skip the clock reads entirely when not verbose. The real work
-    // (copy_to_host / device_deallocate below) always runs regardless.
+    // (delivery / device_free below) always runs regardless.
     const bool verbose_timing_fd = pipelineVerbose();
     auto t0_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
     // Zero-copy device alias — bind the producer's Vulkan device
-    // allocation directly as the kernel's flat-1D src, eliminating the W4-4-era
-    // full-frame copy_to_host + device_deallocate + re-upload round trip.
+    // allocation directly as the kernel's flat-1D src: no host round trip.
     // Halide v21's Vulkan runtime is synchronous per dispatch (vkQueueWaitIdle
     // inside halide_vulkan_run), so the Stage3/Stage2 producer kernel has
     // already finished — no extra sync needed.
@@ -1376,251 +1405,70 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         cr_plane_buf = Buffer<uint8_t>(dst + luma_bytes + chroma_bytes,
                                        chroma_w_oriented, chroma_h_oriented);
     }
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // G2: interleaved RGBA8 dst (macOS layout; Probe-A verified). The caller's
-    // RGBA buffer is written directly.
-    //
-    // Constructed ONLY on the rgba8 path. Left default-constructed under
-    // yuv420 deliberately — a descriptor claiming w*h*4 bytes over a buffer the
-    // caller sized at w*h*1.5 would be a live mis-description even if nothing
-    // dereferenced it, and size_in_bytes() on it is what the arena binding
-    // below would have used.
+    // The RGBA8 destination; absent under yuv420, where the three plane views
+    // above are the destination. Arms: see Stage4RgbaDestination.
     (void)ctx;
-    uint8_t* dst_rgba_and = dst;
-    Buffer<uint8_t> dst_rgba_buf;
+    std::optional<Stage4RgbaDestination> rgba_destination;
+    halide_buffer_t* rgba_kernel_output = nullptr;
     if (!yuv420_output) {
-        dst_rgba_buf = Buffer<uint8_t>::make_interleaved(
-            dst_rgba_and, out_w_oriented, out_h_oriented, 4);
-    }
-    // When the caller supplied a persistent
-    // device arena, bind the destination's DEVICE side to the arena's
-    // kDestinationRgba8Region. The host side stays the caller's buffer (`dst`)
-    // unchanged; copy_to_host() below still runs — this only changes where the
-    // device bytes live, not how many transfers happen (that is separate work,
-    // not landed yet). I-F: this is entirely gated on the parameter the caller
-    // passed in; the DNG route always passes nullptr here (see the DNG-side
-    // call site) and observes zero behaviour change.
-    //
-    // Three-way, in priority order —
-    //   1. caller_destination_metal_buffer non-null: wrap the caller's own
-    //      MTLBuffer (true zero-copy; the kernel writes `dst` directly and the
-    //      copy_to_host below is replaced by halide_device_sync);
-    //   2. else an arena region (unified-degraded / fallback: no per-frame
-    //      device allocation, copy_to_host still runs);
-    //   3. else today's behaviour verbatim.
-    // Declared AFTER dst_rgba_buf so both guards destruct BEFORE it — the
-    // Buffer destructor must never see a device handle it does not own.
-    bool destination_is_caller_wrapped = false;
-#if defined(__APPLE__)
-    std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
-    // REFUSED under yuv420, on every backend (see the format comment at
-    // the top of this function). halide_metal_wrap_buffer takes no offset, so
-    // the three plane views would all alias offset 0 of the caller's MTLBuffer
-    // — wrong pixels, not a slower path.
-    if (!yuv420_output && caller_destination_metal_buffer != nullptr) {
-        dst_caller_binding.emplace(dst_rgba_buf.raw_buffer(),
-                                   caller_destination_metal_buffer);
-        destination_is_caller_wrapped = static_cast<bool>(*dst_caller_binding);
-        if (destination_is_caller_wrapped) {
-            // Plan §4.5 / lead ruling 2026-09-11: counted at the wrap-SUCCESS
-            // point, never where the buffer was merely passed — a refused wrap
-            // silently takes the arena path and must not read as a zero-copy
-            // decode (that refusal is observable through the
-            // zerocopy|ev=destination_wrap_refused line instead).
-            ceyx::zero_copy_note_destination_wrapped();
-            g_last_caller_destination_wrap_was_used = true;
-        }
-    }
-#else
-    // No halide_metal_wrap_buffer off Metal: the parameter is
-    // accepted and ignored, so every caller compiles unchanged.
-    (void)caller_destination_metal_buffer;
-#endif
-    std::optional<ceyx::RawDeviceArenaRegionBinding> dst_arena_binding;
-    // REFUSED under yuv420, on every backend. kDestinationRgba8Region is
-    // RGBA8-sized; the design requires it to size correctly or refuse, and no
-    // full-frame RGBA scratch exists on this path by design.
-    if (!yuv420_output && !destination_is_caller_wrapped &&
-        persistent_device_arena != nullptr) {
-        dst_arena_binding.emplace(persistent_device_arena, dst_rgba_buf.raw_buffer(),
-                                   ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
-                                   dst_rgba_buf.raw_buffer()->size_in_bytes());
-    }
-    // Recorded at the point the destination decision is FINAL, so it
-    // reports what this decode actually arranged rather than what was
-    // requested. Zero under yuv420 (no RGBA8 destination exists) and zero when
-    // the caller's own pages were wrapped (nothing extra materialised).
-    noteStage4RgbaScratchBytes(
-        (yuv420_output || destination_is_caller_wrapped)
-            ? 0u
-            : static_cast<uint64_t>(dst_rgba_buf.raw_buffer()->size_in_bytes()));
-#else
-    // W7 (M-11): macOS generator outputs RGBA8. The caller's buffer is written
-    // directly.
-    (void)ctx;
-    uint8_t* dst_rgba_fd = dst;
-    // Constructed ONLY on the rgba8 path — same reasoning as the split
-    // arm's dst_rgba_buf above. The yuv420 destination is the three plane views
-    // built before this #if, shared by both arms.
-    Buffer<uint8_t> dst_buf;
-    if (!yuv420_output) {
-        dst_buf = Buffer<uint8_t>::make_interleaved(dst_rgba_fd, out_w_oriented,
-                                                    out_h_oriented, 4);
-    }
-    // See the split-kernel arm's comment
-    // above — same gating, same RAII detach-on-scope-exit discipline (I-D),
-    // applied to the fused/macOS destination buffer instead.
-    //
-    // Same three-way priority as the split arm above
-    // (caller MTLBuffer wrap → arena region → today's behaviour), and the same
-    // declaration-order rule (guards destruct before dst_buf).
-    bool destination_is_caller_wrapped = false;
-#if defined(__APPLE__)
-    std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
-    // REFUSED under yuv420, on every backend (see the format comment at
-    // the top of this function). halide_metal_wrap_buffer takes no offset, so
-    // the three plane views would all alias offset 0 of the caller's MTLBuffer
-    // — wrong pixels, not a slower path.
-    if (!yuv420_output && caller_destination_metal_buffer != nullptr) {
-        dst_caller_binding.emplace(dst_buf.raw_buffer(),
-                                   caller_destination_metal_buffer);
-        destination_is_caller_wrapped = static_cast<bool>(*dst_caller_binding);
-        if (destination_is_caller_wrapped) {
-            // See the split arm's comment: success point only.
-            ceyx::zero_copy_note_destination_wrapped();
-            g_last_caller_destination_wrap_was_used = true;
-        }
-    }
-#else
-    (void)caller_destination_metal_buffer;
-#endif
-    std::optional<ceyx::RawDeviceArenaRegionBinding> dst_arena_binding;
-    // REFUSED under yuv420, on every backend — see the split arm.
-    if (!yuv420_output && !destination_is_caller_wrapped &&
-        persistent_device_arena != nullptr) {
-        dst_arena_binding.emplace(persistent_device_arena, dst_buf.raw_buffer(),
-                                   ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
-                                   dst_buf.raw_buffer()->size_in_bytes());
-    }
-    // See the split arm — same accounting, same three zero cases.
-    noteStage4RgbaScratchBytes(
-        (yuv420_output || destination_is_caller_wrapped)
-            ? 0u
-            : static_cast<uint64_t>(dst_buf.raw_buffer()->size_in_bytes()));
-#endif
-
-    // Plan §5.3 (C3): route the twelve param buffers through the per-lane
-    // upload cache instead of an unconditional host-dirty upload every
-    // decode. REAL gating condition (R1 review should-fix #1, lead ruling
-    // 2026-09-11): `render_parameter_cache_for_current_lane()` returns
-    // non-null whenever a Metal device exists — there is no "no lane
-    // context" fallback branch. The DNG and RAW routes share the SAME
-    // underlying cache instance on one thread; this is by design — the cache
-    // is keyed per-lane, not per-route, and alternating DNG/RAW same-thread
-    // decodes invalidate stale entries content-correctly (proven by the
-    // matrix DNG SHA256 gates staying green across interleaved runs).
-    // On non-Metal targets (or if the cache lookup itself fails for any
-    // reason) `param_cache` is null and every buffer below reports "not
-    // wrapped", falling through to today's unconditional set_host_dirty().
-    ceyx::RenderParameterUploadCache* param_cache =
-        ceyx::render_parameter_cache_for_current_lane();
-#if defined(__APPLE__)
-    // RAII: cached MTLBuffers are owned by the cache, not by these per-call
-    // Buffer objects, so every buffer this call wrapped must be detached
-    // (not device-freed) on every return path below (kernel failure,
-    // copy_to_host failure, or success) — same discipline as §4.2.2.
-    struct ParamCacheDetachGuard {
-        halide_buffer_t* wrapped[12] = {};
-        int count = 0;
-        void add(halide_buffer_t* buf) { wrapped[count++] = buf; }
-        ~ParamCacheDetachGuard() {
-            for (int i = 0; i < count; ++i) {
-                halide_metal_detach_buffer(nullptr, wrapped[i]);
-            }
-        }
-    } param_cache_detach_guard;
-
-    auto wrap_param_buffer = [&](ceyx::RenderParameterBufferIdentity buffer_identity,
-                                  halide_buffer_t* raw) -> bool {
-        if (!param_cache) return false;
-        void* mtl_buffer = param_cache->ensure_buffer_uploaded(
-            buffer_identity, raw->host, raw->size_in_bytes());
-        if (mtl_buffer == nullptr) return false;
-        if (halide_metal_wrap_buffer(nullptr, raw,
-                                      reinterpret_cast<uint64_t>(mtl_buffer)) != 0) {
+        rgba_destination.emplace(dst, out_w_oriented, out_h_oriented, persistent_device_arena);
+        if (!rgba_destination->ready()) {
+            fprintf(stderr, "[Stage4] RGBA destination could not be bound\n");
+            g_stage4_failure_reason = Stage4FailureReason::kKernel;
             return false;
         }
-        param_cache_detach_guard.add(raw);
-        return true;
+        rgba_kernel_output = rgba_destination->kernel_output();
+        g_last_caller_destination_wrap_was_used = rgba_destination->kernel_writes_caller_pages();
+    }
+    noteStage4RgbaScratchBytes(rgba_destination ? rgba_destination->scratch_bytes() : 0u);
+
+    // The twelve parameter buffers come from the lane's parameter cache on
+    // every backend: a hit binds the cached device buffer (no upload, no
+    // wait); a miss fills a fresh one once. The DNG and RAW routes share the
+    // lane's cache; entries are keyed on content, so alternating routes stay
+    // correct. A null cache or a refused bind leaves that buffer host-dirty,
+    // and Halide uploads it as before.
+    ceyx::RenderParameterUploadCache* param_cache =
+        ceyx::render_parameter_cache_for_current_lane();
+    // Cached device buffers belong to the cache: every bound buffer is
+    // detached (never device-freed) on every return path.
+    struct ParameterCacheDetachGuard {
+        halide_buffer_t* bound[ceyx::kRenderParameterBufferCount] = {};
+        size_t count = 0;
+        ~ParameterCacheDetachGuard() {
+            for (size_t i = 0; i < count; ++i) {
+                ceyx::gpu_device_allocation_detach(bound[i]);
+            }
+        }
+    } parameter_cache_detach_guard;
+    const auto bind_parameter = [&](ceyx::RenderParameterBufferIdentity identity,
+                                    halide_buffer_t* raw) {
+        if (param_cache != nullptr &&
+            param_cache->bind_parameter_buffer(identity, raw->host, raw->size_in_bytes(), raw)) {
+            parameter_cache_detach_guard.bound[parameter_cache_detach_guard.count++] = raw;
+            return;
+        }
+        raw->set_host_dirty(true);
     };
-
-    // Identities fixed by the render-parameter buffer table; stable across calls
-    // because the cache-hit accounting is keyed on this ordering.
     using Identity = ceyx::RenderParameterBufferIdentity;
-    const bool exp_wrapped = wrap_param_buffer(Identity::kExposureRamp, exp_buf.raw_buffer());
-    const bool tone_wrapped = wrap_param_buffer(Identity::kToneCurve, tone_buf.raw_buffer());
-    const bool gamma_wrapped = wrap_param_buffer(Identity::kEncodeGamma, gamma_buf.raw_buffer());
-    const bool cw_wrapped = wrap_param_buffer(Identity::kCameraWhite, cw_buf.raw_buffer());
-    const bool c2r_wrapped = wrap_param_buffer(Identity::kCameraToRgb, c2r_buf.raw_buffer());
-    const bool r2f_wrapped = wrap_param_buffer(Identity::kRgbToFinal, r2f_buf.raw_buffer());
-    const bool hs_table_wrapped =
-        wrap_param_buffer(Identity::kHueSaturationTable, hs_table_buf.raw_buffer());
-    const bool hs_encode_wrapped =
-        wrap_param_buffer(Identity::kHueSaturationEncode, hs_encode_buf.raw_buffer());
-    const bool hs_decode_wrapped =
-        wrap_param_buffer(Identity::kHueSaturationDecode, hs_decode_buf.raw_buffer());
-    const bool look_table_wrapped =
-        wrap_param_buffer(Identity::kLookTable, look_table_buf.raw_buffer());
-    const bool look_encode_wrapped =
-        wrap_param_buffer(Identity::kLookEncode, look_encode_buf.raw_buffer());
-    const bool look_decode_wrapped =
-        wrap_param_buffer(Identity::kLookDecode, look_decode_buf.raw_buffer());
-#else
-    (void)param_cache;
-    const bool exp_wrapped = false;
-    const bool tone_wrapped = false;
-    const bool gamma_wrapped = false;
-    const bool cw_wrapped = false;
-    const bool c2r_wrapped = false;
-    const bool r2f_wrapped = false;
-    const bool hs_table_wrapped = false;
-    const bool hs_encode_wrapped = false;
-    const bool hs_decode_wrapped = false;
-    const bool look_table_wrapped = false;
-    const bool look_encode_wrapped = false;
-    const bool look_decode_wrapped = false;
-#endif
-
-    // set_host_dirty(false) for a buffer this call bound to a cached,
-    // already-current MTLBuffer (the wrap IS the upload); set_host_dirty()
-    // (true) — today's unconditional behaviour — for everything else, so a
-    // cache miss or unavailable cache still uploads correctly.
-    exp_buf.set_host_dirty(!exp_wrapped);
-    tone_buf.set_host_dirty(!tone_wrapped);
-    gamma_buf.set_host_dirty(!gamma_wrapped);
-    cw_buf.set_host_dirty(!cw_wrapped);
-    c2r_buf.set_host_dirty(!c2r_wrapped);
-    r2f_buf.set_host_dirty(!r2f_wrapped);
-    hs_table_buf.set_host_dirty(!hs_table_wrapped);
-    hs_encode_buf.set_host_dirty(!hs_encode_wrapped);
-    hs_decode_buf.set_host_dirty(!hs_decode_wrapped);
-    look_table_buf.set_host_dirty(!look_table_wrapped);
-    look_encode_buf.set_host_dirty(!look_encode_wrapped);
-    look_decode_buf.set_host_dirty(!look_decode_wrapped);
-    // The destination is three planes under yuv420 and one interleaved
-    // buffer otherwise; each is marked not-host-dirty for the same reason (the
-    // kernel is about to overwrite it, so uploading its current contents would
-    // be pure waste).
+    bind_parameter(Identity::kExposureRamp, exp_buf.raw_buffer());
+    bind_parameter(Identity::kToneCurve, tone_buf.raw_buffer());
+    bind_parameter(Identity::kEncodeGamma, gamma_buf.raw_buffer());
+    bind_parameter(Identity::kCameraWhite, cw_buf.raw_buffer());
+    bind_parameter(Identity::kCameraToRgb, c2r_buf.raw_buffer());
+    bind_parameter(Identity::kRgbToFinal, r2f_buf.raw_buffer());
+    bind_parameter(Identity::kHueSaturationTable, hs_table_buf.raw_buffer());
+    bind_parameter(Identity::kHueSaturationEncode, hs_encode_buf.raw_buffer());
+    bind_parameter(Identity::kHueSaturationDecode, hs_decode_buf.raw_buffer());
+    bind_parameter(Identity::kLookTable, look_table_buf.raw_buffer());
+    bind_parameter(Identity::kLookEncode, look_encode_buf.raw_buffer());
+    bind_parameter(Identity::kLookDecode, look_decode_buf.raw_buffer());
+    // The kernel overwrites the yuv420 planes, so their current contents are
+    // never uploaded.
     if (yuv420_output) {
         y_plane_buf.set_host_dirty(false);
         cb_plane_buf.set_host_dirty(false);
         cr_plane_buf.set_host_dirty(false);
-    } else {
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-        dst_rgba_buf.set_host_dirty(false);
-#else
-        dst_buf.set_host_dirty(false);
-#endif
     }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
@@ -1635,8 +1483,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // implementation forking). raw_bayer_fused_render is ONE archive built for
     // every backend from one generator (halide_aot.cmake:178-190,
     // ffi.cmake:59), so the argument list below is the non-split arm's verbatim,
-    // differing only in the destination buffer name (dst_rgba_buf here,
-    // dst_buf there — same interleaved RGBA8 layout).
+    // with the same interleaved RGBA8 destination.
     //
     // src_flat on this route is the borrowed 2-D CFA mosaic (see the
     // fused_route block above), passed WHOLE with the crop travelling as the
@@ -1905,7 +1752,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  dst_rgba_buf.raw_buffer())
+                                  rgba_kernel_output)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
               &src_flat,
@@ -1939,7 +1786,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              dst_rgba_buf.raw_buffer())
+              rgba_kernel_output)
         : fused_mosaic_source
         ? raw_bayer_fused_render(&src_flat,
                                  fused_mosaic_source->red_x,
@@ -1976,7 +1823,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  params.look_val_div,
                                  params.look_has_table,
                                  params.look_has_encoding,
-                                 dst_rgba_buf.raw_buffer())
+                                 rgba_kernel_output)
         // Scaled RGBA8: same geometry as the scaled yuv420 arm above.
         : scaled
         ? dng_render_stage4_split_scaled(
@@ -2015,7 +1862,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              dst_rgba_buf.raw_buffer())
+              rgba_kernel_output)
         : dng_render_stage4_split(
         &src_flat,
         sw,
@@ -2052,7 +1899,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         params.look_val_div,
         params.look_has_table,
         params.look_has_encoding,
-        dst_rgba_buf.raw_buffer());
+        rgba_kernel_output);
     auto t2_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
 #else
@@ -2062,7 +1909,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // IDENTICAL to dng_render_stage4's, which is what lets this be one extra
     // dispatch arm rather than a parallel copy of this whole function: every
     // buffer above, the per-lane parameter upload cache, the destination
-    // arena/MTLBuffer decision, the device sync, the D2H bracket and the
+    // decision, the device sync, the D2H bracket and the
     // failure-reason publication below are shared verbatim.
     //
     // src_buf here is the CFA MOSAIC, uncropped; crop_l/crop_t and the CROPPED
@@ -2320,7 +2167,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  dst_buf.raw_buffer())
+                                  rgba_kernel_output)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
               src_buf.raw_buffer(),
@@ -2354,7 +2201,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              dst_buf.raw_buffer())
+              rgba_kernel_output)
         : fused_mosaic_source
         ? raw_bayer_fused_render(src_buf.raw_buffer(),
                                          fused_mosaic_source->red_x,
@@ -2391,7 +2238,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         dst_buf.raw_buffer())
+                                         rgba_kernel_output)
         : scaled
         ? dng_render_stage4_scaled_preavg(src_buf.raw_buffer(),
                                          src_scale,
@@ -2427,7 +2274,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         dst_buf.raw_buffer())
+                                         rgba_kernel_output)
         : dng_render_stage4(src_buf.raw_buffer(),
                                          src_scale,
                                          // Six affine coefficients
@@ -2457,7 +2304,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         dst_buf.raw_buffer());
+                                         rgba_kernel_output);
 #endif
     // Test-only, disarmed in every production configuration.
     // Placed HERE — after the dispatch above has already committed a Metal
@@ -2477,85 +2324,45 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         return false;
     }
 
-    // ONE device->host copy-back for the three planes, shared by both #if
-    // arms below so the plane copy exists once rather than once per backend
-    // family. The C4 bracket spans all three copies, which is the honest
-    // reading: collectively they ARE this path's device->host transfer.
-    const auto copy_yuv420_planes_to_host = [&]() -> bool {
+    // Delivery, the same on every backend. RGBA8: Stage4RgbaDestination::deliver
+    // (wait, plus the device copy into the slot on a discrete device). yuv420:
+    // the plane views are host memory over the caller's buffer with
+    // Halide-allocated device planes, so each plane comes back with one
+    // device-to-host copy. ponytail: yuv420 is not written in place — the
+    // backend wrap entries take no byte offset, so planes inside one slot
+    // cannot be bound; upgrade path is an offset-taking wrap in the runtime.
+    // The device-to-host bracket covers the copies only, never a bare wait.
+    if (rgba_destination) {
+        const bool copies = !rgba_destination->kernel_writes_caller_pages();
         const double copy_t0 = nowMsForDeviceToHostCopyBracket();
-        const int plane_rc[3] = {y_plane_buf.copy_to_host(),
-                                 cb_plane_buf.copy_to_host(),
-                                 cr_plane_buf.copy_to_host()};
-        g_last_device_to_host_copy_ms =
-            nowMsForDeviceToHostCopyBracket() - copy_t0;
+        const int deliver_rc = rgba_destination->deliver();
+        if (copies) {
+            g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
+        }
+        if (deliver_rc != 0) {
+            fprintf(stderr, "[Stage4] destination delivery failed rc=%d\n", deliver_rc);
+            // Same class as a kernel failure — the FFI layer reports -403.
+            g_stage4_failure_reason = Stage4FailureReason::kKernel;
+            return false;
+        }
+    } else {
+        const double copy_t0 = nowMsForDeviceToHostCopyBracket();
+        Buffer<uint8_t>* const planes[3] = {&y_plane_buf, &cb_plane_buf, &cr_plane_buf};
         for (int i = 0; i < 3; ++i) {
-            if (plane_rc[i] != 0) {
-                fprintf(stderr,
-                        "[Stage4] yuv420 plane %d copy_to_host failed rc=%d\n",
-                        i, plane_rc[i]);
-                // Same class as a kernel failure — the FFI layer reports -403.
+            const int plane_rc = planes[i]->copy_to_host();
+            if (plane_rc != 0) {
+                fprintf(stderr, "[Stage4] yuv420 plane %d copy_to_host failed rc=%d\n",
+                        i, plane_rc);
                 g_stage4_failure_reason = Stage4FailureReason::kKernel;
                 return false;
             }
+            ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost,
+                                    static_cast<uint64_t>(planes[i]->size_in_bytes()));
         }
-        return true;
-    };
+        g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
+    }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // G2: one D2H copy of the interleaved RGBA output. On the fused path this
-    // lands directly in the caller's RGBA buffer — no host repack at all.
-    // G-7: capture and check copy_to_host()'s return code.
-    // Lead-assigned scope addition: bracket only, no change to the call or
-    // its error handling. Plan §6.2 item 1's device->host boundary.
-    //
-    // When the destination is the caller's
-    // own MTLBuffer the kernel already wrote the caller's pages, so the copy is
-    // skipped — but copy_to_host was ALSO the only GPU synchronisation point on
-    // this path (halide_metal_run only COMMITS; dng_metal_context.cpp:22-27).
-    // halide_device_sync therefore takes over that role at exactly the position
-    // the copy occupied. Without it the decode returns before the GPU has
-    // written the pixels: correct on an idle machine, torn under load.
-    if (destination_is_caller_wrapped) {
-        const int sync_rc = halide_device_sync(nullptr, dst_rgba_buf.raw_buffer());
-        if (sync_rc != 0) {
-            fprintf(stderr, "[Stage4] halide_device_sync failed rc=%d\n", sync_rc);
-            // Same class as a kernel/copy failure — the FFI layer reads this to
-            // report -403.
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-        // The wait has happened HERE, so the binding's destructor
-        // must not repeat it. Only reached on sync_rc == 0. Guarded by the
-        // same condition that declares the binding at all: off Metal
-        // `destination_is_caller_wrapped` is always false, so this block is
-        // unreachable there, but it must still COMPILE there.
-#if defined(__APPLE__)
-        if (dst_caller_binding) dst_caller_binding->note_gpu_work_retired();
-#endif
-        // Nothing owes a copy-back: the device and host bytes are the same
-        // bytes. Leaving device-dirty set would let a later copy re-introduce
-        // the transfer this slice exists to remove.
-        dst_rgba_buf.raw_buffer()->set_device_dirty(false);
-        // g_last_device_to_host_copy_ms stays at its entry value 0.0 — the C4
-        // bracket reports ~0 output copy on the wrapped path, which is the
-        // honest reading: no device->host copy ran.
-    } else if (yuv420_output) {
-        // Three plane copies instead of one interleaved copy. Reached on
-        // every backend, because the wrapped path above is refused under
-        // yuv420 everywhere.
-        if (!copy_yuv420_planes_to_host()) return false;
-    } else {
-        const double copy_t0 = nowMsForDeviceToHostCopyBracket();
-        const int cth = dst_rgba_buf.copy_to_host();
-        g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
-        if (cth != 0) {
-            fprintf(stderr, "[Stage4] copy_to_host failed rc=%d\n", cth);
-            // Plan section 1.6: same class as a kernel failure — the FFI layer
-            // reads this to report -403.
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-    }
     // G1: src device allocation fully consumed — free it through the ORIGINAL
     // struct so the owner's halide_buffer_t sees device==0 and its Buffer
     // destructor (Bayer: the Stage3 device handle; lossy:
@@ -2564,12 +2371,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // return above the owner frees it.
     // I-D: a wrapped/arena-owned buffer must be detached, never device-freed —
     // halide_device_free on an arena-wrapped handle would free the arena's
-    // MTLBuffer out from under the lane. R2 review S2: the global
-    // raw_persistent_device_arena_owns_buffer() scan is a cross-lane data
-    // race (it walks every lane's arena, not just this call's own). Use the
-    // in-scope persistent_device_arena parameter's owns_buffer() instead,
-    // which only inspects this lane's own arena; when the parameter is
-    // nullptr (no arena on this lane) this reduces to today's free.
+    // region out from under the lane. The in-scope persistent_device_arena's
+    // owns_buffer() inspects only this lane's own arena (a scan across every
+    // lane would be a cross-lane data race); when the parameter is nullptr
+    // (no arena on this lane) this reduces to a plain free.
     if (stage3_device_buf->device != 0 &&
         (persistent_device_arena == nullptr ||
          !persistent_device_arena->owns_buffer(stage3_device_buf))) {
@@ -2579,8 +2384,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    : std::chrono::high_resolution_clock::time_point{};
     // G1: both repack_src and d2h_src are ~0 (O(1) device-alias reshape, no
     // host round trip). The keys are kept so the [Stage4-Perf] parser and
-    // baseline comparisons keep resolving; they directly show the eliminated
-    // transfers vs the pre-G1 baselines.
+    // baseline comparisons keep resolving.
     if (verbose_timing_fd) {
         fprintf(stderr, "[Stage4-Perf] FromDevice: repack_src=%.1f ms d2h_src=%.1f ms dispatch=%.1f ms copy_host=%.1f ms total=%.1f ms\n",
             std::chrono::duration<double, std::milli>(t1_fd - tcopy_fd).count(),
@@ -2588,44 +2392,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             std::chrono::duration<double, std::milli>(t2_fd - t1_fd).count(),
             std::chrono::duration<double, std::milli>(t3_fd - t2_fd).count(),
             std::chrono::duration<double, std::milli>(t3_fd - t0_fd).count());
-    }
-#else
-    // G-7: capture and check copy_to_host()'s return code.
-    // Lead-assigned scope addition: bracket only, no change to the call or
-    // its error handling. Plan §6.2 item 1's device->host boundary.
-    //
-    // See the split arm's comment — the
-    // wrapped destination skips the copy and substitutes the explicit
-    // completion wait at exactly the position copy_to_host occupied, because
-    // that copy was this path's ONLY GPU synchronisation point.
-    if (destination_is_caller_wrapped) {
-        const int sync_rc = halide_device_sync(nullptr, dst_buf.raw_buffer());
-        if (sync_rc != 0) {
-            fprintf(stderr, "[Stage4] halide_device_sync failed rc=%d\n", sync_rc);
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-        // See the split arm — the wait happened here, so the
-        // binding destructor's fallback wait is not repeated.
-#if defined(__APPLE__)
-        if (dst_caller_binding) dst_caller_binding->note_gpu_work_retired();
-#endif
-        dst_buf.raw_buffer()->set_device_dirty(false);
-        // g_last_device_to_host_copy_ms stays 0.0 — no device->host copy ran.
-    } else if (yuv420_output) {
-        // See the split arm — same three plane copies, same condition.
-        if (!copy_yuv420_planes_to_host()) return false;
-    } else {
-        const double copy_t0 = nowMsForDeviceToHostCopyBracket();
-        const int cth = dst_buf.copy_to_host();
-        g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
-        if (cth != 0) {
-            fprintf(stderr, "[Stage4] copy_to_host failed rc=%d\n", cth);
-            // Plan section 1.6: same class as a kernel failure — the FFI layer
-            // reads this to report -403.
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
     }
 #endif
 
@@ -2738,12 +2504,9 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         static_cast<int>(out_w), static_cast<int>(out_h),
         params, out_rgb_ptr,
         dng_decode_context_for(host), exif_orientation,
-        // The DNG route passes no arena, no caller MTLBuffer and no
-        // fused source — those three stay nullptr exactly as before; only the
-        // format is new, and it reaches the SAME runner the generic-RAW route
-        // reaches, so the two routes share one dispatch decision.
-        /*persistent_device_arena=*/nullptr,
-        /*caller_destination_metal_buffer=*/nullptr,
+        // The lane arena serves the destination region on a discrete device;
+        // no fused source on the DNG route.
+        ceyx::raw_persistent_device_arena_for_current_lane(),
         /*fused_mosaic_source=*/nullptr, output_format);
     if (ok && ceyx_orientation_transposes_inline(exif_orientation)) {
         // Plan section 1.3: report the ORIENTED extent back to the caller.
