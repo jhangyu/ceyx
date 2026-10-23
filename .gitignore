@@ -175,17 +175,7 @@ native/third_party/libjxl-dist-*/
 .pi/
 
 # Non-code project files (docs, logs, images, project management)
-# Exception 1: the third-party license index must ship with the source. It is a
-# distribution artifact required by the vendored components' licenses, and
-# native/scripts/verify_raw_provenance.py fails without it.
-# Exception 2: docs/images/ holds the screenshots README.md embeds. Without it
-# the published README renders broken image links.
 /docs/*
-!/docs/legal/
-/docs/legal/*
-!/docs/legal/THIRD_PARTY_LICENSES.md
-!/docs/legal/LGPL-3.0.txt
-!/docs/images/
 /image_samples/*
 !/image_samples/raw_corpus/
 /AGENTS.md

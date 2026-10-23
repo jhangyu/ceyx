@@ -160,7 +160,7 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 - Version: **1.23.2**
 - Source: <https://github.com/strukturag/libheif/releases/download/v1.23.2/libheif-1.23.2.tar.gz>
 - SHA-256: `8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405`
-- License: **LGPL-3.0-or-later** (`docs/legal/LGPL-3.0.txt`). The sample
+- License: **LGPL-3.0-or-later** (`LICENSES/LGPL-3.0.txt`). The sample
   applications and the Go/C++ wrappers are MIT, and none of them are built or
   shipped.
 - Linkage: **dynamic**. Built as a separate shared library `libheif.1.dylib`,
@@ -175,7 +175,7 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 - Version: **1.1.1**
 - Source: <https://github.com/strukturag/libde265/releases/download/v1.1.1/libde265-1.1.1.tar.gz>
 - SHA-256: `fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219`
-- License: **LGPL-3.0-or-later** (`docs/legal/LGPL-3.0.txt`).
+- License: **LGPL-3.0-or-later** (`LICENSES/LGPL-3.0.txt`).
 - Linkage: **dynamic**. Built as `libde265.0.dylib`, `@rpath/libde265.0.dylib`
   install name, `ENABLE_ENCODER=OFF` (decode-only).
 

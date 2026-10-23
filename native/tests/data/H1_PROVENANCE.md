@@ -17,10 +17,10 @@ Extent: 512x415 RGBA8.
 ## Source image
 
 The repository carries no photographic JPEG, so the source was derived in-tree
-from `docs/images/demo_decoded_dng.png` (a full-frame decoded RAW rendering,
+from `assets/images/demo_decoded_dng.png` (a full-frame decoded RAW rendering,
 i.e. real photographic colour content, not a synthetic flat-colour target):
 
-    sips -s format jpeg -s formatOptions 95 docs/images/demo_decoded_dng.png \
+    sips -s format jpeg -s formatOptions 95 assets/images/demo_decoded_dng.png \
          --out <work>/h1_source.jpg
     bash native/tests/data/make_h1_fixtures.sh <work>/h1_source.jpg
 

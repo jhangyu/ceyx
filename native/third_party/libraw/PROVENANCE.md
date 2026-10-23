@@ -389,7 +389,7 @@ change their bodies were entirely inside `#ifdef USE_X3FTOOLS`.
 
 Upstream origin of that code: Kalpanika x3f-tools, redistributed by LibRaw
 (see `LICENSE.LGPL` / `COPYRIGHT` in this tree). Recorded in
-`docs/THIRD_PARTY_LICENSES.md`.
+`LICENSES/THIRD_PARTY_LICENSES.md`.
 
 ## Nikon HE/HE* decoder import
 

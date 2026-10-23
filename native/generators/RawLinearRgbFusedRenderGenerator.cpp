@@ -23,8 +23,7 @@
 //
 // NOTHING IS STAGED: no neighbourhood taps, so no producer worth staging, and a
 // staged producer under the runtime orientation affine has a dynamic extent
-// that Vulkan refuses. check_gpu_producer_width.py enforces this on the
-// lowered statement.
+// that Vulkan refuses.
 #include "Halide.h"
 #include "ceyx_yuv420_write.h"
 #include "dng_render_stage4_expr.h"

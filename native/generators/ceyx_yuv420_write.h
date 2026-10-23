@@ -278,7 +278,7 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
 //
 // Deliberately NO compute_at anywhere: a staged producer becomes a Workgroup
 // array and is miscompiled below 32 bits on the Vulkan driver this project
-// targets, silently. check_gpu_producer_width.py is the mechanical enforcement.
+// targets, silently.
 template <typename OutputT>
 void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
                             Halide::Var x, Halide::Var y, OutputT &y_plane,
