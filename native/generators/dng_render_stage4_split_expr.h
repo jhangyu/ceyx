@@ -44,9 +44,9 @@
 // header has: `sample(column, row, channel)` returns the source sample at the
 // clamped coordinate clamp(u + sample_offset, 0, sample_extent - 1), where u is
 // the unoriented output coordinate. The 1:1 kernels gather from the flat-1D
-// interleaved source with the crop as the offset; the scaled kernels return the
-// shared box average (dng_halide_utils.h) at the unoriented output coordinate,
-// with a zero offset and the output extent.
+// interleaved source with the crop as the offset; the scaled kernels pass a
+// zero offset and the output extent, and return the shared box average
+// (dng_halide_utils.h) of the cell at that clamped coordinate.
 //
 // The diag_stage ladder travels WITH the body as a plain `int` parameter: it is
 // a GeneratorParam (compile-time), never an in-kernel branch.

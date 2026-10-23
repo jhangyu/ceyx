@@ -512,550 +512,20 @@ public:
 };
 
 // =============================================================================
-// Sized (box-filter downscaling) Stage4 generator — macOS/Metal round 1.
+// Pre-average sized Stage4 generator (macOS/Metal), the sized (targetWidth)
+// RGBA8 decode of the non-split family.
 //
-// Purpose: `targetWidth` / sized decode. The production
-// `dng_render_stage4` AOT must stay bit-identical because its output SHAs are
-// pinned gate artifacts, so this is a *separate* generator +
-// separate AOT rather than a scale path bolted into the existing kernel.
+// Averages the u16 Stage3 source BEFORE the colour math, so the matrix /
+// HueSat / Look / tone-curve pipeline evaluates at OUTPUT resolution. Because
+// the tone curve and encode gamma are non-linear, average-then-render !=
+// render-then-average: against a box downscale of the full-resolution 8-bit
+// output it measured 27.4 dB on a high-contrast synthetic source and 60-67 dB
+// on a smooth one.
 //
-// Semantics: identical to DngRenderStage4 (same inputs, same RGBA8 dst layout,
-// same render math) except that the rendered result is box-averaged down to
-// the requested output size. The averaging happens AFTER the full colour
-// math, in float, and BEFORE the single uint8 quantisation — so the kernel
-// converges on "box downscale of the full-resolution 8-bit output", which is
-// the acceptance reference. Averaging on the source side
-// instead would NOT converge on that reference, because the tone curve and
-// encode gamma between the two points are non-linear.
-//
-// Consequence to be aware of: the colour math still evaluates at sensor
-// resolution, so this variant shrinks the output buffer but does not shrink
-// the render workload.
-//
-// Cell convention: output pixel x covers source columns
-// [x*src_w/dst_width, (x+1)*src_w/dst_width) — an exact integer-ratio box, so
-// the cells tile the source exactly and neighbouring cells differ in size by
-// at most one pixel. The RDom is sized to the worst-case cell (its bounds
-// depend only on the inputs, never on x/y, as Halide requires) and the surplus
-// taps are masked out by `in_cell`; the divisor is the true cell area.
-//
-// The accumulation is a single Tuple-valued update rather than three separate
-// sum() reductions, so CSE shares the (expensive, channel-independent) render
-// pipeline body across R/G/B instead of evaluating it three times per source
-// pixel — the same reasoning as the `unroll(c) + select` note above.
-//
-// NOTE (round 1 scope): macOS/Metal only. The Vulkan branches below are
-// carried over verbatim from DngRenderStage4 so the class stays a faithful
-// base, but this generator is NOT wired into the Android AOT and has not been
-// checked on a real Adreno device against the two known Vulkan defects (an interleaved 1D output mis-lowers, and an internal allocation with a non-trivial buffer min gets wrong values at its head). Do not claim
-// Android coverage from a macOS green.
-// =============================================================================
-class DngRenderStage4Scaled : public Halide::Generator<DngRenderStage4Scaled> {
-public:
-    Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
-    Input<float> src_scale{"src_scale"};            // usually 1 / 65535
-    // Requested output size. Must match the extents of `dst`; passed
-    // explicitly so the box geometry never depends on output bounds
-    // inference.
-    Input<int32_t> dst_width{"dst_width"};
-    Input<int32_t> dst_height{"dst_height"};
-    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};   // 4098
-    Input<Buffer<float>> tone_curve{"tone_curve", 1}; // 4098
-    Input<Buffer<float>> encode_gamma{"encode_gamma", 1}; // 4098
-    Input<Buffer<float>> camera_white{"camera_white", 1}; // 3
-    Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2}; // [col, row] 3x3
-    Input<Buffer<float>> rgb_to_final{"rgb_to_final", 2};   // [col, row] 3x3
-    Input<Buffer<float>> huesat_table{"huesat_table", 2};   // [entry, component(0..2)]
-    Input<Buffer<float>> huesat_encode{"huesat_encode", 1}; // 4098
-    Input<Buffer<float>> huesat_decode{"huesat_decode", 1}; // 4098
-    Input<int32_t> huesat_hue_div{"huesat_hue_div"};
-    Input<int32_t> huesat_sat_div{"huesat_sat_div"};
-    Input<int32_t> huesat_val_div{"huesat_val_div"};
-    Input<int32_t> huesat_has_table{"huesat_has_table"};
-    Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float>> look_table{"look_table", 2};       // [entry, component(0..2)]
-    Input<Buffer<float>> look_encode{"look_encode", 1};     // 4098
-    Input<Buffer<float>> look_decode{"look_decode", 1};     // 4098
-    Input<int32_t> look_hue_div{"look_hue_div"};
-    Input<int32_t> look_sat_div{"look_sat_div"};
-    Input<int32_t> look_val_div{"look_val_div"};
-    Input<int32_t> look_has_table{"look_has_table"};
-    Input<int32_t> look_has_encoding{"look_has_encoding"};
-    Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
-    Func rendered_rgb{"rendered_rgb"};   // full-res, float, pre-quantisation
-    Func box_acc{"box_acc"};             // per-output-pixel cell accumulator
-
-    void generate() {
-        Var x("x"), y("y"), c("c");
-
-        if (uses_vulkan_planar_layout(get_target())) {
-            src.dim(0).set_stride(1);
-            src.dim(1).set_stride(src.dim(0).extent());
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(src.dim(0).extent() * src.dim(1).extent());
-        } else {
-            src.dim(0).set_stride(3);
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(1);
-        }
-        if (uses_vulkan_planar_layout(get_target())) {
-            dst.dim(0).set_stride(1);
-            dst.dim(1).set_stride(dst.dim(0).extent());
-            dst.dim(2).set_bounds(0, 3);
-            dst.dim(2).set_stride(dst.dim(0).extent() * dst.dim(1).extent());
-        } else {
-            dst.dim(0).set_stride(4);
-            dst.dim(2).set_bounds(0, 4);
-            dst.dim(2).set_stride(1);
-        }
-
-        Func src_f("src_f");
-        src_f(x, y, c) = src(x, y, c);
-
-        // Source reads are at FULL resolution and identical to
-        // DngRenderStage4 — the downscale happens after the colour math.
-        Expr sx = clamp(x, 0, src.dim(0).extent() - 1);
-        Expr sy = clamp(y, 0, src.dim(1).extent() - 1);
-        Expr s_r = cast<float>(src_f(sx, sy, 0)) * src_scale;
-        Expr s_g = cast<float>(src_f(sx, sy, 1)) * src_scale;
-        Expr s_b = cast<float>(src_f(sx, sy, 2)) * src_scale;
-
-        Expr wb_r = min(s_r, camera_white(0));
-        Expr wb_g = min(s_g, camera_white(1));
-        Expr wb_b = min(s_b, camera_white(2));
-
-        Expr p_r0_rg = wb_r * camera_to_rgb(0, 0) + wb_g * camera_to_rgb(1, 0);
-        Expr p_g0_rg = wb_r * camera_to_rgb(0, 1) + wb_g * camera_to_rgb(1, 1);
-        Expr p_b0_rg = wb_r * camera_to_rgb(0, 2) + wb_g * camera_to_rgb(1, 2);
-        Expr p_r0_sum = p_r0_rg + wb_b * camera_to_rgb(2, 0);
-        Expr p_g0_sum = p_g0_rg + wb_b * camera_to_rgb(2, 1);
-        Expr p_b0_sum = p_b0_rg + wb_b * camera_to_rgb(2, 2);
-        Expr p_r0 = clamp(p_r0_sum, 0.0f, 1.0f);
-        Expr p_g0 = clamp(p_g0_sum, 0.0f, 1.0f);
-        Expr p_b0 = clamp(p_b0_sum, 0.0f, 1.0f);
-
-        Expr abc_r = p_r0;
-        Expr abc_g = p_g0;
-        Expr abc_b = p_b0;
-
-        auto table_interp = [&](const auto& table, Expr v) {
-            Expr xv = clamp(v, 0.0f, 1.0f);
-            Expr max_idx = table.dim(0).extent() - 2;
-            Expr yv = xv * cast<float>(max_idx);
-            Expr idx = clamp(cast<int>(floor(yv)), 0, max_idx);
-            Expr frac = yv - cast<float>(idx);
-            Expr a = table(idx);
-            Expr b = table(idx + 1);
-            return a * (1.0f - frac) + b * frac;
-        };
-
-        auto rgb_to_hsv = [&](Expr r_, Expr g_, Expr b_, Expr& h, Expr& s, Expr& v) {
-            v = max(r_, max(g_, b_));
-            Expr mn = min(r_, min(g_, b_));
-            Expr gap = v - mn;
-
-            Expr gap_den = select(gap > 0.0f, gap, 1.0f);
-            Expr h_r = (g_ - b_) / gap_den;
-            Expr h_r_fix = select(h_r < 0.0f, h_r + 6.0f, h_r);
-            Expr h_g = 2.0f + (b_ - r_) / gap_den;
-            Expr h_b = 4.0f + (r_ - g_) / gap_den;
-
-            h = select(gap > 0.0f,
-                       select(r_ == v, h_r_fix,
-                              g_ == v, h_g,
-                                       h_b),
-                       0.0f);
-            s = select(gap > 0.0f, gap / v, 0.0f);
-        };
-
-        auto hsv_to_rgb = [&](Expr h, Expr s, Expr v, Expr& r_, Expr& g_, Expr& b_) {
-            Expr use_sat = s > 0.0f;
-            Expr hh = select(h < 0.0f, h + 6.0f, h);
-            hh = select(hh >= 6.0f, hh - 6.0f, hh);
-            Expr i = cast<int>(hh);
-            Expr f = hh - cast<float>(i);
-            Expr p = v * (1.0f - s);
-            Expr q = v * (1.0f - s * f);
-            Expr t = v * (1.0f - s * (1.0f - f));
-            Expr cc = clamp(i, 0, 5);
-
-            Expr r_hsv = select(cc == 0, v,
-                                cc == 1, q,
-                                cc == 2, p,
-                                cc == 3, p,
-                                cc == 4, t,
-                                         v);
-            Expr g_hsv = select(cc == 0, t,
-                                cc == 1, v,
-                                cc == 2, v,
-                                cc == 3, q,
-                                cc == 4, p,
-                                         p);
-            Expr b_hsv = select(cc == 0, p,
-                                cc == 1, p,
-                                cc == 2, t,
-                                cc == 3, v,
-                                cc == 4, v,
-                                         q);
-
-            // Match DNG SDK semantics: if saturation is non-positive, emit gray.
-            r_ = select(use_sat, r_hsv, v);
-            g_ = select(use_sat, g_hsv, v);
-            b_ = select(use_sat, b_hsv, v);
-        };
-
-        auto sample_hsv_map = [&](const auto& table,
-                                  const auto& encode_table,
-                                  const auto& decode_table,
-                                  Expr hue_div,
-                                  Expr sat_div,
-                                  Expr val_div,
-                                  Expr has_table,
-                                  Expr has_encoding,
-                                  Expr r_,
-                                  Expr g_,
-                                  Expr b_,
-                                  Expr& out_r,
-                                  Expr& out_g,
-                                  Expr& out_b) {
-            Expr h, s, v;
-            rgb_to_hsv(r_, g_, b_, h, s, v);
-
-            // select() is not short-circuit in Halide; always keep dimensions valid.
-            Expr hue_div_safe = max(hue_div, 2);
-            Expr sat_div_safe = max(sat_div, 2);
-            Expr val_div_safe = max(val_div, 1);
-
-            Expr hue_scale = cast<float>(hue_div_safe) * (1.0f / 6.0f);
-            Expr sat_scale = cast<float>(sat_div_safe - 1);
-            Expr val_scale = cast<float>(val_div_safe - 1);
-            Expr max_hue_index0 = hue_div_safe - 1;
-            Expr max_sat_index0 = sat_div_safe - 2;
-            Expr max_val_index0 = val_div_safe - 2;
-            Expr hue_step = sat_div_safe;
-            Expr val_step = hue_div_safe * sat_div_safe;
-
-            Expr v_encoded0 = v;
-            Expr use_encode = (has_encoding != 0) && (val_div_safe >= 2);
-            Expr v_encoded = select(use_encode, table_interp(encode_table, clamp(v, 0.0f, 1.0f)), v_encoded0);
-
-            Expr h_scaled = h * hue_scale;
-            Expr s_scaled = s * sat_scale;
-            Expr v_scaled = v_encoded * val_scale;
-
-            Expr h_index0_raw = cast<int>(floor(h_scaled));
-            Expr s_index0 = clamp(cast<int>(floor(s_scaled)), 0, cast<int>(max_sat_index0));
-            Expr v_index0 = clamp(cast<int>(floor(v_scaled)), 0, cast<int>(max_val_index0));
-
-            Expr h_index0 = clamp(h_index0_raw, 0, cast<int>(max_hue_index0));
-            Expr h_index1 = select(h_index0_raw >= max_hue_index0, 0, h_index0 + 1);
-
-            Expr h_fract1 = h_scaled - cast<float>(h_index0);
-            Expr s_fract1 = s_scaled - cast<float>(s_index0);
-            Expr v_fract1 = v_scaled - cast<float>(v_index0);
-            Expr h_fract0 = 1.0f - h_fract1;
-            Expr s_fract0 = 1.0f - s_fract1;
-            Expr v_fract0 = 1.0f - v_fract1;
-
-            auto tval = [&](Expr idx, int comp) {
-                return table(clamp(cast<int>(idx), 0, table.dim(0).extent() - 1), comp);
-            };
-
-            Expr base2d0 = h_index0 * hue_step + s_index0;
-            Expr base2d1 = h_index1 * hue_step + s_index0;
-
-            Expr hs_hue0 = h_fract0 * tval(base2d0, 0) + h_fract1 * tval(base2d1, 0);
-            Expr hs_sat0 = h_fract0 * tval(base2d0, 1) + h_fract1 * tval(base2d1, 1);
-            Expr hs_val0 = h_fract0 * tval(base2d0, 2) + h_fract1 * tval(base2d1, 2);
-
-            Expr hs_hue1 = h_fract0 * tval(base2d0 + 1, 0) + h_fract1 * tval(base2d1 + 1, 0);
-            Expr hs_sat1 = h_fract0 * tval(base2d0 + 1, 1) + h_fract1 * tval(base2d1 + 1, 1);
-            Expr hs_val1 = h_fract0 * tval(base2d0 + 1, 2) + h_fract1 * tval(base2d1 + 1, 2);
-
-            Expr hue_shift_2d = s_fract0 * hs_hue0 + s_fract1 * hs_hue1;
-            Expr sat_scale_2d = s_fract0 * hs_sat0 + s_fract1 * hs_sat1;
-            Expr val_scale_2d = s_fract0 * hs_val0 + s_fract1 * hs_val1;
-
-            Expr base3d00 = v_index0 * val_step + h_index0 * hue_step + s_index0;
-            Expr base3d01 = v_index0 * val_step + h_index1 * hue_step + s_index0;
-            Expr base3d10 = base3d00 + val_step;
-            Expr base3d11 = base3d01 + val_step;
-
-            auto lerp_hv = [&](int comp, Expr off) {
-                return v_fract0 * (h_fract0 * tval(base3d00 + off, comp) + h_fract1 * tval(base3d01 + off, comp)) +
-                       v_fract1 * (h_fract0 * tval(base3d10 + off, comp) + h_fract1 * tval(base3d11 + off, comp));
-            };
-
-            Expr hue_shift0_3d = lerp_hv(0, 0);
-            Expr sat_scale0_3d = lerp_hv(1, 0);
-            Expr val_scale0_3d = lerp_hv(2, 0);
-            Expr hue_shift1_3d = lerp_hv(0, 1);
-            Expr sat_scale1_3d = lerp_hv(1, 1);
-            Expr val_scale1_3d = lerp_hv(2, 1);
-
-            Expr hue_shift_3d = s_fract0 * hue_shift0_3d + s_fract1 * hue_shift1_3d;
-            Expr sat_scale_3d = s_fract0 * sat_scale0_3d + s_fract1 * sat_scale1_3d;
-            Expr val_scale_3d = s_fract0 * val_scale0_3d + s_fract1 * val_scale1_3d;
-
-            Expr use_2d = val_div_safe < 2;
-            Expr hue_shift = hue_shift_3d;
-            Expr sat_mult = sat_scale_3d;
-            Expr val_mult = val_scale_3d;
-
-            Expr hh = h + hue_shift * (6.0f / 360.0f);
-            Expr ss = min(s * sat_mult, 1.0f);
-            Expr ve = clamp(v_encoded * val_mult, 0.0f, 1.0f);
-            Expr vv = select(use_encode, table_interp(decode_table, ve), ve);
-
-            Expr rr, gg, bb;
-            hsv_to_rgb(hh, ss, vv, rr, gg, bb);
-
-            out_r = select(has_table != 0, rr, r_);
-            out_g = select(has_table != 0, gg, g_);
-            out_b = select(has_table != 0, bb, b_);
-        };
-
-        Expr p_r1, p_g1, p_b1;
-        sample_hsv_map(huesat_table,
-                       huesat_encode,
-                       huesat_decode,
-                       huesat_hue_div,
-                       huesat_sat_div,
-                       huesat_val_div,
-                       huesat_has_table,
-                       huesat_has_encoding,
-                       abc_r,
-                       abc_g,
-                       abc_b,
-                       p_r1,
-                       p_g1,
-                       p_b1);
-
-        Expr e_r = table_interp(exp_ramp, p_r1);
-        Expr e_g = table_interp(exp_ramp, p_g1);
-        Expr e_b = table_interp(exp_ramp, p_b1);
-
-        Expr p_r2, p_g2, p_b2;
-        sample_hsv_map(look_table,
-                       look_encode,
-                       look_decode,
-                       look_hue_div,
-                       look_sat_div,
-                       look_val_div,
-                       look_has_table,
-                       look_has_encoding,
-                       e_r,
-                       e_g,
-                       e_b,
-                       p_r2,
-                       p_g2,
-                       p_b2);
-
-        auto rgb_tone = [&](Expr r_, Expr g_, Expr b_, Expr& rr, Expr& gg, Expr& bb) {
-            Expr tr = table_interp(tone_curve, r_);
-            Expr tg = table_interp(tone_curve, g_);
-            Expr tb = table_interp(tone_curve, b_);
-
-            Expr rr1 = tr;
-            Expr den1 = select((r_ >= g_) && (g_ > b_), r_ - b_, 1.0f);
-            Expr gg1 = tb + ((tr - tb) * (g_ - b_) / den1);
-            Expr bb1 = tb;
-
-            // Case 2: b > r >= g (RGBTone(b, r, g, bb, rr, gg))
-            Expr bb2 = tb;
-            Expr gg2 = tg;
-            Expr den2 = select((r_ >= g_) && !(g_ > b_) && (b_ > r_), b_ - g_, 1.0f);
-            Expr rr2 = gg2 + ((bb2 - gg2) * (r_ - g_) / den2);
-
-            // Case 3: r >= b > g (RGBTone(r, b, g, rr, bb, gg))
-            Expr rr3 = tr;
-            Expr gg3 = tg;
-            Expr den3 = select((r_ >= g_) && !(g_ > b_) && !(b_ > r_) && (b_ > g_), r_ - g_, 1.0f);
-            Expr bb3 = gg3 + ((rr3 - gg3) * (b_ - g_) / den3);
-
-            Expr rr4 = tr;
-            Expr gg4 = tg;
-            Expr bb4 = tg;
-
-            // Case 5: g > r >= b (RGBTone(g, r, b, gg, rr, bb))
-            Expr gg5 = tg;
-            Expr bb5 = tb;
-            Expr den5 = select(!(r_ >= g_) && (r_ >= b_), g_ - b_, 1.0f);
-            Expr rr5 = bb5 + ((gg5 - bb5) * (r_ - b_) / den5);
-
-            // Case 6: b > g > r (RGBTone(b, g, r, bb, gg, rr))
-            Expr bb6 = tb;
-            Expr rr6 = tr;
-            Expr den6 = select(!(r_ >= g_) && !(r_ >= b_) && (b_ > g_), b_ - r_, 1.0f);
-            Expr gg6 = rr6 + ((bb6 - rr6) * (g_ - r_) / den6);
-
-            // Case 7: g >= b > r (RGBTone(g, b, r, gg, bb, rr))
-            Expr gg7 = tg;
-            Expr rr7 = tr;
-            Expr den7 = select(!(r_ >= g_) && !(r_ >= b_) && !(b_ > g_), g_ - r_, 1.0f);
-            Expr bb7 = rr7 + ((gg7 - rr7) * (b_ - r_) / den7);
-
-            Expr c1 = (r_ >= g_) && (g_ > b_);
-            Expr c2 = (r_ >= g_) && !(g_ > b_) && (b_ > r_);
-            Expr c3 = (r_ >= g_) && !(g_ > b_) && !(b_ > r_) && (b_ > g_);
-            Expr c4 = (r_ >= g_) && !(g_ > b_) && !(b_ > r_) && !(b_ > g_);
-            Expr c5 = !(r_ >= g_) && (r_ >= b_);
-            Expr c6 = !(r_ >= g_) && !(r_ >= b_) && (b_ > g_);
-
-            rr = select(c1, rr1,
-                        c2, rr2,
-                        c3, rr3,
-                        c4, rr4,
-                        c5, rr5,
-                        c6, rr6,
-                            rr7);
-            gg = select(c1, gg1,
-                        c2, gg2,
-                        c3, gg3,
-                        c4, gg4,
-                        c5, gg5,
-                        c6, gg6,
-                            gg7);
-            bb = select(c1, bb1,
-                        c2, bb2,
-                        c3, bb3,
-                        c4, bb4,
-                        c5, bb5,
-                        c6, bb6,
-                            bb7);
-        };
-
-        Expr t_r, t_g, t_b;
-        rgb_tone(p_r2, p_g2, p_b2, t_r, t_g, t_b);
-
-        // Keep accumulation order deterministic at the matrix stage.
-        Expr tone_r = t_r;
-        Expr tone_g = t_g;
-        Expr tone_b = t_b;
-        Expr f_r_rg = tone_r * rgb_to_final(0, 0) + tone_g * rgb_to_final(1, 0);
-        Expr f_g_rg = tone_r * rgb_to_final(0, 1) + tone_g * rgb_to_final(1, 1);
-        Expr f_b_rg = tone_r * rgb_to_final(0, 2) + tone_g * rgb_to_final(1, 2);
-        Expr f_r_sum = f_r_rg + tone_b * rgb_to_final(2, 0);
-        Expr f_g_sum = f_g_rg + tone_b * rgb_to_final(2, 1);
-        Expr f_b_sum = f_b_rg + tone_b * rgb_to_final(2, 2);
-
-        Expr f_r = clamp(f_r_sum, 0.0f, 1.0f);
-        Expr f_g = clamp(f_g_sum, 0.0f, 1.0f);
-        Expr f_b = clamp(f_b_sum, 0.0f, 1.0f);
-
-        auto encode8 = [&](Expr v) {
-            Expr g_ = table_interp(encode_gamma, v);
-            return clamp(g_ * 255.0f + 0.5f, 0.0f, 255.0f);
-        };
-
-        // Same value as DngRenderStage4's output, but kept in float and NOT
-        // yet quantised. The `+ 0.5f` rounding bias from encode8 survives the
-        // averaging, so the single truncating cast below is a round-to-nearest.
-        rendered_rgb(x, y) = Tuple(encode8(f_r), encode8(f_g), encode8(f_b));
-
-        // ---- box-filter downscale of the rendered result ----------------
-        Expr src_w = src.dim(0).extent();
-        Expr src_h = src.dim(1).extent();
-        Expr dw = max(dst_width, 1);
-        Expr dh = max(dst_height, 1);
-        Expr xx = clamp(x, 0, dw - 1);
-        Expr yy = clamp(y, 0, dh - 1);
-
-        // Exact integer-ratio cell. When the requested size is >= the source
-        // size this degenerates to a single tap per output pixel, i.e. the
-        // kernel is a plain passthrough render at 1:1.
-        Expr x0 = (xx * src_w) / dw;
-        Expr x1 = ((xx + 1) * src_w) / dw;
-        Expr y0 = (yy * src_h) / dh;
-        Expr y1 = ((yy + 1) * src_h) / dh;
-        Expr cnt_x = max(x1 - x0, 1);
-        Expr cnt_y = max(y1 - y0, 1);
-
-        // RDom bounds depend only on the inputs, never on x/y — required.
-        Expr max_cw = (src_w + dw - 1) / dw + 1;
-        Expr max_ch = (src_h + dh - 1) / dh + 1;
-        RDom r(0, max_cw, 0, max_ch, "r");
-        Expr in_cell = (r.x < cnt_x) && (r.y < cnt_y);
-        Expr rsx = clamp(x0 + r.x, 0, src_w - 1);
-        Expr rsy = clamp(y0 + r.y, 0, src_h - 1);
-
-        // One Tuple-valued update, so CSE evaluates the render pipeline once
-        // per source pixel and shares it across R/G/B.
-        box_acc(x, y) = Tuple(0.0f, 0.0f, 0.0f);
-        box_acc(x, y) = Tuple(
-            box_acc(x, y)[0] + select(in_cell, rendered_rgb(rsx, rsy)[0], 0.0f),
-            box_acc(x, y)[1] + select(in_cell, rendered_rgb(rsx, rsy)[1], 0.0f),
-            box_acc(x, y)[2] + select(in_cell, rendered_rgb(rsx, rsy)[2], 0.0f));
-
-        Expr inv_area = 1.0f / cast<float>(cnt_x * cnt_y);
-        Expr o_r = cast<uint8_t>(clamp(box_acc(x, y)[0] * inv_area, 0.0f, 255.0f));
-        Expr o_g = cast<uint8_t>(clamp(box_acc(x, y)[1] * inv_area, 0.0f, 255.0f));
-        Expr o_b = cast<uint8_t>(clamp(box_acc(x, y)[2] * inv_area, 0.0f, 255.0f));
-
-        if (uses_vulkan_planar_layout(get_target())) {
-            dst(x, y, c) = select(c == 0, o_r,
-                                  c == 1, o_g,
-                                          o_b);
-        } else {
-            dst(x, y, c) = select(c == 0, o_r,
-                                  c == 1, o_g,
-                                  c == 2, o_b,
-                                          cast<uint8_t>(255));
-        }
-    }
-
-    void schedule() {
-        Var x("x"), y("y"), c("c");
-        // `rendered_rgb` stays inline inside box_acc's update so that no
-        // full-resolution float intermediate is ever materialised (that would
-        // be ~3x the size of the RGBA output we are trying to shrink).
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-               .unroll(c);
-            box_acc.compute_at(dst, xo).gpu_threads(x, y);
-            box_acc.update(0).gpu_threads(x, y);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .unroll(c);
-            box_acc.compute_at(dst, yi);
-        }
-    }
-};
-
-// =============================================================================
-// VARIANT A — pre-average sized Stage4 generator (macOS/Metal).
-//
-// This is the SECOND of two deliberately co-existing scaled kernels. It is
-// NOT dead code and it is NOT a duplicate: the two differ only in WHERE the
-// box filter sits relative to the colour math, and that single difference is
-// the open design question this round exists to let the user decide.
-//
-//   dng_render_stage4_scaled        (Variant B, above) — averages AFTER the
-//     colour math. Satisfies the frozen acceptance contract (whose reference is a box
-//     downscale of the full-resolution 8-bit output) on all content, but the
-//     colour pipeline still evaluates at sensor resolution, so it forfeits the
-//     handover §3.1 ~192 ms Stage4 saving.
-//
-//   dng_render_stage4_scaled_preavg (Variant A, this class) — averages the
-//     u16 Stage3 source BEFORE the colour math, so the matrix / HueSat / Look
-//     / tone-curve pipeline evaluates at OUTPUT resolution. That is where the
-//     ~192 ms comes from. Because the tone curve and encode gamma are
-//     non-linear, average-then-render != render-then-average, so it diverges
-//     from that reference by an amount driven by intra-cell contrast:
-//     measured 27.4 dB on a high-contrast synthetic source but 60-67 dB on a
-//     smooth one. Its contract failure is content-dependent, not absolute.
-//
-// Both are emitted as independent AOTs so `dng_render_stage4` itself stays
+// Emitted as an independent AOT so `dng_render_stage4` itself stays
 // bit-identical — its output SHAs are pinned gate artifacts.
 //
-// Cell convention (identical in both): output pixel x covers source columns
+// Cell convention: output pixel x covers source columns
 // [x*src_w/dst_width, (x+1)*src_w/dst_width), an exact integer-ratio box, so
 // cells tile the source exactly and neighbours differ by at most one pixel.
 // The RDom is sized to the worst-case cell — its bounds depend only on the
@@ -1870,8 +1340,8 @@ public:
 //   * the colour arithmetic: build_dng_render_stage4_split_rgb8
 //     (dng_render_stage4_split_expr.h), the body the 1:1 split kernels use.
 //     Its `sample` seam receives the clamped unoriented OUTPUT coordinate here
-//     (zero offset, output extent), which is exactly what box_average is
-//     indexed by.
+//     (zero offset, output extent), which selects the box cell; box_average
+//     itself is indexed by the destination coordinate.
 //   * the source gather: split_interleaved_source_sample, with the crop offset
 //     added to the cell coordinate.
 //   * the output write: write_split_rgba8 / schedule_split_rgba8 (RGBA8) and
@@ -1884,8 +1354,9 @@ public:
 // UNORIENTED geometry, same meaning and position as the pre-average kernels'
 // out_w/out_h.
 //
-// box_average is INLINE (no staged producer, so no Workgroup array); the
-// inline reduction's accumulator is a 32-bit float.
+// box_average is INLINE; its cell-sum accumulator (float, 32 bits) is a
+// fixed-size per-thread array on GPU targets (schedule_cell_sum), so there is
+// no staged producer, no Workgroup array and no per-decode device heap.
 // =============================================================================
 class DngRenderStage4SplitScaled
     : public Halide::Generator<DngRenderStage4SplitScaled> {
@@ -1937,6 +1408,7 @@ public:
     Output<Buffer<uint8_t>> dst{"dst", 3};  // x, y, c
 
     Func box_average{"box_average"};
+    Func cell_sum;
 
     void generate() {
         Var x("x"), y("y");
@@ -1945,40 +1417,58 @@ public:
         dst.dim(2).set_stride(1);
 
         Expr red, green, blue;
-        build_split_scaled_rgb8(*this, x, y, diag_stage, box_average,
-                                red, green, blue);
+        cell_sum = build_split_scaled_rgb8(*this, x, y, diag_stage,
+                                           box_average, red, green, blue);
         write_split_rgba8(dst, x, y, red, green, blue);
     }
 
     void schedule() {
         schedule_split_rgba8(get_target(), guard_tail, dst);
+        // One box per destination pixel: at the GPU thread loop, outside the
+        // unrolled channel loop of dst, instead of once per output channel.
+        if (get_target().has_gpu_feature()) {
+            cell_sum.compute_at(dst, Var("xi"));
+        }
+        schedule_cell_sum(get_target(), cell_sum, 1);
     }
 
     // The scaled colour body both scaled split classes share: box filter over
     // the cropped flat-1D source, then the split colour header at the
     // unoriented output coordinate. A template over the generator so each
     // class instantiates it on its own Inputs.
+    // box_average is indexed by the DESTINATION coordinate (x, y); its cell is
+    // that of the clamped unoriented coordinate the colour header hands to
+    // `sample` (the same indexing DngRenderStage4ScaledPreAvg uses). So one
+    // destination pixel needs a fixed-size region of the returned cell-sum
+    // Func (one point per luma sample, at most 2x2 per chroma sample), which
+    // is what lets the schedule keep it in per-thread storage.
     template <typename SplitScaledGenerator>
-    static void build_split_scaled_rgb8(SplitScaledGenerator &generator,
+    static Func build_split_scaled_rgb8(SplitScaledGenerator &generator,
                                         Var x, Var y, int diag_stage,
                                         Func &box_average, Expr &red,
                                         Expr &green, Expr &blue) {
         Var c("c");
         auto &g = generator;
-        define_box_downscale_average(
-            box_average, x, y, c, x, y,
-            [&](Expr column, Expr row, Expr channel) {
-                return ceyx::split_interleaved_source_sample(
-                    g.src_rgb, g.src_row_stride_px, column + g.crop_l,
-                    row + g.crop_t, channel);
-            },
-            g.source_crop_width, g.source_crop_height,
-            g.output_width, g.output_height);
-
+        Func cell_sum;
         ceyx::build_dng_render_stage4_split_rgb8(
             x, y, diag_stage,
             [&](Expr column, Expr row, Expr channel) {
-                return box_average(column, row, channel);
+                // The header calls this once per channel with the same
+                // clamped unoriented coordinate; define the box on the first.
+                if (!box_average.defined()) {
+                    cell_sum = define_box_downscale_average(
+                        box_average, x, y, c, column, row,
+                        [&](Expr source_column, Expr source_row,
+                            Expr source_channel) {
+                            return ceyx::split_interleaved_source_sample(
+                                g.src_rgb, g.src_row_stride_px,
+                                source_column + g.crop_l,
+                                source_row + g.crop_t, source_channel);
+                        },
+                        g.source_crop_width, g.source_crop_height,
+                        g.output_width, g.output_height);
+                }
+                return box_average(x, y, channel);
             },
             Expr(0), Expr(0),
             max(g.output_width, 1), max(g.output_height, 1), g.src_scale,
@@ -1995,6 +1485,28 @@ public:
             g.look_hue_div, g.look_sat_div, g.look_val_div,
             g.look_has_table, g.look_has_encoding,
             red, green, blue);
+        return cell_sum;
+    }
+
+    // GPU storage of the cell sum: a fixed-size per-thread array of
+    // storage_extent x storage_extent x 3 floats (the region one destination
+    // sample needs, see build_split_scaled_rgb8), all three channels summed in
+    // one pass over the cell. A fixed size is what keeps it out of a device
+    // heap that scales with the frame; it is float and per thread, so no
+    // Workgroup array exists. CPU targets keep Halide's default placement.
+    static void schedule_cell_sum(const Target &target, Func cell_sum,
+                                  int storage_extent) {
+        if (!target.has_gpu_feature()) return;
+        Var x("x"), y("y"), c("c");
+        cell_sum.bound(c, 0, 3)
+            .bound_storage(x, storage_extent)
+            .bound_storage(y, storage_extent)
+            .unroll(c);
+        // Channel innermost: one pass over the cell gathers all three channels
+        // of each source pixel (by default the cell loops are innermost, i.e.
+        // one pass per channel).
+        std::vector<RVar> cell = cell_sum.rvars();
+        cell_sum.update().reorder(c, cell[0], cell[1]).unroll(c);
     }
 };
 
@@ -2056,6 +1568,7 @@ public:
 #endif
 
     Func box_average{"box_average"};
+    Func cell_sum;
 
     void generate() {
         Var x("x"), y("y");
@@ -2064,7 +1577,7 @@ public:
         cr_plane.dim(0).set_stride(1);
 
         Expr red, green, blue;
-        DngRenderStage4SplitScaled::build_split_scaled_rgb8(
+        cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
             *this, x, y, diag_stage, box_average, red, green, blue);
 
         // Three single-value INLINE Funcs, no Tuple: the same shape as
@@ -2084,6 +1597,11 @@ public:
         Var x("x"), y("y");
         scheduleYuv420Planes(get_target(), guard_tail, x, y,
                              y_plane, cb_plane, cr_plane);
+        // Default placement: Halide computes the cell sum inside each plane
+        // kernel, where one luma sample needs one point and one chroma sample
+        // at most 2x2 destination points.
+        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cell_sum,
+                                                      2);
     }
 };
 
@@ -2125,10 +1643,10 @@ public:
 //   here:           sx = clamp(ux, 0, ow-1) [header];  box_avg(sx,..);  *src_scale
 //                                                      [src_scale by header]
 //
-// PRE-AVERAGE, not post-average: the cell is averaged in Stage-3 camera space
-// BEFORE the colour math, matching dng_render_stage4_scaled_preavg (Variant A)
-// and not dng_render_stage4_scaled. That is the variant the host dispatches for
-// RGBA8 sized decodes, so the two formats agree on geometry as well as colour.
+// PRE-AVERAGE: the cell is averaged in Stage-3 camera space BEFORE the colour
+// math, matching dng_render_stage4_scaled_preavg, the kernel the host
+// dispatches for RGBA8 sized decodes, so the two formats agree on geometry as
+// well as colour.
 //
 // box_avg IS INLINE and must stay inline, like the pre-average class's. A Func
 // materialised at a GPU loop level becomes a Workgroup array, which this driver
@@ -2297,7 +1815,6 @@ public:
 };
 
 HALIDE_REGISTER_GENERATOR(DngRenderStage4, dng_render_stage4)
-HALIDE_REGISTER_GENERATOR(DngRenderStage4Scaled, dng_render_stage4_scaled)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4ScaledPreAvg, dng_render_stage4_scaled_preavg)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4Android, dng_render_stage4_split)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4AndroidProbe, dng_render_stage4_split_probe)
