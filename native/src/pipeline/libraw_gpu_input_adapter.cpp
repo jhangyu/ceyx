@@ -68,8 +68,8 @@ double nowMs() {
 // PCStoXYZ() returns (dng_xy_coord.cpp:82 over the (0.3457, 0.3585) constant at
 // dng_xy_coord.h:147-150).
 //
-// NOT the design document's (0.9642, 1.0, 0.8249): that is a 4-decimal rounding
-// of D50 and sits 2.0e-4 away from this value in Z -- twice AC-1.2's own 1e-4
+// NOT the commonly quoted (0.9642, 1.0, 0.8249): that is a 4-decimal rounding
+// of D50 and sits 2.0e-4 away from this value in Z -- twice the invariant's own 1e-4
 // tolerance, so asserting the invariant against the rounded literal would fail a
 // correct implementation. Flagged to the lead 2026-08-28.
 extern "C" void raw_pcs_white(float out3[3]) {
@@ -85,8 +85,8 @@ extern "C" void raw_srgb_to_pcs_matrix(float out9[9]) {
     // not store the literal: "the matrix values are often rounded, so adjust to
     // get them to convert device white exactly to the PCS" -- it row-scales by
     // PCStoXYZ()[r] / rowsum[r]. Reproducing that scaling here is what makes the
-    // rows sum to the PCS white EXACTLY, which is the whole basis of the AC-1.2
-    // invariant; using the bare literal leaves a 4e-6 skew.
+    // rows sum to the PCS white EXACTLY, which is the whole basis of the
+    // white-preserving invariant; using the bare literal leaves a 4e-6 skew.
     static const double kSrgbToPcs[9] = {
         0.4361, 0.3851, 0.1431,
         0.2225, 0.7169, 0.0606,
@@ -123,7 +123,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
                                   RawColorTransform* out, char* reason_out,
                                   size_t reason_cap);
 
-// Stage 2 (design section 2.2): the white-balance source-selection sentinel
+// The white-balance source-selection sentinel
 // chain. Declared here (not in the header, which is outside this change's file
 // ownership) and mirrored in test_libraw_adapter.cpp so the guards can be driven
 // with synthetic metadata -- no corpus file reaches the pre_mul / identity /
@@ -471,7 +471,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
     }
 
     // --- white balance -----------------------------------------------------
-    // Full design section 2.2 sentinel chain lives in the free function so the
+    // The full sentinel chain lives in the free function so the
     // as_shot_wb_applied / pre_mul / identity guards can be driven synthetically
     // (no corpus file reaches them).
     raw_white_balance_from_libraw(v.cam_mul, v.pre_mul, v.as_shot_wb_applied,
@@ -650,11 +650,11 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
 // Free function, not a lambda inside build(), for one reason: the FALLBACK route
 // is not reachable from any file in the corpus (every sample LibRaw recognises
 // yields a usable rgb_cam), so a corpus-only test would leave half the route
-// table unexercised while reporting green. AC-1.2 requires the D50-white
+// table unexercised while reporting green. The contract requires the D50-white
 // invariant asserted for BOTH routes, and this signature is what lets the tests
 // drive each branch directly with synthetic metadata.
 //
-// CONTRACT (design Task_raw_color_architecture.md Rev 2 section 1.5):
+// CONTRACT:
 // camera_to_pcs carries a WHITE-PRESERVING matrix -- it maps *white-balanced*
 // camera RGB to XYZ(D50 PCS), i.e. camera_to_pcs * (1,1,1) == PCS white. The
 // white balance itself is a right-multiplied diag(g) that the builder folds
@@ -687,7 +687,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
     RawColorTransform& xf = *out;
     xf.valid = 0;   // never substitute an identity
 
-    // AC-2.3 (design section 2.3): 4-colour sensors (CMYG / RGBE / Foveon
+    // 4-colour sensors (CMYG / RGBE / Foveon
     // Quattro) have no supported 3x3 camera->PCS path. rgb_cam is genuinely 3x4
     // and cam_xyz's 4th camera row would be dropped, so either route yields a
     // colour-wrong render reporting success. Fail explicitly rather than
@@ -714,7 +714,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
     // genuinely 3x4 and dropping its fourth column would be a wrong-colour
     // render reporting success. Such a file falls through to the branches below
     // rather than being silently truncated here; the explicit unsupported branch
-    // design section 2.3 calls for is Stage 2's AC-2.3.
+    // for these sensors is the 4-colour check above.
     bool rgb_cam_usable = false;
     float srgb_from_cam[9] = {0};
     if (rgb_cam && raw_color == 0 && colors == 3) {
@@ -763,7 +763,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
     // because it runs before the builder's right diagonal and its job is to fix
     // the matrix's own white point, not to white-balance the image -- the same
     // role NormalizeForwardMatrix plays in the SDK. It is an approximation of
-    // that function's Bradford adaptation (design section 7, Stage 3).
+    // that function's Bradford adaptation.
     bool any_nonzero = false;
     if (cam_xyz) {
         for (int i = 0; i < 12; ++i) {

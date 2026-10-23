@@ -32,7 +32,7 @@ void matrixToRowMajor3x3(const dng_matrix& m, float out9[9]) {
     }
 }
 
-// DELETED (design Task_raw_color_architecture.md Rev 2 sections 1.4 / 7 AC-1.4):
+// DELETED:
 // there used to be a row-to-neutral normalisation helper here that divided row r
 // of camera_to_rgb by sum_c A[r][c]*n[c], forming diag(k)*A -- a diagonal in the
 // OUTPUT (ProPhoto) space. The von Kries correction the DNG path applies is
@@ -44,7 +44,7 @@ void matrixToRowMajor3x3(const dng_matrix& m, float out9[9]) {
 //
 // It is a REPLACEMENT, not an addition. Reinstating it alongside the fold below
 // would double-correct: greys would stay neutral and mask the error while
-// colours over-rotate. AC-1.4 greps this file for the old helper's identifier and
+// colours over-rotate. A check greps this file for the old helper's identifier and
 // requires a count of ZERO, which is why this paragraph describes it rather than
 // naming it. The numeric guard is the V8 saturated-patch case in
 // test_raw_render_params.cpp, which keeps a test-only copy of the old maths as an
