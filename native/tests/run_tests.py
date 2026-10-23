@@ -70,6 +70,7 @@ PASS_LINES = {
     "test_slot_config": r"^\[slotcfg\] ALL PASS$",
     "test_yuv420_to_rgba": r"^---- cases=[1-9]\d* failures=0$",
     "test_stage4_yuv420_output": r"^=== SUMMARY pass=[1-9]\d* fail=0 ",
+    "test_stage4_oriented": r"^STAGE4_ORIENTED_RESULT: PASS$",  # run on the host by the decode matrix
 }
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 HOST_SYSTEM = platform.system()

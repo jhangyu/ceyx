@@ -64,6 +64,7 @@ sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402
 import run_gpu_gates  # noqa: E402
 import run_parallel_bench  # noqa: E402
+import run_tests  # noqa: E402
 
 SKIP_RC = 77
 REMOTE_ROOT = "/data/local/tmp/ceyx-gates"
@@ -80,6 +81,10 @@ DEVICE_TESTS = {
     "stage4-oriented": ("test_stage4_oriented_android", ("image_samples/lossless_dng_sample.dng", "--repeat", "1")),
     "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
 }
+# Samples the device tests open by repo-relative path; they run from REMOTE_ROOT, where stage() pushes them.
+DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng",
+                       "image_samples/raw_sample.arw", "image_samples/raw_corpus/fuji_xt3.raf",
+                       "image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f")
 CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
 BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
@@ -119,14 +124,15 @@ class Device:
         if proc.returncode != 0:
             raise RuntimeError(f"adb push failed: {local}\n{proc.stdout}{proc.stderr}")
 
-    def launch_command(self, argv, forced=None):
-        """Shell text that runs a local binary path (mapped) with mapped path arguments."""
+    def launch_command(self, argv, forced=None, cwd=None):
+        """Shell text that runs a local binary path (mapped) with mapped path arguments,
+        from cwd (default: the device build directory)."""
         forced = self.forced if forced is None else forced
         lib_dir = self.remote(self.build_dir)
         mapped = [self.remote(a) if os.path.isabs(str(a)) and Path(os.path.abspath(a)).is_relative_to(ROOT)
                   else str(a) for a in argv]
         env = f"export {PIPELINE_CACHE} ; " + (f"export {ENV_NAME}=discrete ; " if forced else "")
-        return (f"cd {shlex.quote(lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
+        return (f"cd {shlex.quote(cwd or lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
                 + " ".join(shlex.quote(m) for m in mapped))
 
     def wait_exit(self, binary):
@@ -350,16 +356,22 @@ def case_matrix(device, args, log, mode):
 def case_device_test(device, case, log):
     binary, arguments = DEVICE_TESTS[case]
     argv = [ROOT / device.build_dir / binary, *(ROOT / a if (ROOT / a).is_file() else a for a in arguments)]
-    proc = device.shell(device.launch_command(argv), check=False)
+    proc = device.shell(device.launch_command(argv, cwd=REMOTE_ROOT), check=False)
     device.wait_exit(argv[0])
     text = proc.stdout + proc.stderr
     log.write(text)
     executed = [int(n) for n in SUMMARY_RE.findall(proc.stdout)]
     rc = proc.returncode
-    if rc == 0 and (not executed or max(executed) == 0):
+    # The same pass-line table as the host runner: the Android build shares the host test's source.
+    pass_line = run_tests.PASS_LINES.get(binary.removesuffix("_android"))
+    if rc == 0 and pass_line is not None:
+        if not re.search(pass_line, text, re.MULTILINE):
+            print(f"{binary}: exit 0 but the pass line {pass_line!r} is missing (vacuous run)")
+            rc = 1
+    elif rc == 0 and (not executed or max(executed) == 0):
         print(f"{binary}: exit 0 but no SUMMARY line with executed > 0 (vacuous run)")
         rc = 1
-    print("\n".join(l for l in proc.stdout.splitlines() if "SUMMARY]" in l)[-2000:])
+    print("\n".join(l for l in text.splitlines() if "SUMMARY" in l or l.startswith(("VERDICT", "STAGE4_ORIENTED_RESULT")))[-2000:])
     return rc
 
 
@@ -384,7 +396,8 @@ def stage(device, args):
     # The matrix stages its own binaries and samples under REMOTE_ROOT/matrix.
     files = [build_dir / t for t in OWN_BINARIES] + sorted(build_dir.glob("*.so"))
     samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT}
-                     | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]})
+                     | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]}
+                     | {ROOT / f for f in DEVICE_TEST_SAMPLES})
     missing = [str(f) for f in files + samples if not f.is_file()] + ([] if libcxx else ["libc++_shared.so"])
     if missing:
         raise RuntimeError(f"missing input {missing}")
