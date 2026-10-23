@@ -43,6 +43,7 @@ find_package(Threads REQUIRED)
 set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
+    src/pipeline/gpu_capability.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
@@ -57,6 +58,7 @@ set(CEYX_PIPELINE_STATIC_SOURCES
 set(CEYX_PIPELINE_STATIC_SOURCES_ANDROID
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
+    src/pipeline/gpu_capability.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp

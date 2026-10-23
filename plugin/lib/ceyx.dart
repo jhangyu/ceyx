@@ -23,6 +23,7 @@ export 'src/dng_decoder_service.dart'
         DngErrorCode,
         DngDecodeException,
         DngDecoderService,
+        CeyxGpuDevicePreference,
         CeyxOrientationContractException;
 
 // The fixed-slot native buffer pool and its explicit release entry.

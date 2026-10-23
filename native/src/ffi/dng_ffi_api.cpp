@@ -22,6 +22,8 @@
 #include "raw_persistent_device_arena.h"
 // Memory-reclamation campaign M1: funnel step 3 (backend device-memory release).
 #include "dng_halide_device.h"
+// The user's GPU device preference (ceyx_gpu_set_device_preference).
+#include "gpu_capability.h"
 
 #include <atomic>
 #include <cstdio>
@@ -262,6 +264,15 @@ CEYX_FFI_EXPORT int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels) 
                         : static_cast<size_t>(pixels);
   return static_cast<int32_t>(
       PipelineConfig::decodeRecommendedSlotsForPixels(px));
+}
+
+CEYX_FFI_EXPORT int32_t ceyx_gpu_set_device_preference(int32_t preference) {
+  if (preference != static_cast<int32_t>(ceyx::GpuDevicePreference::kPreferIntegrated) &&
+      preference != static_cast<int32_t>(ceyx::GpuDevicePreference::kPreferDiscrete)) {
+    return -2;
+  }
+  return ceyx::set_gpu_device_preference(
+      static_cast<ceyx::GpuDevicePreference>(preference));
 }
 
 CEYX_FFI_EXPORT int64_t ceyx_physical_memory_bytes(void) {

@@ -111,12 +111,27 @@ elseif(WIN32)
     endif()
     message(STATUS "Linking Vulkan loader: ${VULKAN_LIBRARY}")
     target_link_libraries(dng_decoder_native ${VULKAN_LIBRARY})
+    # The GPU device selector (src/pipeline/dng_halide_device.cpp) includes
+    # <vulkan/vulkan.h> for types; the SDK's Include dir is not on the MSVC/
+    # clang-cl default path (Android's NDK sysroot and Linux's /usr/include
+    # are). Directory-scoped too, so the test targets compiling that TU below
+    # see it.
+    find_path(DNG_VULKAN_INCLUDE_DIR vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include")
+    if(NOT DNG_VULKAN_INCLUDE_DIR)
+        message(FATAL_ERROR "vulkan/vulkan.h not found. Install the LunarG Vulkan SDK "
+                            "(so that VULKAN_SDK is set) or pass -DDNG_VULKAN_INCLUDE_DIR=<dir>.")
+    endif()
+    target_include_directories(dng_decoder_native PRIVATE ${DNG_VULKAN_INCLUDE_DIR})
+    include_directories(${DNG_VULKAN_INCLUDE_DIR})
 elseif(UNIX AND NOT APPLE)
     # Linux port (2026-08-28, D4): the Halide Vulkan runtime dlopen's
     # libvulkan.so.1 at runtime (halide_runtime_fork/upstream/vulkan_interface.h),
-    # so this branch deliberately does NOT probe for or hard-require a Vulkan SDK
-    # at build time — a link-time Vulkan dependency would be both unnecessary and a
-    # build-environment regression. The runtime prerequisite is a Vulkan ICD on host
+    # so this branch deliberately does NOT link a Vulkan loader — a link-time
+    # Vulkan dependency would be both unnecessary and a build-environment
+    # regression. Build-time requirement: the Vulkan HEADERS in /usr/include
+    # (libvulkan-dev, installed by linux_build.yml), included by the GPU device
+    # selector in src/pipeline/dng_halide_device.cpp for types only; it resolves
+    # every Vulkan function through the same runtime loader. The runtime prerequisite is a Vulkan ICD on host
     # (libvulkan1 + a driver such as mesa-vulkan-drivers). We link only libdl (for
     # the runtime's dlopen) and pthreads. Branch is UNIX AND NOT APPLE, never bare
     # UNIX, because in CMake APPLE implies UNIX (R5).

@@ -372,20 +372,21 @@ int32_t ceyx_debug_dng_slot_residency_counters(
     uint64_t *out_physical_slots);
 
 /* ===================================================================== */
-/* Zero-copy capability-gate probe.                                      */
-/*                                                                       */
+/* Zero-copy capability probe.                                            */
 /*                                                                        */
 /* DEBUG/PROBE API, same category as the two probes above: NOT part of     */
 /* the Dart-visible surface and nothing is added to DngResult. Defined in  */
 /* native/src/ffi/raw_ffi_api.cpp (this route's own FFI unit).           */
 /*                                                                        */
-/* out_zero_copy_path_is_enabled / out_capability_override_state report    */
-/* the CURRENT gate state (see                                           */
-/* ceyx::ZeroCopyCapabilityStateSnapshot), not a per-decode delta --        */
-/* out_capability_override_state mirrors                                   */
-/* ceyx::ZeroCopyCapabilityOverrideState by value (0=none, 1=forced_off,   */
-/* 2=forced_on). The three counters are PROCESS-WIDE totals since process  */
-/* start, read as deltas by the gates exactly like the two probes above:   */
+/* out_unified_memory / out_memory_model_override report the CURRENT      */
+/* process GPU capability record (gpu_capability.h), not a                */
+/* per-decode delta: out_unified_memory is the effective unified-memory    */
+/* answer every residency decision reads; out_memory_model_override        */
+/* mirrors ceyx::GpuMemoryModelOverride by value (0=none,                  */
+/* 1=forced discrete). out_unified_memory reads 0 until a decode has     */
+/* selected a device. The three counters are PROCESS-WIDE totals since   */
+/* process start, read as deltas by the gates exactly like the two probes */
+/* above:                                                                 */
 /*   - out_destination_wrap_count: decodes that wrapped the caller's own   */
 /*     destination buffer (unified-wrapped path);                         */
 /*   - out_destination_alignment_degradation_count: decodes that hit the   */
@@ -400,8 +401,8 @@ int32_t ceyx_debug_dng_slot_residency_counters(
 /* ALL five are null. */
 /* ===================================================================== */
 int32_t ceyx_debug_zero_copy_capability_counters(
-    int32_t *out_zero_copy_path_is_enabled,
-    int32_t *out_capability_override_state,
+    int32_t *out_unified_memory,
+    int32_t *out_memory_model_override,
     uint64_t *out_destination_wrap_count,
     uint64_t *out_destination_alignment_degradation_count,
     uint64_t *out_source_mosaic_wrap_count);

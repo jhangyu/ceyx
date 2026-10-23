@@ -37,14 +37,14 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal concurrency correctness (A9); no memory retention"},
     "native/src/pipeline/dng_halide_device.cpp": {
-        "guard_lines": 8, "role": "adapter",
-        "contract": "Halide device interface binding and idle device-memory release (Vulkan pool release / Metal parameter cache); identical DngDeviceReleaseResult semantics"},
+        "guard_lines": 11, "role": "adapter",
+        "contract": "Halide device interface binding, idle device-memory release (Vulkan pool release / Metal parameter cache; identical DngDeviceReleaseResult semantics), and GPU device selection: Metal and Vulkan enumeration adapters feed one shared selector and fill one GPU capability record (gpu_capability.h)"},
     "native/src/pipeline/dng_metal_api_gate.h": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal API serialisation gate (A9)"},
     "native/src/pipeline/dng_metal_context.cpp": {
         "guard_lines": 3, "role": "adapter",
-        "contract": "Metal queue pool / device context (A9)"},
+        "contract": "Metal queue pool / device context (A9); Metal adapter of the GPU capability record"},
     "native/src/pipeline/dng_pipeline.cpp": {
         "guard_lines": 6, "role": "parked",
         "contract": "Windows include block (adapter) + Android-only verbose timing lines; not reclamation"},

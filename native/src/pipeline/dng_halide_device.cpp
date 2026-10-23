@@ -1,5 +1,12 @@
 #include "dng_halide_device.h"
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
+#include "gpu_capability.h"
 
 // W5 (2026-08-21, Windows port): Vulkan is the GPU backend on Android, Windows
 // and Linux (see CMakeLists.txt AOT_TARGET), so every "Vulkan backend" guard in
@@ -11,11 +18,22 @@
 #include "dng_metal_context.h"  // ceyx strong override of the weak Halide Metal context hooks
 #include "render_parameter_upload_cache.h"
 #elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+// Types only: every Vulkan entry point is resolved through the loader the
+// Halide runtime itself uses (halide_vulkan_get_symbol), so ceyx calls no
+// Vulkan prototype and adds no link dependency. Included before the Halide
+// header, whose handle typedefs step aside when vulkan.h is present.
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
-// Not declared in any public Halide v21.0.0 header; both are extern "C" WEAK
-// definitions in the Vulkan runtime linked on every Vulkan leg.
+// Not declared in any public Halide v21.0.0 header; all three are extern "C"
+// WEAK definitions in the Vulkan runtime linked on every Vulkan leg
+// (halide_runtime_fork/upstream/vulkan_interface.h for the symbol loader).
 extern "C" bool halide_vulkan_is_initialized();
 extern "C" int halide_vulkan_release_unused_device_allocations(void *user_context);
+extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
+// Halide Vulkan runtime fork (native/halide_runtime_fork): makes the next
+// context creation take exactly the physical device at this enumeration index.
+extern "C" void halide_vulkan_set_device_index(int32_t index);
 #endif
 
 namespace {
@@ -43,6 +61,213 @@ GpuBackend cached_backend() {
     return b;
 }
 
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+// Vulkan adapter of the GPU capability record (gpu_capability.h). Enumerates
+// with a short-lived instance of its own, applies the shared selector, tells
+// Halide the chosen device index, and publishes the record. Runs before the
+// Halide runtime creates its own Vulkan context (decode entry, via
+// dng_halide_gpu_available()).
+struct VulkanDeviceFacts {
+    ceyx::GpuDeviceCandidate candidate;
+    ceyx::GpuCapabilityRecord record;  // the adapter's raw facts for this device
+};
+
+template <typename Function>
+Function vulkan_instance_function(PFN_vkGetInstanceProcAddr get_instance_proc_address,
+                                  VkInstance instance, const char *name) {
+    return reinterpret_cast<Function>(get_instance_proc_address(instance, name));
+}
+
+ceyx::GpuDeviceType vulkan_device_type(VkPhysicalDeviceType type) {
+    switch (type) {
+    case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return ceyx::GpuDeviceType::kIntegrated;
+    case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return ceyx::GpuDeviceType::kDiscrete;
+    default:                                     return ceyx::GpuDeviceType::kOther;
+    }
+}
+
+bool select_vulkan_device_and_publish() {
+    const ceyx::GpuDevicePreference preference = ceyx::begin_gpu_device_selection();
+    auto get_instance_proc_address = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        halide_vulkan_get_symbol(nullptr, "vkGetInstanceProcAddr"));
+    if (get_instance_proc_address == nullptr) return false;
+
+    // Vulkan 1.1 when the loader offers it (vkGetPhysicalDeviceMemoryProperties2
+    // is core there); a 1.0 loader rejects a higher apiVersion, so ask first.
+    uint32_t instance_version = VK_API_VERSION_1_0;
+    auto enumerate_instance_version =
+        vulkan_instance_function<PFN_vkEnumerateInstanceVersion>(
+            get_instance_proc_address, VK_NULL_HANDLE, "vkEnumerateInstanceVersion");
+    if (enumerate_instance_version != nullptr) {
+        enumerate_instance_version(&instance_version);
+    }
+    const bool instance_is_1_1 = instance_version >= VK_API_VERSION_1_1;
+
+    VkApplicationInfo application_info{};
+    application_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    application_info.pApplicationName = "ceyx_gpu_device_selector";
+    application_info.apiVersion = instance_is_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
+    VkInstanceCreateInfo instance_info{};
+    instance_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instance_info.pApplicationInfo = &application_info;
+    auto create_instance = vulkan_instance_function<PFN_vkCreateInstance>(
+        get_instance_proc_address, VK_NULL_HANDLE, "vkCreateInstance");
+    VkInstance instance = VK_NULL_HANDLE;
+    if (create_instance == nullptr ||
+        create_instance(&instance_info, nullptr, &instance) != VK_SUCCESS) {
+        return false;
+    }
+
+    auto destroy_instance = vulkan_instance_function<PFN_vkDestroyInstance>(
+        get_instance_proc_address, instance, "vkDestroyInstance");
+    auto enumerate_physical_devices = vulkan_instance_function<PFN_vkEnumeratePhysicalDevices>(
+        get_instance_proc_address, instance, "vkEnumeratePhysicalDevices");
+    auto get_properties = vulkan_instance_function<PFN_vkGetPhysicalDeviceProperties>(
+        get_instance_proc_address, instance, "vkGetPhysicalDeviceProperties");
+    auto get_queue_families =
+        vulkan_instance_function<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            get_instance_proc_address, instance, "vkGetPhysicalDeviceQueueFamilyProperties");
+    auto get_memory_properties =
+        vulkan_instance_function<PFN_vkGetPhysicalDeviceMemoryProperties>(
+            get_instance_proc_address, instance, "vkGetPhysicalDeviceMemoryProperties");
+    auto get_memory_properties_2 =
+        instance_is_1_1 ? vulkan_instance_function<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                              get_instance_proc_address, instance,
+                              "vkGetPhysicalDeviceMemoryProperties2")
+                        : nullptr;
+    auto enumerate_device_extensions =
+        vulkan_instance_function<PFN_vkEnumerateDeviceExtensionProperties>(
+            get_instance_proc_address, instance, "vkEnumerateDeviceExtensionProperties");
+
+    uint32_t device_count = 0;
+    std::vector<VkPhysicalDevice> physical_devices;
+    if (enumerate_physical_devices != nullptr &&
+        enumerate_physical_devices(instance, &device_count, nullptr) == VK_SUCCESS) {
+        physical_devices.resize(device_count);
+        const VkResult result =
+            enumerate_physical_devices(instance, &device_count, physical_devices.data());
+        physical_devices.resize(result == VK_SUCCESS || result == VK_INCOMPLETE ? device_count : 0);
+    }
+
+    std::vector<VulkanDeviceFacts> devices(physical_devices.size());
+    for (size_t index = 0; index < physical_devices.size(); ++index) {
+        const VkPhysicalDevice physical_device = physical_devices[index];
+        VulkanDeviceFacts &facts = devices[index];
+
+        VkPhysicalDeviceProperties properties{};
+        get_properties(physical_device, &properties);
+        facts.candidate.device_type = vulkan_device_type(properties.deviceType);
+        facts.candidate.removable = false;  // Vulkan has no portable query
+
+        uint32_t family_count = 0;
+        get_queue_families(physical_device, &family_count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(family_count);
+        get_queue_families(physical_device, &family_count, families.data());
+        for (const VkQueueFamilyProperties &family : families) {
+            if (family.queueCount > 0 && (family.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0) {
+                facts.candidate.has_compute = true;
+            }
+        }
+
+        bool has_memory_budget = false;
+        uint32_t extension_count = 0;
+        if (enumerate_device_extensions(physical_device, nullptr, &extension_count, nullptr) ==
+            VK_SUCCESS) {
+            std::vector<VkExtensionProperties> extensions(extension_count);
+            enumerate_device_extensions(physical_device, nullptr, &extension_count,
+                                        extensions.data());
+            for (const VkExtensionProperties &extension : extensions) {
+                if (std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
+                    has_memory_budget = true;
+                }
+            }
+        }
+
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+        budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+        VkPhysicalDeviceMemoryProperties memory{};
+        const bool read_budget = has_memory_budget && get_memory_properties_2 != nullptr &&
+                                 properties.apiVersion >= VK_API_VERSION_1_1;
+        if (read_budget) {
+            VkPhysicalDeviceMemoryProperties2 memory_2{};
+            memory_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+            memory_2.pNext = &budget;
+            get_memory_properties_2(physical_device, &memory_2);
+            memory = memory_2.memoryProperties;
+        } else {
+            get_memory_properties(physical_device, &memory);
+        }
+
+        ceyx::GpuCapabilityRecord &record = facts.record;
+        record.api = "vulkan";
+        record.device_type = facts.candidate.device_type;
+        std::snprintf(record.device_name, sizeof(record.device_name), "%s",
+                      properties.deviceName);
+        bool device_local_host_visible = false;
+        for (uint32_t type_index = 0; type_index < memory.memoryTypeCount; ++type_index) {
+            const VkMemoryPropertyFlags flags = memory.memoryTypes[type_index].propertyFlags;
+            if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0 &&
+                (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+                device_local_host_visible = true;
+            }
+            if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
+                (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0) {
+                record.can_allocate_gpu_visible_host_memory = true;
+            }
+        }
+        // Unified = an integrated device whose device-local memory the CPU can
+        // map. A discrete device with a resizable-BAR window stays discrete.
+        record.device_reports_unified_memory =
+            facts.candidate.device_type == ceyx::GpuDeviceType::kIntegrated &&
+            device_local_host_visible;
+        // Budget: the largest device-local heap.
+        uint32_t largest_heap = memory.memoryHeapCount;
+        for (uint32_t heap_index = 0; heap_index < memory.memoryHeapCount; ++heap_index) {
+            const VkMemoryHeap &heap = memory.memoryHeaps[heap_index];
+            if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != 0 &&
+                (largest_heap == memory.memoryHeapCount ||
+                 heap.size > memory.memoryHeaps[largest_heap].size)) {
+                largest_heap = heap_index;
+            }
+        }
+        if (largest_heap < memory.memoryHeapCount) {
+            record.device_memory_budget_bytes =
+                read_budget ? budget.heapBudget[largest_heap]
+                            : memory.memoryHeaps[largest_heap].size;
+        }
+    }
+    if (destroy_instance != nullptr) destroy_instance(instance, nullptr);
+
+    std::vector<ceyx::GpuDeviceCandidate> candidates;
+    for (const VulkanDeviceFacts &facts : devices) candidates.push_back(facts.candidate);
+    const int selected = ceyx::select_gpu_device(
+        candidates.data(), static_cast<int>(candidates.size()), preference);
+    if (selected < 0) return false;
+    // Exact pick by enumeration index (the Halide runtime fork's entry; a type
+    // string cannot separate integrated from discrete in Halide v21's matcher).
+    halide_vulkan_set_device_index(static_cast<int32_t>(selected));
+
+    ceyx::GpuCapabilityRecord record = devices[static_cast<size_t>(selected)].record;
+    record.devices_enumerated = static_cast<int32_t>(devices.size());
+    ceyx::publish_gpu_capability_record(record);
+    return true;
+}
+
+bool select_vulkan_device_once() {
+    // Leaked like every lock on the device path (teardown order). A failed
+    // selection means no usable Vulkan device; it is not retried.
+    static std::mutex *lock = new std::mutex();
+    static bool attempted = false;
+    static bool selected = false;
+    std::lock_guard<std::mutex> guard(*lock);
+    if (!attempted) {
+        attempted = true;
+        selected = select_vulkan_device_and_publish();
+    }
+    return selected;
+}
+#endif
+
 } // namespace
 
 const halide_device_interface_t* dng_halide_gpu_device_interface() {
@@ -60,8 +285,38 @@ const halide_device_interface_t* dng_halide_gpu_device_interface() {
     }
 }
 
+bool dng_halide_select_gpu_device() {
+    switch (cached_backend()) {
+#if defined(__APPLE__)
+    case GpuBackend::kMetal:
+        // Device creation selects and publishes the record (dng_metal_context.cpp).
+        return ceyx::metal_shared_device_handle_ensure_created() != nullptr;
+#endif
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+    case GpuBackend::kVulkan:
+        return select_vulkan_device_once();
+#endif
+    default:
+        return false;
+    }
+}
+
+namespace ceyx {
+
+// Declared in gpu_capability.h; defined beside the selection it triggers.
+GpuCapabilityRecord gpu_capability_record() {
+    const GpuCapabilityRecord record = gpu_capability_record_snapshot();
+    if (record.device_selected) return record;
+    // Selecting takes the backend's own lock (Metal pool lock) and then the
+    // record lock inside publish; no record lock is held here.
+    dng_halide_select_gpu_device();
+    return gpu_capability_record_snapshot();
+}
+
+}  // namespace ceyx
+
 bool dng_halide_gpu_available() {
-    return dng_halide_gpu_device_interface() != nullptr;
+    return dng_halide_gpu_device_interface() != nullptr && dng_halide_select_gpu_device();
 }
 
 const char* dng_halide_gpu_backend_name() {

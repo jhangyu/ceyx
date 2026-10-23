@@ -186,6 +186,7 @@ endif()
 add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
+    src/pipeline/gpu_capability.cpp
     src/pipeline/dng_metal_context.cpp
     src/pipeline/dng_copy_lock.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
@@ -245,6 +246,7 @@ target_link_libraries(test_slot_config dng_decoder_native)
 if(APPLE)
     add_executable(test_metal_api_gate tests/test_metal_api_gate.cpp
         src/pipeline/dng_metal_context.cpp
+        src/pipeline/gpu_capability.cpp
         src/pipeline/dng_copy_lock.cpp)
     target_include_directories(test_metal_api_gate PRIVATE
         ${INC_DIR}
@@ -354,6 +356,7 @@ add_dependencies(test_metal_queue_pool dng_decoder_native)
 add_executable(test_sized_decode tests/test_sized_decode.cpp
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
+    src/pipeline/gpu_capability.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp

@@ -8,8 +8,16 @@
 // Returns Metal on Apple, Vulkan on Android, nullptr on unsupported.
 const halide_device_interface_t* dng_halide_gpu_device_interface();
 
-// Returns true if GPU acceleration is available on this platform.
+// Returns true if this platform has a GPU backend AND a usable device was
+// selected (dng_halide_select_gpu_device). Decode path only: it selects the
+// process device on first use.
 bool dng_halide_gpu_available();
+
+// Selects the process GPU device once, through the shared selector, and
+// publishes the GPU capability record (gpu_capability.h). Runs
+// before the Halide runtime creates its device context. Returns false when no
+// usable device exists. Later calls return the first call's answer.
+bool dng_halide_select_gpu_device();
 
 // Returns backend name string for logging: "metal", "vulkan", or "unsupported".
 const char* dng_halide_gpu_backend_name();
