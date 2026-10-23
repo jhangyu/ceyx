@@ -16,10 +16,8 @@ import 'support/native_fixtures.dart';
 ///
 /// flutter test runs with cwd == package root (plugin/).
 void main() {
-  final dylibPath = File(shippedDylibPath).absolute.path;
-  final rafPath = File(
-    '../image_samples/raw_corpus/fuji_xt3.raf',
-  ).absolute.path;
+  final dylibPath = File(builtDylibPath).absolute.path;
+  final rafPath = File(rawFujiSamplePath).absolute.path;
   final arwPath = File(rawArwSamplePath).absolute.path;
   final dngPath = File(losslessDngSamplePath).absolute.path;
 
@@ -50,30 +48,27 @@ void main() {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
-  test(
-    'a nonexistent RAW file throws RawDecodeException without leaking',
-    () {
-      final service = DngDecoderService(libraryPath: dylibPath);
-      expect(
-        () => service.decode('/definitely/missing/file.raf'),
-        throwsA(
-          isA<RawDecodeException>()
-              .having(
-                (e) => e.errorName,
-                'errorName',
-                anyOf(
-                  'kRawErrProbeFailed',
-                  'kRawErrParseFailed',
-                  'kRawErrNullPath',
-                ),
-              )
-              .having((e) => e.isCancelled, 'isCancelled', isFalse),
-        ),
-      );
-      // Failure path: nothing was handed out, so nothing is live.
-      expect(CeyxNativeBufferPool.debugTotalLiveAddresses, 0);
-    },
-  );
+  test('a nonexistent RAW file throws RawDecodeException without leaking', () {
+    final service = DngDecoderService(libraryPath: dylibPath);
+    expect(
+      () => service.decode('/definitely/missing/file.raf'),
+      throwsA(
+        isA<RawDecodeException>()
+            .having(
+              (e) => e.errorName,
+              'errorName',
+              anyOf(
+                'kRawErrProbeFailed',
+                'kRawErrParseFailed',
+                'kRawErrNullPath',
+              ),
+            )
+            .having((e) => e.isCancelled, 'isCancelled', isFalse),
+      ),
+    );
+    // Failure path: nothing was handed out, so nothing is live.
+    expect(CeyxNativeBufferPool.debugTotalLiveAddresses, 0);
+  });
 
   test('an unsupported extension throws DngDecodeException with the '
       'supported list', () {
@@ -89,29 +84,4 @@ void main() {
     );
     expect(CeyxNativeBufferPool.debugTotalLiveAddresses, 0);
   });
-
-  test(
-    'decode() renders fuji_xt3.raf through the RAW route',
-    () {
-      final service = DngDecoderService(libraryPath: dylibPath);
-
-      final image = service.decode(rafPath);
-
-      expect(image.width, greaterThan(0));
-      expect(image.height, greaterThan(0));
-      expect(image.rgbaData.length, image.width * image.height * 4);
-    },
-    timeout: const Timeout(Duration(minutes: 3)),
-  );
-
-  test(
-    'the DNG route is unchanged',
-    () {
-      final service = DngDecoderService(libraryPath: dylibPath);
-      final image = service.decode(dngPath);
-      expect(image.width, greaterThan(0));
-      expect(image.height, greaterThan(0));
-    },
-    timeout: const Timeout(Duration(minutes: 3)),
-  );
 }

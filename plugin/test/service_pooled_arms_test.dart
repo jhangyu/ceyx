@@ -8,11 +8,6 @@ import 'package:ceyx/src/native_buffer_pool.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'support/native_fixtures.dart';
 
-/// The shipped dylib is the only built library in this tree (native/build is
-/// not populated here). Tests that need a real decode are skipped without it —
-/// stated explicitly rather than silently, so a skip is never mistaken for a
-/// pass.
-
 void main() {
   tearDown(() {
     // WP2 Task 2.5: nothing may still be checked out anywhere on this isolate
@@ -26,7 +21,7 @@ void main() {
   });
 
   test('decode() yields an address owned by the shared pool', () {
-    final service = DngDecoderService(libraryPath: shippedDylibPath)..initialize();
+    final service = DngDecoderService(libraryPath: builtDylibPath)..initialize();
     final image = service.decode(losslessDngSamplePath);
     expect(image.width, greaterThan(0));
     expect(
@@ -53,15 +48,15 @@ void main() {
       reason: 'releaseToPool must return the buffer to the pool',
     );
     expect(CeyxNativeBufferPool.shared.debugFinalizerReleases, 0);
-  }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
+  });
 
   test('decodeForPointerTransfer() yields an address owned by the shared pool', () {
-    final service = DngDecoderService(libraryPath: shippedDylibPath)..initialize();
+    final service = DngDecoderService(libraryPath: builtDylibPath)..initialize();
     final wire = service.decodeForPointerTransfer(losslessDngSamplePath);
     final address = wire[0] as int;
     expect(address, isNot(0));
     expect(CeyxNativeBufferPool.shared.ownsAddress(address), isTrue);
     // The pointer route ships ownership onward, so the caller releases.
     expect(CeyxNativeBufferPool.shared.tryReleaseByAddress(address), isTrue);
-  }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
+  });
 }

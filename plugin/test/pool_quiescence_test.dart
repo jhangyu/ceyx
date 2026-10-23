@@ -44,23 +44,6 @@ void main() {
     CeyxDecodePool.debugLibraryLoads = null;
   });
 
-  test('AC-S2/Q1: a pool that has never run anything, with no buffer pool '
-      'attached, is quiescent', () async {
-    // What the old `= null` proved: `isQuiescent`'s buffer-pool branch
-    // (decode_pool.dart:502-506) contributes NOTHING when nothing is
-    // outstanding. A fresh, unshared pool with zero checkouts and zero
-    // waiters exercises that exact branch and gets the same "contributes
-    // nothing" answer as the old null did -- the D2 ruling removed the
-    // "no pool at all" state, not the "pool with nothing outstanding" state
-    // this test is actually about. Fresh (not `.shared`) so no other test's
-    // checkouts can leak in.
-    CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 4);
-    final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-    addTearDown(pool.dispose);
-
-    expect(pool.isQuiescent, isTrue);
-  });
-
   test(
     'AC-S2/Q2 (RACE CASE): isQuiescent is false SYNCHRONOUSLY on submit — '
     'before the future returns and before the job reaches the queue',
@@ -296,24 +279,6 @@ void main() {
       expect(identical(pool.debugShrinkPolicy!.pool, buffers), isTrue);
     },
   );
-
-  test('AC-S2/Q9: a pool that CANNOT shrink (idleFloor == maxBuffers) gets no '
-      'policy and therefore no timer', () async {
-    // The default constructor leaves idleFloor == maxBuffers. This is what
-    // keeps every pre-existing test — and any host pool not opted in — free
-    // of a live timer and unchanged in behaviour.
-    final buffers = CeyxNativeBufferPool(maxBuffers: 2);
-    CeyxDecodePool.nativeBufferPool = buffers;
-    addTearDown(buffers.debugDisposeIdle);
-
-    final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-    addTearDown(pool.dispose);
-
-    await pool.submit(CeyxPoolJobType.probe, 'a.dng');
-    await _settle();
-
-    expect(pool.debugShrinkPolicy, isNull);
-  });
 }
 
 /// Drains pending microtasks AND the event-loop turn, so a

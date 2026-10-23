@@ -529,12 +529,6 @@ class DngNativeBindings {
     );
   }
 
-  /// Test-only entry point for [_openFirst]. Not part of the public API and
-  /// not exported by the package barrel; exists so the per-candidate error
-  /// reporting stays covered by a runnable check.
-  static ffi.DynamicLibrary openFirstForTesting(List<String> paths) =>
-      _openFirst(paths);
-
   /// Load bindings from an explicit dylib path, bypassing the
   /// platform-specific candidate search in [load]. Useful for host apps with
   /// non-standard library layouts, and for tests that need a specific dylib
@@ -668,7 +662,6 @@ class DngNativeBindings {
   ///   3. `DNG_NATIVE_BUILD_DIR` env override — CI / custom build
   ///      directories. Not Apple-specific: it is a property of the build,
   ///      not of the OS, so every platform honours it when set.
-  ///   4. Platform.script-relative — `dart run` from repo root.
   ///
   /// The former candidate 5, a pair of absolute
   /// $HOME/project/... dev paths gated behind DNG_DEV_FALLBACK, is gone.
@@ -678,18 +671,6 @@ class DngNativeBindings {
   }) {
     final env = environment ?? Platform.environment;
     final execDir = File(Platform.resolvedExecutable).parent.path;
-
-    // Resolve the script-relative candidates (repo layout). When running
-    // `dart run bin/benchmark_*.dart` the script is at
-    // <repo>/app/bin/benchmark_*.dart → parent = <repo>/app/bin, and
-    // native/ sits at the repo root, so the repo
-    // root is TWO levels up: ../../native/{dist,build}.
-    final scriptDir = Platform.script.toFilePath(windows: false);
-    final scriptParent = File(scriptDir).parent.path;
-    final scriptRelativeDist =
-        File('$scriptParent/../../native/dist/$fileName').path;
-    final scriptRelativeBuild =
-        File('$scriptParent/../../native/build/$fileName').path;
 
     // DNG_NATIVE_BUILD_DIR env override (path to the CMake build
     // directory). Read once above the platform switch so every platform
@@ -708,21 +689,8 @@ class DngNativeBindings {
       ],
       // 3. Env override: DNG_NATIVE_BUILD_DIR (CI / custom build dir)
       if (nativeBuildDir != null) '$nativeBuildDir/$fileName',
-      // 4a. Script-relative: dist artifact (dart run scenario)
-      scriptRelativeDist,
-      // 4b. Script-relative: CMake build cache (dart run scenario)
-      scriptRelativeBuild,
     ];
   }
-
-  /// Test-only entry point for [_candidatesFor]. Not part of the public API
-  /// and not exported by the package barrel; same pattern and justification
-  /// as [openFirstForTesting].
-  static List<String> candidatesForTesting(
-    String fileName, {
-    Map<String, String>? environment,
-  }) =>
-      _candidatesFor(fileName, environment: environment);
 
   /// Load the native library based on the current platform
   factory DngNativeBindings() => DngNativeBindings.load();

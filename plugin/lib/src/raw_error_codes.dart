@@ -2,10 +2,10 @@
 ///
 /// Source of truth: `native/include/raw_pipeline_contract.h`
 /// (enum `RawErrorCode` and `raw_error_name()`). Any value or spelling change
-/// there MUST be reflected here. `test/raw_error_codes_test.dart` pins the
-/// twelve values mirrored below against a hand-written expectation table; it
-/// is a drift guard for those twelve, NOT a completeness check — a code ADDED
-/// to the C enum cannot make it fail.
+/// there MUST be reflected here. `test/error_code_mirrors_test.dart` parses the
+/// C enum out of the header and compares it with the values mirrored below, so
+/// a code ADDED to the C enum fails it unless it is one of the two named below
+/// as intentionally not mirrored.
 ///
 /// Currently mirrored: twelve of the fourteen native enumerators (success plus
 /// eleven of the thirteen error codes). The two not named

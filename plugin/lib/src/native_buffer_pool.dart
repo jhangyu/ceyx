@@ -140,8 +140,7 @@ class CeyxNativeBufferPool {
   /// Test-only override for the whole native-bindings resolution below: a
   /// unit test that wants to exercise the aligned path against a FRESH build
   /// (rather than whatever dylib the default search order finds) sets this
-  /// before constructing a pool. Mirrors the pattern
-  /// `wp10_activation_proof_test.dart` uses for `DngDecoderService`.
+  /// before constructing a pool.
   @visibleForTesting
   static DngNativeBindings? debugNativeBindingsOverride;
 
@@ -328,10 +327,9 @@ class CeyxNativeBufferPool {
   /// Counts CHECKED-OUT buffers, not allocated ones: an idle pooled buffer is
   /// reuse, not a leak.
   ///
-  /// Not test-only: `app/bin/benchmark_raw_zero_copy.dart` reads this as its
-  /// production pool-leak gauge (the replacement for the deleted native
-  /// `poolCheckedOut` counter), so it is intentionally NOT
-  /// `@visibleForTesting` even though every other `debug*` member on this
+  /// Not test-only: it is the production pool-leak gauge (the replacement
+  /// for the deleted native `poolCheckedOut` counter), so it is intentionally
+  /// NOT `@visibleForTesting` even though every other `debug*` member on this
   /// class is. Debug/diagnostics API, not a test seam.
   static int get debugTotalLiveAddresses {
     var total = 0;

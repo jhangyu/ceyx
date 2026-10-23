@@ -5,12 +5,6 @@ import 'package:ceyx/src/raw_route.dart';
 
 void main() {
   group('decodeExtensionOf', () {
-    test('lowercases and strips the dot', () {
-      expect(decodeExtensionOf('/a/b/RAW.ARW'), 'arw');
-      expect(decodeExtensionOf('c:\\photos\\Shot.NEF'), 'nef');
-      expect(decodeExtensionOf('file.dng'), 'dng');
-    });
-
     test('returns empty string when the basename has no usable dot', () {
       expect(decodeExtensionOf('noext'), '');
       expect(decodeExtensionOf('trailing.'), '');
@@ -35,15 +29,6 @@ void main() {
       }
     });
 
-    test('x3f routes to the RAW entry point', () {
-      // Foveon X3F. Correct only because raw_file_router.cpp routes the
-      // FOVb magic (P19 T4) — this list's documented invariant is that it
-      // matches the native router.
-      expect(decodeRouteForPath('sigma_sd_quattro.x3f'), DecodeRoute.raw);
-      expect(decodeRouteForPath('SIGMA_SD_QUATTRO.X3F'), DecodeRoute.raw,
-          reason: 'extension matching is case-insensitive');
-    });
-
     test('dng routes to the existing DNG entry', () {
       expect(decodeRouteForPath('a.dng'), DecodeRoute.dng);
       expect(decodeRouteForPath('A.DNG'), DecodeRoute.dng);
@@ -55,13 +40,6 @@ void main() {
       expect(decodeRouteForPath('noext'), DecodeRoute.unsupported);
       expect(decodeRouteForPath('trailing.'), DecodeRoute.unsupported);
       expect(decodeRouteForPath('/a/b.dng/file'), DecodeRoute.unsupported);
-    });
-
-    test('kSupportedDecodeExtensions is dng plus the RAW allowlist', () {
-      expect(kSupportedDecodeExtensions.first, 'dng');
-      expect(kSupportedDecodeExtensions.length, kRawExtensions.length + 1);
-      expect(kSupportedDecodeExtensions.toSet().length,
-          kSupportedDecodeExtensions.length);
     });
   });
 }

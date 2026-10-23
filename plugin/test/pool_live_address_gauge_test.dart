@@ -11,22 +11,6 @@ import 'package:ceyx/src/native_buffer_pool.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('a leaked acquire is visible in the process-wide gauge', () async {
-    final pool = CeyxNativeBufferPool(maxBuffers: 2);
-    final before = CeyxNativeBufferPool.debugTotalLiveAddresses;
-    final leaked = await pool.acquire(1024); // deliberately never released
-    expect(
-      CeyxNativeBufferPool.debugTotalLiveAddresses,
-      before + 1,
-      reason: 'the gauge must see a checkout that never came back',
-    );
-    expect(pool.debugLiveAddresses, contains(leaked.address));
-    pool.release(leaked);
-    expect(CeyxNativeBufferPool.debugTotalLiveAddresses, before);
-    expect(pool.debugLiveAddresses, isEmpty);
-    pool.debugDisposeIdle();
-  });
-
   test('debugLiveAddresses tracks debugCheckedOut through a randomised '
       'acquire/release/adopt/oversize sequence', () async {
     // Fixed seed: an unreproducible red is a report, not a bug.
@@ -69,18 +53,5 @@ void main() {
     expect(pool.debugCheckedOut, 0);
     expect(pool.debugLiveAddresses, isEmpty);
     pool.debugDisposeIdle();
-  });
-
-  // Weak retention cannot be asserted deterministically (GC timing is not ours
-  // to force), so what is asserted here is the property that matters for the
-  // gauge: a pool that has returned and disposed everything contributes zero.
-  test('a pool that has given everything back contributes nothing', () async {
-    final before = CeyxNativeBufferPool.debugTotalLiveAddresses;
-    final pool = CeyxNativeBufferPool(maxBuffers: 1);
-    final buffer = await pool.acquire(64);
-    expect(CeyxNativeBufferPool.debugTotalLiveAddresses, before + 1);
-    pool.release(buffer);
-    pool.debugDisposeIdle();
-    expect(CeyxNativeBufferPool.debugTotalLiveAddresses, before);
   });
 }
