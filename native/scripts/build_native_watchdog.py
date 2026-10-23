@@ -615,8 +615,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--android-platform",
-        default="android-24",
-        help="Android platform level (default: android-24, minimum for Vulkan).",
+        default="android-29",
+        help="Android platform level (default: android-29, the minSdk floor).",
     )
     parser.add_argument(
         "--skip-stage2",

@@ -24,7 +24,7 @@ android {
         applicationId = "com.example.ceyx_example"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = 24
+        minSdk = 29
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -37,7 +37,7 @@ android {
             cmake {
                 arguments(
                     "-DANDROID_STL=c++_shared",
-                    "-DANDROID_PLATFORM=android-24",
+                    "-DANDROID_PLATFORM=android-29",
                     "-DDNG_CROSS_BUILD=ON",
                     "-DDNG_PREBUILT_AOT_DIR=${file("../../../native/build-android/host-generators/halide_generated").absolutePath}"
                 )

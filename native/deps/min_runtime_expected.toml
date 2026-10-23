@@ -75,6 +75,6 @@ measured_on = "2026-09-12"
 reason      = "OQ-N3 RULED (user, 2026-09-12): support as many Linux versions as possible without losing current capabilities. TODAY's shipped .so (built on the unpinned ubuntu-latest image) actually measures GLIBC_2.38 -- this declared value of 2.35 is the WI-14 step 14.5 TARGET (container: ubuntu:22.04 on runs-on: ubuntu-24.04), not yet the measured value of any artifact that has actually shipped. Accepting evidence per the plan is the first containerised leg's measured MIN_RUNTIME_linux value, not this declaration alone -- do not treat this file's presence as proof the container build has run."
 
 [android]
-value       = "21"
-measured_on = "2026-09-12"
-reason      = "plugin/android/build.gradle:18 minSdk = 21 -- a DECLARED floor (SOURCE=gradle-declaration in read_min_runtime.py's output), not a binary property. Confirmed via a real read of the committed file: docs/logs/2026-09-12/wi14-sf1-green-android.txt."
+value       = "29"
+measured_on = "2026-10-23"
+reason      = "plugin/android/build.gradle minSdk = 29 -- a DECLARED floor (SOURCE=gradle-declaration in read_min_runtime.py's output), not a binary property. Raised from 21 by the user's display-path ruling (Flutter texture path on every platform needs API 29: ImageReader with usage flags)."

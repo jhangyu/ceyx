@@ -1,7 +1,8 @@
 #
-# Packaging-only pod: it carries the prebuilt dng_decoder_native dylib into the
-# host app bundle. There is no plugin class — `ffiPlugin: true` in pubspec.yaml
-# means Flutter does not generate any registration for it.
+# The pod carries the prebuilt dng_decoder_native dylib into the host app
+# bundle and holds one plugin class, CeyxDisplayPlugin, which registers native
+# display surfaces as Flutter external textures (pubspec.yaml `pluginClass`).
+# Decoding itself stays on FFI (`ffiPlugin: true`).
 #
 Pod::Spec.new do |s|
   s.name             = 'ceyx'
@@ -17,6 +18,7 @@ package:ceyx_example can dlopen it without a dev-machine CMake build tree.
   s.source           = { :path => '.' }
   s.source_files     = 'Classes/**/*'
   s.dependency 'FlutterMacOS'
+  s.frameworks       = 'CoreVideo'
 
   s.platform = :osx, '11.0'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
