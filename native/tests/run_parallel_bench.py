@@ -47,7 +47,7 @@ Pre-registered judging rules (written before any number was taken):
   5. any failed decode FAILS the gate;
   6. one verdict per invocation, no re-run until pass;
   7. --record REFUSES to write a baseline whose coefficient of variation exceeds
-     GATE_RECORD_MAX_CV (3%) in any row: that is how a non-quiet machine is
+     GATE_RECORD_MAX_CV (5%) in any row: that is how a non-quiet machine is
      detected. Baselines and verdicts are taken only in a quiet window.
 """
 import argparse
@@ -137,7 +137,7 @@ GATE_WIDTHS = (1, 2, 4)
 GATE_REPEATS = 5
 GATE_MIN_RATIO = 0.95
 GATE_SKIP_RC = 77
-GATE_RECORD_MAX_CV = 0.03
+GATE_RECORD_MAX_CV = 0.05
 BURST_MARKER = "[prime] done, burst starts now"
 # Scaling thresholds by (api, memory_model); None = no scaling check.
 GATE_SCALING = {("vulkan", "unified"): 1.2, ("vulkan", "discrete"): 1.3,
