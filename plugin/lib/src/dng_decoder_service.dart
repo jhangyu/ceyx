@@ -146,10 +146,9 @@ abstract final class CeyxDecodeIntoError {
   /// Reported before any pixel work, with the extent filled in.
   static const int dstTooSmall = -301;
 
-  /// This build has no decoder for that format — the generic-RAW arm was
-  /// compiled out (`DNG_ENABLE_GENERIC_RAW=OFF`). The SYMBOL still exists;
-  /// only the format is unsupported, which is why availability is one flag and
-  /// this is an ordinary error return rather than a missing lookup.
+  /// This library cannot produce the requested output format. The decode-into
+  /// symbols exist in every build, so this is an ordinary error return rather
+  /// than a missing lookup.
   static const int formatUnsupportedInBuild = -302;
 
   /// The probe reported success but produced a zero extent.
@@ -462,7 +461,8 @@ class DngDecoderService {
   /// the DNG metadata probe, a generic-RAW file takes the LibRaw one, and both
   /// skip their pipeline's expensive step.
   ///
-  /// Returns null when this build has no decoder for the format (`kCeyxErrFormatUnsupportedInBuild`), or when the
+  /// Returns null when this library cannot produce the requested output
+  /// format (`kCeyxErrFormatUnsupportedInBuild`), or when the
   /// probe fails — callers then fall back to the self-allocating adoption sink
   /// rather than guessing a size. A guess would be sized wrong on the non-Bayer
   /// downgrade or on a format whose geometry moves during unpack.

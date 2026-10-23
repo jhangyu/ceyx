@@ -94,11 +94,10 @@ typedef DngDecodeRecommendationClassPixelsDart = int Function(int index);
 // Signatures are FROZEN; the native half is written against the same text.
 //
 // One pair, not two: the entries live in an ALWAYS-COMPILED translation unit
-// (`native/src/ffi/ceyx_decode_into_ffi.cpp`, which no cmake EXCLUDE filter
-// names), and the generic-RAW arm inside them is guarded in-source. So both
-// symbols exist in every build configuration — including
-// DNG_ENABLE_GENERIC_RAW=OFF, where a RAW input gets a clean
-// kCeyxErrFormatUnsupportedInBuild from the probe instead of a missing symbol.
+// (`native/src/ffi/ceyx_decode_into_ffi.cpp`), so both symbols exist in every
+// build. A request for an output format this library cannot produce gets a
+// clean kCeyxErrFormatUnsupportedInBuild from the probe instead of a missing
+// symbol.
 typedef CeyxProbeOutputSizeNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,

@@ -649,27 +649,25 @@ void main() {
     },
   );
 
-  // AMENDMENT 3 — TC-1077, the DNG_ENABLE_GENERIC_RAW=OFF build.
+  // TC-1077 — a probe that reports no extent.
   //
-  // In that configuration BOTH symbols still exist (they live in an
-  // always-compiled TU), so availability is legitimately TRUE — but a generic
-  // RAW input has no decoder, and the native probe says so with
-  // kCeyxErrFormatUnsupportedInBuild. This case is what REPLACES 2b's second
-  // availability flag: probe and decode fail TOGETHER, so no slot is ever
-  // acquired and there is no window in which the pool believes a buffer is in
+  // Both symbols exist in every build, so availability is legitimately TRUE —
+  // but a request the library cannot serve gets no extent from the native
+  // probe (e.g. kCeyxErrFormatUnsupportedInBuild). Probe and decode fail
+  // TOGETHER, so no slot is ever acquired and there is no window in which the pool believes a buffer is in
   // use while the worker ignores its address.
   //
   // The sentinel is what makes it cheap: a path this build cannot probe costs
   // ONE probe for the session, not one per decode.
   test(
-    'TC-1077: on a build with no generic-RAW decoder, an .arw probe reports no '
-    'extent, no slot is taken, the decode falls back, and the miss is cached',
+    'TC-1077: when the probe reports no extent, no slot is taken, the decode '
+    'falls back, and the miss is cached',
     () async {
       final buffers = CeyxNativeBufferPool(maxBuffers: 2);
       addTearDown(buffers.debugDisposeIdle);
       CeyxDecodePool.nativeBufferPool = buffers;
       addTearDown(() => CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool.shared);
-      // Availability is TRUE: an OFF build still EXPORTS both symbols.
+      // Availability is TRUE: both symbols are always exported.
       CeyxDecodePool.debugLibraryLoads = true;
       CeyxDecodePool.debugNativeFree =
           (address) => calloc.free(Pointer<Uint8>.fromAddress(address));
@@ -1290,9 +1288,8 @@ void _probeSizeThenDecodeWorker(List<Object?> bootstrap) {
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// Stands in for a `DNG_ENABLE_GENERIC_RAW=OFF` dylib: the format-agnostic
-/// symbols ARE present, but the probe reports no extent for a format this
-/// build has no decoder for (native `kCeyxErrFormatUnsupportedInBuild`, which
+/// Stands in for a dylib whose probe reports no extent: the format-agnostic
+/// symbols ARE present, but the probe cannot serve the request (native `kCeyxErrFormatUnsupportedInBuild`, which
 /// `probeOutputSize` surfaces as null and the worker sends as 0x0).
 ///
 /// Decodes are answered like [_dstAddressWorker], so the fallback still
