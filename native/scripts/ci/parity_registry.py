@@ -30,9 +30,24 @@ REGISTRY: dict[str, dict] = {
     "native/src/ffi/heap_page_return.cpp": {
         "guard_lines": 17, "role": "adapter",
         "contract": "funnel step 4: idle-slot page discard (4a) + slot reuse re-arm + allocator page return (4b); step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
-    "native/src/ffi/dng_ffi_api.cpp": {
-        "guard_lines": 4, "role": "parked",
-        "contract": "Android-only Vulkan pipeline-cache persistence; not reclamation"},
+    "native/src/display/display_surface_metal.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "display surface backend: IOSurface CVPixelBuffer + Metal texture behind the one ceyx_display_surface C ABI"},
+    "native/src/display/display_surface_vulkan.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "display surface backend shared by every Vulkan platform behind the one ceyx_display_surface C ABI"},
+    "native/src/display/display_surface_vulkan.h": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Vulkan display surface backend interface (non-Apple builds)"},
+    "native/src/display/display_surface_vulkan_android.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Vulkan display surface OS export: AHardwareBuffer import for the engine texture"},
+    "native/src/display/display_surface_vulkan_linux.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Vulkan display surface OS export: OPAQUE_FD memory for the engine GL import"},
+    "native/src/display/display_surface_vulkan_windows.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Vulkan display surface OS export: D3D11 shared NT handle for the engine texture"},
     "native/src/pipeline/dng_copy_lock.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal concurrency correctness (A9); no memory retention"},
@@ -46,7 +61,7 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 3, "role": "adapter",
         "contract": "Metal queue pool / device context (A9); Metal adapter of the GPU capability record"},
     "native/src/pipeline/dng_pipeline.cpp": {
-        "guard_lines": 6, "role": "parked",
+        "guard_lines": 4, "role": "parked",
         "contract": "Windows include block (adapter) + Android-only verbose timing lines; not reclamation"},
     "native/src/pipeline/dng_render_halide.cpp": {
         "guard_lines": 11, "role": "accelerator",

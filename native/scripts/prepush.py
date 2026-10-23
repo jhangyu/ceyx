@@ -1015,7 +1015,7 @@ HOST_UNSUPPORTED: dict = {
             allowed=(r"PREPUSH_CASE_RESULT orient-symbol-absence FAIL -- instrument `nm -gU`",)),
         **{f"plugin-test:{name}": Unsupported(
             "macos-dylib-fixture", _MACOS_DYLIB_FIXTURE, must=(_DYLIB_FAILURE,), allowed=(_DYLIB_FAILURE,))
-           for name in ("decode_failure_error_code_test.dart", "dng_image_native_address_test.dart",
+           for name in ("decode_failure_error_code_test.dart",
                         "dng_sized_decode_active_test.dart", "encode_service_test.dart",
                         "raw_decode_service_test.dart", "retired_symbols_absent_test.dart")},
     },
