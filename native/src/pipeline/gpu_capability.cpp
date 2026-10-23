@@ -90,13 +90,20 @@ void publish_gpu_capability_record(const GpuCapabilityRecord &record) {
   resolve_effective_locked(current);
 
   const GpuCapabilityRecord &published = current.record;
+  char uuid_text[33] = "none";
+  if (published.device_uuid_valid) {
+    for (int byte = 0; byte < 16; ++byte) {
+      std::snprintf(uuid_text + byte * 2, 3, "%02x", published.device_uuid[byte]);
+    }
+  }
   std::fprintf(
       stderr,
-      "gpu|ev=capability|api=%s|device=%s|type=%s|unified_memory=%d|"
+      "gpu|ev=capability|api=%s|device=%s|uuid=%s|type=%s|unified_memory=%d|"
       "device_reports_unified_memory=%d|gpu_visible_host_memory=%d|"
       "budget_bytes=%llu|removable=%d|devices=%d|preference=%s|"
       "override=%s\n",
       published.api, published.device_name[0] ? published.device_name : "unknown",
+      uuid_text,
       device_type_name(published.device_type), published.unified_memory ? 1 : 0,
       published.device_reports_unified_memory ? 1 : 0,
       published.can_allocate_gpu_visible_host_memory ? 1 : 0,

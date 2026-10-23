@@ -32,8 +32,9 @@ extern "C" bool halide_vulkan_is_initialized();
 extern "C" int halide_vulkan_release_unused_device_allocations(void *user_context);
 extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
 // Halide Vulkan runtime fork (native/halide_runtime_fork): makes the next
-// context creation take exactly the physical device at this enumeration index.
-extern "C" void halide_vulkan_set_device_index(int32_t index);
+// context creation take exactly the physical device with this 16-byte
+// VkPhysicalDeviceIDProperties::deviceUUID (no match = context creation fails).
+extern "C" void halide_vulkan_set_device_uuid(const uint8_t *uuid);
 #endif
 
 namespace {
@@ -64,7 +65,7 @@ GpuBackend cached_backend() {
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
 // Vulkan adapter of the GPU capability record (gpu_capability.h). Enumerates
 // with a short-lived instance of its own, applies the shared selector, tells
-// Halide the chosen device index, and publishes the record. Runs before the
+// Halide the chosen device's UUID, and publishes the record. Runs before the
 // Halide runtime creates its own Vulkan context (decode entry, via
 // dng_halide_gpu_available()).
 struct VulkanDeviceFacts {
@@ -124,6 +125,11 @@ bool select_vulkan_device_and_publish() {
         get_instance_proc_address, instance, "vkEnumeratePhysicalDevices");
     auto get_properties = vulkan_instance_function<PFN_vkGetPhysicalDeviceProperties>(
         get_instance_proc_address, instance, "vkGetPhysicalDeviceProperties");
+    auto get_properties_2 =
+        instance_is_1_1 ? vulkan_instance_function<PFN_vkGetPhysicalDeviceProperties2>(
+                              get_instance_proc_address, instance,
+                              "vkGetPhysicalDeviceProperties2")
+                        : nullptr;
     auto get_queue_families =
         vulkan_instance_function<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
             get_instance_proc_address, instance, "vkGetPhysicalDeviceQueueFamilyProperties");
@@ -168,6 +174,25 @@ bool select_vulkan_device_and_publish() {
                 facts.candidate.has_compute = true;
             }
         }
+
+        // deviceUUID is how the Halide runtime fork finds this device in its own
+        // VkInstance (enumeration order may differ between instances). A device
+        // that cannot report one (Vulkan 1.0) cannot be handed over, so it is
+        // not selectable.
+        bool has_uuid = false;
+        if (get_properties_2 != nullptr && properties.apiVersion >= VK_API_VERSION_1_1) {
+            VkPhysicalDeviceIDProperties id_properties{};
+            id_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+            VkPhysicalDeviceProperties2 properties_2{};
+            properties_2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            properties_2.pNext = &id_properties;
+            get_properties_2(physical_device, &properties_2);
+            static_assert(sizeof(facts.record.device_uuid) == VK_UUID_SIZE, "uuid size");
+            std::memcpy(facts.record.device_uuid, id_properties.deviceUUID, VK_UUID_SIZE);
+            facts.record.device_uuid_valid = true;
+            has_uuid = true;
+        }
+        facts.candidate.has_compute = facts.candidate.has_compute && has_uuid;
 
         bool has_memory_budget = false;
         uint32_t extension_count = 0;
@@ -243,11 +268,29 @@ bool select_vulkan_device_and_publish() {
     const int selected = ceyx::select_gpu_device(
         candidates.data(), static_cast<int>(candidates.size()), preference);
     if (selected < 0) return false;
-    // Exact pick by enumeration index (the Halide runtime fork's entry; a type
-    // string cannot separate integrated from discrete in Halide v21's matcher).
-    halide_vulkan_set_device_index(static_cast<int32_t>(selected));
-
     ceyx::GpuCapabilityRecord record = devices[static_cast<size_t>(selected)].record;
+    // Exact pick by deviceUUID (the Halide runtime fork's entry; a type string
+    // cannot separate integrated from discrete in Halide v21's matcher, and an
+    // index is not stable across VkInstances).
+    halide_vulkan_set_device_uuid(record.device_uuid);
+    // The AOT kernels are built no_asserts, so a context that cannot open this
+    // device would not surface through a kernel's return code. Create the
+    // context here (the decode was about to) and fail selection if it cannot.
+    struct halide_vulkan_memory_allocator *allocator = nullptr;
+    VkInstance halide_instance = VK_NULL_HANDLE;
+    VkDevice halide_device = VK_NULL_HANDLE;
+    VkPhysicalDevice halide_physical_device = VK_NULL_HANDLE;
+    VkQueue halide_queue = VK_NULL_HANDLE;
+    uint32_t halide_queue_family = 0;
+    VkDebugUtilsMessengerEXT halide_messenger = VK_NULL_HANDLE;
+    if (halide_vulkan_acquire_context(nullptr, &allocator, &halide_instance, &halide_device,
+                                      &halide_physical_device, &halide_queue,
+                                      &halide_queue_family, &halide_messenger, true) != 0) {
+        return false;
+    }
+    halide_vulkan_release_context(nullptr, halide_instance, halide_device, halide_queue,
+                                  halide_messenger);
+
     record.devices_enumerated = static_cast<int32_t>(devices.size());
     ceyx::publish_gpu_capability_record(record);
     return true;

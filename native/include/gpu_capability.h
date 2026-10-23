@@ -79,6 +79,10 @@ struct GpuCapabilityRecord {
   GpuMemoryModelOverride memory_model_override = GpuMemoryModelOverride::kNone;
   const char *api = "none";  // static string: "metal" or "vulkan"
   char device_name[256] = {};
+  // Vulkan VkPhysicalDeviceIDProperties::deviceUUID: the identity the Halide
+  // runtime is told to open. Metal has no equivalent (valid=false).
+  bool device_uuid_valid = false;
+  uint8_t device_uuid[16] = {};
 };
 
 // One enumerated device, as the selector sees it.
