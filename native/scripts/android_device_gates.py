@@ -17,8 +17,17 @@ Cases:
   idle-memory  native/tests/run_gpu_gates.py idle-memory judging; device memory
                in use = the process's total in `dumpsys gpu --gpumem` (Android
                GPU memory accounting; the Mali driver lacks VK_EXT_memory_budget).
-  throughput   native/tests/run_parallel_bench.py gate measurement and judging,
+  throughput   native/tests/run_parallel_bench.py measurement and judging,
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
+  kernels, stage4-oriented, stage4-yuv420
+               the Android builds of ceyx_kernel_tests, test_stage4_oriented
+               and test_stage4_yuv420_output, run on the device (default mode
+               only: the bit-exact case already compares the two modes).
+               Exit 0 plus a "[<X> SUMMARY] executed=<n>" line with n > 0 passes.
+
+Setup, done once per run: the adb serial (--serial, required when more than
+one authorized device is attached: two phones never turn into a guess), the
+Android build of every target (--build) and one push of every binary and sample.
 
 Pre-registered rules added by this runner (each gate's own rules stay in its
 script and are reused unchanged):
@@ -39,6 +48,7 @@ every run pushes everything again, so nothing has to stay on the device).
 import argparse
 import json
 import os
+import re
 import shlex
 import statistics
 import subprocess
@@ -56,13 +66,21 @@ REMOTE_ROOT = "/data/local/tmp/ceyx-gates"
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
 CAPABILITY_MARK = "gpu|ev=capability|"
 MODES = ("default", "discrete")
-CASES = ("matrix", "bit-exact", "idle-memory", "throughput")
 BUILD_DIR_DEFAULT = "native/build-android/android-arm64"
 DRIVER = "gpu_gate_device_driver_android"
+# Plain on-device test binaries: case -> (binary, argv after it, repo-relative paths mapped to the device).
+DEVICE_TESTS = {
+    "kernels": ("ceyx_kernel_tests_android", ()),
+    "stage4-oriented": ("test_stage4_oriented_android", ("image_samples/lossless_dng_sample.dng", "--repeat", "1")),
+    "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
+}
+CASES = ("matrix", "bit-exact", "idle-memory", "throughput", *DEVICE_TESTS)
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
            "test_device_handoff_android", "probe_concurrent_raw_android",
-           "test_concurrent_decode_android", DRIVER)
-OWN_BINARIES = (DRIVER, "test_concurrent_decode_android", "probe_concurrent_raw_android")
+           "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
+OWN_BINARIES = (DRIVER, "test_concurrent_decode_android", "probe_concurrent_raw_android",
+                *(binary for binary, _args in DEVICE_TESTS.values()))
+SUMMARY_RE = re.compile(r"^\[[^\]]+ SUMMARY\] executed=(\d+)", re.MULTILINE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -307,6 +325,22 @@ def case_matrix(device, args, log, mode):
     return proc.returncode, proc.stdout + proc.stderr
 
 
+def case_device_test(device, case, log):
+    binary, arguments = DEVICE_TESTS[case]
+    argv = [ROOT / device.build_dir / binary, *(ROOT / a if (ROOT / a).is_file() else a for a in arguments)]
+    proc = device.shell(device.launch_command(argv), check=False)
+    device.wait_exit(argv[0])
+    text = proc.stdout + proc.stderr
+    log.write(text)
+    executed = [int(n) for n in SUMMARY_RE.findall(proc.stdout)]
+    rc = proc.returncode
+    if rc == 0 and (not executed or max(executed) == 0):
+        print(f"{binary}: exit 0 but no SUMMARY line with executed > 0 (vacuous run)")
+        rc = 1
+    print("\n".join(l for l in proc.stdout.splitlines() if "SUMMARY]" in l)[-2000:])
+    return rc
+
+
 def build(args):
     for target in TARGETS:
         argv = [sys.executable, str(ROOT / "native/scripts/build_native_watchdog.py"), "--platform", "android",
@@ -346,7 +380,8 @@ def resolve_ndk(requested):
     return str(found) if found else ""
 
 
-def main():
+def main(argv=None, announce=print):
+    """announce(text) is called exactly once, with the setup result (or why it did not happen)."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--serial", default=os.environ.get("ADB_SERIAL"))
     ap.add_argument("--adb", default=run_decode_matrix.shutil.which("adb") or "")
@@ -358,41 +393,46 @@ def main():
     ap.add_argument("--baseline", default=str(ROOT / "native/tests/data/throughput_baseline.json"))
     ap.add_argument("--log-dir", default="native/scripts/tmp/android_gates/logs", help="repo-relative")
     ap.add_argument("--keep", action="store_true", help="leave the device directory in place")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     serials = authorized_serials(args.adb)
     if args.serial:
         serials = [s for s in serials if s == args.serial]
     if not serials and not args.serial:
-        print(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
+        announce(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
         return SKIP_RC
     if len(serials) != 1:
         # More than one phone without --serial, or the requested serial is
         # absent: a gate the caller expects to run must not turn into a skip.
-        print(f"GATE android-device FAIL: need exactly one authorized adb device"
-              f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
+        announce(f"GATE android-device FAIL: need exactly one authorized adb device"
+                 f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
         return 1
     args.android_ndk = resolve_ndk(args.android_ndk)
     if not args.android_ndk:
-        print("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
+        announce("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
         return 1
     if args.build and build(args) != 0:
+        announce("GATE android-device FAIL: Android build failed")
         return 1
     device = Device(args.adb, serials[0], args.build_dir)
     log_dir = ROOT / args.log_dir
     os.makedirs(log_dir, exist_ok=True)
     stage(device, args)
+    announce(f"device={serials[0]} ndk={args.android_ndk} build={args.build_dir} staged={REMOTE_ROOT}")
 
     results = []
     try:
         for case in args.cases:
-            for mode in (["both"] if case == "bit-exact" else args.modes):
+            modes = ["both"] if case == "bit-exact" else ["default"] if case in DEVICE_TESTS else args.modes
+            for mode in modes:
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
                 print(f"=== CASE {case} mode={mode}", flush=True)
                 with open(log_path, "w") as log:
                     if case == "bit-exact":
                         rc, text = case_bit_exact(device, args, log), None
+                    elif case in DEVICE_TESTS:
+                        rc, text = case_device_test(device, case, log), None
                     elif case == "idle-memory":
                         rc, text = case_idle_memory(device, args, log)
                     elif case == "throughput":

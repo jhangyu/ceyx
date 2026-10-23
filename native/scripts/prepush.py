@@ -36,7 +36,7 @@ The macOS leg is verified on macOS host at 6b35c47f (2026-10-04, docs/logs/2026-
 
 COUNTERS, all printed in the one PREPUSH-SUMMARY line:
   passed / failed  -- executed steps;
-  skipped          -- another host's leg/row, or declared `manual:` in gates.py;
+  skipped          -- another host's leg/row, or a test group that declared a skip;
   skipped_host     -- HOST_UNSUPPORTED items: should be portable, not yet
                       runnable here. Each carries an evidence class and a
                       failure SIGNATURE and is re-proven every run: the item
@@ -47,10 +47,10 @@ COUNTERS, all printed in the one PREPUSH-SUMMARY line:
   known_defect     -- real defects quarantined to the campaign by lead ruling,
                       signature-bound exactly like skipped_host entries
                       (`kind="known-defect"`);
-  flaky_known      -- single tests quarantined as flaky (FLAKY_TESTS), never
-                      retried; any other failing test stays red;
-  skipped_inner    -- test-level skips INSIDE suites that ran (Dart `skip:`,
-                      runner-declared per-sample skips), each listed by name;
+  flaky_known      -- single tests quarantined as flaky, never retried; any
+                      other failing test stays red;
+  skipped_inner    -- test-level skips INSIDE test groups that ran (declared
+                      case skips, per-sample skips), each listed by name;
   ci_only / covered -- workflow steps with no local meaning (upload,
                       cache...) or satisfied by the bootstrap (clone, seed).
 
@@ -218,6 +218,7 @@ class Ctx:
     host_skips: list = field(default_factory=list)  # (item, class, evidence)
     inner_skips: list = field(default_factory=list)  # (where, name)
     jobrows: dict = field(default_factory=dict)  # (job, row) -> JobRow
+    adb_serial: Optional[str] = None  # phone group: the device to use (two attached phones never become a guess)
 
     def base_env(self) -> dict:
         return dict(self.env) if self.env else child_env()
@@ -326,7 +327,7 @@ STEP_SCOPE: dict = {
     "build.yml:verify-native-tests": {
         "Checkout": (*CI, "the bootstrap clone is the checkout"),
         "Set up Python": (*CI, "host interpreter"),
-        "ci.py selftest (dispatch + report + run primitives)": ("derive", ANY, ""),
+        "ci.py selftest (dispatch + report + run primitives)": ("covered:python-tests", ANY, "run by test-python"),
         "Derive vcpkg baseline from vcpkg.json": ("impl:vcpkg-baseline", OWN, "inline python reads vcpkg.json builtin-baseline -- the same field `ci.py vcpkg-baseline` exports"),
         "Install build prerequisites (Homebrew)": ("provision:brew", OWN, "host provisioning is checked, never performed"),
         "Cache vendored Halide v21 distribution": (*CI, "actions/cache"),
@@ -352,7 +353,7 @@ STEP_SCOPE: dict = {
         "Checkout": (*CI, "the bootstrap clone is the checkout"),
         "Set up Python": (*CI, "host interpreter"),
         "Install pytest for deps suite": ("provision:pytest", ANY, "pip-installing into the host interpreter is a host change; presence is checked"),
-        "Run deps unit suite (native Windows Python)": ("impl:deps-pytest", ANY, "pwsh body: `python -m pytest native/scripts/deps/ -q`"),
+        "Run deps unit suite (native Windows Python)": ("covered:python-tests", ANY, "run by test-python"),
         "Install Ninja": ("provision:ninja", OWN, "pip-installing into the host interpreter is a host change; presence is checked"),
         "Assert Visual Studio ARM64 VC tools are installed (vswhere)": ("derive", OWN, ""),
         "Set up MSVC developer environment (${{ matrix.msvc_arch }})": ("provision:msvc-env", OWN, "vcvars64 environment captured by the gate"),
@@ -652,12 +653,6 @@ def docker_available() -> tuple:
     return rc == 0, out.strip()
 
 
-def i_deps_pytest(ctx: Ctx, jr: JobRow, step) -> int:
-    rc = stream(ctx.py("-m", "pytest", "native/scripts/deps/", "-q"), jr.workspace, env=jr.env)
-    emit(f"DEPS_PYTEST_RC={rc}")
-    return rc
-
-
 def i_vcpkg_baseline(ctx: Ctx, jr: JobRow, step) -> int:
     rc = stream(ctx.py("native/scripts/ci.py", "vcpkg-baseline", "--github-env", str(jr.github_env)),
                 jr.workspace, env=jr.env)
@@ -720,7 +715,7 @@ def i_mac_de265_linkage(ctx: Ctx, jr: JobRow, step) -> int:
 
 
 IMPLS = {
-    "guards": i_guards, "deps-pytest": i_deps_pytest, "vcpkg-baseline": i_vcpkg_baseline,
+    "guards": i_guards, "vcpkg-baseline": i_vcpkg_baseline,
     "win-configure": i_win_configure, "win-assert-jxl": i_win_assert_jxl, "mac-de265-linkage": i_mac_de265_linkage,
 }
 
@@ -891,10 +886,7 @@ def windows_msvc_env() -> tuple:
 # Test layer: host-unsupported inventory with failure signatures.
 # ---------------------------------------------------------------------------
 # A failure line, in a build log or runner/test output.
-# `PREPUSH_CHILD_EXIT=<nonzero>` is printed by the --decode-case shim for
-# every child the runner's case function starts, so an exit code is a
-# failure line a signature must account for.
-_FAILURE_LINE = re.compile(r"error|FAILED|\bFAIL\b|undefined symbol|PREPUSH_CHILD_EXIT=[1-9]")
+_FAILURE_LINE = re.compile(r"error|FAILED|\bFAIL\b|undefined symbol")
 
 
 @dataclass
@@ -919,11 +911,6 @@ def _undefined(symbols: str) -> str:
 _GENERATED = r"^\d+ errors? generated\.$"
 _DLL_INTERNALS = ("links dng_decoder_native and calls non-FFI internals; a Windows DLL exports only "
                   "FFI_EXPORT symbols (macOS/Linux shared libs export all), so lld-link reports them undefined")
-_MACOS_DYLIB_FIXTURE = (
-    "loads the shipped Mach-O plugin/macos/Libraries/libdng_decoder_native.dylib "
-    "(plugin/test/support/native_fixtures.dart:7 shippedDylibPath); it is gitignored (.gitignore:36 *.dylib) "
-    "and a Mach-O dylib cannot be loaded on Windows")
-_DYLIB_FAILURE = r"libdng_decoder_native\.dylib"
 
 
 def _link_entry(target: str, symbols: str, detail: str) -> Unsupported:
@@ -940,28 +927,16 @@ HOST_UNSUPPORTED: dict = {
             must=(r"test_device_handoff\.cpp\(49,10\): fatal error: 'unistd\.h' file not found",),
             allowed=(r"test_device_handoff\.cpp\(49,10\): fatal error: 'unistd\.h' file not found", _GENERATED,
                      _obj_failed("test_device_handoff"))),
-        "target:test_raw_end_to_end": Unsupported(
+        "target:ceyx_decode_tests": Unsupported(
             "compile-error-posix-api",
-            "native/tests/test_raw_end_to_end.cpp:325 setenv/unsetenv undeclared (not in the MSVC CRT)",
-            must=(r"test_raw_end_to_end\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",),
-            allowed=(r"test_raw_end_to_end\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",
-                     _GENERATED, _obj_failed("test_raw_end_to_end"))),
-        "target:test_raw_hardening": Unsupported(
-            "compile-error-posix-api",
-            "native/tests/test_raw_hardening.cpp:327 setenv/unsetenv undeclared (not in the MSVC CRT)",
-            must=(r"test_raw_hardening\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",),
-            allowed=(r"test_raw_hardening\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",
-                     _GENERATED, _obj_failed("test_raw_hardening"))),
-        "target:test_libraw_adapter": _link_entry(
-            "test_libraw_adapter",
-            "raw_invert_3x3|raw_bayer_filters_check_2x2|raw_black_pattern_from_libraw|raw_camera_to_pcs_from_libraw"
-            "|LibRawFrontendContext|LibRawGpuInputAdapter|raw_bayer_phase_from_pattern|raw_classify_layout"
-            "|raw_contract_print|raw_layout_class_name|raw_pcs_white|raw_bayer_channel_index_at_plane"
-            "|raw_component_black_from_libraw|raw_white_balance_from_libraw",
-            "raw_invert_3x3, raw_bayer_filters_check_2x2, LibRawFrontendContext::* ... (19 symbols)"),
-        "target:test_raw_sized_decode": _link_entry(
-            "test_raw_sized_decode", "raw_pipeline_probe_output_size|raw_pipeline_decode_file_into",
-            "raw_pipeline_probe_output_size, raw_pipeline_decode_file_into"),
+            "native/tests/test_raw_end_to_end.cpp and test_raw_hardening.cpp call setenv/unsetenv (not in the MSVC "
+            "CRT); the same binary's test_libraw_adapter and test_raw_sized_decode cases call non-FFI internals a "
+            "Windows DLL does not export (link stage, reached once the compile errors are gone)",
+            must=(r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",),
+            allowed=(r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier "
+                     r"'(un)?setenv'", _GENERATED,
+                     r"FAILED: \[code=\d+\] CMakeFiles/ceyx_decode_tests\.dir/tests/test_raw_(end_to_end|hardening)"
+                     r"\.cpp\.obj")),
         "target:test_raw_render_params": _link_entry(
             "test_raw_render_params",
             "dng_render_params_for_test|halide_stage2_ol2_dispatch_failed|halide_try_dispatch_opcode2"
@@ -977,52 +952,25 @@ HOST_UNSUPPORTED: dict = {
                                 "|dng_render_stage4_split_yuv420|dng_render_stage4_split_scaled"
                                 "|dng_render_stage4_split_scaled_yuv420"),
                      r"FAILED: \[code=\d+\] test_stage4_oriented\.exe")),
-        "decode-main:native/tests/run_decode_matrix.py": Unsupported(
+        "gpu-decode:decode-matrix": Unsupported(
             "metal-pinned-baseline",
             "native/tests/kernel_regression_baselines.json SHA256 gates lossless_halide_stage3/stage4 pin Metal output "
             "bytes, and test_decode's own lossy Stage4 self-gate requires 999 dB (Metal-identical); Windows Vulkan "
-            "differs on exactly those, every other main-case gate (fixture hashes, lossless PSNR) still gates",
+            "differs on exactly those, so the lossy Halide test render the lossy FFI case compares against is never "
+            "staged. Every other gate of the matrix (fixture hashes, lossless PSNR, every other harness case) still gates",
             must=(r"^\[SHA256 GATE\] lossless_halide_stage3: FAIL$", r"^\[SHA256 GATE\] lossless_halide_stage4: FAIL$",
                   r"^\[PSNR GATE\] Stage4: [\d.]+ dB < 999\.00 dB  \[FAIL\]$"),
             allowed=(r"^\[SHA256 GATE\] lossless_halide_stage[34]: FAIL$",
                      r"^\[PSNR GATE\] Stage4: [\d.]+ dB < 999\.00 dB  \[FAIL\]$",
                      r"^\[PSNR GATE\] FAIL — one or more stages below threshold; exiting 1$",
-                     r"^\s*ERROR: \[Lossy / Halide Metal\] exit=1$")),
-        "decode-case:ffi-dng-lossy": Unsupported(
-            "metal-pinned-baseline",
-            "needs the lossy Halide test render that run_decode_matrix.py stages only after test_decode's lossy case "
-            "passes its Metal-identical self-gate (decode-main entry above)",
-            must=(r"\[FFI lossy\] Halide test render missing",),
-            allowed=(r"\[FFI lossy\] Halide test render missing", r"^PREPUSH_CASE_RESULT ffi-dng-lossy FAIL")),
-        "decode-case:orient-symbol-absence": Unsupported(
-            "macho-nm-instrument",
-            "run_decode_matrix.py _run_orient_symbol_absence_case lists exports with `nm -gU` (macOS nm; -U is Mach-O "
-            "'defined only') against the production dylib; Windows has no nm and a PE DLL keeps exports in its export "
-            "table, not a symbol table. Windows' FFI export surface is gated by windows[x86_64]:assert-required-ffi-"
-            "exports (positive set only; the oracle-only ABSENCE check has no Windows instrument)",
-            must=(r"PREPUSH_CASE_RESULT orient-symbol-absence FAIL -- instrument `nm -gU`",),
-            allowed=(r"PREPUSH_CASE_RESULT orient-symbol-absence FAIL -- instrument `nm -gU`",)),
-        **{f"plugin-test:{name}": Unsupported(
-            "macos-dylib-fixture", _MACOS_DYLIB_FIXTURE, must=(_DYLIB_FAILURE,), allowed=(_DYLIB_FAILURE,))
-           for name in ("decode_failure_error_code_test.dart",
-                        "dng_sized_decode_active_test.dart", "encode_service_test.dart",
-                        "raw_decode_service_test.dart", "retired_symbols_absent_test.dart")},
+                     r"^\s*ERROR: \[Lossy / Halide Metal\] exit=1$",
+                     r"\[FFI lossy\] Halide test render missing",
+                     r"^\[SHA256 GATE\] FAIL — one or more artifacts do not match manifest$")),
     },
 }
 
-# Single tests quarantined as flaky (lead ruling 2026-10-03, halcyon rules:
-# never retried; a failure is counted under flaky_known with this evidence,
-# any OTHER failing test in the suite stays red). (file, test-name prefix).
-FLAKY_TESTS: dict = {}
-
 # Recorded as campaign input; printed on every host, never counted.
 DEFECT_INVENTORY = (
-    ("gitignored-test-fixture",
-     "plugin tests depend on plugin/macos/Libraries/ (decoder + @rpath companions), which .gitignore:36 (*.dylib) keeps "
-     "out of every fresh clone; the gate seeds it on macOS hosts only. Suites that SKIP (rather than fail) without a "
-     "loadable dylib -- native_buffer_pool_alignment_test, native_rotation_bindings_test, service_pooled_arms_test, "
-     "service_resize_retry_test, wp10_activation_proof_test -- lose coverage silently; each skipped test is listed per "
-     "run as a PREPUSH_INNER_SKIP line"),
     ("fetch-halide-windows-layout",
      "native/scripts/deps/fetch_halide.py already_present() looked only for lib/Halide.lib; the Windows dist ships "
      "lib/Release/Halide.lib, so every Windows CI run re-downloaded the dist (fixed in its own commit)"),
@@ -1076,30 +1024,70 @@ def reprove(ctx: Ctx, item: str, rc: int, text: str, log: Path) -> object:
 # ---------------------------------------------------------------------------
 # Test layer: steps.
 # ---------------------------------------------------------------------------
-def gate_runners(clone: Path) -> tuple:
-    """(non-manual runner scripts -> executables, manual scripts) derived
-    from native/tests/gates.py."""
+def test_targets(clone: Path) -> list:
+    """Executables native/tests/gates.py assigns to a run_tests.py group built in
+    this host's build dir (the phone group builds its own Android targets)."""
     ns: dict = {}
     exec(compile((clone / "native/tests/gates.py").read_text(encoding="utf-8"), "gates.py", "exec"), ns)
-    manual = {k for k, v in ns.get("SCRIPTS", {}).items() if v.startswith("manual:")}
-    runners: dict = {}
-    for exe, kind in ns["GATES"].items():
-        if kind.startswith("runner:"):
-            script = kind.split(":", 1)[1]
-            if script not in manual:
-                runners.setdefault(script, []).append(exe)
-    return runners, sorted(manual)
+    return sorted(exe for exe, kind in ns["GATES"].items()
+                  if kind.startswith(f"runner:{TEST_RUNNER}#") and not kind.endswith("#phone"))
+
+
+TEST_RUNNER = "native/tests/run_tests.py"
+TEST_GROUPS = ("host", "library", "gpu-decode", "memory", "phone", "docker", "dart-hermetic", "dart-dylib")
+NATIVE_BUILD_GROUPS = ("host", "library", "gpu-decode", "memory", "dart-dylib")  # need this host's native build
+TEST_SKIP_RC = 77  # run_tests.py: the group declared a skip
+
+
+def load_test_runner(clone: Path):
+    spec = importlib.util.spec_from_file_location("run_tests", clone / TEST_RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def group_judge(ctx: Ctx) -> Callable:
+    """run_tests.py judge: a case whose binary target is host-unsupported was counted
+    at test-build-targets; a host-unsupported case must fail with its declared signature."""
+    def judge(item: str, rc: int, text: str, log: Path) -> int:
+        unsupported = host_unsupported(ctx.host)
+        if f"target:{item.split(':', 1)[1]}" in unsupported and "binary not found" in text:
+            emit(f"PREPUSH_GROUP_CASE {item} not-built -- target is host-unsupported (counted at test-build-targets)")
+            return 0
+        if item in unsupported:
+            return 0 if reprove(ctx, item, rc, text, ctx.clone / REPROOF_DIR / f"{item.replace(':', '-')}.log") != 1 else 1
+        return 1
+    return judge
+
+
+def t_group(name: str):
+    """One run_tests.py setup group, in this process, with the gate's quarantine judge."""
+    def action(ctx: Ctx):
+        if ctx.host == LINUX_X64 and name in NATIVE_BUILD_GROUPS:
+            emit(f"::error::PREPUSH_UNIMPLEMENTED(test-group-{name}): no native build leg is implemented for a Linux host")
+            return 3
+        python = pillow_python(ctx) if name == "gpu-decode" else py_exe()
+        if python is None:
+            return 1
+        runner = load_test_runner(ctx.clone)
+        artifact_dir = ctx.clone / "native/scripts/tmp/prepush-tests" / name
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        group_ctx = runner.GroupContext(
+            repo_root=ctx.clone, build_dir=ctx.clone / build_dir_for(ctx.host), artifact_dir=artifact_dir,
+            env=ctx.base_env(), python=python, adb_serial=ctx.adb_serial, emit=emit, judge=group_judge(ctx),
+            dist_equivalence_args=dist_equivalence_argv(ctx) if name == "library" and ctx.host == MACOS_ARM64 else [])
+        rc = runner.run_groups(group_ctx, [name])
+        ctx.inner_skips += [(f"group-{name}", f"{where}: {what}") for where, what in group_ctx.inner_skips]
+        if rc == TEST_SKIP_RC:
+            return (SKIP, next((what for _w, what in group_ctx.inner_skips), "declared skip"))
+        return rc
+    return action
 
 
 def build_dir_for(host: str) -> str:
     return WIN_BUILD_DIR if host == WINDOWS_X64 else "native/build"
 
 
-def _exe(name: str) -> str:
-    return name + (".exe" if os.name == "nt" else "")
-
-
-# `cmake --build --target help` output and keep-going flags are GENERATOR properties, not host properties.
 _KEEP_GOING = {"Ninja": ["-k", "0"], "Unix Makefiles": ["-k", f"-j{os.cpu_count() or 1}"]}
 
 
@@ -1120,7 +1108,7 @@ def t_build_tests(ctx: Ctx):
     if ctx.host == LINUX_X64:
         emit("::error::PREPUSH_UNIMPLEMENTED(test-build-targets): no native build leg is implemented for a Linux host")
         return 3
-    runners, _ = gate_runners(ctx.clone)
+    wanted = test_targets(ctx.clone)
     build_dir = build_dir_for(ctx.host)
     gen = _generator(ctx.clone / build_dir)
     if gen not in _KEEP_GOING:
@@ -1128,7 +1116,6 @@ def t_build_tests(ctx: Ctx):
         return 1
     rc, out = capture(["cmake", "--build", build_dir, "--target", "help"], ctx.clone, env=ctx.base_env())
     available = _help_targets(out)
-    wanted = sorted({exe for exes in runners.values() for exe in exes})
     unsupported = {t for t in wanted if f"target:{t}" in host_unsupported(ctx.host)}
     targets = [t for t in wanted if t in available and t not in unsupported]
     absent = [t for t in wanted if t not in available]
@@ -1147,140 +1134,6 @@ def t_build_tests(ctx: Ctx):
         bad += verdict == 1
     return rc or (1 if bad else 0)
 
-
-# gates.py kind `runner:native/scripts/prepush.py`: a bare test binary this gate
-# builds (test-build-targets) and runs itself (test-bare-binaries). BARE_CORPUS
-# maps an executable to the repo-relative corpus files passed as its arguments.
-BARE_RUNNER = "native/scripts/prepush.py"
-BARE_CORPUS: dict = {
-    "test_idle_funnel": ("image_samples/raw_corpus/DXT50003.RAF",),
-}
-
-
-BARE_SUMMARY_RE = re.compile(r"\[[^\]]*SUMMARY\]\s+executed=(\d+)\s+skipped=(\d+)(?:\s+failed=(\d+))?(?:\s+skipped_cases=(\S*))?")
-BARE_SKIP_RE = re.compile(r"\s(\w+) -> SKIP reason=(\S+)")
-
-
-def run_bare_binaries(build_dir: Path, root: Path, names: list, corpus: dict, run: Callable,
-                      inner_skips: Optional[list] = None) -> int:
-    """Run each built binary (run(argv) -> (rc, output)); a missing binary, a missing
-    corpus file, rc 2 (could not decode), any other nonzero rc, a missing SUMMARY
-    line or executed=0 is a FAIL naming it. The binary's own skipped cases are
-    appended to inner_skips and echoed with their reasons - declared, never hidden."""
-    bad = 0
-    for name in names:
-        exe = build_dir / _exe(name)
-        if not exe.is_file():
-            emit(f"::error::PREPUSH_BARE_CASE {name} FAIL: binary not found: {exe}")
-            bad += 1
-            continue
-        args = [root / rel for rel in corpus.get(name, ())]
-        missing = [a for a in args if not a.is_file()]
-        if missing:
-            emit(f"::error::PREPUSH_BARE_CASE {name} FAIL: corpus file missing: {missing[0]}")
-            bad += 1
-            continue
-        emit(f"PREPUSH_EXEC: {exe} {' '.join(map(str, args))}")
-        rc, out = run([str(exe), *map(str, args)])
-        sys.stdout.write(out)
-        if rc != 0:
-            why = "could not decode (rc=2)" if rc == 2 else f"rc={rc}"
-            emit(f"::error::PREPUSH_BARE_CASE {name} FAIL: {why}")
-            bad += 1
-            continue
-        m = BARE_SUMMARY_RE.search(out)
-        if not m:
-            emit(f"::error::PREPUSH_BARE_CASE {name} FAIL: no SUMMARY line (executed/skipped counts) in the binary's output")
-            bad += 1
-            continue
-        executed, skipped = int(m.group(1)), int(m.group(2))
-        if executed == 0:
-            emit(f"::error::PREPUSH_BARE_CASE {name} FAIL: SUMMARY reports executed=0 (vacuous)")
-            bad += 1
-            continue
-        reasons = dict(BARE_SKIP_RE.findall(out))
-        cases = [c for c in (m.group(4) or "").split(",") if c]
-        cases += [f"unnamed-{i + 1}" for i in range(skipped - len(cases))]
-        for case in cases:
-            reason = reasons.get(case, "no reason printed")
-            emit(f"PREPUSH_BARE_INNER_SKIP {name}::{case} reason={reason}")
-            if inner_skips is not None:
-                inner_skips.append((f"bare-{name}", f"{case} (reason={reason})"))
-        emit(f"PREPUSH_BARE_CASE {name} PASS executed={executed} skipped={skipped}")
-    return 1 if bad else 0
-
-
-def t_bare_binaries(ctx: Ctx):
-    if ctx.host == LINUX_X64:
-        emit("::error::PREPUSH_UNIMPLEMENTED(test-bare-binaries): no native build leg is implemented for a Linux host")
-        return 3
-    runners, _ = gate_runners(ctx.clone)
-    unsupported = host_unsupported(ctx.host)
-    names = [n for n in runners.get(BARE_RUNNER, []) if f"target:{n}" not in unsupported]
-    if not names:
-        return (SKIP, f"no gates.py entry of kind runner:{BARE_RUNNER} runs on this host")
-    return run_bare_binaries(ctx.clone / build_dir_for(ctx.host), ctx.clone, names, BARE_CORPUS,
-                             lambda argv: capture(argv, ctx.clone / build_dir_for(ctx.host), env=ctx.base_env()),
-                             ctx.inner_skips)
-
-
-# run_decode_matrix.py harness cases, run one at a time through the runner's
-# OWN case functions (so pass/fail semantics stay the runner's) when its main
-# cases cannot complete on this host. (case, binary or None).
-DECODE_CASES = (
-    ("cfa-phase", "test_cfa_phase"),
-    ("cfa-color-bggr", "test_cfa_color"),
-    ("sized-decode", "test_sized_decode"),
-    ("stage4-oriented", "test_stage4_oriented"),
-    ("abi-layout", "test_abi_layout"),
-    ("encode-yuv420", "ceyx_encode_harness"),
-    ("device-handoff", "test_device_handoff"),
-    ("ffi-dng-lossless", "dng_ffi_harness"),
-    ("ffi-dng-lossy", "dng_ffi_harness"),
-    ("ffi-raw", "dng_ffi_harness"),
-    ("orient-symbol-absence", None),
-)
-_MAIN_OPT_OUTS = ("--no-ffi-harness", "--no-device-handoff-harness", "--no-cfa-phase-harness", "--no-bggr-case",
-                  "--no-sized-decode-harness", "--no-stage4-oriented-harness", "--no-abi-layout-harness",
-                  "--no-orient-symbol-absence-gate", "--no-encode-yuv420-case", "--no-raw-ffi-case")
-DECODE_SCRIPT = "native/tests/run_decode_matrix.py"
-
-
-def t_decode_matrix(ctx: Ctx):
-    if ctx.host == MACOS_ARM64:
-        return ctx.run(ctx.py(DECODE_SCRIPT))
-    if ctx.host == LINUX_X64:
-        emit("::error::PREPUSH_UNIMPLEMENTED(test-decode-matrix): no native build leg is implemented for a Linux host")
-        return 3
-    b = build_dir_for(ctx.host)
-    item = f"decode-main:{DECODE_SCRIPT}"
-    argv = ctx.py(DECODE_SCRIPT, "--test-decode", f"{b}/{_exe('test_decode')}", *_MAIN_OPT_OUTS)
-    emit(f"PREPUSH_EXEC: {' '.join(argv)}")
-    rc, out = capture(argv, ctx.clone, env=ctx.base_env())
-    sys.stdout.write(out)
-    return reprove(ctx, item, rc, out, ctx.clone / REPROOF_DIR / "decode-main.log")
-
-
-def t_decode_case(case: str, binary: Optional[str]):
-    def action(ctx: Ctx):
-        b = build_dir_for(ctx.host)
-        item = f"decode-case:{case}"
-        if binary and f"target:{binary}" in host_unsupported(ctx.host):
-            emit(f"PREPUSH_CASE_DEPENDS({case}): binary target:{binary} is host-unsupported (counted there)")
-            return (SKIP, f"depends on host-unsupported target:{binary}")
-        argv = ctx.py("native/scripts/ci.py", "prepush", "--decode-case", case, "--build-dir", b)
-        if case == "encode-yuv420":
-            py = pillow_python(ctx)
-            if py is None:
-                return 1
-            argv[0] = py
-        emit(f"PREPUSH_EXEC: {' '.join(argv)}")
-        rc, out = capture(argv, ctx.clone, env=ctx.base_env())
-        sys.stdout.write(out)
-        if item in host_unsupported(ctx.host):
-            return reprove(ctx, item, rc, out, ctx.clone / REPROOF_DIR / f"decode-case-{case}.log")
-        return rc
-    return action
 
 
 def pillow_python(ctx: Ctx) -> Optional[str]:
@@ -1303,131 +1156,6 @@ def pillow_python(ctx: Ctx) -> Optional[str]:
     return str(py)
 
 
-def decode_case_main(case: str, build_dir: str) -> int:
-    """`prepush --decode-case CASE`: run ONE run_decode_matrix.py case through
-    the runner's own case function, in the current checkout."""
-    root = REPO_ROOT
-    spec = importlib.util.spec_from_file_location("run_decode_matrix", root / DECODE_SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(root / "native/tests"))
-    spec.loader.exec_module(mod)
-    lossless = str(root / "image_samples/lossless_dng_sample.dng")
-    lossy = str(root / "image_samples/lossy_dng_sample.dng")
-    artifact_dir = root / "artifacts"
-    matrix_current = artifact_dir / "matrix-current"
-
-    def binary(name: str) -> Path:
-        return root / build_dir / _exe(name)
-
-    # Record every child's exit code: the runner's case functions fold it
-    # into PASS/FAIL, and a quarantine signature must see the code itself.
-    original_run = subprocess.run
-
-    def recording_run(*a, **k):
-        proc = original_run(*a, **k)
-        print(f"PREPUSH_CHILD_EXIT={proc.returncode}", flush=True)
-        return proc
-
-    mod.subprocess.run = recording_run
-    source = (root / DECODE_SCRIPT).read_text(encoding="utf-8")
-    m = re.search(r'"--bggr-min-b-minus-r",\s*type=float,\s*default=([\d.]+)', source)
-    min_b_minus_r = float(m.group(1)) if m else None
-    ffi_env = {"DNG_STAGE1_TIMING": "1", "DNG_MAP_POLY_TIMING": "1", "DNG_STAGE2_SDK_TIMING": "1"}
-    try:
-        if case == "cfa-phase":
-            result = mod._run_cfa_phase_case(root, binary("test_cfa_phase"))
-        elif case == "cfa-color-bggr":
-            if min_b_minus_r is None:
-                raise RuntimeError("cannot read --bggr-min-b-minus-r default from run_decode_matrix.py")
-            result = mod._run_cfa_color_case(root, binary("test_cfa_color"), root / mod._DEFAULT_BGGR_SAMPLE,
-                                             min_b_minus_r)
-        elif case == "sized-decode":
-            result = mod._run_sized_decode_case(root, binary("test_sized_decode"), lossless)
-        elif case == "stage4-oriented":
-            result = mod._run_stage4_oriented_case(root, binary("test_stage4_oriented"), lossless, 1)
-        elif case == "abi-layout":
-            result = mod._run_abi_layout_case(root, binary("test_abi_layout"))
-        elif case == "encode-yuv420":
-            result = mod._run_encode_yuv420_case(root, binary("ceyx_encode_harness"), lossless,
-                                                 matrix_current / "encode_yuv420")
-        elif case == "orient-symbol-absence":
-            lib = root / build_dir / ("dng_decoder_native.dll" if os.name == "nt" else "libdng_decoder_native.dylib")
-            if shutil.which("nm") is None:
-                print(f"PREPUSH_CASE_RESULT {case} FAIL -- instrument `nm -gU` (Mach-O export listing) not on PATH")
-                return 1
-            result = mod._run_orient_symbol_absence_case(root, lib, artifact_dir / "orient_symbol_nm.txt")
-        elif case in ("ffi-dng-lossless", "ffi-dng-lossy"):
-            fixture = case.rsplit("-", 1)[1]
-            dng = lossless if fixture == "lossless" else lossy
-            staged = mod._stage_ffi_test_render(artifact_dir, matrix_current, fixture, dng)
-            run = mod._run_ffi_case(root, str(binary("dng_ffi_harness")), f"{fixture.title()} / FFI", dng,
-                                    ffi_env, staged)
-            result = mod.CfaCheckResult(name=case, status="PASS", detail=f"ok={run.ok} contract={run.contract_pass}")
-        elif case == "ffi-raw":
-            raw_dir = matrix_current / "raw_ffi"
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            run = mod._run_ffi_case(root, str(binary("dng_ffi_harness")), "Generic RAW / FFI",
-                                    str(root / mod._DEFAULT_RAW_FFI_SAMPLE),
-                                    {**ffi_env, "CEYX_RAW_TIMING_LOG": "1"}, raw_dir, require_rgb_match=False)
-            result = mod.CfaCheckResult(name=case, status="PASS", detail=f"ok={run.ok} contract={run.contract_pass}")
-        else:
-            print(f"::error::unknown decode case {case!r}")
-            return 2
-    except RuntimeError as exc:
-        print(str(exc))
-        print(f"PREPUSH_CASE_RESULT {case} FAIL")
-        return 1
-    print(f"PREPUSH_CASE_RESULT {case} {result.status} -- {result.detail}")
-    return 0 if result.status == "PASS" else 1
-
-
-RAW_SCRIPT = "native/tests/run_raw_matrix.py"
-_RAW_CASE = re.compile(r"^\[RawMatrix\] (\S+)\s+(?:rc=-?\d+\s+[\d.]+s -> (PASS|FAIL|SKIP)|-> (FAIL) \(binary missing: "
-                       r"[^)]*\)|-> (SKIP) reason=(\S+))")
-
-
-def t_raw_matrix(ctx: Ctx):
-    if ctx.host == MACOS_ARM64:
-        return ctx.run(ctx.py(RAW_SCRIPT))
-    if ctx.host == LINUX_X64:
-        emit("::error::PREPUSH_UNIMPLEMENTED(test-raw-matrix): no native build leg is implemented for a Linux host")
-        return 3
-    # Every binary case is judged here; the runner's mandatory dng-regression
-    # case IS run_decode_matrix.py, which steps test-decode-* cover case by
-    # case, so it is skipped with the runner's own flag.
-    argv = ctx.py(RAW_SCRIPT, "--build-dir", build_dir_for(ctx.host), "--skip-dng")
-    emit(f"PREPUSH_EXEC: {' '.join(argv)}")
-    rc, out = capture(argv, ctx.clone, env=ctx.base_env())
-    sys.stdout.write(out)
-    spec = importlib.util.spec_from_file_location("run_raw_matrix", ctx.clone / RAW_SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(ctx.clone / "native/tests"))
-    spec.loader.exec_module(mod)
-    expected = {"provenance", "corpus", "architecture-gates", *mod.TEST_BINARIES, "raw-sized-decode", "dng-regression"}
-    seen, bad = {}, 0
-    for line in out.splitlines():
-        m = _RAW_CASE.match(line)
-        if m:
-            seen[m.group(1)] = (m.group(2) or m.group(3) or m.group(4), m.group(5), "binary missing" in line)
-    for name in sorted(expected - set(seen)):
-        emit(f"::error::raw matrix case {name} produced no result line -- the instrument did not run it")
-        bad += 1
-    for name, (status, reason, missing) in sorted(seen.items()):
-        target = "test_raw_sized_decode" if name == "raw-sized-decode" else name
-        if status == "PASS":
-            emit(f"PREPUSH_RAW_CASE {name} PASS")
-        elif missing and f"target:{target}" in host_unsupported(ctx.host):
-            emit(f"PREPUSH_RAW_CASE {name} not-built -- target:{target} is host-unsupported (counted there)")
-        elif name == "dng-regression" and status == "SKIP" and reason == "skip-dng-flag":
-            emit("PREPUSH_RAW_CASE dng-regression delegated -- covered case by case by test-decode-* steps")
-        else:
-            emit(f"::error::raw matrix case {name}: {status}" + (f" reason={reason}" if reason else ""))
-            bad += 1
-    m = re.search(r"^\[RawMatrix DECLARED\] count=\d+ cases=(\S+)", out, re.MULTILINE)
-    for entry in (m.group(1).split(",") if m else []):
-        ctx.inner_skips.append(("raw-matrix", f"{entry} (runner-declared per-sample skip)"))
-    emit(f"PREPUSH_RAW_MATRIX runner_rc={rc} judged_cases={len(seen)} bad={bad}")
-    return 1 if bad else 0
 
 
 # The shell-built macOS HEIF dist (untracked, so absent from every clone) is the L2 baseline the
@@ -1453,155 +1181,6 @@ def dist_equivalence_argv(ctx: Ctx) -> list:
             "--consumer-command", f"{binary} {out}"]
 
 
-def t_dist_equivalence(ctx: Ctx):
-    if ctx.host != MACOS_ARM64:
-        return (SKIP, "layers 2-3 compare the macOS carrier-built HEIF dist against the committed macOS dist "
-                      "(`--platform` accepts macos or linux only); layer 1 runs as macos:d6-layer-1 on every host")
-    return ctx.run(ctx.py("native/tests/run_dist_equivalence.py", *dist_equivalence_argv(ctx)))
-
-
-GPU_GATE_SKIP_RC = 77  # native/tests/run_gpu_gates.py + run_parallel_bench.py gate: declared skip
-THROUGHPUT_BASELINE = "native/tests/data/throughput_baseline.json"
-
-
-def t_gpu_gate(label: str, script_args: list):
-    """Gate that needs the built decoder library and a GPU. rc 77 from the
-    script is a declared skip (its reason line is echoed), anything else nonzero is a FAIL."""
-    def action(ctx: Ctx):
-        if ctx.host == LINUX_X64:
-            emit(f"::error::PREPUSH_UNIMPLEMENTED(test-gate-{label}): no native build leg is implemented for a Linux host")
-            return 3
-        argv = ctx.py(*script_args)
-        emit(f"PREPUSH_EXEC: {' '.join(argv)}")
-        rc, out = capture(argv, ctx.clone, env=ctx.base_env())
-        sys.stdout.write(out)
-        if rc == GPU_GATE_SKIP_RC:
-            reason = next((l for l in out.splitlines() if "SKIP" in l), "declared skip")
-            return (SKIP, reason)
-        return rc
-    return action
-
-
-def gpu_gate_steps(host: str) -> list:
-    build = build_dir_for(host)
-    suffix = ".exe" if os.name == "nt" else ""
-    return [
-        Step("test-gate-throughput", "run_parallel_bench.py gate: img/s at widths 1/2/4 vs recorded host baseline",
-             ALL_HOSTS, t_gpu_gate("throughput", [
-                 "native/tests/run_parallel_bench.py", "gate", "--baseline", THROUGHPUT_BASELINE,
-                 "--dng-binary", f"{build}/test_concurrent_decode{suffix}",
-                 "--raw-binary", f"{build}/probe_concurrent_raw{suffix}"]), group="test"),
-        Step("test-gate-bit-exact", "run_gpu_gates.py bit-exact: natural vs CEYX_GPU_MEMORY_MODEL=discrete output",
-             ALL_HOSTS, t_gpu_gate("bit-exact", ["native/tests/run_gpu_gates.py", "bit-exact", "--build-dir", build]),
-             group="test"),
-        Step("test-gate-idle-memory", "run_gpu_gates.py idle-memory: device allocated size back to floor after idle shrink",
-             ALL_HOSTS, t_gpu_gate("idle-memory", ["native/tests/run_gpu_gates.py", "idle-memory", "--build-dir", build]),
-             group="test"),
-        Step("test-gate-transfer-bytes", "run_gpu_gates.py transfer-bytes: per-decode bytes moved vs the pre-registered table",
-             ALL_HOSTS, t_gpu_gate("transfer-bytes", ["native/tests/run_gpu_gates.py", "transfer-bytes", "--build-dir", build]),
-             group="test"),
-        Step("test-gate-android-device", "android_device_gates.py --build: decode matrix, bit-exact, idle memory, "
-             "throughput on the attached Android phone (Vulkan), default and forced-discrete modes; "
-             f"rc {GPU_GATE_SKIP_RC} = no authorized adb device (SKIP)",
-             ALL_HOSTS, t_android_device_gates, group="test"),
-    ]
-
-
-def t_android_device_gates(ctx: Ctx):
-    """Runs on any host with adb and an Android NDK; rc 77 (no authorized
-    device, or a declared skip inside) is a SKIP with the script's reason line."""
-    argv = ctx.py("native/scripts/android_device_gates.py", "--build")
-    emit(f"PREPUSH_EXEC: {' '.join(argv)}")
-    rc, out = capture(argv, ctx.clone, env=ctx.base_env())
-    sys.stdout.write(out)
-    if rc == GPU_GATE_SKIP_RC:
-        return (SKIP, next((l for l in out.splitlines() if "SKIP" in l), "declared skip"))
-    return rc
-
-
-def t_flutter(subdir: str):
-    def action(ctx: Ctx):
-        where = ctx.clone / subdir
-        flutter = _resolve_exe("flutter", ctx.base_env())
-        rc = stream([flutter, "pub", "get"], where, env=ctx.base_env())
-        if rc != 0:
-            return rc
-        report = ctx.clone / REPROOF_DIR / f"flutter-{subdir}.json"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        env = ctx.base_env()
-        if subdir == "app":
-            # The app resolves the dylib via DngDecoderService's generic search, whose script-relative
-            # candidates all miss under `flutter test`; the gate's own build is the one under test.
-            env["DNG_NATIVE_BUILD_DIR"] = str(ctx.clone / build_dir_for(ctx.host))
-        rc = stream([flutter, "test", "--file-reporter", f"json:{report}"], where, env=env)
-        tests = parse_dart_json(report)
-        for t in tests.values():
-            if t["skipped"]:
-                ctx.inner_skips.append((f"flutter-{subdir}", f"{t['suite']} :: {t['name']}"))
-        failing = [t for t in tests.values() if t["result"] not in ("success", None) and not t["hidden"]]
-        prefix = f"{subdir}-test:"
-        declared = {k[len(prefix):] for k in host_unsupported(ctx.host) if k.startswith(prefix)}
-        emit(f"PREPUSH_DART({subdir}) tests={sum(not t['hidden'] for t in tests.values())} "
-             f"failed={len(failing)} skipped={sum(t['skipped'] for t in tests.values())}")
-        bad = 0
-        for t in failing:
-            if Path(t["suite"]).name in declared:
-                continue
-            flaky = next((ev for (f, prefix), ev in FLAKY_TESTS.get(subdir, {}).items()
-                          if Path(t["suite"]).name == f and t["name"].startswith(prefix)), None)
-            if flaky:
-                item = f"{subdir}-test:{Path(t['suite']).name}::{t['name'][:60]}"
-                emit(f"PREPUSH_{FLAKY}({item}): quarantined, NOT retried -- {flaky}")
-                ctx.host_skips.append((item, "flaky-quarantine", flaky, FLAKY))
-                continue
-            emit(f"::error::{subdir} test failed: {t['suite']} :: {t['name']}")
-            bad += 1
-        by_file: dict = {f: [] for f in sorted(declared)}
-        for t in tests.values():
-            fname = Path(t["suite"] or "").name
-            if fname in by_file and (t["result"] not in ("success", None) or t["errors"]):
-                by_file[fname].append(t)
-        verdicts = []
-        for fname, fails in by_file.items():
-            # One line per failing test (name + its whole error text): the
-            # signature is judged per failing TEST, not per wrapped line.
-            text = "\n".join(f"{t['name']} [{t['result']}] :: " + " | ".join(
-                " ".join(e.split()) for e in t["errors"]) for t in fails)
-            frc = 1 if fails else 0
-            verdicts.append(reprove(ctx, f"{prefix}{fname}", frc, text, ctx.clone / REPROOF_DIR / f"{subdir}-{fname}.log"))
-        bad += sum(v == 1 for v in verdicts)
-        if rc != 0 and not failing:
-            emit(f"::error::flutter test exited {rc} with no failing test in its report (load error?)")
-            bad += 1
-        return 1 if bad else 0
-    return action
-
-
-def parse_dart_json(path: Path) -> dict:
-    """testID -> {name, suite, result, skipped, hidden, errors} from the
-    `--file-reporter json:` event stream (dart test JSON reporter protocol)."""
-    suites, tests = {}, {}
-    if not path.is_file():
-        return tests
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        kind = ev.get("type")
-        if kind == "suite":
-            suites[ev["suite"]["id"]] = ev["suite"].get("path") or ""
-        elif kind == "testStart":
-            t = ev["test"]
-            tests[t["id"]] = {"name": t.get("name", ""), "suite": suites.get(t.get("suiteID"), ""), "result": None,
-                              "skipped": False, "hidden": False, "errors": []}
-        elif kind == "error" and ev.get("testID") in tests:
-            tests[ev["testID"]]["errors"].append(str(ev.get("error", "")))
-        elif kind == "testDone" and ev.get("testID") in tests:
-            tests[ev["testID"]].update(result=ev.get("result"), skipped=bool(ev.get("skipped")),
-                                       hidden=bool(ev.get("hidden")))
-    return tests
-
 
 # ---------------------------------------------------------------------------
 # Roster.
@@ -1613,42 +1192,14 @@ def build_steps(clone: Path, host: str) -> list:
     ]
     steps += workflow_steps(clone, host)
     steps += [
-        Step("test-manifest", "native/tests/check_test_manifest.py", ALL_HOSTS,
-             lambda ctx: ctx.run(ctx.py("native/tests/check_test_manifest.py")), group="test"),
-        Step("test-matrix-parsers", "native/tests/test_decode_matrix_parsers.py", ALL_HOSTS,
-             lambda ctx: ctx.run(ctx.py("native/tests/test_decode_matrix_parsers.py")), group="test"),
-        Step("test-scripts-pytest", "native/scripts/tests (pytest)", ALL_HOSTS,
-             lambda ctx: ctx.run(ctx.py("-m", "pytest", "native/scripts/tests", "-q", "-p", "no:cacheprovider")),
-             group="test"),
-        Step("test-build-targets", "build every non-manual gates.py runner executable this host configures",
+        Step("test-python", "native/scripts/run_python_tests.py: every Python unit test of the build/CI tooling "
+             "(ci/ unittest suite, scripts/ + deps/ pytest suites, test manifest) in one process",
+             ALL_HOSTS, lambda ctx: ctx.run(ctx.py("native/scripts/run_python_tests.py")), group="test"),
+        Step("test-build-targets", f"build every gates.py executable of a {TEST_RUNNER} group this host configures",
              ALL_HOSTS, t_build_tests, group="test"),
-        Step("test-bare-binaries", f"gates.py runners of kind {BARE_RUNNER}: bare test binaries, built then run",
-             ALL_HOSTS, t_bare_binaries, group="test"),
-        Step("test-decode-matrix", f"gates.py runner {DECODE_SCRIPT} (main cases; full runner on macOS)",
-             ALL_HOSTS, t_decode_matrix, group="test"),
     ]
-    if host not in (MACOS_ARM64, LINUX_X64):
-        for case, binary in DECODE_CASES:
-            steps.append(Step(f"test-decode-{case}", f"{DECODE_SCRIPT} case {case} via the runner's own case function",
-                              ALL_HOSTS, t_decode_case(case, binary), group="test"))
-    steps += [
-        Step("test-raw-matrix", f"gates.py runner {RAW_SCRIPT} (every case judged)", ALL_HOSTS, t_raw_matrix, group="test"),
-        Step("test-dist-equivalence", "gates.py runner native/tests/run_dist_equivalence.py", ALL_HOSTS,
-             t_dist_equivalence, group="test"),
-    ]
-    steps += gpu_gate_steps(host)
-    try:
-        _, manual = gate_runners(clone)
-    except (OSError, KeyError, SyntaxError) as exc:
-        manual = []
-        emit(f"::error::cannot read native/tests/gates.py: {exc}")
-    for script in manual:
-        steps.append(Step(f"test-{Path(script).stem.replace('_', '-')}", f"gates.py SCRIPTS {script}", frozenset(),
-                          None, skip_reason="declared manual: in native/tests/gates.py SCRIPTS", group="test"))
-    steps += [
-        Step("test-flutter-plugin", "plugin/ `flutter test`", ALL_HOSTS, t_flutter("plugin"), group="test"),
-        Step("test-flutter-app", "app/ `flutter test`", ALL_HOSTS, t_flutter("app"), group="test"),
-    ]
+    steps += [Step(f"test-group-{name}", f"{TEST_RUNNER} --group {name} (setup once, then every case)",
+                   ALL_HOSTS, t_group(name), group="test") for name in TEST_GROUPS]
     return steps
 
 
@@ -1667,7 +1218,7 @@ def run_inner(args) -> int:
     if unknown:
         emit(f"::error::unknown step name(s) {unknown}; see --list")
         return 2
-    ctx = Ctx(clone=clone, host=host)
+    ctx = Ctx(clone=clone, host=host, adb_serial=args.adb_serial)
     results: list = []
     for item in args.bootstrap_result or []:
         name, _, rc = item.partition("=")
@@ -2027,6 +1578,8 @@ def run_outer(args) -> int:
         inner += ["--step", s]
     for s in args.skip_step or []:
         inner += ["--skip-step", s]
+    if args.adb_serial:
+        inner += ["--adb-serial", args.adb_serial]
     rc = stream(inner, cwd=clone)
     emit(f"PREPUSH_INNER_RC={rc}")
     if args.keep_scratch:
@@ -2068,14 +1621,14 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--skip-step", action="append",
                    help="skip this step (repeatable); counted as SKIP and marks the run partial=1")
     p.add_argument("--list", action="store_true", help="print the step roster and exit")
+    p.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
+                   help="phone test group: the adb device to use (required when more than one is attached)")
     p.add_argument("--log", default=None, help="also write the full output to this artifact file")
     p.add_argument("--scratch", default=None, help="empty directory for the fresh clone (default: a new temp dir)")
     p.add_argument("--keep-scratch", action="store_true", help="keep the scratch clone after the run")
     p.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--head", default=None, help=argparse.SUPPRESS)
     p.add_argument("--bootstrap-result", action="append", help=argparse.SUPPRESS)
-    p.add_argument("--decode-case", default=None, help=argparse.SUPPRESS)
-    p.add_argument("--build-dir", default=None, help=argparse.SUPPRESS)
 
 
 def default_log_path(head: str, now: Optional[time.struct_time] = None) -> Path:
@@ -2096,8 +1649,6 @@ def main(args) -> int:
     for s in (sys.stdout, sys.stderr):
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8", errors="replace")
-    if args.decode_case:
-        return decode_case_main(args.decode_case, args.build_dir or build_dir_for(host_key()))
     if args.list:
         return list_steps()
     if args.inner:

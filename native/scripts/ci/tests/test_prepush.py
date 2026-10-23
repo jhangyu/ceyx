@@ -123,12 +123,12 @@ class TestPolicyLint(unittest.TestCase):
 
 
 class TestSignature(unittest.TestCase):
-    ENTRY = prepush.HOST_UNSUPPORTED[prepush.WINDOWS_X64]["target:test_raw_hardening"]
+    ENTRY = prepush.HOST_UNSUPPORTED[prepush.WINDOWS_X64]["target:ceyx_decode_tests"]
 
     def test_declared_failure_matches(self):
         text = ("tests\\test_raw_hardening.cpp(327,9): error: use of undeclared identifier 'setenv'\n"
                 "1 error generated.\n"
-                "FAILED: [code=1] CMakeFiles/test_raw_hardening.dir/tests/test_raw_hardening.cpp.obj\n")
+                "FAILED: [code=1] CMakeFiles/ceyx_decode_tests.dir/tests/test_raw_hardening.cpp.obj\n")
         self.assertEqual(prepush.match_signature(self.ENTRY, text), [])
 
     def test_any_other_failure_is_reported(self):
@@ -145,24 +145,18 @@ class TestSignature(unittest.TestCase):
         for host, items in prepush.HOST_UNSUPPORTED.items():
             self.assertIn(host, prepush.ALL_HOSTS)
             for item, entry in items.items():
-                self.assertTrue(item.split(":", 1)[0] in {"target", "decode-main", "decode-case", "plugin-test"}, item)
+                self.assertTrue(item.split(":", 1)[0] in {"target", *prepush.TEST_GROUPS}, item)
                 self.assertTrue(entry.cls and entry.evidence and entry.must and entry.allowed, item)
 
     def test_entries_name_real_things(self):
-        runners, _ = prepush.gate_runners(REPO)
-        exes = {e for v in runners.values() for e in v}
-        cases = {c for c, _ in prepush.DECODE_CASES}
+        targets = set(prepush.test_targets(REPO))
         for items in prepush.HOST_UNSUPPORTED.values():
             for item in items:
                 kind, name = item.split(":", 1)
                 if kind == "target":
-                    self.assertIn(name, exes)
-                elif kind == "decode-case":
-                    self.assertIn(name, cases)
-                elif kind == "decode-main":
-                    self.assertIn(name, runners)
+                    self.assertIn(name, targets)
                 else:
-                    self.assertTrue((REPO / "plugin" / "test" / name).is_file(), item)
+                    self.assertIn(kind, prepush.TEST_GROUPS, item)
 
 
 class TestSummary(unittest.TestCase):
@@ -203,116 +197,20 @@ class TestRoster(unittest.TestCase):
         self.assertIn(prepush.LINUX_X64, leg.hosts)
         self.assertIsNone(leg.action)  # run_inner reports PREPUSH_UNIMPLEMENTED -> FAIL
 
-    def test_runners_derived_from_gates_manifest_exclude_manual(self):
-        runners, manual = prepush.gate_runners(REPO)
-        self.assertTrue(runners)
-        self.assertFalse(set(runners) & set(manual))
+    def test_build_targets_come_from_the_test_runner_groups(self):
+        targets = prepush.test_targets(REPO)
+        self.assertIn("test_decode", targets)
+        self.assertFalse([t for t in targets if t.endswith("_android")], "the phone group builds its own targets")
 
 
-class TestBareBinaryRunner(unittest.TestCase):
-    """gates.py kind `runner:native/scripts/prepush.py`: a bare test binary the
-    gate builds and runs itself; every failure names what failed, none skips."""
-
-    OK = "[X SUMMARY] executed=3 skipped=0 failed=0 skipped_cases=\n"
-
-    def _verdict(self, build, corpus, run, names=("test_x",), inner=None):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = prepush.run_bare_binaries(Path(build), Path(build), list(names), corpus, run, inner)
-        return rc, buf.getvalue()
-
-    def _build_dir(self, tmp, exe="test_x"):
-        build = Path(tmp)
-        if exe:
-            (build / prepush._exe(exe)).write_bytes(b"")
-        return build
-
-    def test_registered_in_gates_and_built_by_the_gate(self):
-        runners, _ = prepush.gate_runners(REPO)
-        self.assertIn("test_dng_slot_decommit", runners.get(prepush.BARE_RUNNER, []))
-
-    def test_pass_runs_the_binary(self):
-        ran = []
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {}, lambda argv: ran.append(argv) or (0, self.OK))
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(ran), 1)
-        self.assertIn("PREPUSH_BARE_CASE test_x PASS", out)
-
-    def test_missing_binary_fails_naming_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp, exe=None), {}, lambda argv: (0, self.OK))
-        self.assertEqual(rc, 1)
-        self.assertIn("test_x", out)
-        self.assertIn("binary not found", out)
-
-    def test_missing_corpus_file_fails_naming_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {"test_x": ("image_samples/none.raf",)},
-                                    lambda argv: (0, self.OK))
-        self.assertEqual(rc, 1)
-        self.assertIn("none.raf", out)
-        self.assertIn("corpus file missing", out)
-
-    def test_rc2_could_not_decode_is_a_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {}, lambda argv: (2, ""))
-        self.assertEqual(rc, 1)
-        self.assertIn("could not decode", out)
-
-    def test_nonzero_rc_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, _ = self._verdict(self._build_dir(tmp), {}, lambda argv: (1, self.OK))
-        self.assertEqual(rc, 1)
-
-    def test_internal_skip_is_counted_and_its_reason_echoed(self):
-        out_text = ("[X] D7 -> SKIP reason=no-resident-size-instrument\n"
-                    "[X SUMMARY] executed=16 skipped=1 failed=0 skipped_cases=D7\n")
-        inner = []
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {}, lambda argv: (0, out_text), inner=inner)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(inner), 1)
-        self.assertIn("D7", inner[0][1])
-        self.assertIn("no-resident-size-instrument", inner[0][1])
-        self.assertIn("PREPUSH_BARE_INNER_SKIP test_x::D7 reason=no-resident-size-instrument", out)
-        self.assertIn("skipped=1", out)
-
-    def test_skip_without_named_case_is_still_counted(self):
-        inner = []
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, _ = self._verdict(self._build_dir(tmp), {},
-                                  lambda argv: (0, "[X SUMMARY] executed=2 skipped=2\n"), inner=inner)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(inner), 2)
-
-    def test_missing_summary_line_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {}, lambda argv: (0, "all good, trust me\n"))
-        self.assertEqual(rc, 1)
-        self.assertIn("no SUMMARY line", out)
-        self.assertNotIn("PREPUSH_BARE_CASE test_x PASS", out)
-
-    def test_executed_zero_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out = self._verdict(self._build_dir(tmp), {},
-                                    lambda argv: (0, "[X SUMMARY] executed=0 skipped=4 failed=0 skipped_cases=a,b,c,d\n"))
-        self.assertEqual(rc, 1)
-        self.assertIn("executed=0", out)
-
-    def test_step_is_on_the_roster_for_every_host(self):
+class TestTestSteps(unittest.TestCase):
+    def test_python_and_every_group_step_are_on_the_roster_for_every_host(self):
         for host in prepush.ALL_HOSTS:
             with redirect_stdout(io.StringIO()):
                 steps = {s.name: s for s in prepush.build_steps(REPO, host)}
-            self.assertIn("test-bare-binaries", steps, host)
-            self.assertIn(host, steps["test-bare-binaries"].hosts)
-
-    def test_scripts_pytest_step_is_on_the_roster_for_every_host(self):
-        for host in prepush.ALL_HOSTS:
-            with redirect_stdout(io.StringIO()):
-                steps = {s.name: s for s in prepush.build_steps(REPO, host)}
-            self.assertIn("test-scripts-pytest", steps, host)
-            self.assertIn(host, steps["test-scripts-pytest"].hosts)
+            for name in ["test-python", *(f"test-group-{g}" for g in prepush.TEST_GROUPS)]:
+                self.assertIn(name, steps, host)
+                self.assertIn(host, steps[name].hosts)
 
 
 class BuildTestsGeneratorTests(unittest.TestCase):
