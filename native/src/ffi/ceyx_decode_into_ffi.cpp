@@ -23,55 +23,25 @@
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
+#include "gpu_host_memory.h"
 
 #include "ceyx_ffi_export.h"
-#if defined(_WIN32)
-#include <malloc.h>  // _aligned_malloc / _aligned_free
-#endif
-
-namespace {
-// The ONE physical alignment constant the pool allocator, the arena
-// (raw_persistent_device_arena.h) and the ceyx::decodeIntoPrepare probe all
-// agree on. Kept as a private literal here; the static_assert below keeps it
-// from drifting out of sync with the arena's own constant.
-constexpr size_t kCeyxPoolAlignmentBytes = 16384;
-}  // namespace
-
-static_assert(kCeyxPoolAlignmentBytes == ceyx::kRawDeviceArenaAlignmentBytes,
-              "the pool allocator's alignment must match the arena's and the "
-              "ceyx::decodeIntoPrepare alignment probe's — one physical "
-              "constant");
 
 extern "C" {
 
-// R4: page-aligned allocator pair for CeyxNativeBufferPool's POOLED
-// allocations (see ceyx_decode_into.h for the full contract). `byte_count` is
-// rounded UP to a kCeyxPoolAlignmentBytes multiple so the returned capacity
-// satisfies the alignment probe's capacity half as well as its pointer half.
+// Page-aligned allocator pair for CeyxNativeBufferPool's POOLED allocations
+// (see ceyx_decode_into.h for the full contract). The memory is GPU-visible
+// host memory whenever a GPU device can provide it (gpu_host_memory.h);
+// gpu_host_memory_allocate rounds `byte_count` up to 16384
+// (kRawDeviceArenaAlignmentBytes), the one alignment constant the pool, the
+// arena and the ceyx::decodeIntoPrepare alignment probe share.
 CEYX_FFI_EXPORT void *ceyx_pool_aligned_alloc(size_t byte_count) {
-  if (byte_count == 0) return nullptr;
-  const size_t rounded =
-      ((byte_count + kCeyxPoolAlignmentBytes - 1) / kCeyxPoolAlignmentBytes) *
-      kCeyxPoolAlignmentBytes;
-#if defined(_WIN32)
-  return _aligned_malloc(rounded, kCeyxPoolAlignmentBytes);
-#else
-  void *ptr = nullptr;
-  if (posix_memalign(&ptr, kCeyxPoolAlignmentBytes, rounded) != 0) {
-    return nullptr;
-  }
-  return ptr;
-#endif
+  ceyx::GpuHostAllocation allocation{};
+  return ceyx::gpu_host_memory_allocate(byte_count, &allocation) ? allocation.host : nullptr;
 }
 
 CEYX_FFI_EXPORT void ceyx_pool_aligned_free(void *ptr) {
-  if (!ptr) return;
-#if defined(_WIN32)
-  _aligned_free(ptr);
-#else
-  free(ptr);
-#endif
+  ceyx::gpu_host_memory_free(ptr);
 }
 
 }  // extern "C"

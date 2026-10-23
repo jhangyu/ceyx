@@ -61,8 +61,8 @@ void main() {
         floors.add(floor);
         return 4096;
       };
-      // idleFloor 2 is production's `shared` pool value; asserting the
-      // ARGUMENT (not just "it was called") is what fails a wiring that
+      // A non-zero floor (production's `shared` pool uses 0) makes the
+      // floor ARGUMENT distinguishable; asserting the ARGUMENT (not just "it was called") is what fails a wiring that
       // passes maxBuffers instead.
       final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
       addTearDown(pool.debugDisposeIdle);

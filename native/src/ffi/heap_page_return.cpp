@@ -18,9 +18,7 @@
 #endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
-#elif defined(__ANDROID__)
-#include <dlfcn.h>
-#elif defined(__linux__) && defined(__GLIBC__)
+#elif defined(__ANDROID__) || (defined(__linux__) && defined(__GLIBC__))
 #include <malloc.h>
 #endif
 
@@ -88,16 +86,11 @@ HeapPageReturn return_free_heap_pages() {
   (void)malloc_zone_pressure_relief(nullptr, 0);
   return HeapPageReturn::ran;
 #elif defined(__ANDROID__)
-  // minSdk 21 (plugin/android/build.gradle:18); mallopt exists from API 26,
-  // M_PURGE from API 28, M_PURGE_ALL from API 34 (bionic malloc.h), so resolve
-  // at run time and use the literal values instead of the NDK macros.
-  using MalloptFn = int (*)(int, int);
-  auto *fn = reinterpret_cast<MalloptFn>(dlsym(RTLD_DEFAULT, "mallopt"));
-  if (fn == nullptr) return HeapPageReturn::unavailable;
-  constexpr int kPurgeAll = -104;  // M_PURGE_ALL
-  constexpr int kPurge = -101;     // M_PURGE
-  if (fn(kPurgeAll, 0) == 1) return HeapPageReturn::ran;
-  return fn(kPurge, 0) == 1 ? HeapPageReturn::ran : HeapPageReturn::unavailable;
+  // minSdk 29 (plugin/android/build.gradle): mallopt (API 26) and M_PURGE
+  // (API 28) always exist. M_PURGE_ALL is API 34 (bionic malloc.h); an older
+  // bionic rejects it (returns 0), so M_PURGE runs instead.
+  if (mallopt(M_PURGE_ALL, 0) == 1) return HeapPageReturn::ran;
+  return mallopt(M_PURGE, 0) == 1 ? HeapPageReturn::ran : HeapPageReturn::unavailable;
 #elif defined(__linux__) && defined(__GLIBC__)
   (void)malloc_trim(0);
   return HeapPageReturn::ran;
