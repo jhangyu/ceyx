@@ -34,7 +34,7 @@
 # User ruling: OpenMP ON for desktop (macOS/Linux/Windows), OFF for mobile
 # (iOS/Android) per the P17 five-platform policy.
 #
-# OMP-CROSS-FIX (2026-09-01, moved here verbatim from cmake/tests.cmake):
+# Moved here verbatim from cmake/tests.cmake:
 # this used to also gate OFF on DNG_CROSS_BUILD, on the premise that
 # "cross-compiling" implies "cannot build/link OpenMP for the target arch".
 # That premise is false for this project's ONLY DNG_CROSS_BUILD=ON desktop leg

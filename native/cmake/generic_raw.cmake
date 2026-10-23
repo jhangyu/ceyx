@@ -96,8 +96,8 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         # non-OpenMP build.
         set(_ceyx_libomp_prefix "")
 
-        # OMP-CROSS-FIX (2026-09-01): shared arch-verification helper. Before
-        # this fix, the Homebrew-prefix branches below only checked
+        # Shared arch-verification helper. Before
+        # it existed, the Homebrew-prefix branches below only checked
         # `include/omp.h` existence and never verified the *dylib's* arch —
         # harmless while this block only ran for the native (host-arch) build,
         # but removing the DNG_CROSS_BUILD gate above exposed it: this host's
@@ -177,9 +177,9 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
             endif()
         endif()
 
-        # OMP-CROSS-FIX (2026-09-01): arch-suffixed vendored directory, one per
+        # Arch-suffixed vendored directory, one per
         # non-default architecture, mirroring the existing heif-dist-<arch> /
-        # libjxl-dist-<arch> convention (fetch_heif_deps.sh, jxl.cmake) used
+        # libjxl-dist-<arch> convention (see jxl.cmake) used
         # for the macOS x86_64 cross leg's other companions. Tried only when
         # the default (host-arch) vendored copy above did not already resolve
         # a match, so a fat native/third_party/libomp/lib/libomp.dylib always
