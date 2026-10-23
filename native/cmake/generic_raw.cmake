@@ -16,19 +16,17 @@
 if(NOT DNG_HOST_GENERATORS_ONLY)
 
 # P17 T1: Generic RAW frontend (LibRaw + bundled RawSpeed3) wiring, deferred
-# until after Halide is fully configured (see option() comment above).
-if(DNG_ENABLE_GENERIC_RAW)
+# until after Halide is fully configured (see the comment in CMakeLists.txt).
     set(LIBRAW_DIR ${THIRD_PARTY_DIR}/libraw)
     set(LIBRAW_CMAKE_OVERLAY_DIR ${THIRD_PARTY_DIR}/libraw-cmake)
     if(NOT EXISTS ${LIBRAW_DIR}/libraw/libraw.h)
         message(FATAL_ERROR
-            "DNG_ENABLE_GENERIC_RAW=ON but ${LIBRAW_DIR} is missing. Run "
-            "python3 native/scripts/build_deps.py fetch libraw first, or "
-            "configure with -DDNG_ENABLE_GENERIC_RAW=OFF.")
+            "LibRaw is always built, but ${LIBRAW_DIR} is missing. Run "
+            "python3 native/scripts/build_deps.py fetch libraw first.")
     endif()
     if(NOT EXISTS ${LIBRAW_CMAKE_OVERLAY_DIR}/CMakeLists.txt)
         message(FATAL_ERROR
-            "DNG_ENABLE_GENERIC_RAW=ON but ${LIBRAW_CMAKE_OVERLAY_DIR} is missing "
+            "LibRaw is always built, but ${LIBRAW_CMAKE_OVERLAY_DIR} is missing "
             "(LibRaw ships no CMakeLists.txt of its own; this project vendors the "
             "community LibRaw-cmake overlay, see PROVENANCE.md). Run "
             "python3 native/scripts/build_deps.py fetch libraw first.")
@@ -64,9 +62,8 @@ if(DNG_ENABLE_GENERIC_RAW)
     # OpenMP-runtime staging (and its FATAL guard) rather than failing:
     #   1. ORDERING: tests.cmake is included AFTER heif.cmake, so the variable
     #      did not exist when heif.cmake read it.
-    #   2. SCOPE: this point is nested inside `if(NOT DNG_HOST_GENERATORS_ONLY)`
-    #      -> `if(DNG_ENABLE_GENERIC_RAW)`, so the project-wide policy was also
-    #      hostage to two unrelated feature flags.
+    #   2. SCOPE: this point is nested inside `if(NOT DNG_HOST_GENERATORS_ONLY)`,
+    #      so the project-wide policy was also hostage to an unrelated flag.
     # What REMAINS here is only the Apple-specific NARROWING below (probe for a
     # real libomp binary, honest-OFF if absent) -- a refinement of the policy,
     # not a competing definition of it.
@@ -955,17 +952,14 @@ set(JPEG_VERSION_STRING \"62\")
     add_library(libraw_vendored INTERFACE)
     target_include_directories(libraw_vendored INTERFACE ${LIBRAW_DIR})
     target_link_libraries(libraw_vendored INTERFACE raw)
-    target_compile_definitions(libraw_vendored INTERFACE DNG_ENABLE_GENERIC_RAW=1)
 
     # P17 T6: the single generic decoder owner. src/pipeline/libraw_frontend.cpp is
-    # already in NATIVE_SOURCES via GLOB_RECURSE (~line 348, filtered out when
-    # this option is OFF), so dng_decoder_native only needs LibRaw's usage
+    # already in NATIVE_SOURCES via GLOB_RECURSE, so dng_decoder_native only needs LibRaw's usage
     # requirements here. Keyword-less signature deliberately, to match the
     # existing target_link_libraries(dng_decoder_native dng_sdk) at ~line 368
     # (CMake forbids mixing plain and PRIVATE/PUBLIC forms on one target).
     if(TARGET dng_decoder_native)
         target_link_libraries(dng_decoder_native libraw_vendored)
     endif()
-endif() # DNG_ENABLE_GENERIC_RAW (LibRaw/RawSpeed3 wiring — all builds)
 
 endif() # NOT DNG_HOST_GENERATORS_ONLY (continued in tests.cmake)

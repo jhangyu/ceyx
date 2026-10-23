@@ -95,16 +95,6 @@ file(GLOB_RECURSE NATIVE_SOURCES CONFIGURE_DEPENDS "${SRC_DIR}/*.cpp")
 # it themselves; keeping it in the dylib exported the reference symbols from
 # the production ABI.
 list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_demosaic_reference\\.cpp$")
-# P17 T6: src/libraw_frontend.cpp includes libraw/libraw.h, which is only on an
-# include path when DNG_ENABLE_GENERIC_RAW is ON (libraw_vendored, below).
-# The GLOB_RECURSE above would otherwise sweep it into dng_decoder_native in
-# OFF builds too and break them.
-if(NOT DNG_ENABLE_GENERIC_RAW)
-    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/libraw_(frontend|gpu_input_adapter)\\.cpp$")
-    # P17 T10: the generic RAW route and its C ABI call into the frontend TUs
-    # filtered out above, so they must drop out of OFF builds together.
-    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_(gpu_pipeline|ffi_api)\\.cpp$")
-endif()
 # Phase 2 (HEIC): src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
 # only on an include path when DNG_ENABLE_HEIF is ON (cmake/heif.cmake). The
 # GLOB_RECURSE above would otherwise sweep it into

@@ -3,7 +3,7 @@
 # WHY THIS FILE EXISTS (2026-09-12, CI run 34697591379, Windows leg red).
 # CEYX_ENABLE_DESKTOP_OPENMP is a PROJECT-WIDE POLICY, but it used to be
 # computed deep inside cmake/tests.cmake, nested in two unrelated guards
-# (`if(NOT DNG_HOST_GENERATORS_ONLY)` -> `if(DNG_ENABLE_GENERIC_RAW)`), and
+# (`if(NOT DNG_HOST_GENERATORS_ONLY)`), and
 # tests.cmake is included LAST by native/CMakeLists.txt. Its first CONSUMER,
 # the Windows OpenMP-runtime staging block in cmake/heif.cmake, is included
 # EARLIER. So at heif.cmake time the variable did not exist yet, CMake

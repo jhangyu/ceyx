@@ -7,13 +7,10 @@
 // and ceyx_decode_into_buffer route internally on raw_probe_file.
 //
 // WHY THESE ARE ALWAYS PRESENT. The translation unit that defines them
-// (src/ffi/ceyx_decode_into_ffi.cpp) is always compiled; only the generic-RAW
-// ARM inside it is guarded by DNG_ENABLE_GENERIC_RAW. A build with generic RAW
-// compiled out therefore still EXPORTS both symbols, and a RAW input to that
-// build gets kCeyxErrFormatUnsupportedInBuild. That is deliberately better than
-// omitting the symbols: a Dart guarded lookup that finds nothing ships a
-// feature which is silently absent and green everywhere, whereas a specific
-// error code is diagnosable.
+// (src/ffi/ceyx_decode_into_ffi.cpp) is always compiled, and LibRaw is always
+// built in, so both symbols exist on every platform. An unknown output format
+// gets kCeyxErrFormatUnsupportedInBuild: a specific error code is diagnosable,
+// whereas a missing symbol ships a feature that is silently absent.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -100,10 +97,8 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 /// -- they keep using ordinary `malloc`, because an unaligned adopted pointer
 /// is legal input to the alignment probe (it just answers false).
 ///
-/// ALWAYS COMPILED (same TU as the rest of this header, no
-/// DNG_ENABLE_GENERIC_RAW guard): the alignment constant is a fixed number,
-/// not a generic-RAW-only concept, so these two symbols exist in every build
-/// configuration.
+/// ALWAYS COMPILED (same TU as the rest of this header): the alignment
+/// constant is a fixed number, so these two symbols exist on every platform.
 ///
 /// `ceyx_pool_aligned_alloc` rounds `byte_count` UP to the next 16384-byte
 /// multiple before allocating, so the returned capacity is itself a multiple

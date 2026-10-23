@@ -35,8 +35,7 @@ mechanically by `native/scripts/verify_raw_provenance.py`.
 - Revision: `df226ea4178ccd74245f4f13c23adddfa01411c9`
 - License: dual-licensed LGPL-2.1 / CDDL-1.0; this project elects **LGPL-2.1**.
 - Linking: statically linked into `dng_decoder_native` (and the standalone
-  `libraw_smoke` CPU-only diagnostic binary) when
-  `-DDNG_ENABLE_GENERIC_RAW=ON` (default). LGPL-2.1 static linking requires
+  `libraw_smoke` CPU-only diagnostic binary) on every platform. LGPL-2.1 static linking requires
   making relinkable object files, or the complete corresponding source,
   available to recipients of the built library. The full LibRaw source at
   the pinned revision is retained (untracked, fetched by

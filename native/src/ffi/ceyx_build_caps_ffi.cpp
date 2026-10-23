@@ -41,10 +41,6 @@
 #define CEYX_ENABLE_JXL 0
 #endif
 
-#ifndef DNG_ENABLE_GENERIC_RAW
-#define DNG_ENABLE_GENERIC_RAW 0
-#endif
-
 #if defined(_OPENMP)
 #define CEYX_HAVE_OPENMP 1
 #else
@@ -87,7 +83,7 @@ CEYX_FFI_EXPORT int ceyx_build_capabilities(const char *name) {
         return CEYX_ENABLE_JXL ? 1 : 0;
     }
     if (std::strcmp(name, "RAW") == 0) {
-        return DNG_ENABLE_GENERIC_RAW ? 1 : 0;
+        return 1;  // LibRaw is always built in
     }
     return -1;
 }

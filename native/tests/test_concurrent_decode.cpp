@@ -26,10 +26,8 @@
 #include "dng_pipeline.h"
 #include "dng_pipeline_config.h"
 #include "pipeline/concurrent_dng_host.h"
-#if DNG_CONCURRENT_TEST_GENERIC_RAW
 #include "raw_file_router.h"
 #include "raw_gpu_pipeline.h"
-#endif
 
 namespace {
 
@@ -198,7 +196,6 @@ void releaseResult(DngPipelineResult &r, uint8_t *callerOwnedBuf = nullptr) {
 bool decodeRouted(const char *path, DngPipelineResult &r,
                    uint8_t **outCallerBuf) {
   *outCallerBuf = nullptr;
-#if DNG_CONCURRENT_TEST_GENERIC_RAW
   RawRoute route = kRawRouteUnknown;
   const RawErrorCode probe_rc = raw_probe_file(path, &route);
   if (probe_rc == kRawSuccess && route == kRawRouteGeneric) {
@@ -249,7 +246,6 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
   }
   // Probe failure falls through to the DNG path on purpose: the DNG decoder
   // produces the specific error, rather than this harness inventing one.
-#endif
   // WP5: was dng_pipeline_decode_to_rgb_sized(path, 0, r), whose rgba_ptr came
   // from the native RGBA pool. With the pool retired, the DNG branch acquires
   // its output the same way the RAW branch above already does: probe, malloc a

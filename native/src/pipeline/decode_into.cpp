@@ -17,11 +17,9 @@
 #include "ceyx_orient.h"
 // mem8 v3 T12: the frozen output-format contract (CeyxOutputFormat, the plane
 // descriptor, the format-taking entry declarations) and THE sizing arithmetic.
-// Included UNCONDITIONALLY, unlike the DNG_ENABLE_GENERIC_RAW block below,
-// because the format entries must EXIST in every build for the same reason
-// this file's header records for its format-agnostic siblings: a symbol that
-// is absent in some builds ships a feature that is silently missing, whereas a
-// specific error code is diagnosable.
+// The format entries exist in every build: a symbol that is absent in some
+// builds ships a feature that is silently missing, whereas a specific error
+// code is diagnosable.
 #include "ceyx_output_format_size.h"
 #include "dng_error_codes.h"
 #include "dng_ffi_api.h"
@@ -30,10 +28,8 @@
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
 #include "../ffi/heap_page_return.h"
-#if defined(DNG_ENABLE_GENERIC_RAW)
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // R3-T4: kRawDeviceArenaAlignmentBytes
-#endif
+#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 
@@ -61,7 +57,6 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
     return 0;
   }
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
   uint32_t w = 0, h = 0;
   const RawErrorCode rc = raw_pipeline_probe_output_size(
       file_path, max_dim > 0 ? static_cast<uint32_t>(max_dim) : 0u, &w, &h);
@@ -69,9 +64,6 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
   *out_width = static_cast<int32_t>(w);
   *out_height = static_cast<int32_t>(h);
   return 0;
-#else
-  return kCeyxErrFormatUnsupportedInBuild;
-#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -158,16 +150,12 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // the two must be checked by one rule (plan §3.1). This is a performance
   // signal only: an unaligned destination degrades to the arena-staged copy
   // path (plan §4.3 "Degradation path"), it never refuses the decode.
-#if defined(DNG_ENABLE_GENERIC_RAW)
   if (out_destination_is_page_aligned) {
     const auto address = reinterpret_cast<uintptr_t>(dst);
     *out_destination_is_page_aligned =
         (address % ceyx::kRawDeviceArenaAlignmentBytes == 0) &&
         (dst_capacity % ceyx::kRawDeviceArenaAlignmentBytes == 0);
   }
-#else
-  if (out_destination_is_page_aligned) *out_destination_is_page_aligned = false;
-#endif
   return true;
 }
 
@@ -225,7 +213,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     return;
   }
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
   RawDevelopParams develop{};
   develop.exposure_ev = 0.0f;
   develop.tone_curve_strength = 1.0f;
@@ -310,10 +297,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   result->width = static_cast<int32_t>(out.width);
   result->height = static_cast<int32_t>(out.height);
   return;
-#else
-  result->error_code = kCeyxErrFormatUnsupportedInBuild;
-  return;
-#endif
 }
 
 DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,

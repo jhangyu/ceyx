@@ -26,7 +26,7 @@
 //
 // Usage: test_raw_diagnostics_freshness <generic-raw-sample>
 // The sample MUST be a generic-RAW file (e.g. a Bayer .ARW) that takes the
-// DNG_ENABLE_GENERIC_RAW route -- a .dng has no legacy RAW diagnostics
+// generic-RAW route -- a .dng has no legacy RAW diagnostics
 // channel at all (raw_last_diagnostics is RAW-route-only by design), so it
 // cannot exercise what this test checks.
 #include <cstdio>

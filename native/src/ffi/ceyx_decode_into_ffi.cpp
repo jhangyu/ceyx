@@ -1,11 +1,7 @@
 // Format-agnostic reusable-buffer entries. ALWAYS compiled: this TU is in
-// NATIVE_SOURCES via the GLOB_RECURSE at cmake/pipeline.cmake:90 and is named
-// in none of the EXCLUDE filters. The generic-RAW arm is guarded by
-// DNG_ENABLE_GENERIC_RAW, which reaches this TU through libraw_vendored's
-// INTERFACE definition (cmake/generic_raw.cmake, libraw_vendored target) — so in an
-// OFF build the SYMBOLS still exist and a RAW input gets a specific error,
-// rather than the Dart lookup finding nothing and the whole feature going
-// silently missing.
+// NATIVE_SOURCES via the GLOB_RECURSE in cmake/pipeline.cmake and is named in
+// none of the EXCLUDE filters. LibRaw is always built in, so the generic-RAW
+// arm is unconditional.
 #include "ceyx_decode_into.h"
 #include "decode_into.h"  // T5b: body lives in src/pipeline/decode_into.cpp
 
@@ -16,11 +12,9 @@
 #include "ceyx_orient.h"
 // mem8 v3 T12: the frozen output-format contract (CeyxOutputFormat, the plane
 // descriptor, the format-taking entry declarations) and THE sizing arithmetic.
-// Included UNCONDITIONALLY, unlike the DNG_ENABLE_GENERIC_RAW block below,
-// because the format entries must EXIST in every build for the same reason
-// this file's header records for its format-agnostic siblings: a symbol that
-// is absent in some builds ships a feature that is silently missing, whereas a
-// specific error code is diagnosable.
+// The format entries exist in every build: a symbol that is absent in some
+// builds ships a feature that is silently missing, whereas a specific error
+// code is diagnosable.
 #include "ceyx_output_format_size.h"
 #include "dng_error_codes.h"
 #include "dng_ffi_api.h"
@@ -28,10 +22,8 @@
 #include "dng_render_params.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
-#if defined(DNG_ENABLE_GENERIC_RAW)
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // R3-T4: kRawDeviceArenaAlignmentBytes
-#endif
+#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 #if defined(_WIN32)
@@ -39,24 +31,17 @@
 #endif
 
 namespace {
-// R4 (gpu-copy-elimination campaign): the ONE physical alignment constant the
-// pool allocator, the arena (raw_persistent_device_arena.h) and the
-// ceyx::decodeIntoPrepare probe below all agree on. Kept as a private literal
-// here (rather than including the arena header unconditionally) so this pair
-// stays compiled in every build configuration, including
-// DNG_ENABLE_GENERIC_RAW=OFF; the static_assert further down is what keeps it
-// from drifting out of sync with the arena's own constant whenever that
-// header IS available in this TU.
+// The ONE physical alignment constant the pool allocator, the arena
+// (raw_persistent_device_arena.h) and the ceyx::decodeIntoPrepare probe all
+// agree on. Kept as a private literal here; the static_assert below keeps it
+// from drifting out of sync with the arena's own constant.
 constexpr size_t kCeyxPoolAlignmentBytes = 16384;
 }  // namespace
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
 static_assert(kCeyxPoolAlignmentBytes == ceyx::kRawDeviceArenaAlignmentBytes,
               "the pool allocator's alignment must match the arena's and the "
               "ceyx::decodeIntoPrepare alignment probe's — one physical "
-              "constant, checked here whenever this TU has visibility into "
-              "the arena header");
-#endif
+              "constant");
 
 extern "C" {
 

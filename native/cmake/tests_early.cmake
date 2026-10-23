@@ -406,15 +406,13 @@ target_include_directories(ceyx_encode_harness PRIVATE ${INC_DIR})
 target_link_libraries(ceyx_encode_harness PRIVATE dng_decoder_native)
 
 # P17 T2: plain-C raw pipeline contract ABI test (raw_pipeline_contract.h).
-# Pure header test, no LibRaw/decoder dependency; not gated by
-# DNG_ENABLE_GENERIC_RAW.
+# Pure header test, no LibRaw/decoder dependency.
 add_executable(test_raw_contract_abi tests/test_raw_contract_abi.cpp)
 target_include_directories(test_raw_contract_abi PRIVATE ${INC_DIR})
 
 # P17 R2/T5: magic-byte RawFileRouter test. src/pipeline/raw_file_router.cpp is
 # already swept into dng_decoder_native by the file(GLOB_RECURSE
-# NATIVE_SOURCES ...) above (~line 348); no LibRaw/DNG SDK/Halide
-# dependency, not gated by DNG_ENABLE_GENERIC_RAW.
+# NATIVE_SOURCES ...) above; no LibRaw/DNG SDK/Halide dependency.
 add_executable(test_raw_file_router
     tests/test_raw_file_router.cpp
     src/pipeline/raw_file_router.cpp)
@@ -574,9 +572,8 @@ target_link_libraries(test_concurrent_raw_decode_wrapped PRIVATE dng_decoder_nat
 # -----------------------------------------------------------------------------
 # B1 fix (2026-08-26, round-1 review): the LibRaw/RawSpeed3 wiring below is NOT
 # a test dependency — it supplies dng_decoder_native's own usage requirements
-# (libraw/ include path, the `raw` static lib, DNG_ENABLE_GENERIC_RAW=1) for
-# src/libraw_frontend.cpp, which pipeline.cmake keeps in NATIVE_SOURCES
-# whenever DNG_ENABLE_GENERIC_RAW is ON (default ON, CMakeLists.txt:91) —
+# (libraw/ include path, the `raw` static lib) for
+# src/pipeline/libraw_frontend.cpp, which is always in NATIVE_SOURCES —
 # cross builds included. It was nevertheless sitting inside the host-only
 # `if(NOT DNG_CROSS_BUILD)` block, so the Android leg of the bare watchdog run
 # compiled libraw_frontend.cpp with no libraw include path

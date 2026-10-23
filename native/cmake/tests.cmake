@@ -8,11 +8,8 @@
 if(NOT DNG_HOST_GENERATORS_ONLY)
 
 # B1 fix: host-only guard reopened; everything from here on is test-target
-# territory again. The `endif()` at the very bottom of this file closes it, and
-# the `endif()` closing the DNG_ENABLE_GENERIC_RAW block below now closes the
-# reopened `if(DNG_ENABLE_GENERIC_RAW)` on the next line.
+# territory again. The `endif()` at the very bottom of this file closes it.
 if(NOT DNG_CROSS_BUILD)
-if(DNG_ENABLE_GENERIC_RAW)
 
     add_executable(test_libraw_frontend
         tests/test_libraw_frontend.cpp
@@ -70,11 +67,9 @@ if(DNG_ENABLE_GENERIC_RAW)
     if(DNG_LINUX_TEST_LIBS)
         target_link_libraries(test_raw_end_to_end ${DNG_LINUX_TEST_LIBS})
     endif()
-endif()
 
-# P17 T13: malformed input, resource limits, cancellation, GPU-mandatory.
+# Malformed input, resource limits, cancellation, GPU-mandatory.
 # Links the production dylib so the shared RGBA pool under test is the real one.
-if(DNG_ENABLE_GENERIC_RAW)
     add_executable(test_raw_hardening tests/test_raw_hardening.cpp)
     target_include_directories(test_raw_hardening
         PRIVATE ${INC_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
@@ -87,18 +82,14 @@ if(DNG_ENABLE_GENERIC_RAW)
     if(DNG_LINUX_TEST_LIBS)
         target_link_libraries(test_raw_hardening ${DNG_LINUX_TEST_LIBS})
     endif()
-endif()
 
-# P17 T1: CPU-only LibRaw smoke test. Links neither Halide nor
-# dng_decoder_native (spec: prove the dependency before any GPU work).
-if(DNG_ENABLE_GENERIC_RAW)
+# CPU-only LibRaw smoke test. Links neither Halide nor
+# dng_decoder_native (proves the dependency before any GPU work).
     add_executable(libraw_smoke tests/libraw_smoke.cpp)
     target_link_libraries(libraw_smoke PRIVATE libraw_vendored)
-endif()
 
 # Scaled decode gate for the LibRaw path (contract AC-2). Links the production
 # dylib so the real exported C ABI + scaled Stage4 dispatch are under test.
-if(DNG_ENABLE_GENERIC_RAW)
     add_executable(test_raw_sized_decode tests/test_raw_sized_decode.cpp)
     target_include_directories(test_raw_sized_decode PRIVATE ${INC_DIR})
     target_link_libraries(test_raw_sized_decode dng_decoder_native libraw_vendored)
@@ -110,7 +101,6 @@ if(DNG_ENABLE_GENERIC_RAW)
     if(DNG_LINUX_TEST_LIBS)
         target_link_libraries(test_raw_sized_decode ${DNG_LINUX_TEST_LIBS})
     endif()
-endif()
 
 
 # W5-4 / TD-2: Device handoff path independent test.
@@ -283,7 +273,6 @@ endif()
 # which made ARW, the workload that motivated the campaign, unmeasurable.
 # Scoped strictly to this target; DNG behaviour is unchanged (the DNG branch of
 # decodeRouted is the identical call it always made).
-if(DNG_ENABLE_GENERIC_RAW)
     target_sources(test_concurrent_decode PRIVATE
         src/pipeline/raw_file_router.cpp
         src/pipeline/raw_gpu_pipeline.cpp
@@ -317,8 +306,6 @@ if(DNG_ENABLE_GENERIC_RAW)
         # T5b: the decode-into body moved to the pipeline layer.
         src/pipeline/decode_into.cpp
         src/ffi/raw_ffi_api.cpp)
-    target_compile_definitions(test_concurrent_decode PRIVATE
-        DNG_CONCURRENT_TEST_GENERIC_RAW=1)
     target_link_libraries(test_concurrent_decode
         libraw_vendored
         ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
@@ -328,7 +315,6 @@ if(DNG_ENABLE_GENERIC_RAW)
         raw_bayer_demosaic_aot_target
         raw_xtrans_demosaic_aot_target
         raw_linear_rgb_normalize_aot_target)
-endif()
 
 # Task 1 (mutex rework): concurrency probe over the already-lock-free RAW path.
 # Measures Halide's own GPU serialisation with the DNG single-flight mutex out
@@ -568,10 +554,8 @@ target_link_libraries(test_codec_jxl PRIVATE dng_decoder_native)
 # formats through a single entry pair, so there is one target, owned by one
 # member — the shared-file contention 2b required is designed out.
 #
-# NO if(DNG_ENABLE_GENERIC_RAW) guard, deliberately: ceyx_decode_into_ffi.cpp is
-# always compiled and both ceyx_* symbols exist in every configuration. In an
-# OFF build a RAW input returns kCeyxErrFormatUnsupportedInBuild, which is the
-# behaviour AC15.8 asserts — so this target must BUILD there in order to test it.
+# ceyx_decode_into_ffi.cpp is always compiled and both ceyx_* symbols exist on
+# every platform.
 # The test prints [GAP] for any sample class it was not given.
 #
 # Placed INSIDE the NOT DNG_CROSS_BUILD guard: a target after that endif() would
@@ -589,9 +573,8 @@ target_link_libraries(test_codec_jxl PRIVATE dng_decoder_native)
 # artifact -- and "the yuv420 symbol is not in the shipped binary" is exactly
 # the silently-absent-feature failure this campaign has already paid for.
 #
-# NO if(DNG_ENABLE_GENERIC_RAW) guard, for the same reason the target below
-# carries none: the ceyx_* entries are always compiled, and the cases report
-# their own failures rather than failing to build.
+# The ceyx_* entries are always compiled, and the cases report their own
+# failures rather than failing to build.
 #
 # It reaches libjpeg through the dylib's own encode/still surface
 # (ceyx_encode_rgba8 / ceyx_still_decode_rgba), which is Y4a's INDEPENDENT
@@ -655,13 +638,9 @@ add_dependencies(test_errmap_dst_too_small dng_decoder_native)
 # --- end r5 remediation Task #3 ---
 
 # --- R6 fix: decode-into path must populate legacy RAW diagnostics ---------
-# Guarded by DNG_ENABLE_GENERIC_RAW: it calls raw_last_diagnostics(), which is
-# declared alongside raw_ffi_api.cpp's other symbols and (per pipeline.cmake's
-# NOT DNG_ENABLE_GENERIC_RAW filter above) does not exist in an OFF build's
-# dylib at all -- unlike test_ceyx_decode_into/test_errmap_dst_too_small,
-# whose ceyx_* entries are always compiled. Same shared-dylib linkage
-# rationale as those two targets.
-if(DNG_ENABLE_GENERIC_RAW)
+# It calls raw_last_diagnostics(), which is declared alongside
+# raw_ffi_api.cpp's other symbols. Same shared-dylib linkage rationale as
+# test_ceyx_decode_into and test_errmap_dst_too_small.
     add_executable(test_raw_diagnostics_freshness
         tests/test_raw_diagnostics_freshness.cpp)
     target_include_directories(test_raw_diagnostics_freshness PRIVATE
@@ -672,7 +651,6 @@ if(DNG_ENABLE_GENERIC_RAW)
         ${HALIDE_DIR}/include)
     target_link_libraries(test_raw_diagnostics_freshness dng_decoder_native)
     add_dependencies(test_raw_diagnostics_freshness dng_decoder_native)
-endif()
 # --- end R6 fix ---
 
 # --- Task 11: CI capability probe (orientation fusion) ---------------------

@@ -233,7 +233,7 @@ jobs:
             ${{ github.workspace }}/native/third_party/libraw-cmake
           key: libraw-${{ hashFiles('native/scripts/deps/fetch_libraw.py', 'native/patches/libraw/**', 'native/patches/rawspeed3/**') }}
 
-      # DNG_ENABLE_GENERIC_RAW defaults ON and cmake/tests.cmake hard-fails
+      # LibRaw is always built in and cmake/generic_raw.cmake hard-fails
       # configure without this tree, so it must be fetched before configure.
       # Line-ending handling lives in the pre-checkout step at the top of this
       # job, deliberately not here — by the time this step runs it is already

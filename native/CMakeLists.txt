@@ -86,8 +86,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party.cmake)
 # =============================================================================
 # P17 T1: Generic RAW frontend (LibRaw + bundled RawSpeed3)
 # =============================================================================
-# Option declared here (with the other early options); the actual
-# add_subdirectory/target wiring is deferred to just above the libraw_smoke
+# LibRaw + RawSpeed3 are always built, on every platform; there is no option.
+# The add_subdirectory/target wiring is deferred to just above the libraw_smoke
 # target definition, AFTER the Halide find_package() below. RawSpeed3's own
 # CMakeLists.txt mutates several global CACHE variables (WITH_OPENMP,
 # CMAKE_POLICY_VERSION_MINIMUM, etc.) as a side effect of its own configure;
@@ -96,9 +96,6 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/third_party.cmake)
 # zlib bundled inside Halide's compression support (undefined _uncompress).
 # Deferring the vendored subdirectories until after Halide is fully
 # configured avoids that ordering hazard without patching RawSpeed3 itself.
-option(DNG_ENABLE_GENERIC_RAW
-       "Build the generic (non-DNG) RAW frontend backed by LibRaw + RawSpeed3. OFF drops the raw_* and ceyx_yuv420_to_rgba8 exports, which the Dart bindings require, so the Flutter plugin cannot load with an OFF build" ON)
-
 # HEIC/HEIF decode route (spec section 7, phase 2). ON by default on platforms
 # where the vendored dist exists; OFF drops both HEIF translation units and
 # every libheif/libde265 dependency, which is the documented degradation for a
