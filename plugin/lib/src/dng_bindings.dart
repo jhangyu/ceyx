@@ -668,7 +668,6 @@ class DngNativeBindings {
   ///   3. `DNG_NATIVE_BUILD_DIR` env override — CI / custom build
   ///      directories. Not Apple-specific: it is a property of the build,
   ///      not of the OS, so every platform honours it when set.
-  ///   4. Platform.script-relative — `dart run` from repo root.
   ///
   /// The former candidate 5, a pair of absolute
   /// $HOME/project/... dev paths gated behind DNG_DEV_FALLBACK, is gone.
@@ -678,17 +677,6 @@ class DngNativeBindings {
   }) {
     final env = environment ?? Platform.environment;
     final execDir = File(Platform.resolvedExecutable).parent.path;
-
-    // Resolve the script-relative candidates (repo layout). When running a
-    // script from <repo>/app/bin, its parent is <repo>/app/bin and native/
-    // sits at the repo root, so the repo
-    // root is TWO levels up: ../../native/{dist,build}.
-    final scriptDir = Platform.script.toFilePath(windows: false);
-    final scriptParent = File(scriptDir).parent.path;
-    final scriptRelativeDist =
-        File('$scriptParent/../../native/dist/$fileName').path;
-    final scriptRelativeBuild =
-        File('$scriptParent/../../native/build/$fileName').path;
 
     // DNG_NATIVE_BUILD_DIR env override (path to the CMake build
     // directory). Read once above the platform switch so every platform
@@ -707,10 +695,6 @@ class DngNativeBindings {
       ],
       // 3. Env override: DNG_NATIVE_BUILD_DIR (CI / custom build dir)
       if (nativeBuildDir != null) '$nativeBuildDir/$fileName',
-      // 4a. Script-relative: dist artifact (dart run scenario)
-      scriptRelativeDist,
-      // 4b. Script-relative: CMake build cache (dart run scenario)
-      scriptRelativeBuild,
     ];
   }
 
