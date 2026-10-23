@@ -62,11 +62,11 @@ def assert_configure_log(
 
     `marker` (AC-2 remediation, push 8): optional, because most real call
     sites never had one -- `ASSERT <label> RC=<rc>` itself does NOT match
-    `markerdiff.MARKER_RE` (it starts with the word "ASSERT ", not a bare
+    the CI marker line shape (it starts with the word "ASSERT ", not a bare
     `NAME=`/`RC=`), and that was ALREADY TRUE of every real call site's
     original pre-migration shell (`echo "ASSERT ... RC=${rc}"`) -- so most
-    callers lost nothing when they migrated here, because there was nothing
-    markerdiff-visible to lose. Exactly one real call site
+    callers lost nothing when they migrated here, because there was no
+    marker to lose. Exactly one real call site
     (macos_build.yml's LCMS2 configure-log assert) had a SECOND, separate
     bare-marker echo after its ASSERT line (`echo
     "LCMS_CONFIGURE_RC=${LCMS_RC}"`) that this module's collapse silently

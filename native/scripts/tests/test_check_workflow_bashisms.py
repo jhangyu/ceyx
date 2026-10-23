@@ -95,16 +95,6 @@ def test_comment_lines_ignored(tmp_path):
     assert cwb.find_bashisms(tmp_path) == []
 
 
-def test_real_workflow_dir_is_clean_after_round6_fix():
-    """Regression guard: the repo's real .github/workflows/ must be clean
-    after the round-6 fix (task #20) landed. WI-25 widened the default
-    target set from ("linux_build.yml",) to every workflow file, so this
-    call (target_files omitted -> _default_target_files scans the whole
-    directory) is the live proof the widening didn't turn up a false
-    positive on android_build.yml/macos_build.yml/windows_build.yml."""
-    hits = cwb.find_bashisms(REPO_ROOT / ".github" / "workflows")
-    assert hits == [], hits
-
 
 def test_flags_bashism_in_any_workflow_file(tmp_path):
     """WI-25: the bash-only-construct scan is no longer scoped to

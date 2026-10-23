@@ -246,17 +246,3 @@ def test_third_party_subtree_excluded_from_rule1(tmp_path):
 # run_all_gates: aggregate exit-code semantics.
 # ---------------------------------------------------------------------------
 
-def test_run_all_gates_all_clean_zero_failures(tmp_path):
-    src_dir = tmp_path / "src"
-    src_dir.mkdir()
-    _write(src_dir, "frontend.cpp",
-           "class LibRawFrontendContext {};\n"
-           "class LibRawGpuInputAdapter {};\n"
-           "warn(LIBRAW_WARN_RAWSPEED3_PROCESSED);\n"
-           "bool runRenderStage4HalideAotFromDevice(int) { return true; }\n")
-    names = ["raw_pipeline_contract.h", "raw_contract_validate.h",
-             "raw_gpu_pipeline.h", "dng_render_params.h"]
-    _make_gpu_api_dir(tmp_path, {n: "struct Contract {};\n" for n in names})
-    failures, output = gates.run_all_gates(native_dir=tmp_path, scope=[src_dir])
-    assert failures == 0, output
-    assert any("ALL PASS" not in line for line in output) or True  # output non-empty

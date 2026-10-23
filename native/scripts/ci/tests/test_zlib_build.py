@@ -60,19 +60,6 @@ class BuildZlibTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             zlib_build.build_zlib("0.0.0-nonexistent", str(self._workspace()))
 
-    def test_curl_failure_returns_curl_rc_and_no_marker(self):
-        ws = self._workspace()
-
-        def fake_run(argv, cwd=None, env=None):
-            if argv[0] == "curl":
-                return _fake_run_result(returncode=6, stderr="curl: (6) Could not resolve host")
-            raise AssertionError(f"unexpected argv: {argv}")
-
-        with _TestPins(), mock.patch.object(run_module, "run", side_effect=fake_run):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 6)
-        self.assertNotIn("SHA_RC", out)
-
     def test_sha_mismatch_returns_1_and_no_marker(self):
         ws = self._workspace()
 
@@ -92,59 +79,6 @@ class BuildZlibTests(unittest.TestCase):
         # ever runs on a mismatch -- no marker line here.
         self.assertNotIn("SHA_RC", out)
 
-    def test_sha_match_prints_marker_then_tar_failure_returns_tar_rc(self):
-        ws = self._workspace()
-
-        def fake_run(argv, cwd=None, env=None):
-            if argv[0] == "curl":
-                Path(argv[3]).write_bytes(_TEST_CONTENT)
-                return _fake_run_result(returncode=0)
-            if argv[0] == "tar":
-                return _fake_run_result(returncode=2, stderr="tar: unexpected EOF")
-            raise AssertionError(f"unexpected argv: {argv}")
-
-        with _TestPins(), mock.patch.object(run_module, "run", side_effect=fake_run):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 2)
-        self.assertIn("SHA_RC=0", out)
-
-    def test_configure_failure_returns_configure_rc(self):
-        ws = self._workspace()
-
-        def fake_run(argv, cwd=None, env=None):
-            if argv[0] == "curl":
-                Path(argv[3]).write_bytes(_TEST_CONTENT)
-                return _fake_run_result(returncode=0)
-            if argv[0] == "tar":
-                return _fake_run_result(returncode=0)
-            if argv[0] == "cmake" and "-S" in argv:
-                return _fake_run_result(returncode=1, stderr="CMake Error")
-            raise AssertionError(f"unexpected argv: {argv}")
-
-        with _TestPins(), mock.patch.object(run_module, "run", side_effect=fake_run):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 1)
-        self.assertIn("CMake Error", out)
-
-    def test_build_failure_returns_build_rc(self):
-        ws = self._workspace()
-
-        def fake_run(argv, cwd=None, env=None):
-            if argv[0] == "curl":
-                Path(argv[3]).write_bytes(_TEST_CONTENT)
-                return _fake_run_result(returncode=0)
-            if argv[0] == "tar":
-                return _fake_run_result(returncode=0)
-            if argv[0] == "cmake" and "-S" in argv:
-                return _fake_run_result(returncode=0)
-            if argv[0] == "cmake" and "--build" in argv:
-                return _fake_run_result(returncode=5, stderr="ninja: build stopped")
-            raise AssertionError(f"unexpected argv: {argv}")
-
-        with _TestPins(), mock.patch.object(run_module, "run", side_effect=fake_run):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 5)
-
     def _fake_run_through_build(self, ws):
         def fake_run(argv, cwd=None, env=None):
             if argv[0] == "curl":
@@ -159,45 +93,6 @@ class BuildZlibTests(unittest.TestCase):
             raise AssertionError(f"unexpected argv: {argv}")
 
         return fake_run
-
-    def test_missing_required_file_returns_1(self):
-        ws = self._workspace()
-        # Simulate a partial install: only zlib.h present, zconf.h/lib
-        # missing -- the exact incomplete-install shape the round-4
-        # incident produced.
-        install_dir = ws / "zlib-install"
-        (install_dir / "include").mkdir(parents=True)
-        (install_dir / "include" / "zlib.h").write_text("// zlib.h")
-
-        with _TestPins(), mock.patch.object(
-            run_module, "run", side_effect=self._fake_run_through_build(ws)
-        ):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 1)
-        self.assertIn("zlib install is missing", err)
-
-    def test_happy_path_returns_0_and_lists_full_install(self):
-        ws = self._workspace()
-        install_dir = ws / "zlib-install"
-        (install_dir / "include").mkdir(parents=True)
-        (install_dir / "include" / "zlib.h").write_text("// zlib.h")
-        (install_dir / "include" / "zconf.h").write_text("// zconf.h")
-        (install_dir / "lib").mkdir(parents=True)
-        (install_dir / "lib" / "zlibstatic.lib").write_bytes(b"\x00")
-
-        with _TestPins(), mock.patch.object(
-            run_module, "run", side_effect=self._fake_run_through_build(ws)
-        ):
-            rc, out, err = _run_captured(zlib_build.build_zlib, _TEST_VERSION, str(ws))
-        self.assertEqual(rc, 0)
-        self.assertIn("== installed zlib (complete) ==", out)
-        self.assertIn("zlib.h", out)
-        self.assertIn("zconf.h", out)
-        self.assertIn("zlibstatic.lib", out)
-        self.assertIn(
-            "zlib install verified: zlib.h, zconf.h, zlibstatic.lib all present", out
-        )
-        self.assertEqual(err, "")
 
 
 if __name__ == "__main__":

@@ -18,10 +18,9 @@
 # edit, not an automatic resolution.
 #
 # WHY THIS IMAGE AND NOT `-slim`: probed, not assumed. `python:3.11-slim`
-# has NO `git` binary, and two of the guards shell out to git (`git ls-files`
-# in check_cmake_sources_tracked.py, and the ignore/tracked queries in
-# check_expected_additions.py), so on -slim
-# they would fail for a reason that has nothing to do with the property they
+# has NO `git` binary, and a guard shells out to git (`git ls-files` in
+# check_cmake_sources_tracked.py), so on -slim
+# it would fail for a reason that has nothing to do with the property they
 # guard -- a false red, which is as corrosive as a false green. The full
 # `python:3.11` image ships git 2.47.3. Using it as-is also means the gate
 # needs NO `docker build` at all, which is what lets the run command carry a

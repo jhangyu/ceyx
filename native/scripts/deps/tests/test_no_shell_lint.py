@@ -29,9 +29,7 @@ def _iter_python_files(root: Path):
         # to this project's Python-3/no-shell rules.
         # Skip our own test files: they deliberately contain bad-pattern
         # fixtures (bare-string argv, pipe/grep tokens) as negative-test
-        # data for the OTHER tests in this package (e.g. test_run.py's
-        # TestRunArgvDiscipline/TestRunPipeDiscipline feed exactly these
-        # strings to run.run() to assert it rejects them). This scan is
+        # data for the OTHER tests in this package. This scan is
         # for production code under native/scripts/, not test fixtures.
         parts = path.parts
         if "__pycache__" in parts or "tmp" in parts:

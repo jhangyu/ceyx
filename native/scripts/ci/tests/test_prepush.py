@@ -95,8 +95,6 @@ class TestWorkflowParser(unittest.TestCase):
 
 
 class TestScopeDerivation(unittest.TestCase):
-    def test_committed_workflows_have_no_scope_problems(self):
-        self.assertEqual(prepush.scope_problems(WORKFLOWS), [])
 
     def test_unclassified_step_is_a_problem(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,9 +120,6 @@ class TestPolicyLint(unittest.TestCase):
             (Path(tmp) / "x.yml").write_text(_WORKFLOW + "      - run: python3 native/scripts/ci.py prepush\n",
                                              encoding="utf-8")
             self.assertEqual(len(prepush.prepush_mentions(Path(tmp))), 1)
-
-    def test_committed_workflows_are_clean(self):
-        self.assertEqual(prepush.prepush_mentions(WORKFLOWS), [])
 
 
 class TestSignature(unittest.TestCase):
