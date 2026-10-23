@@ -16,7 +16,7 @@
 // timestamps (true execution), as opposed to the host-side encode+commit
 // window a host timer measures (halide_metal_run commits and never waits).
 //
-// ABI: log-only, per lead ruling 1 (spec §0.3). No FFI struct grows; the
+// ABI: log-only. No FFI struct grows; the
 // RawTimingDiagnostics ABI is frozen. Output goes to stderr as key=value
 // lines and is consumed by offline analysis scripts, never by Dart.
 //
@@ -35,7 +35,7 @@
 //   * A MTLCommandQueue is serial: command buffers committed on it complete in
 //     commit order. Submission index is therefore a per-lane monotonic counter
 //     incremented in completion order and equals commit order. Stages are
-//     labelled by that index, never guessed from duration (spec §3.3).
+//     labelled by that index, never guessed from duration.
 //   * All shared state is behind one mutex held for bookkeeping only; nothing
 //     Metal-blocking happens under it.
 //
@@ -232,7 +232,7 @@ int halide_metal_command_buffer_completion_handler(
   // by reading a flag rather than by guessing a plausibility threshold.
   const int valid = (start_s > 0.0 && end_s >= start_s) ? 1 : 0;
 
-  // Fixed key order, one line per submission, stderr (spec §3.4). start/end are
+  // Fixed key order, one line per submission, stderr. start/end are
   // absolute seconds on the GPU timebase so an analysis pass can compute the
   // UNION of overlapping intervals rather than their sum — overlapping buffers
   // must not be double-counted.

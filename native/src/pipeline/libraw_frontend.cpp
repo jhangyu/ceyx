@@ -23,7 +23,7 @@ int openFileUtf8(LibRaw &processor, const char *file_path) {
 
 }  // namespace
 
-// Policy note (spec section 6.3.6): LIBRAW_RAWSPEEDV3_IGNOREERRORS is
+// Policy note: LIBRAW_RAWSPEEDV3_IGNOREERRORS is
 // deliberately NEVER set. Enabling it would let warning-flagged RawSpeed
 // results through, and the spec forbids a worker turning it on just to make a
 // sample pass. This comment is the single occurrence of that identifier in
@@ -112,7 +112,7 @@ struct LibRawFrontendContext::Impl {
     // decode cannot open the same file with different decoder selection or a
     // different memory ceiling and then read different geometry from it. Also
     // records the flags into diag, which is where observability reads them.
-    // Step 1 of the normative sequence in spec section 6.2.
+    // Step 1 of the normative open-and-unpack sequence.
     void applyOpenTimeParams() {
         auto& params = processor.imgdata.rawparams;
         unsigned flags = 0;
@@ -130,7 +130,7 @@ struct LibRawFrontendContext::Impl {
         params.use_rawspeed = static_cast<int>(flags);
         diag.rawspeed_flags = flags;
 
-        // Resource ceiling before any allocation (spec section 10.2).
+        // Resource ceiling before any allocation.
         params.max_raw_memory_mb = kRawMaxRawMemoryMb;
     }
 };
@@ -138,7 +138,7 @@ struct LibRawFrontendContext::Impl {
 LibRawFrontendContext::LibRawFrontendContext() : impl_(new Impl()) {}
 
 LibRawFrontendContext::~LibRawFrontendContext() {
-    // Destruction order (spec section 5.1.7): the caller has already waited for
+    // Destruction order: the caller has already waited for
     // GPU completion; we invalidate the views, then recycle, then let the
     // processor destructor close everything LibRaw owns (including, upstream,
     // its internal RawSpeed handle).
@@ -180,7 +180,7 @@ void LibRawFrontendContext::recycle() {
 
 // Steps 1-2 of the normative sequence and nothing else. See the contract
 // on the declaration in libraw_frontend.h for why this is not a split of the
-// single unpack() call spec section 6.2 protects.
+// single unpack() call that sequence protects.
 RawErrorCode LibRawFrontendContext::open_metadata_only(const char* file_path) {
     if (!file_path || file_path[0] == '\0') return kRawErrNullPath;
 
@@ -242,7 +242,7 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
         return kRawErrParseFailed;
     }
 
-    // Cancellation poll between open_file and unpack (spec section 10.4). This
+    // Cancellation poll between open_file and unpack. This
     // is the cheapest place to abort: the header is parsed but the pixel
     // allocation has not happened yet. There is no lock here by design.
     if (impl_->cancelled()) {
@@ -252,7 +252,7 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
 
     // Step 3: ONE unpack() call. LibRaw tries RawSpeed3 when eligible and falls
     // back to the selected native load_raw inside this same call. The project
-    // must never split this into tryRawSpeed()/tryLibRaw() (spec section 6.2).
+    // must never split this into tryRawSpeed()/tryLibRaw().
     const int unpack_rc = impl_->processor.unpack();
     impl_->diag.raw_unpack_ms = dng_timing::elapsed_ms(
         t0, std::chrono::high_resolution_clock::now());
@@ -307,8 +307,8 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
         view.components_per_pixel = 1;
     } else {
         // x3f_load_raw sets S.raw_pitch = raw_width * 3 * sizeof(ushort), so
-        // the stride below is still read from raw_pitch and never recomputed
-        // (spec section 6.4.2) - it simply already accounts for 3 components.
+        // the stride below is still read from raw_pitch and never recomputed;
+        // it simply already accounts for 3 components.
         view.plane.data = rawdata.color3_image;
         view.plane.pixel_stride_bytes = 6;
         view.components_per_pixel = 3;
@@ -328,7 +328,7 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
     view.flip = sizes.flip;
 
     // Step 6: metadata only from LibRaw public data. Everything below aliases
-    // the processor's memory; nothing is copied (spec section 6.4.3).
+    // the processor's memory; nothing is copied.
     const auto& idata = impl_->processor.imgdata.idata;
     const auto& color = impl_->processor.imgdata.color;
     view.colors = static_cast<uint32_t>(idata.colors);
@@ -344,13 +344,13 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
     view.as_shot_wb_applied =
         static_cast<uint32_t>(color.as_shot_wb_applied != 0);
     // Measured immediately post-unpack(), before any
-    // postprocessing call this project never makes (spec section 13.1).
+    // postprocessing call this project never makes.
     view.vendor_curve_applied = static_cast<uint32_t>(
         raw_frontend_vendor_curve_applied(color.curve, 0x10000));
     // ioparams, not idata: raw_color lives in internal_output_params, which
     // unpack() memmoves into rawdata.ioparams (unpack.cpp:504-510) once the
     // pixels are decoded. Reading it from there rather than from the private
-    // libraw_internal_data keeps this a public-API read (spec section 6.4.3).
+    // libraw_internal_data keeps this a public-API read.
     view.raw_color = static_cast<uint32_t>(
         impl_->processor.imgdata.rawdata.ioparams.raw_color);
     view.black_scalar = color.black;

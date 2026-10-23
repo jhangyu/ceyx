@@ -115,8 +115,7 @@ int raw_bayer_demosaic_aot(const uint16_t* src, uint32_t width, uint32_t height,
     const uint32_t bw = black_repeat_width ? black_repeat_width : 1;
     const uint32_t bh = black_repeat_height ? black_repeat_height : 1;
 
-    // Stride-aware wrap: no host repack even when raw_pitch > width*2
-    // (spec section 5.2.1).
+    // Stride-aware wrap: no host repack even when raw_pitch > width*2.
     halide_dimension_t src_dims[2] = {
         {0, static_cast<int32_t>(width), 1, 0},
         {0, static_cast<int32_t>(height),
@@ -219,8 +218,7 @@ int raw_xtrans_demosaic_aot(const uint16_t* src, uint32_t width, uint32_t height
     const uint32_t bw = black_repeat_width ? black_repeat_width : 1;
     const uint32_t bh = black_repeat_height ? black_repeat_height : 1;
 
-    // Stride-aware wrap: no host repack even when raw_pitch > width*2
-    // (spec section 5.2.1).
+    // Stride-aware wrap: no host repack even when raw_pitch > width*2.
     halide_dimension_t src_dims[2] = {
         {0, static_cast<int32_t>(width), 1, 0},
         {0, static_cast<int32_t>(height),

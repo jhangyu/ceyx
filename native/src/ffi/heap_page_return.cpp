@@ -147,7 +147,7 @@ ColdHandoff handoff_cold_pages() {
   if (ok > 0) return ColdHandoff::ran;
   return (einval > 0 && other == 0) ? ColdHandoff::unavailable : ColdHandoff::refused;
 #elif defined(__APPLE__)
-  // APPROVED technically-unreachable exception (spec §9 OQ-1): MADV_PAGEOUT is
+  // APPROVED technically-unreachable exception: MADV_PAGEOUT is
   // "internal only" (ENOTSUP), VM_BEHAVIOR_PAGEOUT "development only".
   return ColdHandoff::unavailable;
 #else

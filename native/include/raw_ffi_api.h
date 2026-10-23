@@ -77,7 +77,7 @@ typedef struct RawColorDiagnostics {
 int32_t raw_last_color_diagnostics(RawColorDiagnostics *out);
 
 /* Sub-timing diagnostics channel, additive and separate from
- * RawDecodeDiagnostics (frozen -- Dart-visible layout, spec section 12) and
+ * RawDecodeDiagnostics (frozen -- Dart-visible layout) and
  * from RawColorDiagnostics above. New symbol, new struct, so no existing ABI
  * moves and no Dart file is touched.
  *

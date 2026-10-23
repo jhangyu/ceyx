@@ -1,7 +1,7 @@
 #ifndef RAW_FILE_ROUTER_H_
 #define RAW_FILE_ROUTER_H_
 
-/* Magic-byte probe: DNG vs non-DNG, and nothing else (spec section 6.1).
+/* Magic-byte probe: DNG vs non-DNG, and nothing else.
  *
  * The probe must NOT judge camera vendor, CFA layout, or RawSpeed support
  * status - those belong to the decoder. It must not consult the file

@@ -132,7 +132,7 @@ int32_t heifDecodePrimaryRgba(const char *path, int32_t max_dim,
   options.options = heif_decoding_options_alloc();
   if (!options.options) return kHeifErrAllocationFailed;
   // 10/12-bit HEIC (iPhone HDR) must arrive as 8-bit: everything downstream of
-  // DecodedRgba is RGBA8 (spec section 11 parks 16-bit display precision).
+  // DecodedRgba is RGBA8 (16-bit display precision is parked).
   options.options->convert_hdr_to_8bit = 1;
   // ignore_transformations is left at its default 0 on purpose: libheif
   // applies irot/imir, which is what makes the reported orientation 1.

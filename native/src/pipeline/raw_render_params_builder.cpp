@@ -71,7 +71,7 @@ bool raw_build_render_params(const RawGpuInput& input,
                               const RawDevelopParams& develop,
                               RenderParams& params) {
     if (develop.output_space != kRawOutputColorSpaceSrgb) return false;
-    // Never invent a matrix (spec section 4.1.9). This route delivers 3-colour
+    // Never invent a matrix. This route delivers 3-colour
     // Bayer / X-Trans only, so a non-3x3 transform is unsupported rather than
     // silently reinterpreted -- m[] is row-major with in_cols stride, so
     // reading a 3x4 as a 3x3 would scramble the coefficients.
@@ -173,7 +173,7 @@ bool raw_build_render_params(const RawGpuInput& input,
     //
     // The darkness
     // defect's root cause is that LibRaw's own auto-brighten gain -- which
-    // only runs inside the forbidden dcraw_process call (spec §13.1) -- is
+    // only runs inside the forbidden dcraw_process call -- is
     // never applied on this route. develop.auto_exposure_ev is the adapter's
     // own histogram-estimator replacement (raw_auto_exposure.h), already
     // guaranteed 0.0f when auto_exposure_mode is off or the estimate was not

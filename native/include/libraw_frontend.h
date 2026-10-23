@@ -1,7 +1,7 @@
 #ifndef LIBRAW_FRONTEND_H_
 #define LIBRAW_FRONTEND_H_
 
-// The single generic (non-DNG) decoder owner (spec section 2.3).
+// The single generic (non-DNG) decoder owner.
 //
 // This class owns exactly one LibRaw processor per decode request and calls
 // open_file() + unpack(). RawSpeed3 is LibRaw's *internal* first choice inside
@@ -9,7 +9,7 @@
 // RawSpeed error to dispatch load_raw itself, and never reopens the file.
 //
 // No LibRaw type appears in this header: callers get a plain-C view. That is
-// what keeps the GPU boundary decoder-agnostic (spec section 2.5).
+// what keeps the GPU boundary decoder-agnostic.
 
 #include <cstddef>
 #include <cstdint>
@@ -78,8 +78,7 @@ struct LibRawRawView {
     // Vendor-curve double-apply probe. 1 when
     // imgdata.color.curve is non-identity at the point this view is built
     // (immediately after unpack(), before any LibRaw postprocessing call --
-    // this project never invokes LibRaw's CPU render path in production,
-    // spec section 13.1). Measured, not assumed: color.curve is LibRaw-internal
+    // this project never invokes LibRaw's CPU render path in production). Measured, not assumed: color.curve is LibRaw-internal
     // and NOT populated by every vendor decoder at unpack() time (grep of
     // third_party/libraw/src/decoders shows only decoders_libraw_dcrdefs.cpp's
     // Nikon Coolscan path and decoders_libraw.cpp's Kodak path write it during
@@ -98,7 +97,7 @@ struct LibRawRawView {
 // curve returns false (nothing to detect).
 bool raw_frontend_vendor_curve_applied(const uint16_t* curve, size_t count);
 
-// Ceiling handed to LibRaw before open_file (spec section 10.2).
+// Ceiling handed to LibRaw before open_file.
 #define kRawMaxRawMemoryMb 4096
 
 // Acceptance gate for "the U16 mosaic pixels really live in rawdata.raw_image"
@@ -145,7 +144,7 @@ class LibRawFrontendContext {
 
     void set_forced_backend(RawForcedBackend backend);
 
-    // Cancellation poll (spec section 10.4). A non-zero return from `poll`
+    // Cancellation poll. A non-zero return from `poll`
     // aborts the decode; open_and_unpack then reports kRawErrKernelFailed with
     // the processor recycled and nothing borrowed.
     //
@@ -156,7 +155,7 @@ class LibRawFrontendContext {
     // hot path.
     void set_cancel_hook(int (*poll)(void* user_data), void* user_data);
 
-    // Steps 1-6 of the normative sequence in spec section 6.2.
+    // Steps 1-6 of the normative open-and-unpack sequence.
     RawErrorCode open_and_unpack(const char* file_path);
 
     // Steps 1-2 of that same normative sequence ONLY — the raw-decode
@@ -185,7 +184,7 @@ class LibRawFrontendContext {
     bool is_open() const;
 
     // Valid only while is_open(). The owning context must outlive every GPU
-    // command that reads these pixels (spec section 5.1.5).
+    // command that reads these pixels.
     const LibRawRawView& raw_view() const;
 
     const RawDecodeDiagnostics& diagnostics() const;

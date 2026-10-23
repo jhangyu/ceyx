@@ -357,7 +357,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
 
     if (v.filters == 9) {
         // X-Trans: keep the whole 6x6. Collapsing to filters==9 is the bug
-        // spec section 3.3.2 exists to prevent.
+        // the layout classification exists to prevent.
         if (!v.xtrans_pattern) {
             if (reason_out && reason_cap) {
                 std::snprintf(reason_out, reason_cap,
@@ -418,7 +418,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
         layout.cfa_pattern_count = 4;
     } else {
         // filters == 0: not a CFA sensor. components_per_pixel alone never
-        // decides this (spec section 3.3.4) - sample_model does.
+        // decides this - sample_model does.
         layout.sample_model = (v.colors == 1)   ? kRawSampleModelMonochrome
                             : (v.colors >= 3)   ? kRawSampleModelLinearRgb
                                                 : kRawSampleModelUnknown;
@@ -497,7 +497,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
     g_adapter_color_diag.vendor_curve_applied = v.vendor_curve_applied;
 
     // --- automatic exposure baseline (LibRaw's own CPU render entry point
-    // (the forbidden dcraw_process call, spec §13.1) is never invoked here, so
+    // (the forbidden dcraw_process call) is never invoked here, so
     // LibRaw's own auto-brighten gain never applies -- this ports the
     // histogram estimator (raw_auto_exposure.h) as our own replacement) ------
     // Per-format: CFA layouts (Bayer 2x2, X-Trans 6x6) feed the estimator's
@@ -506,7 +506,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
     // (interleaved). Any layout the estimator cannot classify reports
     // kUnsupportedLayout, and auto_exposure_ev is left at its zero-initialised
     // default with the reason preserved in out_develop's diagnostics path --
-    // never a fabricated value, spec section 4.1.9.
+    // never a fabricated value.
     out_develop->auto_exposure_ev = 0.0f;
     if (out_develop->auto_exposure_mode == kRawAutoExposureOn &&
         v.plane.data != nullptr) {
@@ -643,7 +643,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
     out_develop->output_space = kRawOutputColorSpaceSrgb;
     out_develop->max_output_long_edge = 0;
 
-    // Validation is not optional (spec section 6.2 step 8).
+    // Validation is not optional (step 8 of the normative sequence).
     return raw_validate_gpu_input(out_input, reason_out, reason_cap);
 }
 
@@ -685,7 +685,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
                                   size_t reason_cap) {
     if (!out) return kRawCameraMatrixRouteNone;
     RawColorTransform& xf = *out;
-    xf.valid = 0;   // never substitute an identity (spec section 4.1.9)
+    xf.valid = 0;   // never substitute an identity
 
     // AC-2.3 (design section 2.3): 4-colour sensors (CMYG / RGBE / Foveon
     // Quattro) have no supported 3x3 camera->PCS path. rgb_cam is genuinely 3x4

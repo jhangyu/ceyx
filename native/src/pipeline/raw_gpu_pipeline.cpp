@@ -205,7 +205,7 @@ class RgbaCheckoutGuard {
     size_t bytes_;
 };
 
-// Trust-boundary extent check (spec section 10.1). Every product is formed in
+// Trust-boundary extent check. Every product is formed in
 // uint64_t, because the whole point is to catch the value that would wrap the
 // narrower type the allocator uses. Returns false when the extent must never
 // reach an allocator.
@@ -630,7 +630,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     int32_t red_x = 0, red_y = 0;
     if (!raw_bayer_phase_from_pattern(&input.layout, &red_x, &red_y)) {
         // No RGGB fallback on purpose: a guessed phase silently mis-colours the
-        // image (spec section 3.3.5).
+        // image.
         return kRawErrLayoutUnsupported;
     }
 
@@ -692,7 +692,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         src_host_ptr = static_cast<const uint16_t*>(zero_copy_src_host);
     }
 
-    // Borrowed, stride-aware wrap: no host copy (spec section 5.2.1).
+    // Borrowed, stride-aware wrap: no host copy.
     halide_dimension_t src_dims[2] = {
         {0, static_cast<int32_t>(w), 1, 0},
         {0, static_cast<int32_t>(h),
@@ -707,8 +707,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // Interleaved RGB16 intermediate, byte-identical in shape to the DNG
     // route's device-handoff buffer (demosaic_warp_rectilinear_halide_dispatch in
     // src/pipeline/dng_warp_halide.cpp). Left
-    // device-dirty for the handoff, so there is no GPU->host->GPU round trip
-    // (spec section 5.2.3). The host allocation that used to
+    // device-dirty for the handoff, so there is no GPU->host->GPU round trip. The host allocation that used to
     // sit here unconditionally is gone on the arena path — makeStage3Buffer
     // binds the lane arena's device region onto a host-null buffer and only
     // falls back to a host allocation when the arena cannot supply one. Read
@@ -1024,7 +1023,7 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
                              const RawDevelopParams& develop,
                              RawPipelineResult& out) {
     // Driven by the VALIDATED descriptor only: never by a decoder's mosaic
-    // shorthand and never by a camera make/model test (spec section 6.4.5).
+    // shorthand and never by a camera make/model test.
     // raw_classify_layout has already accepted the arrangement; this guard is
     // the local precondition of the fixed-size copy below.
     if (!input.layout.cfa_pattern || input.layout.cfa_pattern_count != 36) {
@@ -1209,7 +1208,7 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
 // source wrap is 3-D (dim 0 stride 3, dim 2 stride 1) rather than a 2-D mosaic;
 // the kernel is the normalize-only pre-pass; and the black term is the
 // per-component vector. There is NO demosaic here -- an X3F pixel already
-// carries all three components (spec section 4.2).
+// carries all three components.
 //
 // Explicit dispatch decision: raw_frontend_pixels_live_in_color3_image
 // (libraw_frontend.cpp) accepts ANY LibRaw decode with filters==0 && colors==3,
@@ -1414,7 +1413,7 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
                                          const RawDevelopParams& develop,
                                          RawPipelineResult& out) {
     // Trust-boundary ceiling FIRST, before the validator and before anything
-    // allocates (spec section 10.1, precedence per section 9): a declared
+    // allocates: a declared
     // extent this large must never reach an allocator, whatever else is wrong
     // with the file. The crop is checked too because it drives the RGBA
     // allocation independently of the source plane.
@@ -1438,7 +1437,7 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // Scaled/sized decode has no AOT on the split (Vulkan/Android/Linux) build,
-    // and the raw path has no host SDK fallback (spec section 2.6). Reject a
+    // and the raw path has no host SDK fallback. Reject a
     // sized request that would actually downscale — matching the DNG path's
     // documented rejection (linux-vulkan-handover.md §3 / AC-D1) rather than
     // silently returning full resolution, which would violate the caller's
@@ -1474,7 +1473,7 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
     out.diag.cfa_repeat_height = input.layout.cfa_repeat_height;
     out.diag.gpu_backend = currentGpuBackend();
 
-    // No CPU render fallback exists (spec section 2.6), so an unavailable GPU
+    // No CPU render fallback exists, so an unavailable GPU
     // is an explicit error rather than a slower path.
     //
     // Placement note (deviation from the plan's step 4b, lead-approved): the
@@ -1494,7 +1493,7 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
     }
 
     // Dispatch is a switch with NO fallthrough to a kernel: an unlisted class
-    // can never reach the Bayer path by accident (spec section 13.1).
+    // can never reach the Bayer path by accident.
     const RawLayoutClass cls = raw_classify_layout(&input.layout);
     RawErrorCode rc = kRawErrLayoutUnsupported;
     switch (cls) {
@@ -1615,7 +1614,7 @@ RawErrorCode decodeFileImpl(const char* file_path,
         return out.error;
     }
 
-    // Poll 1 of 4 (spec section 10.4): after the probe, before the decoder is
+    // Poll 1 of 4: after the probe, before the decoder is
     // opened. Nothing has been allocated yet, so this is a free abort. The DNG
     // route above returns before this point on purpose - its cancellation and
     // teardown behaviour is unchanged by this round.
@@ -1723,7 +1722,7 @@ RawErrorCode decodeFileImpl(const char* file_path,
     // raw_pipeline_decode_to_rgba is entered, cancellation is deliberately NOT
     // observed: the shared Stage4 call blocks until the GPU command completes,
     // and returning earlier would let ctx destruct - freeing the borrowed
-    // pixels a Metal command is still reading (spec section 5.2.5). Cancelling
+    // pixels a Metal command is still reading. Cancelling
     // mid-dispatch would trade a slow decode for a use-after-free.
     if (cancelRequested(cancel)) {
         out.error = kRawErrCancelled;
@@ -1833,7 +1832,7 @@ RawErrorCode raw_pipeline_decode_file_forced_into(const char* file_path,
 }
 
 int raw_pipeline_gpu_available() {
-    // Test override first: the GPU-mandatory contract (spec section 2.6) is
+    // Test override first: the GPU-mandatory contract is
     // unreachable on working hardware otherwise, and an untested error branch
     // is an untested error branch. Read once per decode, through the same
     // getenv discipline PipelineConfig already uses, and consulted nowhere

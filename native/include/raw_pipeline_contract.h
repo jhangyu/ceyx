@@ -2,7 +2,7 @@
 #define RAW_PIPELINE_CONTRACT_H_
 
 /* Plain-C anti-corruption boundary between any RAW decoder frontend and the
- * shared Halide GPU pipeline (spec section 2.5).
+ * shared Halide GPU pipeline.
  *
  * HARD RULE: this header must never include or name a DNG SDK, LibRaw,
  * RawSpeed or Halide type. The moment a decoder-specific pointer appears here,
@@ -149,7 +149,7 @@ typedef enum RawErrorCode {
     kRawErrDstTooSmall = -213
 } RawErrorCode;
 
-/* Read-only borrowed view. Never owns the buffer (spec section 5.1.2). */
+/* Read-only borrowed view. Never owns the buffer. */
 typedef struct RawPlaneView {
     const void* data;
     size_t byte_size;
@@ -166,7 +166,7 @@ typedef struct RawRect {
     uint32_t height;
 } RawRect;
 
-/* DNG SDK CFA repeat ceiling (dng_sdk_limits.h); spec section 3.3.3. */
+/* DNG SDK CFA repeat ceiling (dng_sdk_limits.h). */
 #define kRawMaxCfaRepeat 8
 #define kRawMaxCfaPatternCount (kRawMaxCfaRepeat * kRawMaxCfaRepeat)
 
@@ -193,7 +193,7 @@ typedef struct RawBlackLevelPattern {
 
 /* Row-major out_rows x in_cols, out_rows <= 3, in_cols <= 4.
  * valid == 0 means the camera matrix is absent; downstream must NOT invent
- * one (spec section 4.1.9). */
+ * one. */
 typedef struct RawColorTransform {
     int32_t valid;
     uint32_t out_rows;
@@ -214,8 +214,7 @@ typedef struct RawGpuInput {
     float as_shot_neutral[4];
     RawColorTransform camera_to_pcs;
 
-    /* Observability only. Nothing downstream may branch on this
-     * (spec section 6.5). */
+    /* Observability only. Nothing downstream may branch on this. */
     RawDecoderBackend decoder_backend;
 
     /* Per-COMPONENT black level, indexed by component number (0,1,2 for R,G,B),
@@ -327,7 +326,7 @@ typedef struct RawDevelopParams {
     int32_t output_format = 0;
 } RawDevelopParams;
 
-/* Every field required by spec section 6.5. */
+/* Every field the contract log line requires. */
 typedef struct RawDecodeDiagnostics {
     RawFrontend frontend;
     RawDecoderBackend unpack_backend;
@@ -362,7 +361,7 @@ static inline const char* raw_error_name(RawErrorCode code) {
     }
 }
 
-/* Spellings fixed by spec section 6.5 so log lines are machine-checkable. */
+/* Fixed spellings so log lines are machine-checkable. */
 static inline const char* raw_backend_name(RawDecoderBackend backend) {
     switch (backend) {
         case kRawDecoderBackendDngSdk: return "dng_sdk";

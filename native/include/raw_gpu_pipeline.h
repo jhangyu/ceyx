@@ -6,9 +6,9 @@
 // resolution RGBA address in the process is owned by the caller.
 //
 // No decoder-specific handle type appears in this header: the GPU layer sees
-// only the plain-C contract (spec section 13.1). The one non-contract include
+// only the plain-C contract. The one non-contract include
 // below exists solely for the RawForcedBackend enum, which names no vendor
-// type. Spec section 13.1 checks that boundary with a grep over this file, so
+// type. A grep over this file checks that boundary, so
 // the prose here deliberately never spells a vendor type name either.
 
 #include <cstddef>
@@ -101,7 +101,7 @@ struct RawPipelineResult {
 };
 
 // Dispatches on the VALIDATED layout descriptor only - never on vendor or
-// unpack backend (spec section 6.4.5).
+// unpack backend.
 RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
                                          const RawDevelopParams& develop,
                                          RawPipelineResult& out);
@@ -126,7 +126,7 @@ RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
 // Full route including probe, generic unpack and the adapter, with the RGBA
 // output written into the CALLER's buffer. The frontend context lives on this
 // function's stack and is destroyed only after the device->host read has
-// completed (spec section 5.1.5). `dst` is passed as a PARAMETER and bound to
+// completed. `dst` is passed as a PARAMETER and bound to
 // the result AFTER the internal reset, which is what makes it immune to that
 // reset rather than patched around it.
 //
@@ -165,8 +165,8 @@ RawErrorCode raw_pipeline_decode_file_forced_into(const char* file_path,
                                                   uint8_t* dst, size_t dst_capacity,
                                                   RawPipelineResult& out);
 
-// Absolute ceiling on width*height, checked BEFORE any allocation
-// (spec section 10.1). 2^28 pixels (268435456) still leaves a 6.7x margin
+// Absolute ceiling on width*height, checked BEFORE any allocation.
+// 2^28 pixels (268435456) still leaves a 6.7x margin
 // over the largest frame in the corpus (7752x5178 = 40.1 MP) while staying
 // well clear of 32-bit element indexing for the RGBA output. Typed (not a
 // macro) so it does not pollute every translation unit that includes this
@@ -175,7 +175,7 @@ constexpr uint64_t kRawMaxPixelCount = 268435456ull;
 
 // 1 when a GPU backend is usable, 0 otherwise. Returns 0 unconditionally when
 // the environment variable DNG_RAW_FORCE_GPU_UNAVAILABLE is set to "1", which
-// is the only way to exercise the GPU-mandatory contract (spec section 2.6) on
+// is the only way to exercise the GPU-mandatory contract on
 // a machine that does have a GPU. There is no CPU render fallback, so an
 // unusable GPU must be a clean, specific failure and never a different code
 // path.
@@ -249,7 +249,7 @@ struct RawCancelToken {
 // kRawErrKernelFailed with no GPU work started. Cancellation is deliberately
 // NOT honoured once the dispatch is entered: the shared Stage4 call blocks
 // until the GPU command completes, and returning earlier would free borrowed
-// decoder pixels the GPU is still reading (spec section 5.2.5). The last poll
+// decoder pixels the GPU is still reading. The last poll
 // therefore sits immediately before the dispatch.
 RawErrorCode raw_pipeline_decode_file_cancellable_into(const char* file_path,
                                                        const RawDevelopParams& develop,

@@ -21,7 +21,7 @@ size_t sampleSizeBytes(RawSampleType type) {
 
 // a*b with an explicit overflow guard; returns false when the product would
 // not fit. Everything downstream allocates from these products, so this runs
-// before any allocation (spec section 10.1).
+// before any allocation.
 bool mulChecked(int64_t a, int64_t b, int64_t* out) {
     if (a < 0 || b < 0) return false;
     if (a != 0 && b > INT64_MAX / a) return false;
@@ -124,7 +124,7 @@ RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout) {
     if (!layout->cfa_pattern) return kRawLayoutClassUnsupported;
     if (rw == 0 || rh == 0) return kRawLayoutClassUnsupported;
     if (rw > kRawMaxCfaRepeat || rh > kRawMaxCfaRepeat) {
-        return kRawLayoutClassUnsupported;  // spec section 3.3.3
+        return kRawLayoutClassUnsupported;  // CFA repeat ceiling
     }
     if (layout->cfa_pattern_count != static_cast<size_t>(rw) * rh) {
         return kRawLayoutClassUnsupported;
@@ -270,7 +270,7 @@ RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
         // on their own. The bug was the *addition*: two products each close
         // to INT64_MAX can still overflow when summed, which was previously
         // unguarded (UBSan-proven).
-        // Every step here is explicitly checked, in spec section 9 priority
+        // Every step here is explicitly checked, in the contract's priority
         // order (overflow before the metadata/coverage check below).
         int64_t rows_extent = 0, cols_extent = 0, needed = 0;
         if (!mulChecked(static_cast<int64_t>(v.height - 1), v.row_stride_bytes, &rows_extent) ||

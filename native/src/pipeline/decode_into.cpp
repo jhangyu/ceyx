@@ -112,8 +112,7 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // re-acquire an EXACT slot and retry once, rather than guessing again.
   // NOTE for the oriented entry: w*h*4 is invariant under transposition, so
   // this same refusal is correct for every orientation and the caller's
-  // pre-acquired slot size never has to know which one was requested
-  // (spec §1.3, asserted by AC-2.4).
+  // pre-acquired slot size never has to know which one was requested.
   //
   // The floor is the FORMAT's byte count, from the frozen
   // contract's own sizing function -- w*h*4 for rgba8 exactly as before, and
@@ -138,7 +137,7 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
     return false;
   }
 
-  // memreclaim spec §9.1: the slot may have been discarded by idle funnel
+  // The slot may have been discarded by idle funnel
   // step 4a; re-arm it before phase 3's first write (no-op off macOS).
   ceyx::prepare_slot_reuse(const_cast<uint8_t *>(dst), dst_capacity);
 

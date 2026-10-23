@@ -1,5 +1,5 @@
 // Generic RAW C ABI. Reuses the FROZEN DngResult layout, so Dart bindings need
-// no struct change (spec section 12.2). error_code carries a RawErrorCode,
+// no struct change. error_code carries a RawErrorCode,
 // whose values (<= -201) are disjoint from DngErrorCode.
 #include <algorithm>
 #include <cstdio>
@@ -30,14 +30,14 @@
 #include "ceyx_ffi_export.h"
 
 // RawDecodeDiagnostics is explicitly NOT
-// modified here (fixed Dart-visible layout, spec section 12). This
+// modified here (fixed Dart-visible layout). This
 // pins its pre-change size so a future accidental edit anywhere in this
 // header chain fails the build instead of silently reflowing the Dart FFI
 // struct. Measured with a sizeof probe before
 // this assert was written.
 static_assert(sizeof(RawDecodeDiagnostics) == 64,
               "RawDecodeDiagnostics size changed -- this struct is Dart-visible "
-              "and frozen (spec section 12)");
+              "and frozen");
 
 namespace {
 thread_local RawDecodeDiagnostics g_last_diagnostics{};

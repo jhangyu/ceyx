@@ -1,11 +1,11 @@
 #ifndef LIBRAW_GPU_INPUT_ADAPTER_H_
 #define LIBRAW_GPU_INPUT_ADAPTER_H_
 
-// The ONLY LibRaw -> RawGpuInput adapter in the tree (spec section 2.3.7).
+// The ONLY LibRaw -> RawGpuInput adapter in the tree.
 //
 // Field mapping, enum normalization and contract validation. Explicitly not
 // allowed here: a second camera lookup, demosaic, tone, gamma, or a full-frame
-// rotation (spec section 6.4.4). No branch on backend or camera vendor.
+// rotation. No branch on backend or camera vendor.
 
 #include <cstddef>
 #include "libraw_frontend.h"
@@ -13,8 +13,7 @@
 
 // Maps a LibRaw CFA colour index through idata.cdesc ("RGBG", "GMCY", ...).
 // An unrecognised descriptor character maps to kRawColorKeyUnknown - never to
-// Green, because a coerced key silently mis-colours the image
-// (spec section 3.3.5).
+// Green, because a coerced key silently mis-colours the image.
 RawColorKey raw_color_key_from_libraw(uint32_t libraw_index, uint32_t colors,
                                       const char* cdesc);
 

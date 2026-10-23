@@ -4,7 +4,7 @@
 
 namespace ceyx {
 
-// Funnel step 4 (memreclaim spec §4). ONE contract on every leg; the platform
+// Funnel step 4. ONE contract on every leg; the platform
 // call is an adapter detail inside heap_page_return.cpp.
 //
 // 4b: ask the platform allocator to hand free heap pages back to the OS.
@@ -20,7 +20,7 @@ HeapPageReturn return_free_heap_pages();
 // CALLER GUARANTEES nothing reads or writes the range during the call.
 size_t discard_idle_pages(void *base, size_t bytes);
 
-// Reuse side of 4a (spec §9.1, macOS MADV_FREE_REUSE ruling): call on the
+// Reuse side of 4a (macOS MADV_FREE_REUSE ruling): call on the
 // decode worker before the first write into a pooled slot that may have been
 // discarded. macOS: MADV_FREE_REUSE, without which re-touched
 // MADV_FREE_REUSABLE pages are not re-charged to phys_footprint. Every other
@@ -36,7 +36,7 @@ void prepare_slot_reuse(void *base, size_t bytes);
 enum class ColdHandoff { ran, unavailable, refused };
 ColdHandoff handoff_cold_pages();
 
-// DEBUG/TEST-ONLY toggle (spec §9.1 Windows gate collision, option 1): true
+// DEBUG/TEST-ONLY toggle: true
 // while the process environment holds CEYX_DEBUG_SKIP_COLD_HANDOFF=1, so the
 // Layer-A residency cases can run the funnel without step 5 emptying the
 // working set. Read from the OS environment block (not a CRT copy) so a test

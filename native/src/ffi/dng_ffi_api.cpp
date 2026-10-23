@@ -432,7 +432,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor,
 
   // Step 5 (Layer B): cold live pages to the OS, content preserved. LAST: it
   // moves what the steps above did not free. Outcome counted, never a constant.
-  // A debug-only env toggle skips it (spec §9.1 Windows gate collision): the
+  // A debug-only env toggle skips it: the
   // Layer-A residency cases need a funnel that does not empty the working set.
   // Skipped = no OS call, no outcome counter, "skipped_debug" in the line below.
   const bool cold_skipped = ceyx::cold_handoff_skipped_for_debug();

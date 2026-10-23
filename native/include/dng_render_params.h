@@ -6,7 +6,7 @@
 // core. Nothing here is new logic: the struct body and the function signatures
 // are byte-for-byte what dng_render_halide.cpp already defined.
 //
-// This is one shared Stage4 core, not a per-decoder copy (spec section 13.1):
+// This is one shared Stage4 core, not a per-decoder copy:
 // exactly two run* declarations exist below, and both frontends call them.
 
 #include <cstdint>
@@ -360,9 +360,9 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 extern "C" void dngRenderStage4SetKernelFailureInjectionArmed(int armed);
 extern "C" int dngRenderStage4KernelFailureInjectionIsArmed();
 
-// Needed by the LibRaw builder so "identity" is explicit, never uninitialised
-// (spec section 7.1.4). Signatures transcribed from dng_render_halide.cpp:663-667
-// and :731 — note all four ints are by reference; the helper itself sets the
+// Needed by the LibRaw builder so "identity" is explicit, never uninitialised.
+// Signatures transcribed from dng_render_halide.cpp. Note all four ints are
+// by reference; the helper itself sets the
 // divisions to 2/2/2 and has_table to 0.
 void toIdentityHueSatMap(std::vector<float>& table,
                          int32_t& hue_div,
