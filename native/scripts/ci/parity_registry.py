@@ -24,12 +24,12 @@ REGISTRY: dict[str, dict] = {
     "native/include/dng_pipeline_config.h": {
         "guard_lines": 4, "role": "adapter",
         "contract": "physicalMemoryBytes: the single physical-RAM query (audit A7)"},
-    "native/src/ffi/ceyx_decode_into_ffi.cpp": {
-        "guard_lines": 3, "role": "adapter",
-        "contract": "aligned alloc/free adapter (A4)"},
     "native/src/ffi/heap_page_return.cpp": {
-        "guard_lines": 17, "role": "adapter",
+        "guard_lines": 16, "role": "adapter",
         "contract": "funnel step 4: idle-slot page discard (4a) + slot reuse re-arm + allocator page return (4b); step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
+    "native/src/pipeline/gpu_host_memory.cpp": {
+        "guard_lines": 5, "role": "adapter",
+        "contract": "GPU-visible pool slot memory: Metal no-copy shared buffer over mmap pages / Vulkan HOST_VISIBLE mapped VkBuffer adapter, plus the plain aligned host allocator (Windows _aligned_malloc / POSIX posix_memalign); one registry, find and bind path for every backend"},
     "native/src/display/display_surface_metal.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "display surface backend: IOSurface CVPixelBuffer + Metal texture behind the one ceyx_display_surface C ABI"},
