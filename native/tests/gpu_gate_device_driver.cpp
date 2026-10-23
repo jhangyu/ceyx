@@ -19,10 +19,11 @@
 //       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
 //       after_idle_bytes, files; or {"unavailable": reason}.
 //   gpu_gate_device_driver transfer <file>...
-//       Per file: one warm-up decode (not counted), counter reset, one counted
-//       decode, then ceyx_debug_gpu_transfer_counters.
+//       Per file, rgba8 then yuv420: one warm-up decode (not counted),
+//       counter reset, one counted decode, then ceyx_debug_gpu_transfer_counters.
 //       JSON: {"files": {path: {"rc": rc, "px": width*height,
-//       "bytes": [host_to_device, device_to_host, device_to_device, cpu_copy]}}}
+//       "bytes": [host_to_device, device_to_host, device_to_device, cpu_copy],
+//       "yuv420": {"rc", "px", "yuv_bytes", "bytes"}}}}
 // Every decode writes a pool slot (ceyx_pool_aligned_alloc), as the host worker does.
 // Exit 0 when the JSON line was printed; decode failures are reported in it.
 
@@ -149,7 +150,32 @@ uint64_t settled_bytes(const DeviceMemoryInUse &query) {
   return previous;
 }
 
-// Per file: one warm-up decode (not counted), counter reset, the counted decode.
+// yuv420 decode into a pool slot. Returns the decode rc; `pixels` = width *
+// height of the output, `byte_count` = the yuv420 destination size.
+int32_t decode_file_yuv420(const char *path, uint64_t *pixels, int64_t *byte_count) {
+  int32_t width = 0;
+  int32_t height = 0;
+  int32_t rc = ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatYuv420, &width, &height, byte_count);
+  if (rc != 0 || *byte_count <= 0) return rc != 0 ? rc : -1;
+  *pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+  const size_t size = static_cast<size_t>(*byte_count);
+  void *slot = ceyx_pool_aligned_alloc(size);
+  if (slot == nullptr) return -1;
+  DngResult *result = ceyx_decode_into_buffer_format(path, 0, static_cast<uint8_t *>(slot), size,
+                                                     kCeyxOutputFormatYuv420, nullptr);
+  rc = result != nullptr ? result->error_code : -1;
+  dng_free_result(result);
+  ceyx_pool_aligned_free(slot);
+  return rc;
+}
+
+std::string counters_json(const uint64_t (&bytes)[4]) {
+  return "[" + std::to_string(bytes[0]) + ", " + std::to_string(bytes[1]) + ", " + std::to_string(bytes[2]) +
+         ", " + std::to_string(bytes[3]) + "]";
+}
+
+// Per file, rgba8 then yuv420: one warm-up decode (not counted), counter
+// reset, the counted decode.
 int run_transfer(int file_count, char **files) {
   std::string json = "{\"files\": {";
   std::vector<uint8_t> output;
@@ -161,9 +187,17 @@ int run_transfer(int file_count, char **files) {
     uint64_t bytes[4] = {};
     uint64_t counts[4] = {};
     ceyx_debug_gpu_transfer_counters(bytes, counts);
+    uint64_t yuv_pixels = 0;
+    int64_t yuv_bytes = 0;
+    decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
+    ceyx_debug_gpu_transfer_counters_reset();
+    const int32_t yuv_rc = decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
+    uint64_t yuv_counters[4] = {};
+    ceyx_debug_gpu_transfer_counters(yuv_counters, counts);
     json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " + std::to_string(rc) +
-            ", \"px\": " + std::to_string(pixels) + ", \"bytes\": [" + std::to_string(bytes[0]) + ", " +
-            std::to_string(bytes[1]) + ", " + std::to_string(bytes[2]) + ", " + std::to_string(bytes[3]) + "]}";
+            ", \"px\": " + std::to_string(pixels) + ", \"bytes\": " + counters_json(bytes) +
+            ", \"yuv420\": {\"rc\": " + std::to_string(yuv_rc) + ", \"px\": " + std::to_string(yuv_pixels) +
+            ", \"yuv_bytes\": " + std::to_string(yuv_bytes) + ", \"bytes\": " + counters_json(yuv_counters) + "}}";
   }
   std::printf("WORKER_JSON=%s}}\n", json.c_str());
   return 0;

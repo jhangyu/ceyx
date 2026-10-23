@@ -39,6 +39,10 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                   arm        host_to_device  down (D2H + D2D)  cpu_copy
                   unified    0               0                 2 * px
                   discrete   2 * px          4 * px            2 * px
+                Each route is also decoded the same way in yuv420 (planes
+                written in place in the slot); its rows are the same except
+                discrete down = the yuv420 byte count
+                (ceyx_output_format_byte_count), one device copy of the frame.
                 Every row has a non-zero value (cpu_copy), so counters that never
                 increment fail. Verdict per cell: expected 0 -> observed must be 0;
                 expected > 0 -> |observed - expected| <= 5% of expected (crop
@@ -86,6 +90,7 @@ CORPUS_DEFAULT = [
 TRANSFER_ROUTES = {"dng": "image_samples/lossless_dng_sample.dng", "raw": "image_samples/raw_sample.arw"}
 TRANSFER_TOLERANCE = 0.05
 KIND_HOST_TO_DEVICE, KIND_DEVICE_TO_HOST, KIND_DEVICE_TO_DEVICE, KIND_CPU_COPY = range(4)
+YUV420 = 1  # kCeyxOutputFormatYuv420
 
 
 class DngResult(ctypes.Structure):  # byte-exact with dng_ffi_api.h
@@ -107,6 +112,13 @@ def load_library(path):
     lib.ceyx_probe_output_size.restype = ctypes.c_int32
     lib.ceyx_decode_into_buffer.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_size_t]
     lib.ceyx_decode_into_buffer.restype = ctypes.POINTER(DngResult)
+    lib.ceyx_probe_output_size_format.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.c_int32,
+                                                  ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32),
+                                                  ctypes.POINTER(ctypes.c_int64)]
+    lib.ceyx_probe_output_size_format.restype = ctypes.c_int32
+    lib.ceyx_decode_into_buffer_format.argtypes = [ctypes.c_char_p, ctypes.c_int32, ctypes.c_void_p,
+                                                   ctypes.c_size_t, ctypes.c_int32, ctypes.c_void_p]
+    lib.ceyx_decode_into_buffer_format.restype = ctypes.POINTER(DngResult)
     lib.dng_free_result.argtypes = [ctypes.POINTER(DngResult)]
     lib.ceyx_native_idle_shrink.argtypes = [ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32]
     lib.ceyx_native_idle_shrink.restype = ctypes.c_int64
@@ -146,6 +158,35 @@ def decode_file(lib, path):
     return rc, digest, width.value, height.value
 
 
+def decode_file_yuv420(lib, path):
+    """yuv420 decode into a pool slot. Returns (rc, px, yuv420 byte count)."""
+    width, height, byte_count = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int64()
+    rc = lib.ceyx_probe_output_size_format(path.encode(), 0, YUV420, ctypes.byref(width), ctypes.byref(height),
+                                           ctypes.byref(byte_count))
+    if rc != 0 or byte_count.value <= 0:
+        return rc or -1, 0, 0
+    slot = lib.ceyx_pool_aligned_alloc(byte_count.value)
+    if not slot:
+        return -1, 0, 0
+    try:
+        result = lib.ceyx_decode_into_buffer_format(path.encode(), 0, slot, byte_count.value, YUV420, None)
+        rc = result.contents.error_code if result else -1
+        lib.dng_free_result(result)
+    finally:
+        lib.ceyx_pool_aligned_free(slot)
+    return rc, width.value * height.value, byte_count.value
+
+
+def counted_transfer(lib, decode):
+    """A warm-up decode (not counted), counter reset, the counted decode: (decode result, byte counters)."""
+    decode()
+    lib.ceyx_debug_gpu_transfer_counters_reset()
+    result = decode()
+    bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
+    lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
+    return result, list(bytes_out)
+
+
 def device_allocated_bytes(lib):
     """Process bytes allocated on the GPU device, or None when the host cannot answer."""
     value = ctypes.c_uint64()
@@ -153,15 +194,13 @@ def device_allocated_bytes(lib):
 
 
 def transfer_decodes(lib, files):
-    """Per file: a warm-up decode (not counted), counter reset, the counted decode."""
+    """Per file, rgba8 then yuv420: a warm-up decode (not counted), counter reset, the counted decode."""
     out = {}
     for f in files:
-        decode_file(lib, f)
-        lib.ceyx_debug_gpu_transfer_counters_reset()
-        rc, _digest, width, height = decode_file(lib, f)
-        bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
-        lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
-        out[f] = {"rc": rc, "px": width * height, "bytes": list(bytes_out)}
+        (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f))
+        (yuv_rc, yuv_px, yuv_bytes), yuv_counters = counted_transfer(lib, lambda: decode_file_yuv420(lib, f))
+        out[f] = {"rc": rc, "px": width * height, "bytes": counters,
+                  "yuv420": {"rc": yuv_rc, "px": yuv_px, "yuv_bytes": yuv_bytes, "bytes": yuv_counters}}
     return out
 
 
@@ -275,9 +314,10 @@ def idle_verdict(rcs):
     return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
 
 
-def expected_transfer(unified, px):
-    """(host_to_device, down, cpu_copy) bytes - the pre-registered table in the header."""
-    return (0, 0, 2 * px) if unified else (2 * px, 4 * px, 2 * px)
+def expected_transfer(unified, px, frame_bytes):
+    """(host_to_device, down, cpu_copy) bytes - the pre-registered table in the header;
+    frame_bytes = the output frame (4 * px rgba8, the yuv420 byte count)."""
+    return (0, 0, 2 * px) if unified else (2 * px, frame_bytes, 2 * px)
 
 
 def capability_unified(stderr_text):
@@ -307,20 +347,23 @@ def judge_transfer(run, forced, counted):
     arm = "unified" if unified else "discrete"
     bad = 0
     for route, relative in TRANSFER_ROUTES.items():
-        entry = counted(payload)[os.path.join(ROOT, relative)]
-        if entry["rc"] != 0:
-            print(f"GATE transfer-bytes FAIL: {label} {route} decode rc={entry['rc']}")
-            bad += 1
-            continue
-        counters = entry["bytes"]
-        observed = (counters[KIND_HOST_TO_DEVICE], counters[KIND_DEVICE_TO_HOST] + counters[KIND_DEVICE_TO_DEVICE],
-                    counters[KIND_CPU_COPY])
-        expected = expected_transfer(unified, entry["px"])
-        for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
-            ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
-            print(f"transfer-bytes {label} arm={arm} route={route} {name} expected={want} observed={got} "
-                  f"{'ok' if ok else 'MISMATCH'}")
-            bad += 0 if ok else 1
+        rgba_entry = counted(payload)[os.path.join(ROOT, relative)]
+        yuv_entry = rgba_entry.get("yuv420") or {"rc": "missing"}
+        for output, entry, frame_bytes in (("rgba8", rgba_entry, 4 * rgba_entry["px"]),
+                                           ("yuv420", yuv_entry, yuv_entry.get("yuv_bytes", 0))):
+            if entry["rc"] != 0:
+                print(f"GATE transfer-bytes FAIL: {label} {route} {output} decode rc={entry['rc']}")
+                bad += 1
+                continue
+            counters = entry["bytes"]
+            observed = (counters[KIND_HOST_TO_DEVICE],
+                        counters[KIND_DEVICE_TO_HOST] + counters[KIND_DEVICE_TO_DEVICE], counters[KIND_CPU_COPY])
+            expected = expected_transfer(unified, entry["px"], frame_bytes)
+            for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
+                ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
+                print(f"transfer-bytes {label} arm={arm} route={route} output={output} {name} expected={want} "
+                      f"observed={got} {'ok' if ok else 'MISMATCH'}")
+                bad += 0 if ok else 1
     return bad
 
 
