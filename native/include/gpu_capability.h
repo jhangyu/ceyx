@@ -53,7 +53,7 @@ enum class GpuDevicePreference : int32_t {
   kPreferDiscrete = 1,
 };
 
-// Values are reported verbatim by ceyx_debug_zero_copy_capability_counters().
+// Set by CEYX_GPU_MEMORY_MODEL=discrete; kForcedDiscrete clears unified_memory.
 enum class GpuMemoryModelOverride : int32_t {
   kNone = 0,
   kForcedDiscrete = 1,

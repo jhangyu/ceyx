@@ -158,8 +158,10 @@ int gpu_device_allocation_wrap(halide_buffer_t *halide_buffer,
 void gpu_device_allocation_detach(halide_buffer_t *halide_buffer);
 
 // Device-to-device copy of `source` into `destination` through
-// halide_buffer_copy (Metal blit, Vulkan vkCmdCopyBuffer), counted as one
-// GpuTransferKind::kDeviceToDevice of destination's size. Both buffers must
+// halide_buffer_copy (Metal blit, Vulkan vkCmdCopyBuffer), counted by residency
+// as one GpuTransferKind of destination's size (host-visible -> device-only is
+// kHostToDevice, device-only -> host-visible kDeviceToHost, else
+// kDeviceToDevice). Both buffers must
 // already have device memory of the same backend, and `source` must not be
 // host-dirty. Returns the Halide error code (0 = copied). On Metal the copy is
 // committed without waiting; later work on the same thread is ordered after it.
