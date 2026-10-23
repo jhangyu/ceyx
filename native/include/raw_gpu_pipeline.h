@@ -2,7 +2,7 @@
 #define RAW_GPU_PIPELINE_H_
 
 // Layout dispatch -> fused normalize+demosaic AOT -> SHARED Stage4 -> the
-// CALLER's RGBA buffer. WP5: there is no native RGBA output pool; every full
+// CALLER's RGBA buffer. There is no native RGBA output pool; every full
 // resolution RGBA address in the process is owned by the caller.
 //
 // No decoder-specific handle type appears in this header: the GPU layer sees
@@ -15,8 +15,8 @@
 #include <cstdint>
 
 #include "libraw_frontend.h"       // RawForcedBackend only (test-only override)
-#include "raw_ffi_api.h"           // C4 (plan §6.4/§6.7): RawTimingDiagnostics
-// Negative-space note (round-1 review, 08-24-style): because raw_ffi_api.h is
+#include "raw_ffi_api.h"           // RawTimingDiagnostics
+// Negative-space note: because raw_ffi_api.h is
 // included above, any file-local constant or macro declared in this header
 // that happens to share a name with one of raw_ffi_api.h's own top-level
 // names will collide at this translation unit's scope -- there is no
@@ -25,14 +25,13 @@
 // to head off.
 #include "raw_pipeline_contract.h"
 
-// Round 2 Task 2.6: colour-pipeline diagnostics that RawDecodeDiagnostics
+// Colour-pipeline diagnostics that RawDecodeDiagnostics
 // (frozen, Dart-visible) cannot carry. Additive field on RawPipelineResult,
 // not on the frozen struct. auto_exposure_status/matrix_route are stored as
 // plain uint32_t mirroring RawAutoExposureStatus (raw_auto_exposure.h) and
 // LibRawGpuInputAdapter's private kRawCameraMatrixRoute* by VALUE (0/1/2) --
-// this header must not include either owner's header (raw_auto_exposure.h is
-// round-2-owned by a parallel task; the matrix-route constants are
-// deliberately file-local to libraw_gpu_input_adapter.cpp, see that file's
+// this header must not include either owner's header (the matrix-route
+// constants are deliberately file-local to libraw_gpu_input_adapter.cpp, see that file's
 // comment on why). raw_ffi_api.cpp casts these straight through to
 // RawColorDiagnostics's identically-shaped fields.
 struct RawColorPipelineDiagnostics {
@@ -41,9 +40,9 @@ struct RawColorPipelineDiagnostics {
     char     auto_exposure_reason[96] = {};  // matches RawAutoExposureResult::reason
     uint32_t matrix_route = 0;
     uint32_t vendor_curve_applied = 0;
-    // C4 (plan §6.2 item 2 / §6.3 / §6.7): wall time of the CPU auto-exposure
+    // Wall time of the CPU auto-exposure
     // estimator call inside LibRawGpuInputAdapter::build (raw_auto_exposure_
-    // estimate, libraw_gpu_input_adapter.cpp:576 CFA / :593 linear-RGB).
+    // estimate, for both the CFA and the linear-RGB layouts).
     // Reports 0.0 when auto-exposure did not run (mode off, or a layout the
     // adapter does not attempt). Internal-only: NOT forwarded by
     // raw_ffi_api.cpp's RawColorDiagnostics conversion, read only by
@@ -51,50 +50,48 @@ struct RawColorPipelineDiagnostics {
     double   auto_exposure_estimator_ms = 0.0;
 };
 
-// Round 2 Task 2.6: reads back the diagnostics the most recent
+// Reads back the diagnostics the most recent
 // LibRawGpuInputAdapter::build() call on THIS THREAD computed as locals
 // (auto-exposure status/reason, matrix route) but had no way to return
-// directly -- libraw_gpu_input_adapter.h is outside this task's file
-// ownership this round, so widening its build() signature was avoided; the
-// adapter's .cpp (which this task does own) stores the values in
-// thread-local state instead. Valid immediately after any build() call,
+// directly -- widening its build() signature was avoided, so the
+// adapter's .cpp stores the values in thread-local state instead. Valid immediately after any build() call,
 // success or failure; call it right after build(), before anything else on
 // this thread could call build() again.
 RawColorPipelineDiagnostics raw_adapter_last_color_diagnostics();
 
 struct RawPipelineResult {
-    uint8_t* rgba_ptr = nullptr;   // caller-owned: aliases caller_dst on every surviving route (WP3/WP5 removed the pool-checkout arm; see raw_gpu_pipeline.cpp near the DNG route for detail)
+    uint8_t* rgba_ptr = nullptr;   // caller-owned: aliases caller_dst on every surviving route (the pool-checkout arm no longer exists; see raw_gpu_pipeline.cpp near the DNG route for detail)
     size_t   rgba_size = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     RawDecodeDiagnostics diag{};
     RawColorPipelineDiagnostics color_diag{};
-    // C4 (plan §6.4/§6.7): host/device copy + auto-exposure sub-timings.
-    // ABI WARNING (round-4 review B2): embedded BY VALUE, and NOT the last
+    // Host/device copy + auto-exposure sub-timings.
+    // ABI WARNING: embedded BY VALUE, and NOT the last
     // member of this struct (error/caller_dst follow) -- RawTimingDiagnostics
-    // growing (e.g. R4-T4's source_mosaic_copy_milliseconds field) shifts
+    // growing (e.g. the source_mosaic_copy_milliseconds field) shifts
     // every member below it and changes sizeof(RawPipelineResult) itself.
     // RawPipelineResult is passed by pointer across the FFI/dylib boundary,
     // so this is NOT freely extensible the way a struct_size-versioned
     // out-param is: a binary compiled against an older header declaring
     // `RawPipelineResult result{}` on its stack, then calling into a NEWER
     // dylib built with a larger RawTimingDiagnostics, overflows that stack
-    // object (reproduced this round: test_concurrent_raw_decode_wrapped
+    // object (reproduced: test_concurrent_raw_decode_wrapped
     // SIGABRT'd until rebuilt in lockstep with the dylib). Every producer AND
     // consumer of RawPipelineResult must be recompiled together whenever
     // RawTimingDiagnostics's size changes.
     RawTimingDiagnostics timing{};
     RawErrorCode error = kRawSuccess;
 
-    // WP10 (AMENDMENT 3 / A3.2): set by raw_pipeline_decode_file_into AFTER the
+    // Set by raw_pipeline_decode_file_into AFTER the
     // internal result reset — never pre-set by a caller. Communicating the
-    // caller's buffer through pre-set struct fields is rejected by A3.2,
+    // caller's buffer through pre-set struct fields is rejected,
     // because this pipeline (and the DNG one) resets its result at entry, so a
     // pre-set field is wiped by construction.
     //
     // The pipeline writes RGBA into caller_dst and never frees it. rgba_ptr is
     // set to caller_dst on success, so `rgba_ptr == caller_dst` is the caller's
-    // proof that its buffer was used rather than an assumption. WP5: null is no
+    // proof that its buffer was used rather than an assumption. Null is no
     // longer a supported value — there is no pool to fall back to, and
     // makeRgbaCheckout refuses a null destination. A caller-supplied capacity is
     // NOT a licence to skip the trust-boundary ceiling: extentWithinCeiling
@@ -109,20 +106,20 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
                                          const RawDevelopParams& develop,
                                          RawPipelineResult& out);
 
-// WP3 (lead ruling 2026-09-07, additive-only): caller-buffer sibling of
+// Caller-buffer sibling of
 // raw_pipeline_decode_to_rgba. `dst` is bound to the result HERE, inside the
-// pipeline, so the A3.2 rule above ("never pre-set by a caller") stays true.
+// pipeline, so the rule above ("never pre-set by a caller") stays true.
 // On success out.rgba_ptr == dst; `dst` is never freed on any path. Exists
 // because the plain entry above was one of the four routes that could still
-// reach the checkout's owning mode, which WP3 proved unreachable and collapsed;
-// WP5 then deleted the pool itself.
+// reach the checkout's owning mode, which proved unreachable and was collapsed;
+// the pool itself was then deleted.
 RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
                                               const RawDevelopParams& develop,
                                               uint8_t* dst, size_t dst_capacity,
                                               RawPipelineResult& out);
 
-// WP5: the null-destination entries (raw_pipeline_decode_file, _forced and
-// _cancellable) are DELETED. Since WP3 collapsed the checkout guard to
+// The null-destination entries (raw_pipeline_decode_file, _forced and
+// _cancellable) are DELETED. Since the checkout guard is
 // borrow-only, a null destination is refused by makeRgbaCheckout, so none of
 // them could succeed on a RAW route. Only the caller-buffer forms remain.
 
@@ -145,7 +142,7 @@ RawErrorCode raw_pipeline_decode_file_into(const char* file_path,
                                            uint8_t* dst, size_t dst_capacity,
                                            RawPipelineResult& out);
 
-// WP10: metadata-only output-extent probe. Opens the file through the
+// Metadata-only output-extent probe. Opens the file through the
 // frontend's open-only entry (open_file, NEVER unpack), reads the visible
 // extent LibRaw fills into imgdata.sizes at open time, and applies the SAME
 // scaledOutputExtent rule the three GPU branches apply. Never allocates an
@@ -184,7 +181,7 @@ constexpr uint64_t kRawMaxPixelCount = 268435456ull;
 // path.
 int raw_pipeline_gpu_available();
 
-// mem8 T4 (spec SR-7): how many times the Stage-3 interleaved RGB16
+// How many times the Stage-3 interleaved RGB16
 // intermediate has been given a HOST allocation since process start.
 //
 // WHY THIS COUNTER EXISTS AT ALL: vmmap cannot distinguish "no Stage-3 host
@@ -198,14 +195,14 @@ int raw_pipeline_gpu_available();
 // on the device. It moves by exactly one per decode on the FALLBACK path
 // (no Metal, no device, lane ceiling exceeded, or a refused bind), which is a
 // normal answer and never a decode failure — that fallback allocates the host
-// buffer exactly as the pre-T4 code did.
+// buffer exactly as the earlier code did.
 //
 // Deliberately declared HERE and not in raw_ffi_api.h: it is a C++ accessor
 // for in-tree gates that link dng_decoder_native directly, so it adds no FFI
 // export and cannot widen any frozen probe signature.
 uint64_t raw_stage3_host_allocation_count();
 
-// mem8 T20 (fusion): how many decodes have taken the FUSED Bayer
+// How many decodes have taken the FUSED Bayer
 // demosaic+render route since process start, i.e. produced RGBA8 in one
 // dispatch with no Stage-3 intermediate allocated at all.
 //
@@ -220,7 +217,7 @@ uint64_t raw_stage3_host_allocation_count();
 //
 // Declared HERE for the same reason as the counter above: a C++ accessor for
 // in-tree gates that link dng_decoder_native directly. It adds no FFI export
-// and no Dart-visible surface, which T20's interface contract requires.
+// and no Dart-visible surface, as the interface contract requires.
 uint64_t raw_fused_bayer_render_count();
 
 // X-Trans fusion (2026-10-02): how many decodes have taken the FUSED X-Trans

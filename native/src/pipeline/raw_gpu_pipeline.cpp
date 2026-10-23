@@ -12,20 +12,20 @@
 #include <optional>
 
 #include "HalideBuffer.h"
-#include "decode_into.h"   // T5b: caller-buffer forwarding on the DNG route (internal, no FFI call)
-// mem8 v3 T12: THE sizing arithmetic for CeyxOutputFormat. The destination byte
-// count is format-dependent from this task on, and open-coding it here would be
-// a defect by contract (raw_ffi_api.h, T12.0 clause 2b).
+#include "decode_into.h"   // caller-buffer forwarding on the DNG route (internal, no FFI call)
+// THE sizing arithmetic for CeyxOutputFormat. The destination byte
+// count is format-dependent, and open-coding it here would be
+// a defect by contract (raw_ffi_api.h).
 #include "ceyx_output_format_size.h"
 #include "ceyx_orient.h"
 #include "dng_ffi_api.h"
 #include "dng_halide_device.h"
-// C2 (plan §4.1.4, §4.2.2, §4.3): the single capability-gate query
+// The single capability-gate query
 // (ceyx::zero_copy_path_is_enabled()) and the shared MTLDevice accessor used
-// to wrap the caller's own destination memory as an MTLBuffer. Owned by
-// impl-capability-opus (native/src/pipeline/dng_metal_context.{h,cpp}); this
+// to wrap the caller's own destination memory as an MTLBuffer. Defined in
+// native/src/pipeline/dng_metal_context.{h,cpp}; this
 // file only ever calls the published accessors, never re-derives the probe
-// (plan §4.1.2's "no second source of truth").
+// (there is no second source of truth).
 #include "dng_metal_context.h"
 #include "dng_pipeline.h"
 #include "dng_render_params.h"
@@ -55,14 +55,14 @@
 
 namespace {
 
-// mem8 T4 (SR-7). Process-wide count of Stage-3 HOST allocations, incremented
+// Process-wide count of Stage-3 HOST allocations, incremented
 // only in makeStage3Buffer's fallback branch below. Read by
 // raw_stage3_host_allocation_count() from an arbitrary thread, so atomic even
 // though each lane only ever increments. See the accessor's comment in
 // raw_gpu_pipeline.h for why a counter is required and vmmap is not enough.
 std::atomic<uint64_t> g_stage3_host_allocation_count{0};
 
-// mem8 T20 (fusion). Process-wide count of decodes that took the FUSED Bayer
+// Process-wide count of decodes that took the FUSED Bayer
 // demosaic+render route. Same atomic discipline and same rationale as the
 // counter above; see raw_fused_bayer_render_count()'s comment in
 // raw_gpu_pipeline.h for why byte-identity alone cannot stand in for it.
@@ -181,8 +181,8 @@ double nowMs() {
 }
 
 // Borrow-only. There is no owning mode and no pool to acquire from: every entry
-// that reaches here supplies a caller-owned buffer (WP3 Task 3.2 proved the
-// owning mode unreachable — docs/logs/2026-09-07/pool-retire-v2-t32-verdict.txt).
+// that reaches here supplies a caller-owned buffer (the
+// owning mode was proven unreachable).
 //
 // This is what makes invariant I1 STRUCTURAL rather than reviewed: there is no
 // code path from a RgbaCheckoutGuard to any pool release, so a caller-owned
@@ -227,9 +227,9 @@ bool extentWithinCeiling(uint64_t width, uint64_t height, const char* what) {
     return true;
 }
 
-// WP10: the ONE place that decides pool-vs-caller for the RGBA output. All
+// The ONE place that decides pool-vs-caller for the RGBA output. All
 // three GPU branches call this instead of constructing a guard directly, so
-// they cannot drift apart — "only the Bayer branch got converted" (risk R11.3)
+// they cannot drift apart — "only the Bayer branch got converted"
 // is not expressible here.
 //
 // Returns kRawErrDstTooSmall when a caller buffer is present but too small
@@ -237,7 +237,7 @@ bool extentWithinCeiling(uint64_t width, uint64_t height, const char* what) {
 // extent, never a write past the end), and kRawErrAllocationFailed when a pool
 // acquire fails, which is what the three branches used to report themselves.
 //
-// WP10 extent propagation: `out` is non-const because the TRUE post-unpack
+// Extent propagation: `out` is non-const because the TRUE post-unpack
 // extent is published HERE, before any early return. That is what makes the
 // refusal actionable rather than merely safe.
 RawErrorCode makeRgbaCheckout(RawPipelineResult& out, size_t bytes,
@@ -273,8 +273,8 @@ RawErrorCode makeRgbaCheckout(RawPipelineResult& out, size_t bytes,
         guard->emplace(out.caller_dst, bytes);
         return kRawSuccess;
     }
-    // WP3: there is no pool to fall back to. Every surviving entry supplies
-    // a caller buffer (Task 3.2's reachability proof), so a null here means
+    // There is no pool to fall back to. Every surviving entry supplies
+    // a caller buffer (the pool was proven unreachable), so a null here means
     // a programming error in a NEW caller. Reported, not served.
     std::fprintf(stderr,
                  "[RawPipeline] makeRgbaCheckout called with no caller_dst\n");
@@ -339,14 +339,13 @@ void scaledOutputExtent(uint32_t src_w, uint32_t src_h, uint32_t max_long_edge,
 }
 
 // --------------------------------------------------------------------------
-// mem8 T4 (spec SR-7, frozen plan docs/logs/2026-09-12/mem8-plan.md §T4):
-// the ONE Stage-3 interleaved-RGB16 allocation decision.
+// The ONE Stage-3 interleaved-RGB16 allocation decision.
 //
-// Before T4 this decision was written out three times (Bayer, X-Trans,
-// linear-RGB), which is precisely how D-P1-5 ended up with two of the three
-// sites unfixed. It is consolidated here so a future change is one edit.
+// This decision used to be written out three times (Bayer, X-Trans,
+// linear-RGB), which is precisely how two of the three
+// sites ended up unfixed. It is consolidated here so a future change is one edit.
 //
-// WHAT CHANGED: the order. The pre-T4 code ALLOCATED a full host buffer
+// WHAT CHANGED: the order. The earlier code ALLOCATED a full host buffer
 // (make_interleaved) and then tried to bind the lane arena's device region on
 // top of it, so a ~3x-mosaic host region (139-234 MiB per in-flight lane on
 // the in-repo corpus) existed on every decode even though nothing ever read
@@ -365,16 +364,16 @@ void scaledOutputExtent(uint32_t src_w, uint32_t src_h, uint32_t max_long_edge,
 // path buf.host is nullptr, so a host copy is a NULL-POINTER WRITE, not a slow
 // path. The same rule makes any early return between the construction here and
 // the Stage-4 call a hazard if it reads stage3's host side; the audit showing
-// none of them does is native/tests/tmp/t4-04-failure-path-audit.txt.
+// none of them does was done when this helper was introduced.
 //
 // SHAPE: built with Halide's own wrap form make_interleaved(nullptr, w, h, 3),
 // which runs the identical `Buffer(t, data, channels, width, height);
 // transpose(0,1); transpose(1,2)` sequence as the allocating overload
 // (HalideBuffer.h:1954-1961 vs :1934-1941). The dimension/stride triple is
-// therefore equal to the pre-T4 buffer's BY CONSTRUCTION rather than by a
+// therefore equal to the earlier buffer's BY CONSTRUCTION rather than by a
 // hand-derived {1, 3, 3*w} a reviewer would have to re-check.
 //
-// SIGNATURE NOTE (T20 consumes this helper; v3 plan §4.3 / P1.B): the spec
+// SIGNATURE NOTE (the fused route also consumes this helper): the spec
 // sketched `Buffer<uint16_t> makeStage3Buffer(arena, w, h, optional<Binding>&)`,
 // returning the buffer. That cannot be memory-safe here.
 // RawDeviceArenaRegionBinding stores the ADDRESS of the halide_buffer_t it
@@ -408,10 +407,10 @@ void makeStage3Buffer(ceyx::RawPersistentDeviceArena* arena,
     // (raw_persistent_device_arena.h: "AN ARENA FAILURE IS NEVER A DECODE
     // FAILURE"). arena == nullptr (non-Metal build, no device, lane ceiling
     // exceeded) and a refused bind_region() both land here, and both are
-    // normal answers. Allocate the host buffer exactly as the pre-T4 code did.
+    // normal answers. Allocate the host buffer exactly as the earlier code did.
     //
     // The falsy binding is dropped first: its destructor is a no-op when
-    // bound_ is false (raw_persistent_device_arena.cpp:227-233), so this
+    // bound_ is false (raw_persistent_device_arena.cpp), so this
     // cannot detach anything. It is NOT re-attempted against the host buffer,
     // because bind_region() only ever writes halide_buffer's `device` field
     // and never looks at `host` — a bind that refused the host-null buffer
@@ -422,13 +421,12 @@ void makeStage3Buffer(ceyx::RawPersistentDeviceArena* arena,
     g_stage3_host_allocation_count.fetch_add(1, std::memory_order_relaxed);
 }
 
-// T3 (2026-10-02 techdebt campaign): the plane-extent and crop-bounds checks
+// The plane-extent and crop-bounds checks
 // all three layout branches ran verbatim. Every failure is
 // kRawErrMetadataInvalid -- the code each branch returned before -- and the
 // checks run in the original order, so error precedence is unchanged.
 //
-// require_even_row_stride is true for LinearRgb only. [R6 parking,
-// r6_review.md] its borrowed wrap divides row_stride_bytes by 2 (U16
+// require_even_row_stride is true for LinearRgb only: its borrowed wrap divides row_stride_bytes by 2 (U16
 // elements), and an odd stride would silently truncate that division. Bayer
 // and X-Trans pass false: making the guard universal would change what they
 // accept, which is a behavior change (parked, not done here).
@@ -455,13 +453,13 @@ RawErrorCode validatePlaneAndCrop(const RawGpuInput& input,
     return kRawSuccess;
 }
 
-// T3 (2026-10-02 techdebt campaign): everything after the Stage-3 kernel
+// Everything after the Stage-3 kernel
 // succeeded, shared by runXTransBranch and runLinearRgbBranch -- their two
 // tails were identical apart from one comment line (asserted before this
 // extraction). runBayerBranch keeps its own tail: it carries the fused-render
 // dispatch.
 //
-// X-Trans / Foveon fusion (2026-10-02, re-applied onto T3 at merge): the
+// X-Trans / Foveon fusion: the
 // caller picks the Stage-4 source (its Stage-3 buffer on the two-stage route,
 // its source wrap on the fused route) and passes the matching fused descriptor
 // (at most one non-null; both null = two-stage). fused_route_counter, when
@@ -513,7 +511,7 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
         ceyx_orientation_transposes_inline(develop.exif_orientation);
     const uint32_t oriented_w = transposes ? out_h : out_w;
     const uint32_t oriented_h = transposes ? out_w : out_h;
-    // mem8 v3 T12: the destination byte requirement is FORMAT-dependent, and
+    // The destination byte requirement is FORMAT-dependent, and
     // the frozen contract's own sizing function is the only place that
     // arithmetic lives (raw_ffi_api.h: open-coding it is a defect by
     // contract). The name `rgba_bytes` is kept so the surrounding zero-copy /
@@ -527,7 +525,7 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     if (dst_bytes_for_format < 0) return kRawErrMetadataInvalid;
     const size_t rgba_bytes = static_cast<size_t>(dst_bytes_for_format);
 
-    // WP10: pool-vs-caller is decided in makeRgbaCheckout and nowhere else, so
+    // Pool-vs-caller is decided in makeRgbaCheckout and nowhere else, so
     // all three branches stay structurally identical to one another.
     // oriented_w/oriented_h (not out_w/out_h) is what makeRgbaCheckout
     // publishes into out.width/out.height and checks the caller buffer
@@ -543,7 +541,7 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     // wrap attempt (gated on develop.caller_destination_is_page_aligned),
     // same degraded-counter bookkeeping, same fallback shape, same RAII
     // lifetime.
-    // mem8 v3 T12: not attempted at all under yuv420, on every backend. Stage4
+    // Not attempted at all under yuv420, on every backend. Stage4
     // refuses the wrap for a three-plane destination anyway
     // (halide_metal_wrap_buffer takes no offset), so creating the MTLBuffer
     // here would be a pure cost; and this is NOT an alignment degradation, so
@@ -604,7 +602,7 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     out.diag.gpu_process_ms = nowMs() - gpu_t0;
     // C4 (plan §6.2/§6.4/§6.7): see runBayerBranch's identical comment.
     out.timing.host_to_device_copy_ms = host_to_device_copy_ms;
-    // R4-T4 S3 (round-4 review B1): named separately, never folded into
+    // Named separately, never folded into
     // host_to_device_copy_ms (see the h2d bracket comment above).
     out.timing.source_mosaic_copy_milliseconds = source_memcpy_ms;
     out.timing.device_to_host_copy_ms =
@@ -663,18 +661,18 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     void* const zero_copy_src_host =
         acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
     const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // R4-T4 S3: this memcpy runs before gpu_t0 opens below, so it was
+    // This memcpy runs before gpu_t0 opens below, so it was
     // previously billed to NOTHING (not raw_unpack_ms, which is sampled
     // before this function runs; not gpu_process_ms/host_to_device_copy_ms,
     // which start after this line). Time it explicitly and report it on its
     // OWN field, out.timing.source_mosaic_copy_milliseconds, set further
-    // down -- round-4 review B1: folding it into host_to_device_copy_ms
+    // down -- folding it into host_to_device_copy_ms
     // broke the gpu_submit_wait_ms == gpu_process_ms - host_copy_ms identity
     // (the memcpy is not inside the gpu_process_ms window it would have been
     // subtracted from), so it stays additive and separate instead.
     double source_memcpy_ms = 0.0;
     if (zero_copy_src_host != nullptr) {
-        // R4-T4 S5: copy full rows for all but the last, and only the pixel
+        // Copy full rows for all but the last, and only the pixel
         // bytes (w * sizeof(uint16_t)) for the last row, so the read never
         // extends past the last pixel of `plane.data` -- row_stride_bytes
         // can exceed w*2 (padding), and the previous full-stride*h memcpy
@@ -710,17 +708,17 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // route's device-handoff buffer (demosaic_warp_rectilinear_halide_dispatch in
     // src/pipeline/dng_warp_halide.cpp). Left
     // device-dirty for the handoff, so there is no GPU->host->GPU round trip
-    // (spec section 5.2.3). mem8 T4 (SR-7): the host allocation that used to
+    // (spec section 5.2.3). The host allocation that used to
     // sit here unconditionally is gone on the arena path — makeStage3Buffer
     // binds the lane arena's device region onto a host-null buffer and only
     // falls back to a host allocation when the arena cannot supply one. Read
     // that helper's comment before touching anything below; in particular the
     // declaration ORDER here is load-bearing (buffer first, binding second, so
     // the binding detaches before the buffer is destroyed).
-    // mem8 v3 T20 (fusion). Decided HERE, before the Stage-3 allocation, because
+    // Fusion is decided HERE, before the Stage-3 allocation, because
     // the entire point is that the allocation never happens on this route.
     //
-    // Scope (T20.0): Bayer route, UNSCALED Stage-4 variant only. The scaled
+    // Scope: Bayer route, UNSCALED Stage-4 variant only. The scaled
     // variants have no fused archive, so a downscale request keeps the
     // two-stage path. This is a scope boundary, not a platform guard -- there
     // is deliberately no backend test here, and both backend families take the
@@ -729,11 +727,11 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     const uint32_t src_h = crop.height;
     uint32_t out_w = 0, out_h = 0;
     scaledOutputExtent(src_w, src_h, develop.max_output_long_edge, &out_w, &out_h);
-    // mem8 v3 T12.6: the `&& output_format == rgba8` condition that used to sit
+    // The `&& output_format == rgba8` condition that used to sit
     // here is GONE. Arm A (raw_bayer_fused_render_yuv420) has landed, so BOTH
     // output formats fuse, on both backend families, and Stage4's matching
     // refusal was removed in the same commit -- they were always a pair.
-    // Fusion is now gated on SCALE alone, which is T20.0's scope boundary (no
+    // Fusion is now gated on SCALE alone, which is the fusion scope boundary (no
     // fused _scaled archive exists on either format).
     //
     // DNG_RAW_FUSED_BAYER_RENDER=0 forces the two-stage route. Read once per
@@ -793,21 +791,20 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     stage3.set_host_dirty(false);
 
     const double gpu_t0 = nowMs();
-    // C4 (plan §6.2 item 1): explicit host->device upload, timed. Investigated
-    // under spec-a-fence-elimination.md Route A (2026-09-19, artifact
-    // native/tests/tmp/ta4-*.txt): the call below self-elides via
+    // Explicit host->device upload, timed. A fence-elimination experiment
+    // showed the call below self-elides via
     // Halide::Runtime::Buffer::copy_to_device's own host_dirty() gate
     // (HalideBuffer.h:1820-1824) -- it submits no command buffer and waits on
     // no fence when this zero-copy route has already cleared host_dirty just
-    // above (:437-439). A Route-A-style skip wrapper here would duplicate
-    // that guard and was reverted after T-A4's mutation check proved the two
-    // arms code-identical (REFUTED-BY-CODE, native/tests/tmp/ta5-close.txt).
-    // The disassembly-derived fence in spec-a §0 is real, but only on the
+    // above. A skip wrapper here would duplicate
+    // that guard and was reverted after a mutation check proved the two
+    // arms code-identical.
+    // The disassembly-derived fence is real, but only on the
     // non-zero-copy branch below (host_dirty() left true), where this same
     // call still performs the upload and its sync IS load-bearing.
     const double h2d_t0 = nowMs();
     const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // R4-T4 S3 (round-4 review B1): NOT folding source_memcpy_ms in here --
+    // NOT folding source_memcpy_ms in here --
     // this bracket is the pure copy_to_device window, so
     // gpu_submit_wait_ms == gpu_process_ms - host_copy_ms keeps holding.
     // source_memcpy_ms is reported separately via
@@ -853,7 +850,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         ceyx_orientation_transposes_inline(develop.exif_orientation);
     const uint32_t oriented_w = transposes ? out_h : out_w;
     const uint32_t oriented_h = transposes ? out_w : out_h;
-    // mem8 v3 T12: the destination byte requirement is FORMAT-dependent, and
+    // The destination byte requirement is FORMAT-dependent, and
     // the frozen contract's own sizing function is the only place that
     // arithmetic lives (raw_ffi_api.h: open-coding it is a defect by
     // contract). The name `rgba_bytes` is kept so the surrounding zero-copy /
@@ -867,7 +864,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     if (dst_bytes_for_format < 0) return kRawErrMetadataInvalid;
     const size_t rgba_bytes = static_cast<size_t>(dst_bytes_for_format);
 
-    // WP10: pool-vs-caller is decided in makeRgbaCheckout and nowhere else, so
+    // Pool-vs-caller is decided in makeRgbaCheckout and nowhere else, so
     // all three branches stay structurally identical to one another.
     // oriented_w/oriented_h (not out_w/out_h) is what makeRgbaCheckout
     // publishes into out.width/out.height and checks the caller buffer
@@ -900,7 +897,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // wrapped for alignment reasons -- the one decision this file is in a
     // position to see (Stage4 cannot distinguish "degraded" from "plain
     // fallback"; both arrive there as a null caller_destination_metal_buffer).
-    // mem8 v3 T12: not attempted at all under yuv420, on every backend. Stage4
+    // Not attempted at all under yuv420, on every backend. Stage4
     // refuses the wrap for a three-plane destination anyway
     // (halide_metal_wrap_buffer takes no offset), so creating the MTLBuffer
     // here would be a pure cost; and this is NOT an alignment degradation, so
@@ -945,7 +942,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // mutation itself (never set_min/translate, which would trigger
     // device_deallocate — memory.md Key Gotchas); when they differ it dispatches
     // the pre-average scaled AOT instead (same entry the DNG path uses).
-    // mem8 v3 T20: on the fused route the source handed to Stage-4 is the CFA
+    // On the fused route the source handed to Stage-4 is the CFA
     // MOSAIC (uncropped -- the kernel applies crop.x/crop.y itself, see
     // FusedMosaicSource) and no Stage-3 buffer exists. Every other argument is
     // identical, which is why this is one call site rather than two.
@@ -978,7 +975,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
                                             use_fused_bayer_render
                                                 ? &fused_source
                                                 : nullptr,
-                                            // mem8 v3 T12: the requested output
+                                            // The requested output
                                             // format, threaded through to the
                                             // one place that chooses which AOT
                                             // entry to dispatch.
@@ -996,7 +993,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // the identity gpu_submit_wait_ms == gpu_process_ms - host_copy_ms always
     // holds.
     out.timing.host_to_device_copy_ms = host_to_device_copy_ms;
-    // R4-T4 S3 (round-4 review B1): named separately, never folded into
+    // Named separately, never folded into
     // host_to_device_copy_ms (see the h2d bracket comment above).
     out.timing.source_mosaic_copy_milliseconds = source_memcpy_ms;
     out.timing.device_to_host_copy_ms =
@@ -1038,8 +1035,8 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     // at 6x6 (the S4 carve-out in raw_contract_validate.cpp's
     // xtransColorIndex), and handing the raw 7 to the kernel matched no channel
     // at all - every green site was discarded and the green plane collapsed to
-    // zero for a tile the validator explicitly blesses (round-6 review finding
-    // F1 / S-R6-01, measured: fuji_green_mean=0.00). Anything outside {0,1,2}
+    // zero for a tile the validator explicitly blesses (measured:
+    // fuji_green_mean=0.00). Anything outside {0,1,2}
     // after that mapping is a key the kernel has no channel for, and is
     // rejected rather than silently reinterpreted: the kernel contract is total
     // or it is a guess.
@@ -1078,7 +1075,7 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     void* const zero_copy_src_host =
         acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
     const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // R4-T4 S3/S5: see runBayerBranch's identical comment -- timed and
+    // See runBayerBranch's identical comment -- timed and
     // reported on its own field below, last row copied short to avoid
     // reading past the pixel rectangle.
     double source_memcpy_ms = 0.0;
@@ -1122,10 +1119,10 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     const uint32_t src_h = crop.height;
     uint32_t out_w = 0, out_h = 0;
     scaledOutputExtent(src_w, src_h, develop.max_output_long_edge, &out_w, &out_h);
-    // X-Trans fusion (2026-10-02), the X-Trans copy of runBayerBranch's T20
+    // The X-Trans copy of runBayerBranch's fusion
     // gate: an UNSCALED decode runs the fused demosaic+render kernel and never
     // allocates a Stage-3 buffer. Two-stage iff scaled (no fused _scaled
-    // archive exists for any format -- contract ruling R-3) or
+    // archive exists for any format) or
     // DNG_RAW_FUSED_XTRANS_RENDER=0. Nothing else: no backend test, no format
     // test. Read once per decode, consulted nowhere else.
     const char* fused_xtrans_env = std::getenv("DNG_RAW_FUSED_XTRANS_RENDER");
@@ -1134,13 +1131,13 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     const bool use_fused_xtrans_render =
         (src_w == out_w && src_h == out_h) && !fused_xtrans_disabled_by_env;
 
-    // mem8 T4 (SR-7): device-only on the arena path. Declaration order is
+    // Device-only on the arena path. Declaration order is
     // load-bearing — see makeStage3Buffer.
     Halide::Runtime::Buffer<uint16_t> stage3;
 
-    // C1 (plan §3.2, §2.6): same lane-arena bind as runBayerBranch — see that
+    // Same lane-arena bind as runBayerBranch — see that
     // branch's comment for the full rationale. Structurally identical sibling
-    // per §3.5's change list. arena acquired above, shared with the C2 gate.
+    // arena acquired above, shared with the zero-copy gate.
     ceyx::RawDeviceArenaRegionBinding src_arena_binding(
         arena, src_buf.raw_buffer(), ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
         src_required_bytes);
@@ -1169,9 +1166,9 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     // 2026-09-19 fence investigation (spec-a Route A, REFUTED-BY-CODE).
     const double h2d_t0 = nowMs();
     const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // R4-T4 S3 (round-4 review B1): see runBayerBranch's identical comment.
+    // See runBayerBranch's identical comment.
     const double host_to_device_copy_ms = nowMs() - h2d_t0;
-    // R1 should-fix #6: same convention as runBayerBranch -- fail via the
+    // Same convention as runBayerBranch -- fail via the
     // existing kernel-failure path on a non-zero RC, so host_to_device_copy_ms
     // is never reported for a failed copy.
     if (h2d_rc != 0) {
@@ -1214,7 +1211,7 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
 // per-component vector. There is NO demosaic here -- an X3F pixel already
 // carries all three components (spec section 4.2).
 //
-// [F-R5-03] Explicit dispatch decision: raw_frontend_pixels_live_in_color3_image
+// Explicit dispatch decision: raw_frontend_pixels_live_in_color3_image
 // (libraw_frontend.cpp) accepts ANY LibRaw decode with filters==0 && colors==3,
 // not only Foveon bodies -- a hypothetical RawSpeed3 cpp==3 output (raw_alloc
 // == nullptr, e.g. a fully demosaiced/linear buffer some vendor decoder hands
@@ -1222,15 +1219,15 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
 // ACCEPTS that case rather than rejecting it, because nothing below is
 // Foveon-specific: the black term is
 // raw_component_black_from_libraw(v.black_scalar, v.black_channel, ...)
-// (libraw_gpu_input_adapter.cpp:356-358), i.e. whatever per-channel black
+// (libraw_gpu_input_adapter.cpp), i.e. whatever per-channel black
 // LibRaw reports for THAT file's decoder, not a Foveon constant; the white
 // level is the file's own v.white_level; and the colour matrix is the file's
 // own cam_xyz. A three-component interleaved U16 buffer with correct
 // per-component black/white/matrix metadata is colorimetrically identical
 // whether LibRaw's decoder happened to be x3f_load_raw or some other
 // colors==3 path -- there is no Foveon-only default anywhere in this branch
-// for a non-Foveon file to wrongly inherit. Phase 17 refused color3 dispatch
-// entirely (no branch existed); this phase's decision is to accept it
+// for a non-Foveon file to wrongly inherit. Color3 dispatch was
+// once refused entirely (no branch existed); the decision now is to accept it
 // generically, keyed on the LAYOUT the validator already blessed (the linear
 // RGB layout class below), never on decoder_backend/make/model.
 RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
@@ -1257,7 +1254,7 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     void* const zero_copy_src_host =
         acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
     const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // R4-T4 S3/S5: see runBayerBranch's identical comment. Last row copied
+    // See runBayerBranch's identical comment. Last row copied
     // short at w*3 components (3 interleaved channels per pixel here, unlike
     // the mosaic branches' single component per pixel).
     double source_memcpy_ms = 0.0;
@@ -1302,7 +1299,7 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     // Fused route: a FLAT 1-D view of the same memory, the shape the fused
     // kernel declares on every backend. Its extent is the exact pixel
     // footprint ((h-1) full rows + w*3 components), NOT row_stride*h: the last
-    // row of plane.data may be short (see the R4-T4 S5 memcpy above), and
+    // row of plane.data may be short (see the last-row memcpy above), and
     // copy_to_device copies the whole extent. Two-stage route: unchanged 3-D
     // wrap. Same variable either way, so the arena bind, dirty flags and
     // upload below are untouched.
@@ -1330,13 +1327,13 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
                        input.component_black[2]};
     Halide::Runtime::Buffer<const float> black_buf(black3, 3);
 
-    // mem8 T4 (SR-7): device-only on the arena path. Declaration order is
+    // Device-only on the arena path. Declaration order is
     // load-bearing — see makeStage3Buffer.
     Halide::Runtime::Buffer<uint16_t> stage3;
 
-    // C1 (plan §3.2, §2.6): same lane-arena bind as runBayerBranch — see that
+    // Same lane-arena bind as runBayerBranch — see that
     // branch's comment for the full rationale. Structurally identical sibling
-    // per §3.5's change list. arena acquired above, shared with the C2 gate.
+    // arena acquired above, shared with the zero-copy gate.
     ceyx::RawDeviceArenaRegionBinding src_arena_binding(
         arena, src_buf.raw_buffer(), ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
         src_required_bytes);
@@ -1361,9 +1358,9 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     // 2026-09-19 fence investigation (spec-a Route A, REFUTED-BY-CODE).
     const double h2d_t0 = nowMs();
     const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // R4-T4 S3 (round-4 review B1): see runBayerBranch's identical comment.
+    // See runBayerBranch's identical comment.
     const double host_to_device_copy_ms = nowMs() - h2d_t0;
-    // R1 should-fix #6: same convention as runBayerBranch -- fail via the
+    // Same convention as runBayerBranch -- fail via the
     // existing kernel-failure path on a non-zero RC, so host_to_device_copy_ms
     // is never reported for a failed copy.
     if (h2d_rc != 0) {
@@ -1396,7 +1393,7 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
 
 }  // namespace
 
-// mem8 T4 (SR-7). See the declaration's comment in raw_gpu_pipeline.h.
+// See the declaration's comment in raw_gpu_pipeline.h.
 uint64_t raw_stage3_host_allocation_count() {
     return g_stage3_host_allocation_count.load(std::memory_order_relaxed);
 }
@@ -1521,9 +1518,9 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
     return rc;
 }
 
-// WP3: caller-buffer sibling of raw_pipeline_decode_to_rgba. The binding
-// happens HERE, inside the pipeline, not at the call site: A3.2 rejects
-// caller-pre-set result fields, and this entry (unlike decodeFileImpl) does not
+// Caller-buffer sibling of raw_pipeline_decode_to_rgba. The binding
+// happens HERE, inside the pipeline, not at the call site: caller-pre-set
+// result fields are rejected, and this entry (unlike decodeFileImpl) does not
 // reset `out`, so a test pre-setting the fields would work by accident and
 // teach the wrong pattern.
 RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
@@ -1544,7 +1541,7 @@ RawErrorCode decodeFileImpl(const char* file_path,
                             uint8_t* dst, size_t dst_capacity,
                             RawPipelineResult& out) {
     out = RawPipelineResult{};          // unchanged reset, still first
-    // WP10 (AMENDMENT 3 / A3.2): the caller's buffer arrives as a PARAMETER and
+    // The caller's buffer arrives as a PARAMETER and
     // is bound to the result AFTER the reset above. It is deliberately not
     // communicated through pre-set struct fields: this function and its DNG
     // counterpart both reset their result at entry, so a pre-set field is wiped
@@ -1571,15 +1568,15 @@ RawErrorCode decodeFileImpl(const char* file_path,
     }
 
     if (route == kRawRouteDng) {
-        // WP10 (A3 Step 15.3): with a caller buffer, forward to the
+        // With a caller buffer, forward to the
         // format-agnostic entry, which takes the DNG arm and honours the
         // caller's buffer. Without one, the DNG route is untouched and takes
         // exactly the call it always took.
         //
         // In production this branch is not reached with a caller buffer at all:
         // ceyx_decode_into_buffer routes DNG paths to the DNG arm BEFORE
-        // entering this function (A3.1 fact 3 — the delegation edge is designed
-        // out, which is what AC15.7 asserts). It is implemented properly rather
+        // entering this function (the delegation edge is designed
+        // out). It is implemented properly rather
         // than refused so that a direct native caller of
         // raw_pipeline_decode_file_into with a DNG path gets a correct decode
         // into its own buffer instead of an error or, worse, correct pixels
@@ -1588,11 +1585,11 @@ RawErrorCode decodeFileImpl(const char* file_path,
         // The ownership-move block below is unchanged and is already right for
         // this case: it clears dng->rgba_data before dng_free_result, which is
         // exactly what a caller-owned buffer needs.
-        // WP5: this was a ternary whose else-arm called the allocating sized
-        // DNG entry when out.caller_dst was null. After WP3 collapsed the
-        // checkout guard to borrow-only, caller_dst is never null on any
-        // surviving route, so the else-arm was already dead; WP5 deletes the
-        // entry it called. Collapsed to the arm that was always taken -- the
+        // This was a ternary whose else-arm called the allocating sized
+        // DNG entry when out.caller_dst was null. After the
+        // checkout guard collapsed to borrow-only, caller_dst is never null on any
+        // surviving route, so the else-arm was already dead; the
+        // entry it called is deleted. Collapsed to the arm that was always taken -- the
         // correct code was already here.
         DngResult* dng = ceyx::decodeIntoBuffer(
             file_path, static_cast<int32_t>(develop.max_output_long_edge),
@@ -1651,30 +1648,30 @@ RawErrorCode decodeFileImpl(const char* file_path,
     char reason[256] = {0};
     const RawErrorCode build_rc =
         adapter.build(ctx, &input, &effective, reason, sizeof(reason));
-    // Round 2 Task 2.6: read back what build() computed but could not return
+    // Read back what build() computed but could not return
     // directly (see raw_adapter_last_color_diagnostics's declaration). Must
     // happen before anything else on this thread calls build() again -- there
     // is nothing between here and the next build() call on this call path.
     out.color_diag = raw_adapter_last_color_diagnostics();
-    // C4 (plan §6.2 item 2 / §6.3): the estimator runs entirely inside
+    // The estimator runs entirely inside
     // adapter.build(), OUTSIDE both raw_unpack_ms (already captured above at
     // out.diag = ctx.diagnostics()) and gpu_process_ms (gpu_t0 has not opened
     // yet -- that happens inside raw_pipeline_decode_to_rgba below). This is
     // therefore unattributed time being NAMED, not a subdivision of either
-    // existing window (plan §1.6/§6.3, ruled authoritative R-2026-09-11-1).
+    // existing window.
     out.timing.auto_exposure_ms = out.color_diag.auto_exposure_estimator_ms;
     // The adapter owns the metadata half of RawDevelopParams; the develop knobs
     // stay the caller's. adapter.build() resets `effective` to
     // RawDevelopParams{} internally (libraw_gpu_input_adapter.cpp:333-335), so
     // EVERY caller-input field must be restored here explicitly or it silently
     // reverts to the struct's default -- this bug already ate exif_orientation
-    // once (Task 3 fix-cycle 2): the branches always saw the default (1,
+    // once: the branches always saw the default (1,
     // identity) regardless of what the caller requested, because this list was
     // written before the field existed and nothing re-checks it against the
     // struct's current field set. Any FUTURE RawDevelopParams field will
     // vanish the same way unless it is added here too -- flagged as a
     // parking-lot risk, not fixed structurally in this task.
-    // R4-T4 S2: static_assert pinned immediately next to the restoration
+    // static_assert pinned immediately next to the restoration
     // list -- adding a field? update the list below AND this size, or the
     // build fails until you do. This bug has now bitten TWICE (exif_
     // orientation historically, caller_destination_is_page_aligned this
@@ -1697,18 +1694,18 @@ RawErrorCode decodeFileImpl(const char* file_path,
     effective.output_space = develop.output_space;
     effective.exif_orientation = develop.exif_orientation;
     effective.shadows = develop.shadows;
-    // R3-T2 gate-17 root cause (real bug #2, this list's own documented
+    // Root cause of a real bug (this list's own documented
     // failure mode): adapter.build() resets `effective` to
-    // RawDevelopParams{} internally, so the §4.3 alignment probe the caller
+    // RawDevelopParams{} internally, so the alignment probe the caller
     // passed in was silently dropping to its false default before
     // runBayerBranch/runXTransBranch/runLinearRgbBranch ever saw it -- every
     // decode through this entry point took the degraded destination path
     // regardless of how aligned the caller's buffer actually was, exactly
-    // matching test_zero_copy_capability_paths's gate-13/14/17 symptom
+    // matching test_zero_copy_capability_paths's symptom
     // (destination_wrap_count delta 0, alignment_degradation delta nonzero).
     effective.caller_destination_is_page_aligned =
         develop.caller_destination_is_page_aligned;
-    // mem8 v3 T12: the requested output format is a CALLER knob, so it belongs
+    // The requested output format is a CALLER knob, so it belongs
     // in this list for the same reason exif_orientation and the alignment probe
     // do -- adapter.build() would otherwise reset it to rgba8 and every yuv420
     // request through this entry would silently decode rgba8 into a
@@ -1751,10 +1748,9 @@ RawErrorCode decodeFileImpl(const char* file_path,
 
 }  // namespace
 
-// WP10: metadata-only output-extent probe. Contract on the declaration in
+// Metadata-only output-extent probe. Contract on the declaration in
 // raw_gpu_pipeline.h. Deliberately reuses the decode's OWN sizing function
-// (scaledOutputExtent, the same call the three GPU branches make at :209/:341/
-// :467) rather than re-deriving the rule, so probe/decode drift is structural
+// (scaledOutputExtent, the same call the three GPU branches make) rather than re-deriving the rule, so probe/decode drift is structural
 // rather than test-dependent. No new sizing arithmetic is written here.
 RawErrorCode raw_pipeline_probe_output_size(const char* file_path,
                                             uint32_t max_long_edge,
@@ -1783,8 +1779,8 @@ RawErrorCode raw_pipeline_probe_output_size(const char* file_path,
     return kRawSuccess;
 }
 
-// WP5: the null-destination entries (raw_pipeline_decode_file, _forced and
-// _cancellable) are DELETED. They passed dst=nullptr, which since WP3's
+// The null-destination entries (raw_pipeline_decode_file, _forced and
+// _cancellable) are DELETED. They passed dst=nullptr, which since the
 // borrow-only collapse is refused by makeRgbaCheckout, so they could not
 // succeed on any RAW route. The caller-buffer siblings below are the only
 // form that remains.
@@ -1825,7 +1821,7 @@ RawErrorCode raw_pipeline_decode_file_into(const char* file_path,
                                 none, dst, dst_capacity, out);
 }
 
-// WP3: caller-buffer sibling. Contract on the declaration.
+// Caller-buffer sibling. Contract on the declaration.
 RawErrorCode raw_pipeline_decode_file_forced_into(const char* file_path,
                                                   const RawDevelopParams& develop,
                                                   RawForcedBackend forced,
@@ -1849,7 +1845,7 @@ int raw_pipeline_gpu_available() {
     return dng_halide_gpu_available() ? 1 : 0;
 }
 
-// WP3: caller-buffer sibling. Contract on the declaration.
+// Caller-buffer sibling. Contract on the declaration.
 RawErrorCode raw_pipeline_decode_file_cancellable_into(const char* file_path,
                                                        const RawDevelopParams& develop,
                                                        const RawCancelToken& cancel,
