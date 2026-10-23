@@ -49,7 +49,7 @@ typedef DngDecoderWarmupForSizeNative =
     ffi.Int32 Function(ffi.Int32 width, ffi.Int32 height);
 typedef DngDecoderWarmupForSizeDart = int Function(int width, int height);
 
-// R3-3: VkPipelineCache persistence (Android/Vulkan only; native returns -1
+// VkPipelineCache persistence (Android/Vulkan only; native returns -1
 // "unsupported" on other platforms/builds — see dng_ffi_api.h). Saving is
 // native-internal (after warmup and after each decode).
 typedef DngDecoderSetPipelineCachePathNative =
@@ -76,7 +76,7 @@ typedef DngExtractPreviewJpegDart =
 typedef DngFreeBufferNative = ffi.Void Function(ffi.Pointer<ffi.Uint8> buffer);
 typedef DngFreeBufferDart = void Function(ffi.Pointer<ffi.Uint8> buffer);
 
-// R4 item 1: native decode-slot configuration.
+// Native decode-slot configuration.
 typedef DngDecodeConfigureSlotsNative = ffi.Int32 Function(ffi.Int32 requested);
 typedef DngDecodeConfigureSlotsDart = int Function(int requested);
 
@@ -90,16 +90,12 @@ typedef DngDecodeRecommendationClassPixelsNative =
     ffi.Int64 Function(ffi.Int32 index);
 typedef DngDecodeRecommendationClassPixelsDart = int Function(int index);
 
-// R4 WP10 (AMENDMENT 3): ONE format-agnostic probe/decode-into pair.
-// Signatures are FROZEN by plan A3.3; the native half is written against the
-// same text.
+// ONE format-agnostic probe/decode-into pair.
+// Signatures are FROZEN; the native half is written against the same text.
 //
 // One pair, not two: the entries live in an ALWAYS-COMPILED translation unit
-// (`native/src/ffi/ceyx_decode_into_ffi.cpp`, which no cmake EXCLUDE filter
-// names), and the generic-RAW arm inside them is guarded in-source. So both
-// symbols exist in every build configuration — including
-// DNG_ENABLE_GENERIC_RAW=OFF, where a RAW input gets a clean
-// kCeyxErrFormatUnsupportedInBuild from the probe instead of a missing symbol.
+// (`native/src/ffi/ceyx_decode_into_ffi.cpp`), so both symbols exist in every
+// build. A failed probe returns a negative code instead of a missing symbol.
 typedef CeyxProbeOutputSizeNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,
@@ -149,7 +145,7 @@ typedef CeyxDecodeIntoBufferOrientedDart =
       int exifOrientation,
     );
 
-// R4 (gpu-copy-elimination campaign): page-aligned allocator pair backing
+// Page-aligned allocator pair backing
 // CeyxNativeBufferPool's POOLED allocations (native/include/ceyx_decode_into.h
 // has the full contract).
 typedef CeyxPoolAlignedAllocNative =
@@ -158,10 +154,11 @@ typedef CeyxPoolAlignedAllocDart =
     ffi.Pointer<ffi.Uint8> Function(int byteCount);
 
 typedef CeyxPoolAlignedFreeNative =
-    ffi.Void Function(ffi.Pointer<ffi.Uint8> ptr);
-typedef CeyxPoolAlignedFreeDart = void Function(ffi.Pointer<ffi.Uint8> ptr);
+    ffi.Void Function(ffi.Pointer<ffi.Uint8> pointer);
+typedef CeyxPoolAlignedFreeDart =
+    void Function(ffi.Pointer<ffi.Uint8> pointer);
 
-// mem8 T1/T2 (SR-1): THE ONE NATIVE IDLE FUNNEL. A quiescent host asks the
+// THE ONE NATIVE IDLE FUNNEL. A quiescent host asks the
 // native side to release device regions of every arena lane above `floor`;
 // the return value is the BYTE COUNT released (0 means "nothing to release",
 // which is SUCCESS, not an error -- see native/include/raw_ffi_api.h).
@@ -178,19 +175,19 @@ typedef CeyxNativeIdleShrinkDart = int Function(
   int idleSlotCount,
 );
 
-/// `void ceyx_native_release_gpu(void)` (IC9): TERMINAL release of the native
+/// `void ceyx_native_release_gpu(void)`: TERMINAL release of the native
 /// GPU context at process exit. Called once, at decode quiescence, as the last
 /// ceyx call; a no-op without a GPU context. See `CeyxGpuShutdown`.
 typedef CeyxNativeReleaseGpuNative = ffi.Void Function();
 typedef CeyxNativeReleaseGpuDart = void Function();
 
-// M4.3 (fork A2): total physical RAM, 0 when unreadable.
+// Total physical RAM, 0 when unreadable.
 typedef CeyxPhysicalMemoryBytesNative = ffi.Int64 Function();
 typedef CeyxPhysicalMemoryBytesDart = int Function();
 
-// mem8 T14 (SR-9b): the FORMAT-TAKING siblings of the three format-agnostic
-// decode-into entries, frozen by T12.0 in native/include/raw_ffi_api.h. The
-// originals are UNCHANGED and remain rgba8 (R-B), so this block is additive:
+// The FORMAT-TAKING siblings of the three format-agnostic decode-into
+// entries, frozen in native/include/raw_ffi_api.h. The originals are
+// UNCHANGED and remain rgba8, so this block is additive:
 // format selection is a host-side choice of WHICH ENTRY to call.
 //
 // `out_planes` (CeyxYuv420PlaneDescriptor*) may be NULL, and Dart always
@@ -200,6 +197,11 @@ typedef CeyxPhysicalMemoryBytesDart = int Function();
 // ceyxOutputFormatByteCount does not already state. Typed as Pointer<Void>
 // for the same reason — mirroring the struct would create a second source of
 // truth for a shape nobody reads.
+// Failure causes, as returned by the native probe: an unrecognized file
+// (the route sniff fails), a metadata-probe failure (the DNG or LibRaw
+// metadata read fails, kCeyxErrProbeFailed when no finer code exists), and an
+// output format the library does not know (kCeyxErrFormatUnsupportedInBuild,
+// -302).
 typedef CeyxProbeOutputSizeFormatNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,
@@ -259,7 +261,7 @@ typedef CeyxDecodeIntoBufferOrientedFormatDart =
       ffi.Pointer<ffi.Void> outPlanes,
     );
 
-// The SINGLE yuv420 -> RGBA8 upconvert implementation (SR-11, T13). Dart
+// The SINGLE yuv420 -> RGBA8 upconvert implementation. Dart
 // binds it; Dart never open-codes one. Returns 0, kCeyxErrDstTooSmall, or -1.
 typedef CeyxYuv420ToRgba8Native =
     ffi.Int32 Function(
@@ -290,22 +292,22 @@ class DngNativeBindings {
   late final DngDecodeRecommendationClassPixelsDart
   _dngDecodeRecommendationClassPixels;
 
-  /// R4 WP10 metadata-only output-extent probe. Format-agnostic: the native
+  /// Metadata-only output-extent probe. Format-agnostic: the native
   /// side routes DNG vs generic-RAW internally.
   late final CeyxProbeOutputSizeDart ceyxProbeOutputSize;
 
-  /// R4 WP10 decode-into-caller-buffer entry. Format-agnostic, as above.
+  /// Decode-into-caller-buffer entry. Format-agnostic, as above.
   late final CeyxDecodeIntoBufferDart ceyxDecodeIntoBuffer;
 
   /// Native-rotation `ceyx_decode_into_buffer_oriented` entry.
   late final CeyxDecodeIntoBufferOrientedDart ceyxDecodeIntoBufferOriented;
 
-  /// R4 page-aligned pool allocator and its matching free
+  /// Page-aligned pool allocator and its matching free
   /// (see native/include/ceyx_decode_into.h).
   late final CeyxPoolAlignedAllocDart ceyxPoolAlignedAlloc;
   late final CeyxPoolAlignedFreeDart ceyxPoolAlignedFree;
 
-  /// mem8 T1 arena idle-release funnel (`ceyx_native_idle_shrink`).
+  /// Arena idle-release funnel (`ceyx_native_idle_shrink`).
   late final CeyxNativeIdleShrinkDart ceyxNativeIdleShrink;
 
   /// Terminal exit-time GPU release (`ceyx_native_release_gpu`).
@@ -314,7 +316,7 @@ class DngNativeBindings {
   /// `ceyx_physical_memory_bytes`: total physical RAM, 0 when unreadable.
   late final CeyxPhysicalMemoryBytesDart ceyxPhysicalMemoryBytes;
 
-  // --- mem8 T14: the yuv420 arm ------------------------------------------
+  // --- the yuv420 arm ------------------------------------------
 
   /// Format-aware probe.
   late final CeyxProbeOutputSizeFormatDart ceyxProbeOutputSizeFormat;
@@ -326,21 +328,17 @@ class DngNativeBindings {
   late final CeyxDecodeIntoBufferOrientedFormatDart
   ceyxDecodeIntoBufferOrientedFormat;
 
-  /// The single native yuv420 -> RGBA8 upconvert (SR-11).
+  /// The single native yuv420 -> RGBA8 upconvert.
   late final CeyxYuv420ToRgba8Dart ceyxYuv420ToRgba8;
 
   late final DngDecoderWarmupForSizeDart dngDecoderWarmupForSize;
-  // R3-3: pipeline cache persistence controls.
+  // Pipeline cache persistence controls.
   late final DngDecoderSetPipelineCachePathDart dngDecoderSetPipelineCachePath;
   late final DngDecoderPipelineCacheStatusDart dngDecoderPipelineCacheStatus;
   late final DngFreeResultDart dngFreeResult;
 
   late final DngExtractPreviewJpegDart extractPreviewJpeg;
   late final DngFreeBufferDart freeBuffer;
-
-  /// Pointer to the C `dng_free_result` function for NativeFinalizer (if we were finalizing the whole result)
-  late final ffi.Pointer<ffi.NativeFunction<DngFreeResultNative>>
-  dngFreeResultPtr;
 
   /// The slot count the native layer is currently configured for.
   int configuredSlots() => _dngDecodeConfiguredSlots();
@@ -447,7 +445,7 @@ class DngNativeBindings {
           DngDecoderWarmupForSizeDart
         >('dng_decoder_warmup_for_size');
 
-    // R3-3: pipeline cache persistence controls.
+    // Pipeline cache persistence controls.
     dngDecoderSetPipelineCachePath = _lib
         .lookupFunction<
           DngDecoderSetPipelineCachePathNative,
@@ -463,9 +461,6 @@ class DngNativeBindings {
       'dng_free_result',
     );
 
-    dngFreeResultPtr = _lib.lookup<ffi.NativeFunction<DngFreeResultNative>>(
-      'dng_free_result',
-    );
 
     extractPreviewJpeg = _lib
         .lookup<ffi.NativeFunction<DngExtractPreviewJpegNative>>(
@@ -479,9 +474,9 @@ class DngNativeBindings {
 
   /// Try to open dylib from a list of candidate paths.
   /// Returns the first one that loads successfully, or throws.
-  /// W5 (L-10): logs the successfully loaded path to stderr for diagnostics.
+  /// Logs the successfully loaded path to stderr for diagnostics.
   ///
-  /// 2026-08-17 (D4): the previous version kept only the LAST candidate's
+  /// The previous version kept only the LAST candidate's
   /// error, which hides the real failure. A candidate that exists but whose
   /// *dependencies* cannot be resolved (e.g. an absolute /opt/homebrew dep
   /// blocked by App Sandbox) fails with a completely different message than a
@@ -492,8 +487,8 @@ class DngNativeBindings {
     for (final path in paths) {
       try {
         final lib = ffi.DynamicLibrary.open(path);
-        // W5 (L-10): log the loaded path so dylib provenance is traceable.
-        // D4: print the RESOLVED absolute path, not the candidate string —
+        // Log the loaded path so dylib provenance is traceable.
+        // Print the RESOLVED absolute path, not the candidate string —
         // downstream needs to know which copy actually got loaded.
         stderr.writeln(
           '[DngNativeBindings] loaded: ${_resolvedImagePath(lib, path)}',
@@ -533,7 +528,7 @@ class DngNativeBindings {
   /// Best-effort ABSOLUTE path of the image that [lib] was actually loaded
   /// from, for logging only.
   ///
-  /// D4 (2026-08-17): the candidate string is not good enough. The first
+  /// The candidate string is not good enough. The first
   /// candidate is the bare name `libdng_decoder_native.dylib`, which dyld
   /// resolves through its own search paths — so logging the candidate tells a
   /// downstream integrator nothing about which copy got loaded (this exact
@@ -615,10 +610,10 @@ class DngNativeBindings {
 
       const bufferLength = 32768;
       buffer = calloc<ffi.Uint16>(bufferLength);
-      final len =
+      final pathLength =
           getModuleFileNameW(hModule.value, buffer, bufferLength);
-      if (len == 0) return null;
-      return String.fromCharCodes(buffer.asTypedList(len));
+      if (pathLength == 0) return null;
+      return String.fromCharCodes(buffer.asTypedList(pathLength));
     } catch (_) {
       return null;
     } finally {
@@ -652,7 +647,7 @@ class DngNativeBindings {
   ///      not of the OS, so every platform honours it when set.
   ///   4. Platform.script-relative — `dart run` from repo root.
   ///
-  /// 2026-08-21 (D1): the former candidate 5, a pair of absolute
+  /// The former candidate 5, a pair of absolute
   /// $HOME/project/... dev paths gated behind DNG_DEV_FALLBACK, is gone.
   static List<String> _candidatesFor(
     String fileName, {
@@ -664,7 +659,7 @@ class DngNativeBindings {
     // Resolve the script-relative candidates (repo layout). When running
     // `dart run bin/benchmark_*.dart` the script is at
     // <repo>/app/bin/benchmark_*.dart → parent = <repo>/app/bin, and
-    // native/ sits at the repo root (2026-08-26 layout move), so the repo
+    // native/ sits at the repo root, so the repo
     // root is TWO levels up: ../../native/{dist,build}.
     final scriptDir = Platform.script.toFilePath(windows: false);
     final scriptParent = File(scriptDir).parent.path;
@@ -732,7 +727,7 @@ class DngNativeBindings {
   }
 }
 
-// --- mem8 T14: the single upconvert binding (SR-11) -----------------------
+// --- the single upconvert binding -----------------------
 
 /// Process-wide bindings for the top-level [ceyxYuv420ToRgba8], loaded on
 /// first use.
@@ -744,7 +739,7 @@ DngNativeBindings? debugSharedBindingsOverride;
 
 /// Converts planar yuv420 at [srcAddress] into RGBA8 at [dstAddress].
 ///
-/// THE SINGLE UPCONVERT IMPLEMENTATION IS NATIVE (SR-11, T13). This is a
+/// THE SINGLE UPCONVERT IMPLEMENTATION IS NATIVE. This is a
 /// binding, not an implementation: Dart must never open-code the colour
 /// maths, because two implementations of one conversion eventually disagree
 /// and the disagreement shows up as a subtly wrong image, not as an error.

@@ -5,7 +5,7 @@ import 'package:ffi/ffi.dart';
 import 'encode_options.dart';
 
 /// FFI bindings for the still-image decode surface added in
-/// `native/include/ceyx_still_api.h` (2026-08-30 codec expansion).
+/// `native/include/ceyx_still_api.h`.
 
 typedef CeyxStillDecodeSupportsNative = ffi.Int32 Function(ffi.Int32 format);
 typedef CeyxStillDecodeSupportsDart = int Function(int format);

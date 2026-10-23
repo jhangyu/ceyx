@@ -38,7 +38,7 @@ typedef CeyxStillProbe = ({int width, int height, int orientation});
 /// discipline (native bytes are copied into Dart-owned memory inside the
 /// worker, and only [TransferableTypedData] crosses the isolate boundary --
 /// no native pointer ever does).
-/// T8 (2026-10-02): those shared mechanics live in still_worker.dart; this
+/// Those shared mechanics live in still_worker.dart; this
 /// class keeps its own contract -- null on every failure.
 class CeyxStillDecoderService {
   CeyxStillDecoderService({String? libraryPath}) : _libraryPath = libraryPath;

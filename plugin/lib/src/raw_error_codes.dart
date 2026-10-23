@@ -10,7 +10,7 @@
 /// Currently mirrored: twelve of the fourteen native enumerators (success plus
 /// eleven of the thirteen error codes). The two not named
 /// here are `kRawErrSizedUnsupported` (-212) and `kRawErrDstTooSmall` (-213).
-/// -213 is internal by the WP10 boundary ruling: `ceyx_decode_into_ffi.cpp`
+/// -213 is internal by the decode-into boundary rule: `ceyx_decode_into_ffi.cpp`
 /// rewrites it to `kCeyxErrDstTooSmall` (-301) before it crosses the FFI, so
 /// it cannot reach Dart. -212 CAN reach Dart (it is returned verbatim, on
 /// builds with no scaled AOT — split Vulkan/Android/Linux); it is still

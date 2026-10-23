@@ -74,7 +74,7 @@ class CeyxNativeBufferPool {
   /// exhaustion is a backstop rather than the operating point:
   /// [debugWaitsForCapacity] > 0 in production means the two bounds disagree.
   ///
-  /// `idleFloor: 2` is the idle-shrink campaign's user ruling: after 5s of
+  /// `idleFloor: 2` is the idle-shrink policy: after 5s of
   /// decode quiescence the 8 slots collapse to 2 (~192MB instead of ~771MB)
   /// and demand regrows them for free through [acquireOrNull]'s
   /// `_live < maxBuffers` branch.
@@ -96,20 +96,20 @@ class CeyxNativeBufferPool {
   @visibleForTesting
   static DateTime Function() debugClock = DateTime.now;
 
-  /// Test seam standing in for the native `ceyx_native_idle_shrink` symbol
-  /// (mem8 T1, SR-1). Takes the lane floor, returns bytes released. When
+  /// Test seam standing in for the native `ceyx_native_idle_shrink` symbol.
+  /// Takes the lane floor, returns bytes released. When
   /// null, the binding is consulted; when the binding is also absent the
   /// shrink is simply skipped and counted — see [_nativeIdleShrink].
   @visibleForTesting
   static int Function(int floor, List<int> idleAddresses, List<int> idleBytes)?
   debugArenaIdleShrinkOverride;
 
-  // --- R4 (gpu-copy-elimination campaign): page-aligned pooled allocations --
+  // --- page-aligned pooled allocations ---
   //
-  // The C2 zero-copy wrap only engages when the caller's destination pointer
+  // The zero-copy wrap only engages when the caller's destination pointer
   // AND capacity are BOTH multiples of `_kAlignmentBytes` (the alignment
   // probe in `ceyxDecodeIntoPrepare`, native/src/ffi/ceyx_decode_into_ffi.cpp,
-  // and the constant the C1 arena asserts on its own allocations,
+  // and the constant the device arena asserts on its own allocations,
   // `kRawDeviceArenaAlignmentBytes`). `package:ffi`'s `malloc` has no aligned
   // form, so POOLED allocations go through the native `ceyx_pool_aligned_alloc`
   // / `ceyx_pool_aligned_free` pair (native/include/ceyx_decode_into.h) when
@@ -191,8 +191,8 @@ class CeyxNativeBufferPool {
     final bindings = _resolveNativeBindings();
     final alloc = bindings?.ceyxPoolAlignedAlloc;
     if (alloc != null) {
-      final ptr = alloc(bytes);
-      if (ptr != nullptr) return (ptr.address, true);
+      final pointer = alloc(bytes);
+      if (pointer != nullptr) return (pointer.address, true);
       // Aligned allocation failed (OOM or a bad size) — fall through to the
       // ordinary allocator rather than failing the whole pool.
     }
@@ -443,7 +443,7 @@ class CeyxNativeBufferPool {
   /// Pre-commits the pages of one pooled buffer at [bytes], so the first real
   /// decode does not pay the ~96MB first-touch page-fault. Replaces the
   /// native warmup's step-2 pool touch (`warmPipelinePoolsForSize`), deleted
-  /// with the native pools in WP5. Idempotent per size: a second call at the
+  /// with the native pools. Idempotent per size: a second call at the
   /// same size is a no-op, because the pages are already committed.
   ///
   /// Fills the WHOLE buffer rather than touching one byte per page: page size
@@ -461,8 +461,8 @@ class CeyxNativeBufferPool {
     if (bytes <= 0 || bytes == _warmedBytes) return;
     final buffer = acquireOrNull(bytes);
     if (buffer == null) return;
-    final ptr = Pointer<Uint8>.fromAddress(buffer.address);
-    ptr.asTypedList(buffer.capacity).fillRange(0, buffer.capacity, 0);
+    final pointer = Pointer<Uint8>.fromAddress(buffer.address);
+    pointer.asTypedList(buffer.capacity).fillRange(0, buffer.capacity, 0);
     release(buffer);
     _warmedBytes = bytes;
   }
@@ -483,8 +483,8 @@ class CeyxNativeBufferPool {
   /// Null means "at the cap with nothing idle to re-size" — the one case that
   /// needs a future.
   ///
-  /// WP2: exists because `DngDecoderService.decode` is synchronous by public
-  /// contract (R-C keeps every public signature) and a synchronous caller
+  /// Exists because `DngDecoderService.decode` is synchronous by public
+  /// contract (public signatures stay stable) and a synchronous caller
   /// cannot await a slot. Its null answer is served there by malloc +
   /// [adoptUnpooled], so the bound still counts slots and the address is still
   /// pool-owned.
@@ -499,7 +499,7 @@ class CeyxNativeBufferPool {
         bytes,
         false,
       );
-      // WP2: an unpooled buffer is still THIS pool's to reclaim. Without this
+      // An unpooled buffer is still THIS pool's to reclaim. Without this
       // registration `ownsAddress` answered false, `tryReleaseByAddress`
       // refused it, and the decode pool handed a malloc'd address to the
       // dylib's own free. `_returnToFreeList` already routes `!pooled` to
@@ -675,8 +675,8 @@ class CeyxNativeBufferPool {
     // per decode. Bucketing beyond "capacity >= bytes" is not justified until
     // a mixed-resolution folder is measured to thrash it.
     //
-    // R4: rounded UP to the page-alignment contract (both halves — pointer
-    // AND capacity) so the C2 zero-copy wrap's alignment probe can engage on
+    // Rounded UP to the page-alignment contract (both halves — pointer
+    // AND capacity) so the zero-copy wrap's alignment probe can engage on
     // this buffer. See the block comment above [_kAlignmentBytes].
     final rounded = _roundUpToAlignment(bytes);
     final (address, wasAligned) = _allocateAlignedAddress(rounded);
@@ -755,7 +755,7 @@ class CeyxNativeBufferPool {
     return freed;
   }
 
-  /// Asks the native side (mem8 T1's one idle funnel) to release arena device
+  /// Asks the native side (the single idle funnel) to release arena device
   /// regions above [idleFloor]. Called from [shrinkToFloor] on every quiescent
   /// shrink, whether or not Dart buffers were freed, so
   /// the pool is provably quiescent — which is clause (e) of the native
@@ -980,7 +980,7 @@ class CeyxNativeBuffer {
   /// rather than returns.
   final bool pooled;
 
-  /// R4: true when this buffer came from `ceyx_pool_aligned_alloc` rather
+  /// True when this buffer came from `ceyx_pool_aligned_alloc` rather
   /// than `malloc` — determines which allocator [CeyxNativeBufferPool]
   /// routes the matching free through. Always false for unpooled/adopted
   /// buffers, which never take the aligned path.

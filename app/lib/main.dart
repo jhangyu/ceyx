@@ -49,7 +49,7 @@ class _DngHomePageState extends State<DngHomePage> {
   String? _error;
   bool _decoding = false;
   // Separate flag for save-screenshot operation so it does not affect
-  // the image-area overlay or the Open-file button (W2-3).
+  // the image-area overlay or the Open-file button.
   bool _saving = false;
 
   // Timing info
@@ -69,7 +69,7 @@ class _DngHomePageState extends State<DngHomePage> {
     }
   }
 
-  /// R3-3: startup warmup with VkPipelineCache persistence. Called on every
+  /// Startup warmup with VkPipelineCache persistence. Called on every
   /// platform; the native side answers -1 ("unsupported") where there is no
   /// Vulkan pipeline cache. The cache path MUST be set before warmup so the
   /// warmup's pipeline compilation hits the persisted cache from the second

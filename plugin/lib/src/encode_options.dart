@@ -5,7 +5,7 @@ import 'dart:ffi' as ffi;
 /// ABI contract: 5 fields, this order. Layout on 64-bit: sizeof == 20,
 /// structSize@0, quality@4, lossless@8, effort@12, reserved0@16.
 /// `test/encode_options_layout_test.dart` pins the size — a field-count
-/// mismatch has shipped once before in this package (Gotcha #58).
+/// mismatch has shipped once before in this package.
 final class CeyxEncodeOptions extends ffi.Struct {
   @ffi.Uint32()
   external int structSize;

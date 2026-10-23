@@ -17,7 +17,7 @@ import 'native_buffer_pool.dart';
 
 /// What a pool job asks a worker to do.
 ///
-/// Exactly two types, per the P2 design: `decode` replaces
+/// Exactly two types, by design: `decode` replaces
 /// [DngDecoderService.decodeOnWorker]'s per-call `Isolate.run`, `probe`
 /// replaces [DngDecoderService.getPreviewJpegOnWorker]'s. Both used to pay a
 /// spawn plus a fresh `DynamicLibrary` open per operation; on a pool worker the
@@ -29,12 +29,12 @@ enum CeyxPoolJobType {
   /// Full RAW/DNG decode (returns [DngImage]).
   decode,
 
-  /// WP3a: encode an RGBA8 frame that already lives in native memory
+  /// encode an RGBA8 frame that already lives in native memory
   /// (returns `Uint8List`, the JPEG bytes). APPENDED — never renumbered, same
-  /// rule the error codes carry (`encode_bindings.dart:51`).
+  /// rule the error codes carry.
   encode,
 
-  /// WP10: metadata-only output-extent probe for one `(path, maxDim)`
+  /// metadata-only output-extent probe for one `(path, maxDim)`
   /// (returns `[int width, int height]`, both 0 when unsupported).
   ///
   /// Dispatched by the pool ITSELF, never by a host: it is how the main
@@ -96,7 +96,7 @@ class CeyxPoolWorkerDiedException implements Exception {
 /// Thrown when a worker's reply arrived but the POOL could not turn it into a
 /// result (a malformed payload, an unownable address, a failed wrap).
 ///
-/// 2026-09-20 hang campaign: this case used to throw inside the pool's
+/// A past hang: this case used to throw inside the pool's
 /// `ReceivePort` listener AFTER the job had been removed from every map, so
 /// nothing was left that could complete it — an eternal pending future, a
 /// spinning UI, and a pool slot that never came back. It is an ERROR, so it is
@@ -140,7 +140,7 @@ const String kMsgUnavailable = 'unavailable';
 ///
 /// A DECODE payload is `[address, width, height, decodeMs, processMs]`, widened
 /// on the oriented pooled route by `appliedOrientation` at index 5, and widened
-/// again by WP2's self-allocating sink with the ALLOCATED byte count at index 6.
+/// again by the self-allocating sink with the ALLOCATED byte count at index 6.
 /// A payload of length >= 7 with a non-null index 6 therefore means "the worker
 /// allocated this address itself; adopt it" — see `_decodeSelfAllocated` and
 /// `_completeJob`'s adoption block. The pooled arms are deliberately NOT padded
@@ -152,19 +152,19 @@ const String kMsgError = 'error';
 
 /// `[kMsgJob, int requestId, int jobTypeIndex, String path, int? maxDim]`
 ///
-/// WP3a: gains an optional trailing 6th element,
+/// gains an optional trailing 6th element,
 /// `List<Object?> encodeArgs = [rgbaAddress, width, height, quality]`, present
 /// only for [CeyxPoolJobType.encode] jobs. Read with a length guard
 /// (`message.length > 5 ? message[5] as List<Object?> : null`) mirroring the
-/// R4 bootstrap-widening rule (`:150-153` below), so an older host driving a
+/// bootstrap-widening rule (see the bootstrap message below), so an older host driving a
 /// newer worker (or vice versa) still works.
-/// WP10: gains two more optional trailing elements, `dstAddress` and
+/// gains two more optional trailing elements, `dstAddress` and
 /// `dstCapacity`, present only when the MAIN isolate pre-acquired a slot for
 /// this job. They sit AFTER `encodeArgs` so the existing `message.length > 5`
 /// read is unaffected, and their ABSENCE is the degraded route — a worker that
 /// sees no address and a pool that took no slot agree by construction.
 ///
-/// Productionization plan Task 9 (reconciliation 2/3): gains two more
+/// Gains two more
 /// optional trailing elements AFTER `exifOrientation` (fixed index 8),
 /// `probedWidth` and `probedHeight` — the file's unoriented extent, present
 /// ONLY when the pool already probed it (for slot sizing) AND the requested
@@ -174,7 +174,7 @@ const String kMsgError = 'error';
 /// worker side, same as before this pair existed.
 const String kMsgJob = 'job';
 
-/// `[kMsgResize, int requestId, int width, int height]` — WP10.
+/// `[kMsgResize, int requestId, int width, int height]`.
 ///
 /// The worker's decode-into was refused because the pre-acquired slot was too
 /// small (the native `kDngErrDstTooSmall` / `kRawErrDstTooSmall` return), and
@@ -198,7 +198,7 @@ const String kMsgConfigSlots = 'config_slots';
 ///
 /// `effective` is the value the native layer actually adopted. The pool logs
 /// any difference from the request, because a silently narrowed cap is the
-/// exact defect class R4 item 1 exists to remove.
+/// exact defect class the live width change exists to remove.
 ///
 /// The three trailing values are this machine's ADVISORY recommended widths
 /// for the 24 MP / 61 MP / 108 MP resolution classes (ruling r-6), so the
@@ -216,7 +216,7 @@ const String _kMsgExit = 'exit';
 /// `[SendPort poolPort, String? libraryPath, int workerIndex,
 ///   int nativeSlotTarget]`.
 ///
-/// R4 item 1 widened this from 3 to 4 elements. Consumers MUST read index 3
+/// The live width change widened this from 3 to 4 elements. Consumers MUST read index 3
 /// with a length guard so a worker entry can still be driven by an older host
 /// that sends the 3-element form.
 typedef CeyxPoolWorkerEntry = void Function(List<Object?> bootstrap);
@@ -237,17 +237,17 @@ typedef CeyxPoolWorkerEntry = void Function(List<Object?> bootstrap);
 ///   and its lost jobs fail with [CeyxPoolWorkerDiedException] — never a hung
 ///   future.
 ///
-/// ## Decode-payload ownership (H2-A)
+/// ## Decode-payload ownership
 ///
 /// A [CeyxPoolJobType.decode] result crosses the port as a bare native ADDRESS
-/// plus dimensions (WP2: [DngDecoderService.decodeIntoPointer], into either a
+/// plus dimensions ([DngDecoderService.decodeIntoPointer], into either a
 /// pre-acquired pool slot or the worker's own allocation); the ~97MB
 /// RGBA buffer is never copied into the Dart heap. Between the worker's send
 /// and the pool's handling of that message, NO Dart object owns the buffer.
 /// The pool then takes ownership on exactly one of two mutually exclusive
 /// branches of [_completeJob]:
 /// * fresh generation → [_materialize] wraps it with
-///   `asTypedList(len, finalizer: <the pool's free entry>)`; the buffer's lifetime
+///   `asTypedList(length, finalizer: <the pool's free entry>)`; the buffer's lifetime
 ///   becomes the typed list's lifetime and the engine frees it on GC;
 /// * stale generation (soft cancel) → the address is freed EXPLICITLY and no
 ///   finalizer is ever attached.
@@ -304,7 +304,7 @@ class CeyxDecodePool {
     print(line);
   }
 
-  /// H2 discriminator gate: when this returns true, the pool times the
+  /// Discriminator gate: when this returns true, the pool times the
   /// main-isolate payload-landing step — `TransferableTypedData.materialize()`
   /// for a probe, the zero-copy native wrap for a decode — and emits a
   /// `pool.materialize|dur_us=..|bytes=..|type=..` line through [logger].
@@ -324,13 +324,13 @@ class CeyxDecodePool {
   @visibleForTesting
   static void Function(int address)? debugNativeFree;
 
-  /// WP6: the native buffer pool that owns every decode payload's RGBA buffer.
+  /// the native buffer pool that owns every decode payload's RGBA buffer.
   ///
   /// The free list lives on THIS isolate (the pool's own), because that is
   /// where returns land; a native address is process-global but a Dart pool
   /// object is not.
   ///
-  /// S2.2 (decision D2): a pool is REQUIRED and `null` is no longer
+  /// A pool is REQUIRED and `null` is no longer
   /// representable. Assignment remains supported so a test or a host can
   /// substitute a differently-sized or instrumented pool; it is not a way to
   /// switch the pooled route off. Every buffer this class hands out is either
@@ -358,7 +358,7 @@ class CeyxDecodePool {
   @visibleForTesting
   int debugCoalescedCount = 0;
 
-  // --- WP10: pooled decode-into wiring ------------------------------------
+  // --- pooled decode-into wiring ------------------------------------
 
   /// `'$path|$maxDim' -> required bytes`. Ints only, so a long session cannot
   /// grow this into a memory problem of its own; LRU-evicted at
@@ -371,7 +371,7 @@ class CeyxDecodePool {
   static const int _kSizeCacheLimit = 512;
   static const int _kNoPooledRoute = -1;
 
-  /// Productionization plan Task 9 (reconciliation 2/3): `'$path|$maxDim' ->
+  /// `'$path|$maxDim' ->
   /// unoriented (width, height)`, populated ALONGSIDE [_sizeCache] (same key,
   /// same probe, same eviction) by [_probeSizeFor] — never a second probe.
   /// This is "the extent the caller already computed for its own capacity
@@ -415,7 +415,7 @@ class CeyxDecodePool {
   ]) => _sizeCache[_sizeKey(path, maxDim, format)] = bytes;
 
   /// Test-only read of the same cache THROUGH the real key function, so a
-  /// cross-format collision is observable (F3) rather than hidden behind a
+  /// cross-format collision is observable rather than hidden behind a
   /// hand-built key string that could drift from the production one.
   @visibleForTesting
   int? debugSizeCacheLookup(
@@ -445,7 +445,7 @@ class CeyxDecodePool {
   @visibleForTesting
   int debugDispatchCountFor(String path) => _dispatchCounts[path] ?? 0;
 
-  /// Test-only (R4 item 4 / BLOCKER-1 evidence): how many times `_pump()` was
+  /// Test-only: how many times `_pump()` was
   /// called while an OUTER `_pump()` call was already on the stack (derived
   /// from the same `_pumping` flag the re-entrancy guard reads, not a second
   /// independent signal). Must stay 0 — the guard's whole job is to make sure
@@ -462,7 +462,7 @@ class CeyxDecodePool {
 
   int _width;
 
-  // R4 item 1: the value most recently pushed to the PROCESS-global native
+  // the value most recently pushed to the PROCESS-global native
   // slot cap, and the last effective value a worker reported back. Seeded to 0
   // ("nothing pushed yet") rather than to a width, so the first `width`
   // assignment always broadcasts even when it assigns the current default.
@@ -520,7 +520,7 @@ class CeyxDecodePool {
   ///   pool at all. Either one can hold a buffer while this pool is idle.
   ///
   ///   Counted here for `adoptUnpooled` and oversize escapes TOO, deliberately
-  ///   (team ruling, this campaign): an adopted address is memory a WORKER
+  ///   (deliberate ruling): an adopted address is memory a WORKER
   ///   ISOLATE allocated and wrote on the self-allocating fallback, owned by
   ///   the resulting `DngImage` until `releaseToPool()`. `shrinkToFloor` would
   ///   never free such a buffer (it walks the idle list, and an unpooled
@@ -606,7 +606,7 @@ class CeyxDecodePool {
   /// ACTIVATION is a property of CONFIGURATION, not of identity: a policy is
   /// created only for a buffer pool whose `idleFloor < maxBuffers`, i.e. one
   /// that was actually built to shrink. `CeyxNativeBufferPool.shared` is (per
-  /// this campaign's ruling) the only such pool in production, while the
+  /// the deliberate ruling) the only such pool in production, while the
   /// default constructor leaves `idleFloor == maxBuffers`. That is deliberate
   /// on two counts: a pool that cannot shrink never arms a pointless timer,
   /// and the whole existing test suite — which builds its own pools — keeps
@@ -652,7 +652,7 @@ class CeyxDecodePool {
     _shrinkPolicyPool = null;
   }
 
-  /// Host hint that a large release just happened (memreclaim spec §4.4):
+  /// Host hint that a large release just happened (memory reclaim):
   /// runs the idle funnel after >= 1 s of decode quiescence (any decode cancels
   /// it, grow lockout kept). No-op for a buffer pool built not to shrink.
   void requestReclaim() {
@@ -708,7 +708,7 @@ class CeyxDecodePool {
   /// down and leave after their current job — the same rule `DecodeLane.width`
   /// already follows.
   ///
-  /// R4 item 1: the SAME number is pushed to the native slot cap. The two are
+  /// the SAME number is pushed to the native slot cap. The two are
   /// assigned together and are deliberately NOT exposed as independent knobs,
   /// so the host's setting cannot reach one layer and miss the other — which
   /// is precisely the defect this item fixes (N Dart workers contending for a
@@ -810,7 +810,7 @@ class CeyxDecodePool {
     _noteQuiescenceMayHaveChanged();
     _ensureShrinkPolicy();
     if (type == CeyxPoolJobType.decode && _pooledRouteEnabled) {
-      // WP10: the slot is acquired HERE, on the pool's own isolate, because
+      // the slot is acquired HERE, on the pool's own isolate, because
       // that is where CeyxNativeBufferPool's free list lives. Preparation is
       // asynchronous (a probe may have to run first), so the job is registered
       // in `_byKey` above BEFORE the await — a concurrent submit for the same
@@ -825,7 +825,7 @@ class CeyxDecodePool {
 
   /// Whether a decode may take the pooled decode-into route: the native
   /// library must load on the pool's isolate. That a pool exists to take a
-  /// slot from is a type-level guarantee since D2, not a runtime check.
+  /// slot from is a type-level guarantee by construction, not a runtime check.
   ///
   /// Deliberately NOT per-path. The entries are format-agnostic, so there is
   /// nothing to ask about a path here; a format this build cannot decode is
@@ -856,14 +856,14 @@ class CeyxDecodePool {
 
   bool? _libraryLoadsCache;
 
-  /// WP10 preparation: learn the output extent (probing once per
+  /// learn the output extent (probing once per
   /// `(path, maxDim)`), acquire a slot of that size, then enqueue the job.
   ///
   /// Any failure degrades to the self-allocating adoption sink rather than
   /// failing the decode: this whole path is an optimisation, and a photo that
   /// will not probe must still open.
   Future<void> _prepareAndEnqueue(_PoolJob job) async {
-    // 2026-09-20 hang campaign: a job between here and the `_queue.add` below
+    // Past-hang guard: a job between here and the `_queue.add` below
     // lives in `_byKey` ALONE. `_byKey` is a coalescing index, not a failure
     // index — neither [dispose] nor [_failQueuedForNoCapacity] walks it — so a
     // job parked on `nativeBufferPool.acquire` (which waits without a timeout,
@@ -896,7 +896,7 @@ class CeyxDecodePool {
           return;
         }
       }
-      // Productionization plan Task 9 (reconciliation 2/3): the same probe
+      // The same probe
       // that sized the slot above already learned the unoriented extent —
       // hand it to the job so `_dispatch` can forward it to the worker's
       // consistency assertion, with no second probe. Only meaningful for a
@@ -971,8 +971,8 @@ class CeyxDecodePool {
       _putSizeCache(key, _kNoPooledRoute);
       return null;
     }
-    // mem8 T14: size for the format actually requested. THE CONTRACT'S
-    // sizing function (T12.0 clause 2b), never open-coded arithmetic — under
+    // Compute the size for the format actually requested with THE CONTRACT'S
+    // sizing function, never open-coded arithmetic — under
     // yuv420 an under-allocation is a heap overrun, not a miscount.
     final bytes = ceyxOutputFormatByteCount(format, width, height);
     _putSizeCache(key, bytes, extent: (width, height));
@@ -980,16 +980,16 @@ class CeyxDecodePool {
   }
 
   /// Upper bound on a probed extent, MIRRORING the in-repo source of truth
-  /// `kRawMaxPixelCount` (`native/include/raw_gpu_pipeline.h:154`) rather than
+  /// `kRawMaxPixelCount` (native/include/raw_gpu_pipeline.h) rather than
   /// inventing a second policy — the same mirroring pattern
   /// `dng_decoder_service.dart` uses for `_orientationTransposes` vs
   /// `ceyx_orient.h`. If that constant changes, change this one with it.
   static const int _kMaxProbedPixels = 268435456;
 
-  // mem8 T14: the format is PART OF THIS KEY. Without it an rgba8 and a
+  // the format is PART OF THIS KEY. Without it an rgba8 and a
   // yuv420 request for the same path+maxDim collide SILENTLY and the second
   // is served the first's byte count — a 1.5 B/px figure handed to an rgba8
-  // decode overflows the slot. Test F3 in output_format_threading_test.dart
+  // decode overflows the slot. The red-first test in output_format_threading_test.dart
   // is the red-first proof; all four call sites move together, because
   // leaving one behind reproduces the collision on a narrower path.
   static String _sizeKey(String path, int? maxDim, CeyxOutputFormat format) =>
@@ -1032,7 +1032,7 @@ class CeyxDecodePool {
     int? maxDim,
     int? generation,
     int exifOrientation = 1,
-    // R-B: ceyx's default NEVER changes. A host that wants yuv420 asks for
+    // ceyx's default NEVER changes. A host that wants yuv420 asks for
     // it explicitly (Halcyon flips its own default on its own side).
     CeyxOutputFormat format = CeyxOutputFormat.rgba8,
   }) async {
@@ -1062,7 +1062,7 @@ class CeyxDecodePool {
     return outcome.value as Uint8List?;
   }
 
-  /// WP3a: encodes an RGBA8 frame that already lives in native memory at
+  /// encodes an RGBA8 frame that already lives in native memory at
   /// [rgbaAddress] as a baseline JPEG, dispatched to an ALREADY-RUNNING pool
   /// worker (no per-call isolate spawn, no `malloc`+copy of the pixels — the
   /// worker calls the jpeg binding on `Pointer.fromAddress(rgbaAddress)`
@@ -1094,7 +1094,7 @@ class CeyxDecodePool {
     }
     CeyxGpuShutdown.ensureInstalled();
     final job = _PoolJob(
-      // T14: written OUT, not defaulted — an encode always operates on an
+      // written OUT, not defaulted — an encode always operates on an
       // already-materialised RGBA8 buffer, and stating it is what makes that
       // fact reviewable at the site.
       key: (
@@ -1121,7 +1121,7 @@ class CeyxDecodePool {
   // distinct native buffer, unlike a decode's `(type, path, maxDim)` key).
   int _nextEncodeKey = 0;
 
-  /// 2026-09-20 direct-encode contract: encodes a PLANAR 4:2:0 frame that
+  /// Direct-encode contract: encodes a PLANAR 4:2:0 frame that
   /// already lives in native memory at [srcAddress] as a baseline JPEG,
   /// without the yuv420->rgba8 materialise step [submitEncode] would need.
   ///
@@ -1188,7 +1188,7 @@ class CeyxDecodePool {
     _workers.clear();
     // `_preparing` FIRST: those jobs are parked on an untimed
     // `nativeBufferPool.acquire` and appear in no other collection, so leaving
-    // them out is exactly the eternal-pending-future defect this campaign
+    // them out is exactly the eternal-pending-future defect this guard
     // removes. Their own post-await guard sees `isCompleted` and returns the
     // slot if one lands after this point.
     final lost = List<_PoolJob>.from(_preparing)
@@ -1199,7 +1199,7 @@ class CeyxDecodePool {
     _byRequestId.clear();
     for (final job in lost) {
       _byKey.remove(job.key);
-      // WP10: a job dying with a slot still checked out would strand that slot
+      // a job dying with a slot still checked out would strand that slot
       // for the pool's lifetime. Its payload never landed, so nothing is
       // reading the memory and returning it here is safe.
       _releaseSlot(job);
@@ -1218,7 +1218,7 @@ class CeyxDecodePool {
 
   void _pump() {
     if (_disposed) return;
-    // RE-ENTRANCY GUARD (BLOCKER-1, round-3 review). `_pump` is entered from
+    // RE-ENTRANCY GUARD. `_pump` is entered from
     // several event paths and calls helpers that may want to pump again; a
     // cycle among them recursed until the UI isolate threw StackOverflowError.
     // The cycle itself is broken below (`_failQueuedForNoCapacity` no longer
@@ -1271,7 +1271,7 @@ class CeyxDecodePool {
     if (_libraryUnavailable) {
       // A worker already reported that the dylib will not load. Spawning
       // another would repeat the failed load once per submit forever (the
-      // same defect shape as BLOCKER-1, one level up).
+      // same defect shape as the re-entrancy cycle, one level up).
       _failQueuedForNoCapacity('native library unavailable');
       return;
     }
@@ -1292,7 +1292,7 @@ class CeyxDecodePool {
     debugIsolateSpawnCount++;
     Isolate.spawn(
           _entryPoint,
-          // R4 item 1: the native slot target travels in the bootstrap so a
+          // the native slot target travels in the bootstrap so a
           // worker spawned AFTER a width change applies it before serving any
           // job, rather than waiting for the next broadcast.
           <Object?>[
@@ -1316,14 +1316,14 @@ class CeyxDecodePool {
   }
 
   void _dispatch(_PoolWorker worker, _PoolJob job) {
-    // T12.8: R-J's rule, one step later than submit.
+    // No silent format substitution (the same rule as at submit), checked one step later.
     //
     // The format element only rides the wire on the POOLED arm (see the
     // collection-if below: `slot != null && job.format != rgba8`). Without a
     // slot the element is absent, the worker reads rgba8 by construction, and
     // the self-allocating arm hands back 4 B/px pixels for a 1.5 B/px request
     // — a silent format substitution, which is the corrupt-image-with-no-error
-    // outcome R-J exists to forbid. Submit cannot catch it: whether a slot is
+    // outcome that rule exists to forbid. Submit cannot catch it: whether a slot is
     // obtainable is not knowable until preparation has run, so THIS is the
     // first point the divergence is visible.
     //
@@ -1344,7 +1344,7 @@ class CeyxDecodePool {
       );
       return;
     }
-    // WP10: a resize retry REUSES its request id on purpose. The retry is the
+    // a resize retry REUSES its request id on purpose. The retry is the
     // same job, and reusing the id is what makes "dispatched exactly twice"
     // observable instead of being two unrelated ids that have to be correlated
     // after the fact.
@@ -1362,7 +1362,7 @@ class CeyxDecodePool {
       job.type.index,
       job.path,
       job.maxDim,
-      // WP10: additive, and present ONLY when a slot was pre-acquired on this
+      // additive, and present ONLY when a slot was pre-acquired on this
       // isolate. Absent entirely on the degraded route, so a worker that
       // ignores them and a pool that never took a slot agree by construction.
       //
@@ -1371,14 +1371,14 @@ class CeyxDecodePool {
       // collection-if would collapse the list and slide the address into the
       // encodeArgs slot, where the encode reader would find an int. A pooled
       // decode therefore sends an explicit null placeholder.
-      // Native-rotation spec Task 4: orientation rides at a NEW trailing
+      // Orientation rides at a NEW trailing
       // index 8, appended only when BOTH a slot was pre-acquired (an
       // oriented decode is meaningless without a caller-owned dst) AND the
       // orientation is non-identity — an identity request keeps the exact
       // pre-Task-4 length-8 pooled shape, so a pre-existing wire-shape
       // assertion sized on "5 base fields + placeholder + address + capacity"
       // is untouched by a caller that never asks for rotation.
-      // mem8 T14: a NON-rgba8 job sends the FULL pooled tail — orientation
+      // a NON-rgba8 job sends the FULL pooled tail — orientation
       // at 8, probed extent at 9/10 (nullable), format at 11 — so the format
       // has a FIXED index. Appending it to the shorter arms instead would put
       // an int at index 8, where the worker reads exifOrientation, and a
@@ -1398,7 +1398,7 @@ class CeyxDecodePool {
           job.exifOrientation != 1 &&
           job.probedWidth != null &&
           job.probedHeight != null)
-      // Productionization plan Task 9: probed extent riding at indices 9/10
+      // Probed extent riding at indices 9/10
       // — only ever appended alongside orientation (index 8), never alone.
       ...<Object?>[
         encodeArgs,
@@ -1417,18 +1417,18 @@ class CeyxDecodePool {
         slot.address,
         slot.capacity,
       ]
-      // No slot: byte-for-byte the pre-WP10 shape (length 5, or 6 for encode).
+      // No slot: byte-for-byte the shape without a pre-acquired slot (length 5, or 6 for encode).
       else if (encodeArgs != null)
         encodeArgs,
     ]);
   }
 
-  /// WP10: the worker refused the pre-acquired slot as too small and reported
+  /// the worker refused the pre-acquired slot as too small and reported
   /// the extent the native layer actually needs.
   void _onResize(_PoolWorker worker, int requestId, int width, int height) {
     final job = _byRequestId[requestId];
     if (job == null) return;
-    // T14: the re-acquire is sized in the job's OWN format. Using rgba8 here
+    // the re-acquire is sized in the job's OWN format. Using rgba8 here
     // would re-acquire 4 B/px for a yuv420 job and defeat the whole saving,
     // and the reverse would re-acquire too little and overflow.
     final bytes = ceyxOutputFormatByteCount(job.format, width, height);
@@ -1455,18 +1455,18 @@ class CeyxDecodePool {
     }
 
     if (job.resized) {
-      // SECOND refusal (erratum E-WP10-1072). This is NOT necessarily a lying
+      // SECOND refusal. This is NOT necessarily a lying
       // probe: a -301 has two sources, and the RAW post-unpack capacity
       // backstop can legitimately refuse a retry that was sized from the FIRST
       // refusal's extent, for formats whose geometry shifts during unpack
-      // (R11.1, X3F/Foveon).
+      // (X3F/Foveon).
       //
-      // Failing here would mean a photo that opened fine BEFORE WP10 stops
-      // opening because of WP10. So withdraw the buffer and dispatch once more
+      // Failing here would mean a photo that opened fine before pooled decode stops
+      // opening because of pooled decode. So withdraw the buffer and dispatch once more
       // on the self-allocating adoption sink: the photo still opens, degraded.
       //
       // The POOLED retry is still bounded at exactly one, which is the
-      // property AC12.3 exists to protect. This cannot loop: with no
+      // property this fallback exists to protect. This cannot loop: with no
       // dstAddress in the message the worker takes the self-allocating sink and
       // has nothing to refuse — and if it refuses anyway, the guard above
       // fails the job.
@@ -1479,7 +1479,7 @@ class CeyxDecodePool {
       _byRequestId.remove(requestId);
       worker.currentJob = null;
       _releaseSlot(job);
-      // B-1 fix: a resize proves the earlier probe was wrong, so the stale
+      // A resize proves the earlier probe was wrong, so the stale
       // reference must not ride into the degraded redispatch either — same
       // reasoning as the first-refusal clear below.
       job.probedWidth = null;
@@ -1491,7 +1491,7 @@ class CeyxDecodePool {
     }
     job.resized = true;
     _putSizeCache(_sizeKey(job.path, job.maxDim, job.format), bytes);
-    // B-1 fix (P4 review blocker): a resize means the probe extent this job
+    // A resize means the probe extent this job
     // carried was WRONG, so the stale probedWidth/probedHeight must not ride
     // the retry's wire message into `selfVerifiedAppliedOrientation` — that
     // would compare the correct result against a known-bad reference and
@@ -1528,7 +1528,7 @@ class CeyxDecodePool {
     _pump();
   }
 
-  /// BACKSTOP for the whole message-handling path (2026-09-20 hang campaign).
+  /// BACKSTOP for the whole message-handling path (a past hang).
   ///
   /// A throw anywhere in [_handleWorkerMessage] — a malformed wire shape whose
   /// `as int` cast fails before the request id is even known — used to escape
@@ -1573,7 +1573,7 @@ class CeyxDecodePool {
         if (worker.retiring) {
           _shutdown(worker);
         } else {
-          // R4 round-2 should-fix: this worker's slot ack (sent before this
+          // this worker's slot ack (sent before this
           // very kMsgReady, per the wire protocol) may have arrived with a
           // stale bootstrap value that couldn't be corrected yet because
           // sendPort was still null. Correct it now that the port exists.
@@ -1617,13 +1617,13 @@ class CeyxDecodePool {
           raw.length > 2 ? raw[2] : null,
         );
         return;
-      // WP10. MUST stay ahead of `default:`, which calls _onWorkerLost — an
+      // MUST stay ahead of `default:`, which calls _onWorkerLost — an
       // unhandled resize would kill the worker that just correctly refused an
       // undersized buffer.
       case kMsgResize:
         _onResize(worker, raw[1] as int, raw[2] as int, raw[3] as int);
         return;
-      // R4 item 1. This case MUST stay ahead of `default:` — that arm calls
+      // This case MUST stay ahead of `default:` — that arm calls
       // _onWorkerLost, so an unhandled ack would kill the very worker that
       // just successfully configured the native cap. It also deliberately does
       // NOT require worker.ready: the bootstrap ack is sent before kMsgReady.
@@ -1646,7 +1646,7 @@ class CeyxDecodePool {
             'pool|SLOT_TARGET_NOT_HONOURED|requested=$_nativeSlotTarget'
             '|effective=$effective',
           );
-          // R4 round-2 (parked should-fix): a worker spawned just before a
+          // a worker spawned just before a
           // width change carries the OLD value in its bootstrap and applies it
           // when it finally lands, which can be after `_setNativeSlotTarget`'s
           // broadcast already moved every READY worker on to the new value —
@@ -1696,7 +1696,7 @@ class CeyxDecodePool {
   ) {
     final job = _byRequestId.remove(requestId);
     worker.currentJob = null;
-    // 2026-09-20 hang campaign: from here on the job is owned by NO map, so a
+    // Past-hang guard: from here on the job is owned by NO map, so a
     // throw below leaves nothing that could ever complete it. Every step is
     // therefore inside this guard, and the catch delivers the failure on the
     // job's own future instead of letting it escape into the listener as an
@@ -1743,7 +1743,7 @@ class CeyxDecodePool {
     List<Object?>? payload,
     Object? error,
   ) {
-    // WP2: a self-allocated payload carries its byte count as element 5. Adopt
+    // a self-allocated payload carries its byte count as element 5. Adopt
     // it BEFORE any branch below runs, because all three of them consult
     // `ownsAddress`: the success branch decides finalizer-vs-safety-net, the
     // discard branch decides free-vs-return, and the error branch must not see
@@ -1759,7 +1759,7 @@ class CeyxDecodePool {
     if (job != null) {
       _byKey.remove(job.key);
       if (error != null) {
-        // WP10: the decode failed, so nothing wrapped the slot and nothing is
+        // the decode failed, so nothing wrapped the slot and nothing is
         // reading it. Returning it here is what keeps a run of failing files
         // from draining the fixed slot set. (On SUCCESS the slot is
         // deliberately NOT released: ownership passes to the DngImage, whose
@@ -1771,7 +1771,7 @@ class CeyxDecodePool {
           job.generation < _generation) {
         // Soft cancellation: drop the payload WITHOUT materialising it.
         //
-        // H2-A: a decode payload carries a raw native address whose ownership
+        // a decode payload carries a raw native address whose ownership
         // was shipped over the port, so "dropping" it here would leak ~97MB
         // per superseded decode. This arm frees it EXACTLY ONCE and never
         // reaches _materialize, which is the only place a finalizer is ever
@@ -1799,7 +1799,7 @@ class CeyxDecodePool {
     _pump();
   }
 
-  // T12.8: the FORMAT rides in because a decode result's length is
+  // the FORMAT rides in because a decode result's length is
   // format-dependent. It is the job's own format — the same value
   // `_probeSizeFor` sized the slot with — so the advertised view and the
   // allocation behind it cannot disagree. Hard-coding 4 B/px here handed a
@@ -1814,13 +1814,13 @@ class CeyxDecodePool {
         final transfer = payload[0] as TransferableTypedData?;
         return transfer == null ? null : _materializeBytes(transfer, type);
       case CeyxPoolJobType.decode:
-        // H2-A: payload[0] is a native address, not a TransferableTypedData.
+        // payload[0] is a native address, not a TransferableTypedData.
         final width = payload[1] as int;
         final height = payload[2] as int;
         final address = payload[0] as int;
-        // Native-rotation spec Task 4: appliedOrientation rides at result
-        // index 5, behind the same widening guard idiom; a pre-Task-4 (or
-        // 5-element) payload from an older worker defaults to identity.
+        // appliedOrientation rides at result
+        // index 5, behind the same widening guard idiom; a payload from an older worker (or
+        // 5-element) defaults to identity.
         final appliedOrientation = payload.length > 5 ? payload[5] as int : 1;
         final rgbaData = _wrapNativeRgba(
           address,
@@ -1834,25 +1834,25 @@ class CeyxDecodePool {
           decodeMs: payload[3] as double,
           processMs: payload[4] as double,
           nativeAddress: address,
-          // WP6 explicit release entry. Null when no pool owns this address,
+          // Explicit release entry. Null when no pool owns this address,
           // so `releaseToPool()` stays a safe no-op on every non-pooled route
           // rather than pretending to reclaim something.
           onReleaseToPool: _releaseToPoolCallbackFor(address, rgbaData),
           appliedOrientation: appliedOrientation,
         );
       case CeyxPoolJobType.encode:
-        // WP3a: the worker returns the encoded JPEG as TransferableTypedData
+        // the worker returns the encoded JPEG as TransferableTypedData
         // (a ~2MB copy, kept: the result must become Dart-owned).
         return _materializeBytes(payload[0] as TransferableTypedData, type);
       case CeyxPoolJobType.probeSize:
-        // WP10: two ints, no payload to own. Handed back as the raw list so
+        // two ints, no payload to own. Handed back as the raw list so
         // the caller (_probeSizeFor, on this isolate) reads width/height
         // without a type that exists only to carry them one frame.
         return payload;
     }
   }
 
-  /// The materialize step, optionally timed (H2 discriminator). Instrumentation
+  /// The materialize step, optionally timed (discriminator gate). Instrumentation
   /// only — the returned bytes are identical either way.
   Uint8List _materializeBytes(
     TransferableTypedData transfer,
@@ -1893,10 +1893,10 @@ class CeyxDecodePool {
     return bytes;
   }
 
-  /// WP6: the explicit end-of-consumption entry for a pool-owned frame, or null
+  /// the explicit end-of-consumption entry for a pool-owned frame, or null
   /// when no pool owns it.
   ///
-  /// Round-1 review F1: this DISARMS the safety net before returning the
+  /// This DISARMS the safety net before returning the
   /// buffer. Leaving it armed on a buffer the pool may hand to someone else is
   /// how a later collection of [bytes] reclaims it under its new owner.
   void Function()? _releaseToPoolCallbackFor(int address, Uint8List bytes) {
@@ -1913,7 +1913,7 @@ class CeyxDecodePool {
     };
   }
 
-  /// WP6 safety net. A pooled buffer is meant to come back through
+  /// Safety net. A pooled buffer is meant to come back through
   /// `DngImage.releaseToPool()`; this Dart [Finalizer] catches the paths that
   /// forget, and its reclaim is counted separately
   /// (`CeyxNativeBufferPool.debugFinalizerReleases`) precisely so a test can
@@ -1922,7 +1922,7 @@ class CeyxDecodePool {
   /// no address is ever owned by both.
   /// Keyed on (buffer, the checkout it was armed for), not a bare address: the
   /// pool reuses buffer instances, so after a release-and-reacquire an address
-  /// alone cannot tell "still mine" from "someone else's now" (round-1 F1).
+  /// alone cannot tell "still mine" from "someone else's now".
   static final Finalizer<(CeyxNativeBuffer, int)> _poolSafetyNet =
       Finalizer<(CeyxNativeBuffer, int)>(((CeyxNativeBuffer, int) armed) {
         CeyxDecodePool.nativeBufferPool.releaseFromFinalizer(
@@ -1932,13 +1932,13 @@ class CeyxDecodePool {
       });
 
   Uint8List _viewNativeRgba(int address, int length) {
-    final ptr = Pointer<Uint8>.fromAddress(address);
+    final addressPointer = Pointer<Uint8>.fromAddress(address);
     final owned = nativeBufferPool.bufferFor(address);
     if (owned != null) {
       // Pool-owned: NO NativeFinalizer (freeing it would take the buffer away
       // from the pool). The safety net returns it instead, and it is armed for
       // THIS checkout only.
-      final bytes = ptr.asTypedList(length);
+      final bytes = addressPointer.asTypedList(length);
       _poolSafetyNet.attach(bytes, (
         owned,
         owned.checkoutGeneration,
@@ -1948,9 +1948,9 @@ class CeyxDecodePool {
     if (debugNativeFree != null) {
       // Test seam: no dylib is loaded, so no finalizer may be attached. The
       // test owns the fake allocation and frees it through the seam.
-      return ptr.asTypedList(length);
+      return addressPointer.asTypedList(length);
     }
-    // S2.1/S2.4: reaching here means an address the pool does not own arrived
+    // reaching here means an address the pool does not own arrived
     // at the wrap site. Every arrival path adopts before wrapping (a slot
     // acquisition, or `adoptUnpooled` on the self-allocating sink's payload),
     // so this state does not exist. The former gauge-and-plain-view tail is
@@ -1965,7 +1965,7 @@ class CeyxDecodePool {
 
   /// Explicit free for the ONE arm that never materialises (soft cancel).
   void _freeNativeRgba(int address) {
-    // WP6: a pool-owned buffer is RETURNED, not freed — "release" on the
+    // a pool-owned buffer is RETURNED, not freed — "release" on the
     // discard arm keeps its meaning (this address is done) while the memory
     // stays in the fixed slot set. Still exactly one reclaim per address: the
     // discard arm never materialises, so no safety net was ever attached.
@@ -1976,7 +1976,7 @@ class CeyxDecodePool {
       return;
     }
     if (address == 0) return;
-    // S2.1/S2.4: every live RGBA address is pool-owned, so the release above
+    // every live RGBA address is pool-owned, so the release above
     // returns for all of them. Reaching here is the same unowned-address defect
     // the wrap site rejects, and there is no free function left that owns this
     // memory — so it is stated as the impossible state it is rather than
@@ -2037,7 +2037,7 @@ class CeyxDecodePool {
     if (lost != null) {
       _byRequestId.remove(lost.requestId);
       _byKey.remove(lost.key);
-      // WP10: same reasoning as in dispose() — the payload never landed, so
+      // same reasoning as in dispose() — the payload never landed, so
       // the slot is unreferenced and must go back rather than leak.
       _releaseSlot(lost);
       lost.completeError(CeyxPoolWorkerDiedException(worker.index, detail));
@@ -2071,8 +2071,8 @@ class CeyxDecodePool {
   ///
   /// MUST NOT call [_pump]. It is called from inside `_pump` (via
   /// [_maybeSpawn]) precisely when the queue cannot be dispatched, so pumping
-  /// again re-enters the same decision — that cycle was BLOCKER-1's
-  /// StackOverflowError (round-3 review). Draining is the job of the events
+  /// again re-enters the same decision — that cycle was the earlier
+  /// StackOverflowError. Draining is the job of the events
   /// that actually change capacity: a worker becoming ready, or a job
   /// completing.
   ///
@@ -2083,7 +2083,7 @@ class CeyxDecodePool {
     _queue.clear();
     for (final job in stranded) {
       _byKey.remove(job.key);
-      // WP10: a queued job may already hold a pre-acquired slot.
+      // a queued job may already hold a pre-acquired slot.
       _releaseSlot(job);
       job.completeError(CeyxPoolUnavailableException(detail));
     }
@@ -2124,11 +2124,11 @@ class CeyxDecodePool {
   }
 }
 
-// mem8 T14: the 5th element is the requested output format. POSITIONAL on
+// the 5th element is the requested output format. POSITIONAL on
 // purpose — every construction site fails to COMPILE until it is updated,
 // which is the good failure mode. Its sibling string key `_sizeKey` has no
 // such protection and collides silently, which is why that one gets a
-// dedicated red-first test (F3) and this one does not.
+// dedicated red-first test and this one does not.
 typedef _JobKey = (CeyxPoolJobType, String, int?, int, CeyxOutputFormat);
 
 class _PoolJob {
@@ -2148,29 +2148,29 @@ class _PoolJob {
   final String path;
   final int? maxDim;
   int generation;
-  // Native-rotation spec Task 4: requested EXIF orientation for a decode job.
+  // Requested EXIF orientation for a decode job.
   // 1 (identity) for every non-decode job type and for a decode that wants no
   // native rotation. Threaded onto the job message at a fixed trailing index
   // (see _dispatch) so _probeSizeFor's cache key stays untouched.
   final int exifOrientation;
-  // mem8 T14: the pixel layout this job's destination is sized for and that
+  // the pixel layout this job's destination is sized for and that
   // the native entry must produce. rgba8 for every non-decode job type.
   final CeyxOutputFormat format;
-  // Productionization plan Task 9 (reconciliation 2/3): the file's UNORIENTED
+  // The file's UNORIENTED
   // extent, when [exifOrientation] transposes AND `_prepareAndEnqueue` already
   // has it cached from the probe it ran for slot sizing — the "already
-  // computed for its own capacity check" reference the plan's assertion
+  // computed for its own capacity check" reference the consistency assertion
   // compares against. Null whenever unavailable (non-transposing orientation,
   // uncached path, or degraded/unpooled route); [_dispatch] omits the wire
   // fields entirely in that case, so a worker never sees a partial pair.
   int? probedWidth;
   int? probedHeight;
-  // WP3a: [rgbaAddress, width, height, quality] for CeyxPoolJobType.encode
+  // [rgbaAddress, width, height, quality] for CeyxPoolJobType.encode
   // jobs; null for every other job type.
   final List<Object?>? encodeArgs;
   int? requestId;
 
-  // WP10: the slot pre-acquired on the pool's isolate for this job, or null on
+  // the slot pre-acquired on the pool's isolate for this job, or null on
   // the degraded route. Whoever clears this field owns returning it.
   CeyxNativeBuffer? slot;
 
@@ -2184,7 +2184,7 @@ class _PoolJob {
   bool awaitingRetry = false;
 
   /// True once the pool has given up on the pooled route for THIS job and
-  /// re-dispatched it with no slot (erratum E-WP10-1072). A further refusal
+  /// re-dispatched it with no slot. A further refusal
   /// after this point is a broken worker, not an awkward file, and fails the
   /// job — which is what makes the resize path terminate.
   bool pooledAbandoned = false;
@@ -2212,7 +2212,7 @@ class _PoolWorker {
   bool dead = false;
   _PoolJob? currentJob;
 
-  // R4 round-2: slot-resync bookkeeping (see kMsgSlotsAck / kMsgReady in
+  // slot-resync bookkeeping (see kMsgSlotsAck / kMsgReady in
   // CeyxDecodePool._onWorkerMessage). `pendingSlotResync` covers an ack that
   // arrived before sendPort existed; `lastSlotResendTarget` dedups a resend so
   // a dylib that genuinely cannot honour a target is asked once, not forever.
@@ -2229,8 +2229,8 @@ class _PoolWorker {
 /// Probe results cross the boundary as [TransferableTypedData] (small preview
 /// JPEGs — the copy is negligible and the wire type is unchanged).
 ///
-/// H2-A: DECODE results do not. They cross as a bare native address plus
-/// dimensions (WP2: [DngDecoderService.decodeIntoPointer]); the worker
+/// DECODE results do not. They cross as a bare native address plus
+/// dimensions ([DngDecoderService.decodeIntoPointer]); the worker
 /// neither copies nor frees the RGBA buffer, and the pool takes ownership on
 /// arrival — by holding the slot it pre-acquired, or by adopting the address
 /// the worker had to allocate itself (see `_decodeSelfAllocated`). See the ownership section on [CeyxDecodePool] for the two arms and
@@ -2239,7 +2239,7 @@ class _PoolWorker {
 void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
   final poolPort = bootstrap[0] as SendPort;
   final libraryPath = bootstrap[1] as String?;
-  // R4 item 1. Length-guarded so a 3-element bootstrap from an older host
+  // Length-guarded so a 3-element bootstrap from an older host
   // still works; 0 means "nothing configured yet, leave the native default".
   final nativeSlotTarget = bootstrap.length > 3 ? bootstrap[3] as int : 0;
 
@@ -2254,7 +2254,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     return;
   }
 
-  // WP3a: resolved once, at worker boot, exactly like `service` above — not
+  // resolved once, at worker boot, exactly like `service` above — not
   // per encode call. `dlopen` is refcounted by the OS loader, so this hands
   // back the SAME image `service`'s bindings already mapped rather than
   // loading a second copy; it merely gives this worker its own
@@ -2296,7 +2296,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
       jobs.close();
       return;
     }
-    // R4 item 1: live width change. Applies to the PROCESS-global native pool,
+    // live width change. Applies to the PROCESS-global native pool,
     // so whichever worker handles it configures the cap for all of them.
     if (message[0] == kMsgConfigSlots) {
       poolPort.send(slotsAck(service.configureNativeSlots(message[1] as int)));
@@ -2307,10 +2307,10 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     final type = CeyxPoolJobType.values[message[2] as int];
     final path = message[3] as String;
     final maxDim = message[4] as int?;
-    // WP3a: optional trailing element, present only for encode jobs. Length
-    // guard mirrors the R4 bootstrap-widening rule above.
+    // optional trailing element, present only for encode jobs. Length
+    // guard mirrors the bootstrap-widening rule above.
     //
-    // WP10 made this position NULLABLE as well as optional: a pooled decode
+    // This position is NULLABLE as well as optional: a pooled decode
     // occupies index 5 with an explicit null so its dstAddress/dstCapacity keep
     // fixed indices 6/7 (see _dispatch). Hence the `?` — an unconditional cast
     // would throw on every pooled decode.
@@ -2325,7 +2325,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
             bytes == null ? null : TransferableTypedData.fromList([bytes]),
           ]);
         case CeyxPoolJobType.probeSize:
-          // WP10: metadata only. Zero/zero means "not knowable here" (this
+          // metadata only. Zero/zero means "not knowable here" (this
           // build has no decoder for the format, or the probe failed) and the
           // pool caches that as "no pooled route" rather than re-asking.
           final size = service.probeOutputSize(path, maxDim: maxDim);
@@ -2336,31 +2336,31 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
             size?.height ?? 0,
           ]);
         case CeyxPoolJobType.decode:
-          // WP10: the address arrives in the message ONLY when the main
+          // the address arrives in the message ONLY when the main
           // isolate pre-acquired a slot AND the dylib exports the entry for
-          // this file's route. Both absent => byte-for-byte the pre-WP10 path.
+          // this file's route. Both absent => byte-for-byte the path without a pre-acquired slot.
           final dstAddress = message.length > 6 ? message[6] as int : 0;
           final dstCapacity = message.length > 7 ? message[7] as int : 0;
-          // Native-rotation spec Task 4: read behind the same widening guard
-          // idiom, defaulting to identity for any pre-Task-4 message shape.
+          // Read behind the same widening guard
+          // idiom, defaulting to identity for any older message shape.
           final exifOrientation = message.length > 8 ? message[8] as int : 1;
-          // Productionization plan Task 9 (reconciliation 2/3): the pool's
+          // The pool's
           // already-probed unoriented extent, present only alongside
           // orientation (see kMsgJob's doc comment) — forwarded so
           // `selfVerifiedAppliedOrientation` has a real reference to verify
           // against instead of trusting a null pair.
-          // `as int?`: the T14 arm always occupies 9/10 so index 11 is
+          // `as int?`: the non-rgba8 arm always occupies 9/10 so index 11 is
           // fixed, and it sends null there when no extent was probed.
           final probedWidth = message.length > 9 ? message[9] as int? : null;
           final probedHeight = message.length > 10 ? message[10] as int? : null;
-          // mem8 T14: present ONLY on the non-rgba8 arm (see _dispatch), so
-          // every pre-T14 shape reads rgba8 by construction.
+          // present ONLY on the non-rgba8 arm (see _dispatch), so
+          // every shape without a format element reads rgba8 by construction.
           final format = message.length > 11
               ? CeyxOutputFormat.values[message[11] as int]
               : CeyxOutputFormat.rgba8;
           if (dstAddress != 0 && format != CeyxOutputFormat.rgba8) {
-            // T14: the format-taking entries. No rgba8 fallback here either
-            // (R-J): the bindings look them up unconditionally, so a library
+            // the format-taking entries. No rgba8 fallback here either
+            // (by the no-substitution rule): the bindings look them up unconditionally, so a library
             // without them never got this far.
             try {
               final image = service.decodeIntoPointerFormat(
@@ -2424,9 +2424,9 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
               ]);
             }
           } else {
-            // WP2: this arm used to call the service's pointer-transfer entry,
+            // This arm used to call the service's pointer-transfer entry,
             // which decoded through the dylib's ALLOCATING decode entry. That
-            // entry is being deleted (WP5), so the worker sizes and allocates
+            // entry is gone, so the worker sizes and allocates
             // the buffer itself and the pool adopts the address on receipt.
             //
             // The pooled arms above send five elements (six on the oriented
@@ -2459,8 +2459,8 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// WP2: the ONE sink every degradation path lands in (P1 probe failure,
-/// P2 acquire throw, P3 decode-into refused twice, P4 resize reacquire failed).
+/// the ONE sink every degradation path lands in (probe failure,
+/// acquire throw, decode-into refused twice, resize reacquire failed).
 ///
 /// The worker cannot reach `CeyxNativeBufferPool` — that object lives on the
 /// pool's isolate — so it allocates here and the pool ADOPTS the address on
@@ -2470,7 +2470,7 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
 /// Returns the pointer-transfer wire shape widened to SEVEN elements:
 /// `[address, width, height, decodeMs, processMs, appliedOrientation, bytes]`.
 ///
-/// PLAN CORRECTION (v2 Task 2.2 said element 5): index 5 is already taken by
+/// Index 5 is already taken by
 /// `appliedOrientation` on the oriented pooled arm (`_materialize` reads it
 /// there), so the allocated byte count rides at index 6 instead. This route
 /// calls the UNORIENTED `decodeIntoPointer`, so its orientation element is the
@@ -2530,19 +2530,19 @@ int _mallocAddress(int bytes) => malloc<Uint8>(bytes).address;
 void _freeAddress(int address) =>
     malloc.free(Pointer<Uint8>.fromAddress(address));
 
-/// WP3a: the encode job's worker-side implementation. `args` is
+/// the encode job's worker-side implementation. `args` is
 /// `[rgbaAddress, width, height, quality]` for the rgba8 arm, or
-/// `[srcAddress, srcCapacity, width, height, quality, 'yuv420']` (2026-09-20
-/// direct-encode contract) for the yuv420 arm — the trailing tag and the
+/// `[srcAddress, srcCapacity, width, height, quality, 'yuv420']` (the
+/// direct-encode path) for the yuv420 arm — the trailing tag and the
 /// length difference (4 vs 6) are what [_encodeOnPoolWorker] dispatches on.
 /// Called on an ALREADY-RUNNING pool worker (`lib` was resolved once at boot,
 /// see [ceyxDecodeWorkerMain]).
 ///
 /// Deliberately mirrors `CeyxEncodeService._encodeOnWorker`
-/// (`encode_service.dart:193-252`) EXCEPT for what is ABSENT: no `malloc` of
+/// EXCEPT for what is ABSENT: no `malloc` of
 /// the input and no `setAll` copy, because the pixels already live in native
 /// memory at `args[0]` — that copy (~97MB per encode) is the whole point of
-/// this work package.
+/// the direct-encode path.
 TransferableTypedData _encodeOnPoolWorker(
   DynamicLibrary lib,
   List<Object?> args,
@@ -2552,21 +2552,21 @@ TransferableTypedData _encodeOnPoolWorker(
   }
   final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
-  final rgbaPtr = Pointer<Uint8>.fromAddress(args[0] as int);
+  final rgbaPointer = Pointer<Uint8>.fromAddress(args[0] as int);
   final width = args[1] as int;
   final height = args[2] as int;
   final quality = args[3] as int;
 
-  final outPtr = calloc<Pointer<Uint8>>();
-  final outLenPtr = calloc<Size>();
+  final outputPointer = calloc<Pointer<Uint8>>();
+  final outputLengthPointer = calloc<Size>();
   try {
     final result = bindings.jpeg(
-      rgbaPtr,
+      rgbaPointer,
       width,
       height,
       quality,
-      outPtr,
-      outLenPtr,
+      outputPointer,
+      outputLengthPointer,
     );
 
     if (result != CeyxEncodeErrorCode.success) {
@@ -2575,9 +2575,9 @@ TransferableTypedData _encodeOnPoolWorker(
       throw CeyxEncodeException(result, bindings.errorName(result));
     }
 
-    final buffer = outPtr.value;
-    final len = outLenPtr.value;
-    if (buffer == nullptr || len == 0) {
+    final buffer = outputPointer.value;
+    final encodedLength = outputLengthPointer.value;
+    if (buffer == nullptr || encodedLength == 0) {
       throw CeyxEncodeException(
         CeyxEncodeErrorCode.encodeFailed,
         bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
@@ -2585,18 +2585,18 @@ TransferableTypedData _encodeOnPoolWorker(
     }
 
     try {
-      final encoded = Uint8List.fromList(buffer.asTypedList(len));
+      final encoded = Uint8List.fromList(buffer.asTypedList(encodedLength));
       return TransferableTypedData.fromList([encoded]);
     } finally {
       bindings.free(buffer);
     }
   } finally {
-    calloc.free(outPtr);
-    calloc.free(outLenPtr);
+    calloc.free(outputPointer);
+    calloc.free(outputLengthPointer);
   }
 }
 
-/// 2026-09-20 direct-encode contract: the yuv420 arm of [_encodeOnPoolWorker].
+/// Direct-encode contract: the yuv420 arm of [_encodeOnPoolWorker].
 /// `args` is `[srcAddress, srcCapacity, width, height, quality, 'yuv420']`.
 TransferableTypedData _encodeYuv420OnPoolWorker(
   DynamicLibrary lib,
@@ -2604,23 +2604,23 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
 ) {
   final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
-  final srcPtr = Pointer<Uint8>.fromAddress(args[0] as int);
+  final sourcePointer = Pointer<Uint8>.fromAddress(args[0] as int);
   final srcCapacity = args[1] as int;
   final width = args[2] as int;
   final height = args[3] as int;
   final quality = args[4] as int;
 
-  final outPtr = calloc<Pointer<Uint8>>();
-  final outLenPtr = calloc<Size>();
+  final outputPointer = calloc<Pointer<Uint8>>();
+  final outputLengthPointer = calloc<Size>();
   try {
     final result = bindings.jpegYuv420(
-      srcPtr,
+      sourcePointer,
       srcCapacity,
       width,
       height,
       quality,
-      outPtr,
-      outLenPtr,
+      outputPointer,
+      outputLengthPointer,
     );
 
     if (result != CeyxEncodeErrorCode.success) {
@@ -2629,9 +2629,9 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
       throw CeyxEncodeException(result, bindings.errorName(result));
     }
 
-    final buffer = outPtr.value;
-    final len = outLenPtr.value;
-    if (buffer == nullptr || len == 0) {
+    final buffer = outputPointer.value;
+    final encodedLength = outputLengthPointer.value;
+    if (buffer == nullptr || encodedLength == 0) {
       throw CeyxEncodeException(
         CeyxEncodeErrorCode.encodeFailed,
         bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
@@ -2639,13 +2639,13 @@ TransferableTypedData _encodeYuv420OnPoolWorker(
     }
 
     try {
-      final encoded = Uint8List.fromList(buffer.asTypedList(len));
+      final encoded = Uint8List.fromList(buffer.asTypedList(encodedLength));
       return TransferableTypedData.fromList([encoded]);
     } finally {
       bindings.free(buffer);
     }
   } finally {
-    calloc.free(outPtr);
-    calloc.free(outLenPtr);
+    calloc.free(outputPointer);
+    calloc.free(outputLengthPointer);
   }
 }

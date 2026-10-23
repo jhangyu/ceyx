@@ -1,17 +1,19 @@
 // Permanent production-shape probe for the decodeOnWorker `this`-capture
-// regression (2026-08-23, docs/logs/2026-08-23/targetwidth-sized-decode-*)
-// AND for the R2 sized-decode wiring gate (contract AC4/AC5,
-// docs/logs/2026-08-23/targetwidth-sized-decode-contract.md).
+// regression AND for the sized-decode wiring (maxDim reaches the native
+// decode).
 //
 // Exercises the EXACT shape production callers use — default constructor,
 // no `libraryPath:` override — because `libraryPath:` bypasses the real
 // `DngNativeBindings.load()` candidate search this probe exists to cover:
-//   ceyx_example/lib/main.dart:59 field, :79 initialize(), :163
-//   decodeOnWorker; app/bin/benchmark_zero_copy.dart:33/62.
+//   the example app's `DngDecoderService()` field, its `initialize()` call
+//   and its `decodeOnWorker` call; the same shape as
+//   app/bin/benchmark_zero_copy.dart.
 //
-// COVERAGE LIMIT: this probe is run via
-// tool/run_prod_shape_probe.sh, which sets DNG_NATIVE_BUILD_DIR so
-// `load()` resolves through candidate 3 (env override) — see
+// Invocation, from plugin/:
+//   DNG_NATIVE_BUILD_DIR=<dir containing libdng_decoder_native.dylib> \
+//     dart run bin/prod_shape_probe.dart <path to .dng> [--maxdim=N]
+//
+// COVERAGE LIMIT: with DNG_NATIVE_BUILD_DIR set, `load()` resolves through candidate 3 (env override) — see
 // dng_bindings.dart's `DngNativeBindings.load()` candidate list. It does
 // NOT exercise candidate 1 (DYLD_LIBRARY_PATH bare name), candidate 2
 // (app-bundle Frameworks/), or candidates 4a/4b (script-relative dart run
@@ -23,8 +25,8 @@
 // dims differ from the full-resolution baseline.
 //
 // --maxdim=N (default 200): the requested longest-output-edge size passed
-//   to decodeOnWorker. AC5 requires three sizes (200 / 1024 / 2560) each
-//   "解一次" (one decode per run) — this probe deliberately does NOT loop
+//   to decodeOnWorker. The wiring check covers three sizes (200 / 1024 / 2560),
+//   each decoded once (one decode per run) — this probe deliberately does NOT loop
 //   over multiple sizes internally; run the script three times with three
 //   different --maxdim values instead, so each run's full stderr (including
 //   any native device-handoff-failure log line) is attributable to exactly
@@ -45,9 +47,8 @@
 // not the app bundle. The only candidate reachable inside `flutter test`
 // would be DNG_NATIVE_BUILD_DIR (3) via an ad-hoc env var — exactly the
 // per-invocation dependency the flutter test suite must not carry. A
-// standalone `dart run` probe with a committed runner script that sets its
-// own environment internally (see tool/run_prod_shape_probe.sh) has no such
-// problem: running the script is the whole interface.
+// standalone `dart run` probe has no such problem: the environment variable
+// is part of the invocation.
 
 import 'dart:io';
 

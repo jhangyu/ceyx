@@ -19,8 +19,8 @@ class CeyxShutdownException implements Exception {
   String toString() => 'CeyxShutdownException: $entry refused, app is closing';
 }
 
-/// Exit-time release of the native GPU context (IC9
-/// `ceyx_native_release_gpu`), so Halide's Vulkan static destructor finds
+/// Exit-time release of the native GPU context
+/// (`ceyx_native_release_gpu`), so Halide's Vulkan static destructor finds
 /// nothing to tear down inside an already-unloaded driver.
 ///
 /// One mechanism on every platform: an application exit-request listener

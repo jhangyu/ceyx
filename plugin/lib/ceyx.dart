@@ -25,8 +25,8 @@ export 'src/dng_decoder_service.dart'
         DngDecoderService,
         CeyxOrientationContractException;
 
-// WP6: the fixed-slot native buffer pool and its explicit release entry.
-// Idle-shrink campaign: the policy type and its two contract constants are
+// The fixed-slot native buffer pool and its explicit release entry.
+// The idle-shrink policy type and its two contract constants are
 // exported so a host can INSPECT or override the schedule — NOT because a host
 // has to assemble one. `CeyxDecodePool` wires the default itself, which is
 // what keeps the idle shrink zero-change for host apps.
@@ -48,7 +48,7 @@ export 'src/decode_pool.dart'
         CeyxPoolDiscardedException,
         CeyxPoolWorkerDiedException,
         CeyxPoolUnavailableException,
-        // 2026-09-20 hang campaign: a reply that ARRIVED but could not be
+        // A reply that ARRIVED but could not be
         // turned into a result. Exported so a host can tell it apart from a
         // decode that genuinely failed natively.
         CeyxPoolResultLostException,
@@ -59,7 +59,7 @@ export 'src/decode_pool.dart'
         kMsgError,
         kMsgJob,
         kMsgShutdown,
-        // R4 item 1: native decode-slot configuration wire protocol.
+        // Native decode-slot configuration wire protocol.
         kMsgConfigSlots,
         kMsgSlotsAck;
 
@@ -85,10 +85,10 @@ export 'src/codec_format.dart'
         CeyxOutputFormat,
         ceyxOutputFormatByteCount;
 
-// mem8 T14: the SINGLE yuv420 -> RGBA8 upconvert binding (SR-11).
+// The SINGLE yuv420 -> RGBA8 upconvert binding.
 export 'src/dng_bindings.dart' show ceyxYuv420ToRgba8;
 
-// M4.3 (fork A2): the one physical-memory source for host apps.
+// The one physical-memory source for host apps.
 export 'src/system_memory.dart'
     show ceyxPhysicalMemoryBytes, debugCeyxPhysicalMemoryBytesOverride;
 

@@ -159,7 +159,7 @@ class CeyxEncodeService {
     return bytes;
   }
 
-  /// 2026-09-20 direct-encode contract: encodes a PLANAR 4:2:0 frame that
+  /// Direct-encode contract: encodes a PLANAR 4:2:0 frame that
   /// already lives in native memory at [srcAddress] as a baseline JPEG,
   /// without materialising it to rgba8 first. Mirrors
   /// [encodeJpegFromNativeRgba]'s zero-copy-input, pool-dispatched shape.
@@ -246,20 +246,20 @@ class CeyxEncodeService {
         : DngNativeBindings.fromPath(libraryPath).library;
     final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
-    final rgbaPtr = malloc<ffi.Uint8>(rgba.length);
-    rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
-    final outPtr = calloc<ffi.Pointer<ffi.Uint8>>();
-    final outLenPtr = calloc<ffi.Size>();
+    final rgbaPointer = malloc<ffi.Uint8>(rgba.length);
+    rgbaPointer.asTypedList(rgba.length).setAll(0, rgba);
+    final outputPointer = calloc<ffi.Pointer<ffi.Uint8>>();
+    final outputLengthPointer = calloc<ffi.Size>();
 
     try {
       final encode = isWebp ? bindings.webp : bindings.jpeg;
       final result = encode(
-        rgbaPtr,
+        rgbaPointer,
         width,
         height,
         quality,
-        outPtr,
-        outLenPtr,
+        outputPointer,
+        outputLengthPointer,
       );
 
       if (result != CeyxEncodeErrorCode.success) {
@@ -268,9 +268,9 @@ class CeyxEncodeService {
         throw CeyxEncodeException(result, bindings.errorName(result));
       }
 
-      final buffer = outPtr.value;
-      final len = outLenPtr.value;
-      if (buffer == ffi.nullptr || len == 0) {
+      final buffer = outputPointer.value;
+      final encodedLength = outputLengthPointer.value;
+      if (buffer == ffi.nullptr || encodedLength == 0) {
         throw CeyxEncodeException(
           CeyxEncodeErrorCode.encodeFailed,
           bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
@@ -278,15 +278,15 @@ class CeyxEncodeService {
       }
 
       try {
-        final encoded = Uint8List.fromList(buffer.asTypedList(len));
+        final encoded = Uint8List.fromList(buffer.asTypedList(encodedLength));
         return TransferableTypedData.fromList([encoded]);
       } finally {
         bindings.free(buffer);
       }
     } finally {
-      malloc.free(rgbaPtr);
-      calloc.free(outPtr);
-      calloc.free(outLenPtr);
+      malloc.free(rgbaPointer);
+      calloc.free(outputPointer);
+      calloc.free(outputLengthPointer);
     }
   }
 
@@ -373,55 +373,55 @@ class CeyxEncodeService {
         : DngNativeBindings.fromPath(libraryPath).library;
     final bindings = CeyxEncodeBindings.fromLibrary(lib);
 
-    final rgbaPtr = malloc<ffi.Uint8>(rgba.length);
-    rgbaPtr.asTypedList(rgba.length).setAll(0, rgba);
+    final rgbaPointer = malloc<ffi.Uint8>(rgba.length);
+    rgbaPointer.asTypedList(rgba.length).setAll(0, rgba);
 
-    final optsPtr = calloc<CeyxEncodeOptions>();
-    optsPtr.ref
+    final optionsPointer = calloc<CeyxEncodeOptions>();
+    optionsPointer.ref
       ..structSize = ffi.sizeOf<CeyxEncodeOptions>()
       ..quality = quality
       ..lossless = lossless ? 1 : 0
       ..effort = effort
       ..reserved0 = 0;
 
-    final metaPtr = calloc<CeyxEncodeMetadata>();
-    ffi.Pointer<ffi.Uint8> exifPtr = ffi.nullptr;
-    ffi.Pointer<ffi.Uint8> xmpPtr = ffi.nullptr;
-    ffi.Pointer<ffi.Uint8> iccPtr = ffi.nullptr;
+    final metadataPointer = calloc<CeyxEncodeMetadata>();
+    ffi.Pointer<ffi.Uint8> exifPointer = ffi.nullptr;
+    ffi.Pointer<ffi.Uint8> xmpPointer = ffi.nullptr;
+    ffi.Pointer<ffi.Uint8> iccPointer = ffi.nullptr;
     if (exif != null && exif.isNotEmpty) {
-      exifPtr = malloc<ffi.Uint8>(exif.length);
-      exifPtr.asTypedList(exif.length).setAll(0, exif);
+      exifPointer = malloc<ffi.Uint8>(exif.length);
+      exifPointer.asTypedList(exif.length).setAll(0, exif);
     }
     if (xmp != null && xmp.isNotEmpty) {
-      xmpPtr = malloc<ffi.Uint8>(xmp.length);
-      xmpPtr.asTypedList(xmp.length).setAll(0, xmp);
+      xmpPointer = malloc<ffi.Uint8>(xmp.length);
+      xmpPointer.asTypedList(xmp.length).setAll(0, xmp);
     }
     if (icc != null && icc.isNotEmpty) {
-      iccPtr = malloc<ffi.Uint8>(icc.length);
-      iccPtr.asTypedList(icc.length).setAll(0, icc);
+      iccPointer = malloc<ffi.Uint8>(icc.length);
+      iccPointer.asTypedList(icc.length).setAll(0, icc);
     }
-    metaPtr.ref
+    metadataPointer.ref
       ..structSize = ffi.sizeOf<CeyxEncodeMetadata>()
-      ..exif = exifPtr
+      ..exif = exifPointer
       ..exifLen = exif?.length ?? 0
-      ..xmp = xmpPtr
+      ..xmp = xmpPointer
       ..xmpLen = xmp?.length ?? 0
-      ..icc = iccPtr
+      ..icc = iccPointer
       ..iccLen = icc?.length ?? 0;
 
-    final outPtr = calloc<ffi.Pointer<ffi.Uint8>>();
-    final outLenPtr = calloc<ffi.Size>();
+    final outputPointer = calloc<ffi.Pointer<ffi.Uint8>>();
+    final outputLengthPointer = calloc<ffi.Size>();
 
     try {
       final result = bindings.encode(
         format,
-        rgbaPtr,
+        rgbaPointer,
         width,
         height,
-        optsPtr,
-        metaPtr,
-        outPtr,
-        outLenPtr,
+        optionsPointer,
+        metadataPointer,
+        outputPointer,
+        outputLengthPointer,
       );
 
       if (result != CeyxEncodeErrorCode.success) {
@@ -430,9 +430,9 @@ class CeyxEncodeService {
         throw CeyxEncodeException(result, bindings.errorName(result));
       }
 
-      final buffer = outPtr.value;
-      final len = outLenPtr.value;
-      if (buffer == ffi.nullptr || len == 0) {
+      final buffer = outputPointer.value;
+      final encodedLength = outputLengthPointer.value;
+      if (buffer == ffi.nullptr || encodedLength == 0) {
         throw CeyxEncodeException(
           CeyxEncodeErrorCode.encodeFailed,
           bindings.errorName(CeyxEncodeErrorCode.encodeFailed),
@@ -440,20 +440,20 @@ class CeyxEncodeService {
       }
 
       try {
-        final encoded = Uint8List.fromList(buffer.asTypedList(len));
+        final encoded = Uint8List.fromList(buffer.asTypedList(encodedLength));
         return TransferableTypedData.fromList([encoded]);
       } finally {
         bindings.free(buffer);
       }
     } finally {
-      malloc.free(rgbaPtr);
-      if (exifPtr != ffi.nullptr) malloc.free(exifPtr);
-      if (xmpPtr != ffi.nullptr) malloc.free(xmpPtr);
-      if (iccPtr != ffi.nullptr) malloc.free(iccPtr);
-      calloc.free(optsPtr);
-      calloc.free(metaPtr);
-      calloc.free(outPtr);
-      calloc.free(outLenPtr);
+      malloc.free(rgbaPointer);
+      if (exifPointer != ffi.nullptr) malloc.free(exifPointer);
+      if (xmpPointer != ffi.nullptr) malloc.free(xmpPointer);
+      if (iccPointer != ffi.nullptr) malloc.free(iccPointer);
+      calloc.free(optionsPointer);
+      calloc.free(metadataPointer);
+      calloc.free(outputPointer);
+      calloc.free(outputLengthPointer);
     }
   }
 }
