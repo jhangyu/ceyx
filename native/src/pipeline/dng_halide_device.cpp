@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "gpu_capability.h"
+#include "raw_persistent_device_arena.h"
+#include "render_parameter_upload_cache.h"
 
 // W5 (2026-08-21, Windows port): Vulkan is the GPU backend on Android, Windows
 // and Linux (see CMakeLists.txt AOT_TARGET), so every "Vulkan backend" guard in
@@ -16,7 +18,6 @@
 #if defined(__APPLE__)
 #include "HalideRuntimeMetal.h"
 #include "dng_metal_context.h"  // ceyx strong override of the weak Halide Metal context hooks
-#include "render_parameter_upload_cache.h"
 #elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
 // Types only: every Vulkan entry point is resolved through the loader the
 // Halide runtime itself uses (halide_vulkan_get_symbol), so ceyx calls no
@@ -405,7 +406,17 @@ const halide_device_interface_t* dng_halide_gpu_device_interface() {
     }
 }
 
-bool dng_halide_select_gpu_device() {
+namespace {
+
+// Every device-backed object ceyx itself creates on the GPU device: the arena
+// lanes and the parameter cache. They go before the device does (Vulkan: every
+// child object of a VkDevice must be destroyed before vkDestroyDevice).
+void release_ceyx_device_objects() {
+    ceyx::raw_persistent_device_arena_release_all_lanes();
+    ceyx::render_parameter_cache_release_all_lanes();
+}
+
+bool select_backend_device() {
     switch (cached_backend()) {
 #if defined(__APPLE__)
     case GpuBackend::kMetal:
@@ -419,6 +430,20 @@ bool dng_halide_select_gpu_device() {
     default:
         return false;
     }
+}
+
+}  // namespace
+
+bool dng_halide_select_gpu_device() {
+    if (!select_backend_device()) return false;
+    // Process exit. The Halide Vulkan runtime registers its own device release
+    // with atexit when it creates the context, which the selection above did.
+    // Exit handlers run in reverse order of registration, so this handler,
+    // registered after it, releases ceyx's device objects before the device is
+    // destroyed. Same registration on every backend.
+    static std::once_flag exit_release_registered;
+    std::call_once(exit_release_registered, [] { std::atexit(release_ceyx_device_objects); });
+    return true;
 }
 
 namespace ceyx {
@@ -493,34 +518,48 @@ const char* dng_halide_gpu_backend_name() {
     return "unknown";
 }
 
-DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
+namespace {
+
+// True when this process has a GPU device. Never creates one: unguarded, the
+// Vulkan release calls would create an instance and device in a process that
+// never used the GPU.
+bool backend_device_exists() {
     switch (cached_backend()) {
 #if defined(__APPLE__)
     case GpuBackend::kMetal:
-        if (ceyx::metal_shared_device_handle() == nullptr) {
-            return DngDeviceReleaseResult::kSkippedUninitialized;
-        }
-        // Halide v21.0.0's Metal runtime keeps no allocation pool:
-        // halide_metal_device_free releases the MTLBuffer at once. Evidence:
-        // (Verified by inspecting the Halide v21 Metal runtime source.)
-        // The Metal device memory ceyx itself keeps past a decode is the C3
-        // parameter cache (released here) and the arena lanes (funnel step 1).
-        ceyx::render_parameter_cache_release_all_lanes();
-        return DngDeviceReleaseResult::kReleased;
+        return ceyx::metal_shared_device_handle() != nullptr;
 #endif
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
     case GpuBackend::kVulkan:
-        // Unguarded, the release call creates a Vulkan instance and device in a
-        // process that never used the GPU.
-        if (!halide_vulkan_is_initialized()) {
-            return DngDeviceReleaseResult::kSkippedUninitialized;
-        }
+        return halide_vulkan_is_initialized();
+#endif
+    default:
+        return false;
+    }
+}
+
+}  // namespace
+
+DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
+    if (!backend_device_exists()) return DngDeviceReleaseResult::kSkippedUninitialized;
+    // The device memory ceyx itself keeps past a decode: the parameter cache
+    // (released here) and the arena lanes (funnel step 1). Same on every
+    // backend.
+    ceyx::render_parameter_cache_release_all_lanes();
+    switch (cached_backend()) {
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+    case GpuBackend::kVulkan:
+        // The Halide Vulkan runtime pools freed regions in its block allocator;
+        // this frees every block left with no live region.
         return halide_vulkan_release_unused_device_allocations(nullptr) == 0
                    ? DngDeviceReleaseResult::kReleased
                    : DngDeviceReleaseResult::kError;
 #endif
     default:
-        return DngDeviceReleaseResult::kSkippedUninitialized;
+        // Halide v21.0.0's Metal runtime keeps no allocation pool:
+        // halide_metal_device_free releases the MTLBuffer at once (verified in
+        // the Halide v21 Metal runtime source).
+        return DngDeviceReleaseResult::kReleased;
     }
 }
 
@@ -532,7 +571,7 @@ void dng_halide_release_device() {
     // Vulkan driver on Windows). Every backend acquires its context here with
     // create=false, so this never creates one.
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
-    if (device_interface != nullptr) {
-        halide_device_release(nullptr, device_interface);
-    }
+    if (device_interface == nullptr) return;
+    if (backend_device_exists()) release_ceyx_device_objects();
+    halide_device_release(nullptr, device_interface);
 }

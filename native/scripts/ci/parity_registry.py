@@ -52,8 +52,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal concurrency correctness (A9); no memory retention"},
     "native/src/pipeline/dng_halide_device.cpp": {
-        "guard_lines": 13, "role": "adapter",
-        "contract": "Halide device interface binding, idle device-memory release (Vulkan pool release / Metal parameter cache; identical DngDeviceReleaseResult semantics), GPU device selection: Metal and Vulkan enumeration adapters feed one shared selector and fill one GPU capability record (gpu_capability.h), and live device-memory usage and budget (Metal currentAllocatedSize / Vulkan VK_EXT_memory_budget heapUsage) behind one backend-neutral query"},
+        "guard_lines": 14, "role": "adapter",
+        "contract": "Halide device interface binding, device-exists check (Metal device handle / Vulkan context), idle device-memory release (parameter cache on every backend, then the Vulkan pool release; identical DngDeviceReleaseResult semantics), GPU device selection: Metal and Vulkan enumeration adapters feed one shared selector and fill one GPU capability record (gpu_capability.h), and live device-memory usage and budget (Metal currentAllocatedSize / Vulkan VK_EXT_memory_budget heapUsage) behind one backend-neutral query"},
     "native/src/pipeline/dng_metal_api_gate.h": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal API serialisation gate (A9)"},
