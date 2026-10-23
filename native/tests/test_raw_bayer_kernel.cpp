@@ -327,7 +327,7 @@ void runDeviceAllocationProof() {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int test_raw_bayer_kernel_main(int argc, char** argv) {
     bool production_geometry = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--production-geometry") == 0) production_geometry = true;

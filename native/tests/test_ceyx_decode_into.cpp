@@ -3,7 +3,7 @@
 // :1752-1760 precedent: compiling pipeline sources into a test links none of
 // the shipping code, so a green would say nothing about the artifact).
 //
-// Usage: test_ceyx_decode_into <bayer.dng> <lossy.dng> <bayer.arw>
+// Usage: ceyx_decode_tests --case test_ceyx_decode_into <bayer.dng> <lossy.dng> <bayer.arw>
 //                              <xtrans.raf> <linear.x3f>
 // Any argument may be omitted; each omission prints [GAP] and must be reported.
 
@@ -646,7 +646,7 @@ static void caseStage4FailureReasonRedState(const char *good_path,
         "[%s] B-1 kCeyxOrientErrKernel drifted from -403", label);
 }
 
-int main(int argc, char **argv) {
+int test_ceyx_decode_into_main(int argc, char** argv) {
   struct Sample { const char *path; const char *label; };
   const Sample samples[] = {
     {argc > 1 ? argv[1] : nullptr, "bayer-dng"},

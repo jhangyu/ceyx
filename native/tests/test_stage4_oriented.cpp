@@ -1,10 +1,9 @@
 /**
- * test_stage4_oriented.cpp — PRODUCTION Metal fused Stage4 EXIF-orientation
- * gate (plan Task 5 / gate G-A).
- *
- * docs/logs/2026-09-07/gpu_orient_productionization_plan.md, Task 5, and the
- * F-T6-2 content-sensitivity strengthening in
- * docs/logs/2026-09-07/Task_t6_android_device_gate.md.
+ * test_stage4_oriented.cpp — PRODUCTION fused Stage4 EXIF-orientation gate,
+ * run on every GPU backend against the Stage4 kernel family that backend
+ * ships: the interleaved family (dng_render_stage4 /
+ * dng_render_stage4_scaled_preavg) or, on Vulkan targets, the split family
+ * (dng_render_stage4_split / dng_render_stage4_split_scaled).
  *
  * What it proves, per case:
  *   base  = kernel(orientation=1)                    // unoriented render
@@ -12,17 +11,17 @@
  *   fused = kernel(orientation=o)                     // GPU fused dispatch
  *   assert fused == ref byte-for-byte, for o in 1..8.
  *
- * Cases (plan §Task 5 Behavior, exactly 4, 8 orientations each = 32/run):
- *   1. full-resolution real DNG decode           kernel=dng_render_stage4
- *   2. 8x4 synthetic sub-tile (sub-16 case)       kernel=dng_render_stage4
- *   3. 33x17 synthetic non-tile-aligned           kernel=dng_render_stage4
- *   4. thumbnail-sized real decode (sub-tile out) kernel=dng_render_stage4_scaled_preavg
+ * Cases (exactly 4, 8 orientations each = 32/run):
+ *   1. full-resolution real DNG decode           kernel=full-resolution Stage4
+ *   2. 8x4 synthetic sub-tile (sub-16 case)       kernel=full-resolution Stage4
+ *   3. 33x17 synthetic non-tile-aligned           kernel=full-resolution Stage4
+ *   4. thumbnail-sized real decode (sub-tile out) kernel=scaled Stage4
  *      -- this is also the scale-then-orient ordering gate: the reference is
- *      literally dng_render_stage4_scaled_preavg(orientation=1) followed by
+ *      literally the scaled kernel at orientation=1 followed by
  *      ceyx_orient_rgba(o), so a mismatch here means the box average is not
  *      safe to run on source geometry with the permutation at the store.
  *
- * F-T6-2 content-sensitivity precondition: synthetic sources are filled with
+ * Content-sensitivity precondition: synthetic sources are filled with
  * an asymmetric per-pixel ramp (never constant, never symmetric under any of
  * the 8 orientations) and the harness asserts, before any byte-compare counts,
  * that the o=1 reference has many distinct byte values AND that every pair of
@@ -32,7 +31,7 @@
  * Device-execution proof: every fused dispatch is issued through a
  * Halide::Runtime::Buffer this harness owns directly (not through the bridge,
  * which hides the buffer), so device_interface/device can be inspected BEFORE
- * copy_to_host() collapses the evidence.
+ * copy_to_host() collapses the evidence: a CPU-only dispatch leaves both unset.
  *
  * Usage:  test_stage4_oriented <dng_path> [--repeat N]
  * Output: one CASE line per (case, orientation); one CONTENT_SENSITIVITY line
@@ -60,15 +59,26 @@
 #include <dng_render.h>
 
 #include "HalideBuffer.h"
-#include "HalideRuntimeMetal.h"
 
 #include "ceyx_orient.h"
 #include "dng_pipeline_config.h"
 #include "dng_render_halide.h"
 #include "dng_render_params.h"
 
+// The Stage4 kernel family this build ships, selected by the same macro that
+// selects the library's Stage4 archives (cmake/halide_aot.cmake): the split
+// family on Vulkan targets, the interleaved family elsewhere.
+#if defined(DNG_STAGE4_SPLIT_KERNEL)
+#include "dng_render_stage4_split.h"
+#include "dng_render_stage4_split_scaled.h"
+constexpr const char kFullKernelName[] = "dng_render_stage4_split";
+constexpr const char kScaledKernelName[] = "dng_render_stage4_split_scaled";
+#else
 #include "dng_render_stage4.h"
 #include "dng_render_stage4_scaled_preavg.h"
+constexpr const char kFullKernelName[] = "dng_render_stage4";
+constexpr const char kScaledKernelName[] = "dng_render_stage4_scaled_preavg";
+#endif
 
 using std::cerr;
 using std::cout;
@@ -101,7 +111,7 @@ DiffReport compareBytes(const uint8_t* a, const uint8_t* b, size_t n) {
 
 // ---------------------------------------------------------------------------
 // Synthetic Stage3 source: asymmetric per-pixel ramp so the render is
-// content-sensitive (F-T6-2) independent of the camera colour profile, and
+// content-sensitive independent of the camera colour profile, and
 // so no two of the 8 orientations can coincide by symmetry.
 // ---------------------------------------------------------------------------
 void fillSyntheticStage3(vector<uint16_t>& out, int w, int h, int planes) {
@@ -124,123 +134,172 @@ void fillSyntheticStage3(vector<uint16_t>& out, int w, int h, int planes) {
 }
 
 // ---------------------------------------------------------------------------
-// Kernel dispatch wrappers. Both call the raw Halide AOT entry directly (not
-// the host bridge) so this harness can inspect device_interface/device
-// BEFORE copy_to_host() collapses that evidence (device-execution proof).
-// ---------------------------------------------------------------------------
-struct DispatchResult {
-    int kernel_rc = -1;
-    int copy_rc = -1;
-    bool dev_iface_ok = false;
-    bool dev_nonzero = false;
-    void* dst_device = nullptr;
-};
-
-// dst must already be sized to the ORIENTED extent by the caller.
-DispatchResult dispatchFull(Halide::Runtime::Buffer<uint16_t>& src_buf,
-                            float src_scale, int32_t orientation,
-                            int32_t unoriented_w, int32_t unoriented_h,
-                            const RenderParams& p,
-                            Halide::Runtime::Buffer<float>& exp_buf,
-                            Halide::Runtime::Buffer<float>& tone_buf,
-                            Halide::Runtime::Buffer<float>& gamma_buf,
-                            Halide::Runtime::Buffer<float>& cw_buf,
-                            Halide::Runtime::Buffer<float>& c2r_buf,
-                            Halide::Runtime::Buffer<float>& r2f_buf,
-                            Halide::Runtime::Buffer<float>& hs_table_buf,
-                            Halide::Runtime::Buffer<float>& hs_encode_buf,
-                            Halide::Runtime::Buffer<float>& hs_decode_buf,
-                            Halide::Runtime::Buffer<float>& look_table_buf,
-                            Halide::Runtime::Buffer<float>& look_encode_buf,
-                            Halide::Runtime::Buffer<float>& look_decode_buf,
-                            Halide::Runtime::Buffer<uint8_t>& dst) {
-    DispatchResult r;
-    src_buf.set_host_dirty();
-    dst.set_host_dirty(false);
-    // T7b: the kernel takes six host-computed affine coefficients (a_x, b_x,
-    // c_x, a_y, b_y, c_y) instead of orientation/unoriented_width/height —
-    // no select/boolean/cast-from-bool survives into GPU code (F-T6-1/F-T8-1).
-    int32_t coeffs[6];
-    ceyx_orient_affine_coeffs(orientation, unoriented_w, unoriented_h, coeffs);
-    r.kernel_rc = dng_render_stage4(
-        src_buf.raw_buffer(), src_scale,
-        coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4], coeffs[5],
-        exp_buf.raw_buffer(), tone_buf.raw_buffer(), gamma_buf.raw_buffer(),
-        cw_buf.raw_buffer(), c2r_buf.raw_buffer(), r2f_buf.raw_buffer(),
-        hs_table_buf.raw_buffer(), hs_encode_buf.raw_buffer(), hs_decode_buf.raw_buffer(),
-        p.huesat_hue_div, p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table,
-        p.huesat_has_encoding, look_table_buf.raw_buffer(), look_encode_buf.raw_buffer(),
-        look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div, p.look_val_div,
-        p.look_has_table, p.look_has_encoding, dst.raw_buffer());
-    if (r.kernel_rc == 0) {
-        r.dev_iface_ok =
-            (dst.raw_buffer()->device_interface == halide_metal_device_interface());
-        r.dev_nonzero = (dst.raw_buffer()->device != 0);
-        r.dst_device = reinterpret_cast<void*>(dst.raw_buffer()->device);
-        r.copy_rc = dst.copy_to_host();
-    }
-    return r;
-}
-
-// dst must already be sized to the ORIENTED extent; out_w/out_h stay
-// UNORIENTED (plan amendment 2: box geometry never depends on oriented dims).
-DispatchResult dispatchScaled(Halide::Runtime::Buffer<uint16_t>& src_buf,
-                              float src_scale, int32_t orientation,
-                              int32_t unoriented_w, int32_t unoriented_h,
-                              int32_t out_w, int32_t out_h,
-                              const RenderParams& p,
-                              Halide::Runtime::Buffer<float>& exp_buf,
-                              Halide::Runtime::Buffer<float>& tone_buf,
-                              Halide::Runtime::Buffer<float>& gamma_buf,
-                              Halide::Runtime::Buffer<float>& cw_buf,
-                              Halide::Runtime::Buffer<float>& c2r_buf,
-                              Halide::Runtime::Buffer<float>& r2f_buf,
-                              Halide::Runtime::Buffer<float>& hs_table_buf,
-                              Halide::Runtime::Buffer<float>& hs_encode_buf,
-                              Halide::Runtime::Buffer<float>& hs_decode_buf,
-                              Halide::Runtime::Buffer<float>& look_table_buf,
-                              Halide::Runtime::Buffer<float>& look_encode_buf,
-                              Halide::Runtime::Buffer<float>& look_decode_buf,
-                              Halide::Runtime::Buffer<uint8_t>& dst) {
-    DispatchResult r;
-    src_buf.set_host_dirty();
-    dst.set_host_dirty(false);
-    // T7b: see dispatchFull's comment — same six-coefficient replacement.
-    int32_t coeffs[6];
-    ceyx_orient_affine_coeffs(orientation, unoriented_w, unoriented_h, coeffs);
-    r.kernel_rc = dng_render_stage4_scaled_preavg(
-        src_buf.raw_buffer(), src_scale,
-        coeffs[0], coeffs[1], coeffs[2], coeffs[3], coeffs[4], coeffs[5],
-        out_w, out_h,
-        exp_buf.raw_buffer(), tone_buf.raw_buffer(), gamma_buf.raw_buffer(),
-        cw_buf.raw_buffer(), c2r_buf.raw_buffer(), r2f_buf.raw_buffer(),
-        hs_table_buf.raw_buffer(), hs_encode_buf.raw_buffer(), hs_decode_buf.raw_buffer(),
-        p.huesat_hue_div, p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table,
-        p.huesat_has_encoding, look_table_buf.raw_buffer(), look_encode_buf.raw_buffer(),
-        look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div, p.look_val_div,
-        p.look_has_table, p.look_has_encoding, dst.raw_buffer());
-    if (r.kernel_rc == 0) {
-        r.dev_iface_ok =
-            (dst.raw_buffer()->device_interface == halide_metal_device_interface());
-        r.dev_nonzero = (dst.raw_buffer()->device != 0);
-        r.dst_device = reinterpret_cast<void*>(dst.raw_buffer()->device);
-        r.copy_rc = dst.copy_to_host();
-    }
-    return r;
-}
-
-// ---------------------------------------------------------------------------
 // One case = one (src, unoriented dst extent, kernel family) tuple, run
 // through all 8 orientations.
 // ---------------------------------------------------------------------------
 struct CaseSpec {
     string label;
     string kernel_name;
-    bool scaled;  // true => dng_render_stage4_scaled_preavg
+    bool scaled;  // true => the scaled Stage4 kernel
     int src_w, src_h, src_p;
     int dst_w, dst_h;  // UNORIENTED target extent
     vector<uint16_t> data;
 };
+
+// The Stage4 parameter buffers of one case, in the shapes this build's kernel
+// family declares (the split family takes the matrices and hue/sat tables
+// flat; the element data is identical).
+struct ParameterBuffers {
+    explicit ParameterBuffers(const RenderParams& p)
+        : params(p),
+          exp_buf(const_cast<float*>(p.exp_ramp.data()), static_cast<int>(p.exp_ramp.size())),
+          tone_buf(const_cast<float*>(p.tone_curve.data()), static_cast<int>(p.tone_curve.size())),
+          gamma_buf(const_cast<float*>(p.encode_gamma.data()), static_cast<int>(p.encode_gamma.size())),
+          cw_buf(const_cast<float*>(p.camera_white), 3),
+#if defined(DNG_STAGE4_SPLIT_KERNEL)
+          c2r_buf(const_cast<float*>(p.camera_to_rgb), 9),
+          r2f_buf(const_cast<float*>(p.rgb_to_final), 9),
+          hs_table_buf(const_cast<float*>(p.huesat_table.data()),
+                       static_cast<int>(p.huesat_table.size())),
+          look_table_buf(const_cast<float*>(p.look_table.data()),
+                         static_cast<int>(p.look_table.size())),
+#else
+          c2r_buf(const_cast<float*>(p.camera_to_rgb), 3, 3),
+          r2f_buf(const_cast<float*>(p.rgb_to_final), 3, 3),
+          hs_table_buf(const_cast<float*>(p.huesat_table.data()),
+                       static_cast<int>(p.huesat_table.size() / 3), 3),
+          look_table_buf(const_cast<float*>(p.look_table.data()),
+                         static_cast<int>(p.look_table.size() / 3), 3),
+#endif
+          hs_encode_buf(const_cast<float*>(p.huesat_encode.data()),
+                        static_cast<int>(p.huesat_encode.size())),
+          hs_decode_buf(const_cast<float*>(p.huesat_decode.data()),
+                        static_cast<int>(p.huesat_decode.size())),
+          look_encode_buf(const_cast<float*>(p.look_encode.data()),
+                          static_cast<int>(p.look_encode.size())),
+          look_decode_buf(const_cast<float*>(p.look_decode.data()),
+                          static_cast<int>(p.look_decode.size())) {
+        for (Halide::Runtime::Buffer<float>* b :
+             {&exp_buf, &tone_buf, &gamma_buf, &cw_buf, &c2r_buf, &r2f_buf, &hs_table_buf,
+              &hs_encode_buf, &hs_decode_buf, &look_table_buf, &look_encode_buf,
+              &look_decode_buf}) {
+            b->set_host_dirty();
+        }
+    }
+    const RenderParams& params;
+    Halide::Runtime::Buffer<float> exp_buf, tone_buf, gamma_buf, cw_buf, c2r_buf, r2f_buf,
+        hs_table_buf, look_table_buf, hs_encode_buf, hs_decode_buf, look_encode_buf,
+        look_decode_buf;
+};
+
+// The case's Stage3 source in the shape this build's kernel family declares:
+// interleaved (x, y, c) for the interleaved family, one flat plane of the same
+// interleaved samples for the split family.
+Halide::Runtime::Buffer<uint16_t> makeSourceBuffer(const CaseSpec& spec) {
+    uint16_t* data = const_cast<uint16_t*>(spec.data.data());
+#if defined(DNG_STAGE4_SPLIT_KERNEL)
+    return Halide::Runtime::Buffer<uint16_t>(data, spec.src_w * spec.src_h * spec.src_p);
+#else
+    halide_dimension_t src_shape[3] = {
+        {0, spec.src_w, spec.src_p, 0},
+        {0, spec.src_h, spec.src_w * spec.src_p, 0},
+        {0, spec.src_p, 1, 0},
+    };
+    return Halide::Runtime::Buffer<uint16_t>(data, 3, src_shape);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Kernel dispatch. Calls the raw Halide AOT entry directly (not the host
+// bridge) so this harness can inspect device_interface/device BEFORE
+// copy_to_host() collapses that evidence (device-execution proof).
+// ---------------------------------------------------------------------------
+struct DispatchResult {
+    int kernel_rc = -1;
+    int copy_rc = -1;
+    bool on_device = false;  // the output carried a GPU device allocation
+    void* dst_device = nullptr;
+};
+
+// dst must already be sized to the ORIENTED extent by the caller. The scaled
+// kernel's out_w/out_h stay UNORIENTED (box geometry never depends on
+// oriented dims).
+DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
+                              Halide::Runtime::Buffer<uint16_t>& src_buf,
+                              ParameterBuffers& b,
+                              Halide::Runtime::Buffer<uint8_t>& dst) {
+    DispatchResult r;
+    const RenderParams& p = b.params;
+    const float src_scale = 1.0f / 65535.0f;
+    src_buf.set_host_dirty();
+    dst.set_host_dirty(false);
+    // The kernels take six host-computed affine coefficients instead of
+    // orientation/unoriented width/height.
+    int32_t c[6];
+    ceyx_orient_affine_coeffs(orientation, spec.dst_w, spec.dst_h, c);
+#if defined(DNG_STAGE4_SPLIT_KERNEL)
+    const int32_t huesat_entry_count = static_cast<int32_t>(p.huesat_table.size() / 3);
+    const int32_t look_entry_count = static_cast<int32_t>(p.look_table.size() / 3);
+    // Whole source, no crop: sw/sh = source extent, row stride in pixels.
+    r.kernel_rc =
+        spec.scaled
+            ? dng_render_stage4_split_scaled(
+                  src_buf.raw_buffer(), spec.src_w, spec.src_h, spec.src_w, 0, 0, src_scale,
+                  c[0], c[1], c[2], c[3], c[4], c[5], spec.dst_w, spec.dst_h,
+                  b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
+                  b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
+                  b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
+                  b.hs_decode_buf.raw_buffer(), huesat_entry_count, p.huesat_hue_div,
+                  p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
+                  b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
+                  b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
+                  p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
+                  dst.raw_buffer())
+            : dng_render_stage4_split(
+                  src_buf.raw_buffer(), spec.src_w, spec.src_h, spec.src_w, 0, 0, src_scale,
+                  c[0], c[1], c[2], c[3], c[4], c[5],
+                  b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
+                  b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
+                  b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
+                  b.hs_decode_buf.raw_buffer(), huesat_entry_count, p.huesat_hue_div,
+                  p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
+                  b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
+                  b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
+                  p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
+                  dst.raw_buffer());
+#else
+    r.kernel_rc =
+        spec.scaled
+            ? dng_render_stage4_scaled_preavg(
+                  src_buf.raw_buffer(), src_scale, c[0], c[1], c[2], c[3], c[4], c[5],
+                  spec.dst_w, spec.dst_h,
+                  b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
+                  b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
+                  b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
+                  b.hs_decode_buf.raw_buffer(), p.huesat_hue_div, p.huesat_sat_div,
+                  p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
+                  b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
+                  b.look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div,
+                  p.look_val_div, p.look_has_table, p.look_has_encoding, dst.raw_buffer())
+            : dng_render_stage4(
+                  src_buf.raw_buffer(), src_scale, c[0], c[1], c[2], c[3], c[4], c[5],
+                  b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
+                  b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
+                  b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
+                  b.hs_decode_buf.raw_buffer(), p.huesat_hue_div, p.huesat_sat_div,
+                  p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
+                  b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
+                  b.look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div,
+                  p.look_val_div, p.look_has_table, p.look_has_encoding, dst.raw_buffer());
+#endif
+    if (r.kernel_rc == 0) {
+        r.on_device = dst.raw_buffer()->device_interface != nullptr &&
+                      dst.raw_buffer()->device != 0;
+        r.dst_device = reinterpret_cast<void*>(dst.raw_buffer()->device);
+        r.copy_rc = dst.copy_to_host();
+    }
+    return r;
+}
 
 // Runs one case through all 8 orientations. Returns pass count (0..8) and
 // prints one CASE line + one CONTENT_SENSITIVITY line.
@@ -250,66 +309,14 @@ struct CaseOutcome {
 };
 
 // mutate_orientation, when >= 1, forces every fused dispatch to use that
-// orientation instead of the requested one (mutation/red-state control,
-// G-9 criterion 5). The reference still uses the REAL requested orientation,
-// so the comparator can fail.
+// orientation instead of the requested one (mutation/red-state control).
+// The reference still uses the REAL requested orientation, so the comparator
+// can fail.
 CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
                     int32_t mutate_orientation) {
     CaseOutcome outcome;
-    const size_t src_bytes = spec.data.size() * sizeof(uint16_t);
-    (void)src_bytes;
-
-    const int32_t row_step = spec.src_w * spec.src_p;
-    const int32_t col_step = spec.src_p;
-    const int32_t plane_step = 1;
-    halide_dimension_t src_shape[3] = {
-        {0, spec.src_w, col_step, 0},
-        {0, spec.src_h, row_step, 0},
-        {0, spec.src_p, plane_step, 0},
-    };
-    Halide::Runtime::Buffer<uint16_t> src_buf(
-        const_cast<uint16_t*>(spec.data.data()), 3, src_shape);
-    const float src_scale = 1.0f / 65535.0f;
-
-    Halide::Runtime::Buffer<float> exp_buf(const_cast<float*>(params.exp_ramp.data()),
-                                           static_cast<int>(params.exp_ramp.size()));
-    Halide::Runtime::Buffer<float> tone_buf(const_cast<float*>(params.tone_curve.data()),
-                                            static_cast<int>(params.tone_curve.size()));
-    Halide::Runtime::Buffer<float> gamma_buf(const_cast<float*>(params.encode_gamma.data()),
-                                             static_cast<int>(params.encode_gamma.size()));
-    Halide::Runtime::Buffer<float> cw_buf(const_cast<float*>(params.camera_white), 3);
-    Halide::Runtime::Buffer<float> c2r_buf(const_cast<float*>(params.camera_to_rgb), 3, 3);
-    Halide::Runtime::Buffer<float> r2f_buf(const_cast<float*>(params.rgb_to_final), 3, 3);
-    Halide::Runtime::Buffer<float> hs_table_buf(
-        const_cast<float*>(params.huesat_table.data()),
-        static_cast<int>(params.huesat_table.size() / 3), 3);
-    Halide::Runtime::Buffer<float> hs_encode_buf(
-        const_cast<float*>(params.huesat_encode.data()),
-        static_cast<int>(params.huesat_encode.size()));
-    Halide::Runtime::Buffer<float> hs_decode_buf(
-        const_cast<float*>(params.huesat_decode.data()),
-        static_cast<int>(params.huesat_decode.size()));
-    Halide::Runtime::Buffer<float> look_table_buf(
-        const_cast<float*>(params.look_table.data()),
-        static_cast<int>(params.look_table.size() / 3), 3);
-    Halide::Runtime::Buffer<float> look_encode_buf(
-        const_cast<float*>(params.look_encode.data()),
-        static_cast<int>(params.look_encode.size()));
-    Halide::Runtime::Buffer<float> look_decode_buf(
-        const_cast<float*>(params.look_decode.data()),
-        static_cast<int>(params.look_decode.size()));
-    exp_buf.set_host_dirty();
-    tone_buf.set_host_dirty();
-    gamma_buf.set_host_dirty();
-    cw_buf.set_host_dirty();
-    c2r_buf.set_host_dirty();
-    r2f_buf.set_host_dirty();
-    hs_table_buf.set_host_dirty();
-    hs_encode_buf.set_host_dirty();
-    hs_decode_buf.set_host_dirty();
-    look_table_buf.set_host_dirty();
-    look_encode_buf.set_host_dirty();
-    look_decode_buf.set_host_dirty();
+    Halide::Runtime::Buffer<uint16_t> src_buf = makeSourceBuffer(spec);
+    ParameterBuffers parameter_buffers(params);
 
     const size_t std_bytes = static_cast<size_t>(spec.dst_w) * spec.dst_h * 4;
     const size_t tr_bytes = std_bytes;  // transpose swaps w/h, same byte count
@@ -323,7 +330,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
             base_std.data(), spec.dst_w, spec.dst_h, 4);
     // Cases 5-8 transpose, so the caller sizes dst as (H, W). Two persistent
     // buffers (never freed/reallocated inside the loop, mirrors
-    // test_orient_fused.cpp's determinism note: freeing a Metal-backed dst
+    // test_orient_fused.cpp's determinism note: freeing a device-backed dst
     // between dispatches was previously implicated in non-determinism).
     Halide::Runtime::Buffer<uint8_t> fused_dst_std =
         Halide::Runtime::Buffer<uint8_t>::make_interleaved(
@@ -333,19 +340,9 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
             fused_tr.data(), spec.dst_h, spec.dst_w, 4);
 
     // --- base = kernel(orientation=1), computed once, reused as the CPU
-    // orient pass's input for every o in 1..8 (plan Behavior text). ---
+    // orient pass's input for every o in 1..8. ---
     DispatchResult base_r =
-        spec.scaled
-            ? dispatchScaled(src_buf, src_scale, 1, spec.dst_w, spec.dst_h,
-                             spec.dst_w, spec.dst_h, params, exp_buf, tone_buf,
-                             gamma_buf, cw_buf, c2r_buf, r2f_buf, hs_table_buf,
-                             hs_encode_buf, hs_decode_buf, look_table_buf,
-                             look_encode_buf, look_decode_buf, dst_std)
-            : dispatchFull(src_buf, src_scale, 1, spec.dst_w, spec.dst_h, params,
-                          exp_buf, tone_buf, gamma_buf, cw_buf, c2r_buf, r2f_buf,
-                          hs_table_buf, hs_encode_buf, hs_decode_buf,
-                          look_table_buf, look_encode_buf, look_decode_buf,
-                          dst_std);
+        dispatchStage4(spec, 1, src_buf, parameter_buffers, dst_std);
     if (base_r.kernel_rc != 0 || base_r.copy_rc != 0) {
         cout << "CASE case=" << spec.label << " o=1 size=" << spec.dst_w << "x"
              << spec.dst_h << " kernel=" << spec.kernel_name
@@ -354,7 +351,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
         return outcome;
     }
 
-    // --- content-sensitivity precondition (F-T6-2) --------------------
+    // --- content-sensitivity precondition --------------------
     std::set<uint8_t> distinct(base_std.begin(), base_std.end());
     vector<vector<uint8_t>> oriented_std(5);  // index 1..4
     vector<vector<uint8_t>> oriented_tr(9);   // index 5..8
@@ -371,18 +368,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
         const int32_t dispatch_o =
             (mutate_orientation >= 1) ? mutate_orientation : o;
         DispatchResult r =
-            spec.scaled
-                ? dispatchScaled(src_buf, src_scale, dispatch_o, spec.dst_w,
-                                 spec.dst_h, spec.dst_w, spec.dst_h, params,
-                                 exp_buf, tone_buf, gamma_buf, cw_buf, c2r_buf,
-                                 r2f_buf, hs_table_buf, hs_encode_buf,
-                                 hs_decode_buf, look_table_buf, look_encode_buf,
-                                 look_decode_buf, dst_buf)
-                : dispatchFull(src_buf, src_scale, dispatch_o, spec.dst_w,
-                              spec.dst_h, params, exp_buf, tone_buf, gamma_buf,
-                              cw_buf, c2r_buf, r2f_buf, hs_table_buf,
-                              hs_encode_buf, hs_decode_buf, look_table_buf,
-                              look_encode_buf, look_decode_buf, dst_buf);
+            dispatchStage4(spec, dispatch_o, src_buf, parameter_buffers, dst_buf);
 
         std::fill(ref_rgba.begin(), ref_rgba.end(), 0);
         int32_t ref_w = 0, ref_h = 0;
@@ -394,7 +380,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
         if (r.kernel_rc != 0 || r.copy_rc != 0 || orc != 0) {
             cout << "CASE case=" << spec.label << " o=" << o << " size=" << ow
                  << "x" << oh << " kernel=" << spec.kernel_name
-                 << " dev_iface=" << (r.dev_iface_ok ? "metal" : "MISMATCH")
+                 << " on_device=" << (r.on_device ? "yes" : "NO")
                  << " dst_device=0x" << std::hex
                  << reinterpret_cast<uintptr_t>(r.dst_device) << std::dec
                  << " RESULT=FAIL kernel_rc=" << r.kernel_rc
@@ -405,7 +391,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
         const bool dims_ok = (ref_w == ow && ref_h == oh);
         DiffReport diff;
         if (dims_ok) diff = compareBytes(fused_host.data(), ref_rgba.data(), std_bytes);
-        const bool pass = dims_ok && diff.mismatches == 0 && r.dev_iface_ok && r.dev_nonzero;
+        const bool pass = dims_ok && diff.mismatches == 0 && r.on_device;
         if (pass) outcome.pass++;
 
         if (o >= 1 && o <= 4) oriented_std[o] = fused_host;
@@ -413,7 +399,7 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
 
         cout << "CASE case=" << spec.label << " o=" << o << " size=" << ow
              << "x" << oh << " kernel=" << spec.kernel_name
-             << " dev_iface=" << (r.dev_iface_ok ? "metal" : "MISMATCH")
+             << " on_device=" << (r.on_device ? "yes" : "NO")
              << " dst_device=0x" << std::hex
              << reinterpret_cast<uintptr_t>(r.dst_device) << std::dec
              << " RESULT=" << (pass ? "PASS" : "FAIL")
@@ -480,7 +466,7 @@ int main(int argc, char** argv) {
     }
     if (repeat < 1) repeat = 1;
 
-    cout << "=== test_stage4_oriented (production gate G-A) ===\n";
+    cout << "=== test_stage4_oriented ===\n";
     cout << "DNG: " << dngPath << "  repeat=" << repeat;
     if (mutate_orientation >= 1) cout << "  MUTATION_CONTROL orientation=" << mutate_orientation;
     cout << "\n";
@@ -568,13 +554,13 @@ int main(int argc, char** argv) {
     }
 
     // -----------------------------------------------------------------
-    // Build the 4 cases (plan Task 5 Behavior).
+    // Build the 4 cases.
     // -----------------------------------------------------------------
     vector<CaseSpec> cases;
     {
         CaseSpec full;
         full.label = "full";
-        full.kernel_name = "dng_render_stage4";
+        full.kernel_name = kFullKernelName;
         full.scaled = false;
         full.src_w = static_cast<int>(real_w);
         full.src_h = static_cast<int>(real_h);
@@ -587,7 +573,7 @@ int main(int argc, char** argv) {
     {
         CaseSpec sub;
         sub.label = "8x4";
-        sub.kernel_name = "dng_render_stage4";
+        sub.kernel_name = kFullKernelName;
         sub.scaled = false;
         sub.src_w = 8;
         sub.src_h = 4;
@@ -600,7 +586,7 @@ int main(int argc, char** argv) {
     {
         CaseSpec nonalign;
         nonalign.label = "33x17";
-        nonalign.kernel_name = "dng_render_stage4";
+        nonalign.kernel_name = kFullKernelName;
         nonalign.scaled = false;
         nonalign.src_w = 33;
         nonalign.src_h = 17;
@@ -613,7 +599,7 @@ int main(int argc, char** argv) {
     {
         CaseSpec thumb;
         thumb.label = "thumb";
-        thumb.kernel_name = "dng_render_stage4_scaled_preavg";
+        thumb.kernel_name = kScaledKernelName;
         thumb.scaled = true;
         thumb.src_w = static_cast<int>(real_w);
         thumb.src_h = static_cast<int>(real_h);

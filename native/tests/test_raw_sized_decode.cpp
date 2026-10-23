@@ -46,7 +46,7 @@
  * the exact failure mode (a crop) that the extent checks alone cannot see.
  *
  * Usage:
- *   test_raw_sized_decode <raw_file> [<raw_file> ...] [--simulate-crop]
+ *   ceyx_decode_tests --case test_raw_sized_decode <raw_file> [<raw_file> ...] [--simulate-crop]
  *
  * Exit codes:
  *   0  every file passed (or, with --simulate-crop, the discriminator rejected
@@ -282,7 +282,7 @@ int runSizedCase(const char* path, bool simulate_crop) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int test_raw_sized_decode_main(int argc, char** argv) {
     bool simulate_crop = false;
     std::vector<const char*> files;
     for (int i = 1; i < argc; ++i) {
