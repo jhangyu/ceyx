@@ -410,12 +410,20 @@ inline Halide::Expr build_warp_bicubic_expr(
 // coordinate in [0, source_width) x [0, source_height); any crop offset or
 // buffer layout is the caller's business.
 //
-// box_average must stay INLINE (never compute_at'd): a Func materialised at a
-// GPU loop level becomes a Workgroup array (see DngRenderGenerator.cpp,
-// DngRenderStage4Android class comment). The inline reduction's own scalar
-// accumulator is float, i.e. 32 bits wide.
+// box_average itself is pure and must stay INLINE (never compute_at'd): a Func
+// materialised at a GPU block level becomes a Workgroup array (see
+// DngRenderGenerator.cpp, DngRenderStage4Android class comment).
+//
+// Returns the cell-sum accumulator, the only Func the box materialises. Its
+// element type is float (32 bits). Callers that leave it unscheduled get Halide's
+// default placement (innermost consumer loop), which is what an inline sum()
+// gets; the archives built that way are unchanged by this function existing.
+// A caller may schedule it per GPU thread instead (see the split scaled
+// kernels): with box_average indexed by the destination coordinate, each
+// thread needs a fixed-size region, so it is private per-thread storage, not a
+// frame-sized device heap.
 template <typename SourceSampleFn>
-inline void define_box_downscale_average(Halide::Func &box_average,
+inline Halide::Func define_box_downscale_average(Halide::Func &box_average,
                                          Halide::Var x, Halide::Var y,
                                          Halide::Var c,
                                          Halide::Expr output_column,
@@ -447,11 +455,17 @@ inline void define_box_downscale_average(Halide::Func &box_average,
     Expr sample_column = clamp(cell_begin_x + cell_domain.x, 0, source_width - 1);
     Expr sample_row = clamp(cell_begin_y + cell_domain.y, 0, source_height - 1);
 
+    // sum(Expr, Func) is the inline reduction with a caller-visible Func; the
+    // name "sum" is the one the anonymous form uses, so unscheduled callers
+    // emit the same IR. Its pure arguments are the free Vars of the summand.
+    Func cell_sum("sum");
     box_average(x, y, c) =
         sum(select(in_cell,
                    cast<float>(source_sample(sample_column, sample_row, c)),
-                   0.0f)) /
+                   0.0f),
+            cell_sum) /
         cast<float>(cell_width * cell_height);
+    return cell_sum;
 }
 
 }  // namespace
