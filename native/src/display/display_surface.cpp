@@ -1,12 +1,16 @@
 // display_surface.cpp — platform-independent half of the display surface:
-// handle bookkeeping, per-surface locking, resize, and the GPU test pattern.
+// handle bookkeeping, per-surface locking, resize, the write from a Halide
+// device buffer, and the test pattern.
 
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <new>
+#include <vector>
 
 #include "ceyx_display_surface.h"
 #include "display_surface_backend.h"
+#include "dng_halide_device.h"
 
 namespace ceyx::display {
 namespace {
@@ -32,44 +36,31 @@ constexpr uint8_t kTestPatternColours[8][4] = {
     {255, 0, 255, 255}, {255, 255, 0, 255},
 };
 
-uint32_t pack_colour(const uint8_t rgba[4], int32_t pixel_format) {
-  const uint8_t first = pixel_format == kCeyxDisplayPixelFormatBgra8 ? rgba[2] : rgba[0];
-  const uint8_t third = pixel_format == kCeyxDisplayPixelFormatBgra8 ? rgba[0] : rgba[2];
-  // Little-endian word: byte 0 is the first channel in memory.
-  return static_cast<uint32_t>(first) | (static_cast<uint32_t>(rgba[1]) << 8) |
-         (static_cast<uint32_t>(third) << 16) | (static_cast<uint32_t>(rgba[3]) << 24);
+// Eight bands of whole rows in the surface's pixel order.
+std::vector<uint8_t> build_test_pattern(int32_t width, int32_t height, int32_t pixel_format) {
+  const size_t row_bytes = static_cast<size_t>(width) * 4;
+  std::vector<uint8_t> pixels(row_bytes * static_cast<size_t>(height));
+  const bool blue_first = pixel_format == kCeyxDisplayPixelFormatBgra8;
+  for (int band = 0; band < 8; ++band) {
+    const uint8_t *rgba = kTestPatternColours[band];
+    const uint8_t pixel[4] = {blue_first ? rgba[2] : rgba[0], rgba[1],
+                              blue_first ? rgba[0] : rgba[2], rgba[3]};
+    const size_t first_byte = row_bytes * (static_cast<size_t>(height) * band / 8);
+    const size_t end_byte = row_bytes * (static_cast<size_t>(height) * (band + 1) / 8);
+    for (size_t offset = first_byte; offset < end_byte; offset += 4) {
+      std::memcpy(pixels.data() + offset, pixel, 4);
+    }
+  }
+  return pixels;
 }
 
-// Eight bands of whole rows. Each band starts as one seeded pixel and doubles
-// by copying its already-filled prefix forward, so the pixels are produced by
-// GPU copies; the CPU writes eight words.
-CopyProgram build_test_pattern(int32_t width, int32_t height, int32_t pixel_format) {
-  CopyProgram program;
-  const uint64_t row_bytes = static_cast<uint64_t>(width) * 4;
-  program.scratch_bytes = row_bytes * static_cast<uint64_t>(height);
-  struct Band {
-    uint64_t start;
-    uint64_t bytes;
-  };
-  std::vector<Band> bands;
-  for (int band = 0; band < 8; ++band) {
-    const uint64_t first_row = static_cast<uint64_t>(height) * band / 8;
-    const uint64_t end_row = static_cast<uint64_t>(height) * (band + 1) / 8;
-    if (end_row == first_row) continue;
-    bands.push_back({first_row * row_bytes, (end_row - first_row) * row_bytes});
-    program.seeds.push_back({first_row * row_bytes, pack_colour(kTestPatternColours[band], pixel_format)});
-  }
-  for (uint64_t filled = 4;; filled *= 2) {
-    std::vector<CopyRegion> step;
-    for (const Band &band : bands) {
-      if (filled >= band.bytes) continue;
-      const uint64_t size = filled * 2 <= band.bytes ? filled : band.bytes - filled;
-      step.push_back({band.start, band.start + filled, size});
-    }
-    if (step.empty()) break;
-    program.steps.push_back(std::move(step));
-  }
-  return program;
+// The layout display_surface_write_from_device_buffer accepts (its header).
+bool buffer_matches_surface(const halide_buffer_t &buffer, int32_t width, int32_t height) {
+  return buffer.dimensions == 3 && buffer.type.code == halide_type_uint &&
+         buffer.type.bits == 8 && buffer.type.lanes == 1 && buffer.dim[0].extent == width &&
+         buffer.dim[0].stride == 4 && buffer.dim[1].extent == height &&
+         buffer.dim[1].stride == width * 4 && buffer.dim[2].extent == 4 &&
+         buffer.dim[2].stride == 1;
 }
 
 }  // namespace
@@ -84,6 +75,23 @@ int32_t attach_platform_buffer(void *surface_pointer, void *platform_buffer) {
 }
 
 }  // namespace ceyx::display
+
+int32_t ceyx::display_surface_write_from_device_buffer(void *surface_pointer,
+                                                       halide_buffer_t *rgba_device_buffer) {
+  auto *surface = static_cast<display::Surface *>(surface_pointer);
+  if (surface == nullptr || rgba_device_buffer == nullptr || rgba_device_buffer->device == 0 ||
+      rgba_device_buffer->host_dirty() ||
+      rgba_device_buffer->device_interface != dng_halide_gpu_device_interface()) {
+    return kCeyxDisplayInvalidArgument;
+  }
+  std::lock_guard<std::mutex> guard(surface->lock);
+  if (!display::buffer_matches_surface(*rgba_device_buffer, surface->width, surface->height)) {
+    return kCeyxDisplayInvalidArgument;
+  }
+  // Orders the copy after this thread's pending kernels on the buffer.
+  if (halide_device_sync(nullptr, rgba_device_buffer) != 0) return kCeyxDisplayGpuSubmissionFailed;
+  return display::backend_write_from_device_buffer(surface->backend, rgba_device_buffer);
+}
 
 using ceyx::display::Surface;
 
@@ -165,10 +173,33 @@ int32_t ceyx_display_surface_engine_handle(void *surface_pointer,
 int32_t ceyx_display_surface_fill_test_pattern(void *surface_pointer) {
   auto *surface = static_cast<Surface *>(surface_pointer);
   if (surface == nullptr) return kCeyxDisplayInvalidArgument;
-  std::lock_guard<std::mutex> guard(surface->lock);
-  const ceyx::display::CopyProgram program = ceyx::display::build_test_pattern(
-      surface->width, surface->height, ceyx::display::backend_pixel_format(surface->backend));
-  return ceyx::display::backend_run_copy_program(surface->backend, program);
+  const halide_device_interface_t *device_interface = dng_halide_gpu_device_interface();
+  if (device_interface == nullptr) return kCeyxDisplayNoGpuDevice;
+  int32_t width = 0;
+  int32_t height = 0;
+  std::vector<uint8_t> pixels;
+  {
+    std::lock_guard<std::mutex> guard(surface->lock);
+    width = surface->width;
+    height = surface->height;
+    pixels = ceyx::display::build_test_pattern(
+        width, height, ceyx::display::backend_pixel_format(surface->backend));
+  }
+  // The pattern goes through the same device-buffer write a decode uses.
+  halide_dimension_t dimensions[3] = {{0, width, 4}, {0, height, width * 4}, {0, 4, 1}};
+  halide_buffer_t buffer{};
+  buffer.host = pixels.data();
+  buffer.type = halide_type_t(halide_type_uint, 8);
+  buffer.dimensions = 3;
+  buffer.dim = dimensions;
+  buffer.set_host_dirty(true);
+  if (halide_copy_to_device(nullptr, &buffer, device_interface) != 0) {
+    halide_device_free(nullptr, &buffer);
+    return kCeyxDisplayGpuSubmissionFailed;
+  }
+  const int32_t result = ceyx::display_surface_write_from_device_buffer(surface, &buffer);
+  halide_device_free(nullptr, &buffer);
+  return result;
 }
 
 }  // extern "C"

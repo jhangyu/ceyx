@@ -101,3 +101,10 @@ export 'src/still_error_codes.dart'
 
 export 'src/still_decoder_service.dart'
     show CeyxStillImage, CeyxStillProbe, CeyxStillDecoderService;
+
+// Native GPU display surfaces shown through a Flutter Texture.
+export 'src/display_surface.dart'
+    show
+        CeyxDisplaySurface,
+        CeyxDisplaySurfaceView,
+        CeyxDisplaySurfaceException;

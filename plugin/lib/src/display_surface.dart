@@ -129,8 +129,9 @@ class CeyxDisplaySurface {
     }
   }
 
-  /// Writes eight horizontal colour bands with GPU copies (red, green, blue,
-  /// white, black, cyan, magenta, yellow from the top). Call [present] after.
+  /// Writes eight horizontal colour bands through a GPU device buffer (red,
+  /// green, blue, white, black, cyan, magenta, yellow from the top), the same
+  /// one-copy write a decode uses. Call [present] after.
   void fillTestPattern() {
     _checkAlive();
     _check('fillTestPattern', _bindings.fillTestPattern(_handle));

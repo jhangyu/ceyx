@@ -24,6 +24,9 @@ extern "C" int halide_vulkan_acquire_context(void *user_context,
 extern "C" int halide_vulkan_release_context(void *user_context, VkInstance instance,
                                              VkDevice device, VkQueue queue,
                                              VkDebugUtilsMessengerEXT messenger);
+// The VkBuffer behind a runtime-allocated or wrapped buffer (Halide Vulkan
+// runtime fork, native/halide_runtime_fork/vulkan.cpp); 0 when it has none.
+extern "C" uintptr_t halide_vulkan_get_vk_buffer(void *user_context, halide_buffer_t *buffer);
 
 namespace ceyx::display {
 namespace vulkan {
@@ -58,20 +61,14 @@ bool load_device_functions(const Device &device) {
       load(get, handle, "vkDestroyImage", &functions.destroy_image) &&
       load(get, handle, "vkGetImageMemoryRequirements", &functions.get_image_memory_requirements) &&
       load(get, handle, "vkBindImageMemory", &functions.bind_image_memory) &&
-      load(get, handle, "vkCreateBuffer", &functions.create_buffer) &&
-      load(get, handle, "vkDestroyBuffer", &functions.destroy_buffer) &&
-      load(get, handle, "vkGetBufferMemoryRequirements", &functions.get_buffer_memory_requirements) &&
-      load(get, handle, "vkBindBufferMemory", &functions.bind_buffer_memory) &&
       load(get, handle, "vkAllocateMemory", &functions.allocate_memory) &&
       load(get, handle, "vkFreeMemory", &functions.free_memory) &&
-      load(get, handle, "vkMapMemory", &functions.map_memory) &&
       load(get, handle, "vkCreateCommandPool", &functions.create_command_pool) &&
       load(get, handle, "vkDestroyCommandPool", &functions.destroy_command_pool) &&
       load(get, handle, "vkAllocateCommandBuffers", &functions.allocate_command_buffers) &&
       load(get, handle, "vkBeginCommandBuffer", &functions.begin_command_buffer) &&
       load(get, handle, "vkEndCommandBuffer", &functions.end_command_buffer) &&
       load(get, handle, "vkCmdPipelineBarrier", &functions.command_pipeline_barrier) &&
-      load(get, handle, "vkCmdCopyBuffer", &functions.command_copy_buffer) &&
       load(get, handle, "vkCmdCopyBufferToImage", &functions.command_copy_buffer_to_image) &&
       load(get, handle, "vkCreateFence", &functions.create_fence) &&
       load(get, handle, "vkDestroyFence", &functions.destroy_fence) &&
@@ -279,43 +276,6 @@ int32_t acquire_locked(const Device &device, BackendSurface *surface) {
   return result;
 }
 
-int32_t create_scratch_buffer(const Device &device, uint64_t bytes, VkBuffer *buffer_out,
-                              VkDeviceMemory *memory_out, uint8_t **mapped_out) {
-  const vulkan::DeviceFunctions &functions = *device.functions;
-  VkBufferCreateInfo buffer_info{};
-  buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  buffer_info.size = bytes;
-  buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  if (functions.create_buffer(device.device, &buffer_info, nullptr, buffer_out) != VK_SUCCESS) {
-    return kCeyxDisplayAllocationFailed;
-  }
-  VkMemoryRequirements requirements{};
-  functions.get_buffer_memory_requirements(device.device, *buffer_out, &requirements);
-  const int32_t type = vulkan::find_memory_type(
-      device, requirements.memoryTypeBits,
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-  VkMemoryAllocateInfo allocate_info{};
-  allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  allocate_info.allocationSize = requirements.size;
-  allocate_info.memoryTypeIndex = static_cast<uint32_t>(type);
-  void *mapped = nullptr;
-  if (type < 0 ||
-      functions.allocate_memory(device.device, &allocate_info, nullptr, memory_out) != VK_SUCCESS) {
-    functions.destroy_buffer(device.device, *buffer_out, nullptr);
-    return kCeyxDisplayAllocationFailed;
-  }
-  if (functions.bind_buffer_memory(device.device, *buffer_out, *memory_out, 0) != VK_SUCCESS ||
-      functions.map_memory(device.device, *memory_out, 0, VK_WHOLE_SIZE, 0, &mapped) !=
-          VK_SUCCESS) {
-    functions.destroy_buffer(device.device, *buffer_out, nullptr);
-    functions.free_memory(device.device, *memory_out, nullptr);
-    return kCeyxDisplayAllocationFailed;
-  }
-  *mapped_out = static_cast<uint8_t *>(mapped);
-  return kCeyxDisplayOk;
-}
-
 }  // namespace
 
 int32_t backend_create(int32_t width, int32_t height, BackendSurface **out) {
@@ -407,50 +367,36 @@ int32_t backend_engine_handle(BackendSurface *surface, CeyxDisplayEngineHandle *
   return vulkan::external_engine_handle(lease.device(), surface->image, handle_out);
 }
 
-int32_t backend_run_copy_program(BackendSurface *surface, const CopyProgram &program) {
+// One vkCmdCopyBufferToImage from the Halide buffer's VkBuffer. The buffer
+// was written by earlier submissions on this device (Halide waits for each),
+// so a global barrier makes those shader and transfer writes visible to the
+// copy.
+int32_t backend_write_from_device_buffer(BackendSurface *surface,
+                                         halide_buffer_t *rgba_device_buffer) {
+  const uintptr_t source_handle = halide_vulkan_get_vk_buffer(nullptr, rgba_device_buffer);
+  if (source_handle == 0) return kCeyxDisplayInvalidArgument;
+  const VkBuffer source = (VkBuffer)source_handle;  // non-dispatchable handle, cast as the runtime does
   DeviceLease lease;
   if (lease.status() != kCeyxDisplayOk) return lease.status();
   const Device &device = lease.device();
-  int32_t result = acquire_locked(device, surface);
+  const int32_t result = acquire_locked(device, surface);
   if (result != kCeyxDisplayOk) return result;
-
-  VkBuffer scratch = VK_NULL_HANDLE;
-  VkDeviceMemory scratch_memory = VK_NULL_HANDLE;
-  uint8_t *mapped = nullptr;
-  result = create_scratch_buffer(device, program.scratch_bytes, &scratch, &scratch_memory, &mapped);
-  if (result != kCeyxDisplayOk) return result;
-  for (const SeedWord &seed : program.seeds) {
-    std::memcpy(mapped + seed.offset, &seed.value, sizeof(seed.value));
-  }
-  // Host writes before vkQueueSubmit are visible to the device (coherent memory).
-  result = vulkan::submit_and_wait(device, [&](VkCommandBuffer command_buffer) {
-    const vulkan::DeviceFunctions &functions = *device.functions;
-    VkMemoryBarrier step_barrier{};
-    step_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    step_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    step_barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-    std::vector<VkBufferCopy> copies;
-    for (const auto &step : program.steps) {
-      copies.clear();
-      for (const CopyRegion &region : step) {
-        copies.push_back({region.source_offset, region.destination_offset, region.size});
-      }
-      functions.command_copy_buffer(command_buffer, scratch, scratch,
-                                    static_cast<uint32_t>(copies.size()), copies.data());
-      functions.command_pipeline_barrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &step_barrier, 0,
-                                         nullptr, 0, nullptr);
-    }
-    VkBufferImageCopy image_copy{};
+  return vulkan::submit_and_wait(device, [&](VkCommandBuffer command_buffer) {
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    device.functions->command_pipeline_barrier(
+        command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+    VkBufferImageCopy image_copy{};  // bufferOffset 0, tightly packed rows
     image_copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     image_copy.imageExtent = {static_cast<uint32_t>(surface->width),
                               static_cast<uint32_t>(surface->height), 1};
-    functions.command_copy_buffer_to_image(command_buffer, scratch, surface->image.image,
-                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &image_copy);
+    device.functions->command_copy_buffer_to_image(command_buffer, source, surface->image.image,
+                                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                                                   &image_copy);
   });
-  device.functions->destroy_buffer(device.device, scratch, nullptr);
-  device.functions->free_memory(device.device, scratch_memory, nullptr);
-  return result;
 }
 
 }  // namespace ceyx::display

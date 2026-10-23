@@ -14,18 +14,11 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 
-#include <cstring>
 #include <new>
 
+#include "HalideRuntimeMetal.h"
 #include "display_surface_backend.h"
 
-struct halide_metal_device;
-struct halide_metal_command_queue;
-extern "C" int halide_metal_acquire_context(void *user_context,
-                                            halide_metal_device **device_ret,
-                                            halide_metal_command_queue **queue_ret,
-                                            bool create);
-extern "C" int halide_metal_release_context(void *user_context);
 // Exported by libobjc; Halide's Metal runtime wraps its work the same way.
 extern "C" void *objc_autoreleasePoolPush(void);
 extern "C" void objc_autoreleasePoolPop(void *pool);
@@ -37,7 +30,6 @@ namespace {
 constexpr unsigned long kMetalPixelFormatBgra8Unorm = 80;      // MTLPixelFormat.h
 constexpr unsigned long kMetalTextureUsageShaderRead = 0x0001;  // MTLTexture.h
 constexpr unsigned long kMetalTextureUsageRenderTarget = 0x0004;
-constexpr unsigned long kMetalResourceStorageModeShared = 0;   // MTLResource.h
 constexpr unsigned long kMetalCommandBufferStatusCompleted = 4;  // MTLCommandBuffer.h
 
 struct MetalSize {
@@ -176,42 +168,26 @@ int32_t backend_engine_handle(BackendSurface *surface, CeyxDisplayEngineHandle *
   return kCeyxDisplayOk;
 }
 
-int32_t backend_run_copy_program(BackendSurface *surface, const CopyProgram &program) {
+// One blit from the Halide buffer's MTLBuffer into the surface texture, on
+// this thread's Halide queue, so it runs after the kernels that wrote it.
+int32_t backend_write_from_device_buffer(BackendSurface *surface,
+                                         halide_buffer_t *rgba_device_buffer) {
   AutoreleasePool pool;
   MetalContext context;
   if (!context.valid()) return kCeyxDisplayNoGpuDevice;
-  void *scratch = send<void *>(context.device(), "newBufferWithLength:options:",
-                               static_cast<unsigned long>(program.scratch_bytes),
-                               kMetalResourceStorageModeShared);
-  if (scratch == nullptr) return kCeyxDisplayAllocationFailed;
-  auto *contents = static_cast<uint8_t *>(send<void *>(scratch, "contents"));
-  for (const SeedWord &seed : program.seeds) {
-    std::memcpy(contents + seed.offset, &seed.value, sizeof(seed.value));
-  }
-
+  void *source = reinterpret_cast<void *>(halide_metal_get_buffer(nullptr, rgba_device_buffer));
+  if (source == nullptr) return kCeyxDisplayInvalidArgument;
+  const unsigned long source_offset =
+      static_cast<unsigned long>(halide_metal_get_crop_offset(nullptr, rgba_device_buffer));
   void *command_buffer = send<void *>(context.queue(), "commandBuffer");
-  if (command_buffer == nullptr) {
-    send<void>(scratch, "release");
-    return kCeyxDisplayGpuSubmissionFailed;
-  }
-  // One encoder per step: encoders of one command buffer run in order for
-  // hazard-tracked resources, which is the step ordering the program needs.
-  for (const auto &step : program.steps) {
-    void *encoder = send<void *>(command_buffer, "blitCommandEncoder");
-    for (const CopyRegion &region : step) {
-      send<void>(encoder, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", scratch,
-                 static_cast<unsigned long>(region.source_offset), scratch,
-                 static_cast<unsigned long>(region.destination_offset),
-                 static_cast<unsigned long>(region.size));
-    }
-    send<void>(encoder, "endEncoding");
-  }
+  if (command_buffer == nullptr) return kCeyxDisplayGpuSubmissionFailed;
   const unsigned long row_bytes = static_cast<unsigned long>(surface->width) * 4;
   void *encoder = send<void *>(command_buffer, "blitCommandEncoder");
   send<void>(encoder,
              "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:"
              "toTexture:destinationSlice:destinationLevel:destinationOrigin:",
-             scratch, 0UL, row_bytes, row_bytes * static_cast<unsigned long>(surface->height),
+             source, source_offset, row_bytes,
+             row_bytes * static_cast<unsigned long>(surface->height),
              MetalSize{static_cast<unsigned long>(surface->width),
                        static_cast<unsigned long>(surface->height), 1},
              surface->texture, 0UL, 0UL, MetalOrigin{0, 0, 0});
@@ -219,7 +195,6 @@ int32_t backend_run_copy_program(BackendSurface *surface, const CopyProgram &pro
   send<void>(command_buffer, "commit");
   send<void>(command_buffer, "waitUntilCompleted");
   const unsigned long status = send<unsigned long>(command_buffer, "status");
-  send<void>(scratch, "release");
   return status == kMetalCommandBufferStatusCompleted ? kCeyxDisplayOk
                                                       : kCeyxDisplayGpuSubmissionFailed;
 }
