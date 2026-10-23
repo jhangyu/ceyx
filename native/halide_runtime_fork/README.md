@@ -24,9 +24,11 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    `halide_vulkan_acquire_context`; it must cover `buf->size_in_bytes()`).
 3. **VkPipelineCache persistence across launches** (`dng_vk_pipeline_cache_persist.h`),
    inert unless a cache path is set (see Switches).
-4. **Device pick by index**: `halide_vulkan_set_device_index(int32_t)` selects
-   the physical device by `vkEnumeratePhysicalDevices` index (no fallback; -1
-   = stock type-string selection). **External-memory device extensions**
+4. **Device pick by UUID**: `halide_vulkan_set_device_uuid(const uint8_t *uuid)`
+   selects the physical device whose `VkPhysicalDeviceIDProperties::deviceUUID`
+   (16 bytes) matches; the UUID is stable across `VkInstance`s, enumeration
+   order is not (no match = context creation fails; `nullptr` = stock
+   type-string selection). **External-memory device extensions**
    (`VK_KHR_external_memory`, `_fd`, `_win32`,
    `VK_ANDROID_external_memory_android_hardware_buffer`,
    `VK_EXT_queue_family_foreign`) are in the optional list, so display

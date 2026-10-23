@@ -9,8 +9,9 @@
 //      Halide's VkDevice): VK_KHR_external_memory(_fd/_win32),
 //      VK_ANDROID_external_memory_android_hardware_buffer,
 //      VK_EXT_queue_family_foreign. Unsupported names are skipped.
-//   2. halide_vulkan_set_device_index / _get_device_index: pick the physical
-//      device by enumeration index (used by vk_select_device_for_context).
+//   2. halide_vulkan_set_device_uuid / _get_device_uuid: pick the physical
+//      device by VkPhysicalDeviceIDProperties::deviceUUID (used by
+//      vk_select_device_for_context).
 // =============================================================================
 
 #include "vulkan_internal.h"
@@ -35,10 +36,11 @@ WEAK bool extension_names_initialized = false;
 WEAK char device_type[256];
 WEAK ScopedSpinLock::AtomicFlag device_type_lock = 0;
 
-// [CEYX-FORK] Physical device chosen by vkEnumeratePhysicalDevices index
-// (halide_vulkan_set_device_index); -1 = select by device-type string (stock).
-// Guarded by device_type_lock.
-WEAK int32_t vulkan_device_index = -1;
+// [CEYX-FORK] Physical device chosen by deviceUUID
+// (halide_vulkan_set_device_uuid); not set = select by device-type string
+// (stock). Guarded by device_type_lock.
+WEAK uint8_t vulkan_device_uuid[VK_UUID_SIZE];
+WEAK bool vulkan_device_uuid_is_set = false;
 WEAK bool device_type_initialized = false;
 
 WEAK char build_options[1024];
@@ -338,19 +340,27 @@ WEAK const char *halide_vulkan_get_device_type(void *user_context) {
     return vk_get_device_type_internal(user_context);
 }
 
-// [CEYX-FORK] Select the physical device by its vkEnumeratePhysicalDevices
-// index (the device-type string cannot tell two GPUs of a kind apart, and
-// cannot pick integrated vs discrete when both match "gpu"). index >= 0: that
-// device or context creation fails (no fallback); -1: stock selection.
-// Takes effect at the next context creation.
-WEAK void halide_vulkan_set_device_index(int32_t index) {
+// [CEYX-FORK] Select the physical device by its deviceUUID
+// (VkPhysicalDeviceIDProperties, core in Vulkan 1.1). The UUID is stable
+// across VkInstances, unlike the enumeration order, and the device-type
+// string cannot tell two GPUs of a kind apart. uuid != nullptr: the device
+// with that UUID, or context creation fails (no fallback); nullptr: stock
+// selection. Takes effect at the next context creation.
+WEAK void halide_vulkan_set_device_uuid(const uint8_t *uuid) {
     ScopedSpinLock lock(&device_type_lock);
-    vulkan_device_index = index;
+    vulkan_device_uuid_is_set = (uuid != nullptr);
+    if (uuid != nullptr) {
+        memcpy(vulkan_device_uuid, uuid, VK_UUID_SIZE);
+    }
 }
 
-WEAK int32_t halide_vulkan_get_device_index() {
+// Copies the requested UUID into `uuid` and returns true when one is set.
+WEAK bool halide_vulkan_get_device_uuid(uint8_t *uuid) {
     ScopedSpinLock lock(&device_type_lock);
-    return vulkan_device_index;
+    if (vulkan_device_uuid_is_set) {
+        memcpy(uuid, vulkan_device_uuid, VK_UUID_SIZE);
+    }
+    return vulkan_device_uuid_is_set;
 }
 
 WEAK void halide_vulkan_set_build_options(const char *n) {

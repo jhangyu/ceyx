@@ -26,8 +26,11 @@
 //      directory's vulkan_internal.h wins the include guard (see vulkan.cpp).
 //   6. vk_destroy_context destroys the debug messenger before the memory
 //      allocator whose callbacks it reads (upstream order is a use-after-free).
-//   7. vk_select_device_for_context honours halide_vulkan_set_device_index
+//   7. vk_select_device_for_context honours halide_vulkan_set_device_uuid
 //      (vulkan_extensions.h): that exact device, or no context.
+//   8. vk_create_context destroys and clears the instance when device
+//      selection or device creation fails, so a later acquire retries
+//      instead of returning a context without a device (upstream crash).
 // =============================================================================
 
 #include "printer.h"
@@ -430,33 +433,48 @@ int vk_select_device_for_context(void *user_context,
         return halide_error_code_device_interface_no_device;
     }
 
-    // [CEYX-FORK] Explicit device index (halide_vulkan_set_device_index): take
+    // [CEYX-FORK] Explicit device UUID (halide_vulkan_set_device_uuid): take
     // exactly that device, or fail; never fall back to another device (note 7).
-    int32_t device_index = halide_vulkan_get_device_index();
-    if (device_index >= 0) {
-        if ((uint32_t)device_index >= device_count) {
-            error(user_context) << "Vulkan: Requested device index " << device_index << " but only " << device_count << " devices exist!\n";
+    uint8_t requested_uuid[VK_UUID_SIZE];
+    if (halide_vulkan_get_device_uuid(requested_uuid)) {
+        if (vkGetPhysicalDeviceProperties2 == nullptr) {
+            error(user_context) << "Vulkan: Device UUID requested but vkGetPhysicalDeviceProperties2 is unavailable!\n";
             return halide_error_code_device_interface_no_device;
         }
-        VkPhysicalDevice indexed_device = avail_devices[device_index];
+        VkPhysicalDevice matched_device = VK_NULL_HANDLE;
+        for (uint32_t i = 0; (matched_device == VK_NULL_HANDLE) && (i < device_count); i++) {
+            VkPhysicalDeviceIDProperties id_properties = {};
+            id_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+            VkPhysicalDeviceProperties2 properties2 = {};
+            properties2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            properties2.pNext = &id_properties;
+            vkGetPhysicalDeviceProperties2(avail_devices[i], &properties2);
+            if (memcmp(id_properties.deviceUUID, requested_uuid, VK_UUID_SIZE) == 0) {
+                matched_device = avail_devices[i];
+            }
+        }
+        if (matched_device == VK_NULL_HANDLE) {
+            error(user_context) << "Vulkan: No device has the requested device UUID!\n";
+            return halide_error_code_device_interface_no_device;
+        }
         uint32_t family_count = 0;
-        vkGetPhysicalDeviceQueueFamilyProperties(indexed_device, &family_count, nullptr);
+        vkGetPhysicalDeviceQueueFamilyProperties(matched_device, &family_count, nullptr);
         BlockStorage::Config family_storage_config;
         family_storage_config.entry_size = sizeof(VkQueueFamilyProperties);
         BlockStorage family_storage(user_context, family_storage_config);
         family_storage.resize(user_context, family_count);
         VkQueueFamilyProperties *families = (VkQueueFamilyProperties *)(family_storage.data());
         if (families != nullptr) {
-            vkGetPhysicalDeviceQueueFamilyProperties(indexed_device, &family_count, families);
+            vkGetPhysicalDeviceQueueFamilyProperties(matched_device, &family_count, families);
             for (uint32_t j = 0; j < family_count; j++) {
                 if ((families[j].queueCount > 0) && (families[j].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
                     *queue_family_index = j;
-                    *physical_device = indexed_device;
+                    *physical_device = matched_device;
                     return halide_error_code_success;
                 }
             }
         }
-        error(user_context) << "Vulkan: Requested device index " << device_index << " has no compute queue!\n";
+        error(user_context) << "Vulkan: The device with the requested UUID has no compute queue!\n";
         return halide_error_code_device_interface_no_device;
     }
 
@@ -733,15 +751,22 @@ int vk_create_context(void *user_context, VulkanMemoryAllocator **allocator,
         return error_code;
     }
 
+    // [CEYX-FORK] On a failure before a device exists, destroy the instance and
+    // clear it: a non-null cached instance tells the next acquire that a
+    // context exists, which then hands out a null device and allocator (note 8).
     error_code = vk_select_device_for_context(user_context, instance, device, physical_device, queue_family_index);
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to select device for context!\n";
+        vk_destroy_instance(user_context, *instance, alloc_callbacks);
+        *instance = nullptr;
         return error_code;
     }
 
     error_code = vk_create_device(user_context, requested_layers, instance, device, queue, physical_device, queue_family_index, alloc_callbacks);
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to create device for context!\n";
+        vk_destroy_instance(user_context, *instance, alloc_callbacks);
+        *instance = nullptr;
         return error_code;
     }
 
