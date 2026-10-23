@@ -271,7 +271,7 @@ def gate_main(argv):
             return 1
         entry = {"recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                  "commit": args.commit, "api": args.api, "memory_model": args.memory_model,
-                 "runs_per_width": GATE_REPEATS, "min_ratio": GATE_MIN_RATIO,
+                 "runs_per_width": GATE_REPEATS, "protocol": f"median of {GATE_REPEATS} timed runs after 1 discarded run, one verdict per invocation, floor = min_ratio x recorded median, record refused if cv > {GATE_RECORD_MAX_CV}", "min_ratio": GATE_MIN_RATIO,
                  "scaling_min_two_lane_over_one": GATE_SCALING[(args.api, args.memory_model)],
                  "routes": {r: {"files": GATE_ROUTES[r]["files"], "repeat": GATE_ROUTES[r]["repeat"],
                                 "widths": {str(w): gate_summary(s) for w, s in m.items()}}
