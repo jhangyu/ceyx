@@ -12,6 +12,9 @@
 //      its decode lane (no queue parameter).
 //   3. vk_submit_command_buffer removed: every submit goes through the lane
 //      helper vk_submit_and_wait (vulkan_context.h).
+//   4. Names the runtime uses that older Vulkan headers lack (Ubuntu 22.04
+//      libvulkan-dev is 1.3.204), defined with the Khronos
+//      registry values when the header does not provide them.
 // =============================================================================
 #define HALIDE_RUNTIME_VULKAN_INTERNAL_IS_CEYX_FORK 1
 
@@ -27,6 +30,14 @@
 #include "internal/string_table.h"
 
 #include "vulkan_interface.h"
+
+// [CEYX-FORK] change 4: header-version gap, not a platform switch.
+#ifndef VK_KHR_MAINTENANCE_5_EXTENSION_NAME
+#define VK_KHR_MAINTENANCE_5_EXTENSION_NAME "VK_KHR_maintenance5"
+#endif
+#ifndef VK_KHR_portability_enumeration
+#define VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR 0x00000001
+#endif
 
 // --
 
