@@ -112,10 +112,10 @@ void main() {
   test('TC-1362: T15b geometries advertise T15b expected numbers', () async {
     // ARW 6024x4024 — T15b observed 96,962,304 (= w*h*4).
     final arw = await decodePooled(6024, 4024, CeyxOutputFormat.yuv420);
-    expect(arw.rgbaData.length, 36360864);
+    expect(arw.rgbaData.length, 36361216);
     // DNG 4080x3056 — T15b observed 49,873,920 (= w*h*4).
     final dng = await decodePooled(4080, 3056, CeyxOutputFormat.yuv420);
-    expect(dng.rgbaData.length, 18702720);
+    expect(dng.rgbaData.length, 18703104);
   });
 
   test('TC-1363: a non-rgba8 decode with no destination buffer FAILS rather '

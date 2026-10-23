@@ -37,9 +37,9 @@ enum CeyxOutputFormat {
   /// 4 B/px interleaved RGBA8. `kCeyxOutputFormatRgba8`.
   rgba8(0),
 
-  /// Planar 4:2:0, 1.5 B/px average. Single contiguous allocation, plane
-  /// order Y, Cb, Cr, each plane tightly packed (row stride == plane width)
-  /// with no inter-plane padding. Chroma planes are
+  /// Planar 4:2:0, about 1.5 B/px. Single contiguous allocation, plane
+  /// order Y, Cb, Cr, row stride == plane width, each plane starting at a
+  /// 256-byte-aligned offset ([ceyxYuv420PlaneOffsets]). Chroma planes are
   /// `ceil(w/2) x ceil(h/2)`. `kCeyxOutputFormatYuv420`.
   yuv420(1);
 
@@ -57,21 +57,42 @@ enum CeyxOutputFormat {
 /// defect by contract.
 ///
 /// * [CeyxOutputFormat.rgba8]: `w*h*4`
-/// * [CeyxOutputFormat.yuv420]: `w*h + 2*(ceil(w/2) * ceil(h/2))`
+/// * [CeyxOutputFormat.yuv420]: `align(Cr offset + ceil(w/2) * ceil(h/2))`,
+///   see [ceyxYuv420PlaneOffsets]
 ///
 /// Throws [ArgumentError] for a non-positive extent, so an under-allocation
 /// can never be produced silently — under yuv420 an under-allocation is a
 /// heap overrun, not a miscount.
 int ceyxOutputFormatByteCount(CeyxOutputFormat format, int width, int height) {
+  switch (format) {
+    case CeyxOutputFormat.rgba8:
+      _checkExtent(width, height);
+      return width * height * 4;
+    case CeyxOutputFormat.yuv420:
+      final offsets = ceyxYuv420PlaneOffsets(width, height);
+      return _alignYuv420Plane(offsets[2] + _chromaBytes(width, height));
+  }
+}
+
+/// Byte offsets of the Y, Cb and Cr planes of a yuv420 decode of [width] x
+/// [height]: Y at 0, Cb at `align(w*h)`, Cr at `align(Cb + ceil(w/2) *
+/// ceil(h/2))`, where `align` rounds up to 256 bytes so the GPU binds every
+/// plane in place. Dart mirror of `ceyx::yuv420_plane_layout`
+/// (ceyx_output_format_size.h). Throws [ArgumentError] for a non-positive
+/// extent.
+List<int> ceyxYuv420PlaneOffsets(int width, int height) {
+  _checkExtent(width, height);
+  final cb = _alignYuv420Plane(width * height);
+  return [0, cb, _alignYuv420Plane(cb + _chromaBytes(width, height))];
+}
+
+void _checkExtent(int width, int height) {
   if (width <= 0 || height <= 0) {
     throw ArgumentError('extent must be positive, got ${width}x$height');
   }
-  switch (format) {
-    case CeyxOutputFormat.rgba8:
-      return width * height * 4;
-    case CeyxOutputFormat.yuv420:
-      final chromaWidth = (width + 1) ~/ 2;
-      final chromaHeight = (height + 1) ~/ 2;
-      return width * height + 2 * (chromaWidth * chromaHeight);
-  }
 }
+
+int _chromaBytes(int width, int height) =>
+    ((width + 1) ~/ 2) * ((height + 1) ~/ 2);
+
+int _alignYuv420Plane(int bytes) => (bytes + 255) ~/ 256 * 256;

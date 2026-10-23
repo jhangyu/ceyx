@@ -64,7 +64,7 @@
 // a FORMAT decision made here on the host, never an Expr inside a kernel.
 #include "dng_render_stage4_yuv420.h"
 // THE sizing arithmetic for CeyxOutputFormat (raw_ffi_api.h's frozen contract).
-// Open-coding w*h + 2*ceil(w/2)*ceil(h/2) here would be a defect by contract.
+// Open-coding the yuv420 layout byte count here would be a defect by contract.
 #include "ceyx_output_format_size.h"
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
 #include "dng_render_stage4_split.h"
@@ -875,9 +875,9 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
                : 0;
 }
 
-// Where Stage4 writes an RGBA8 frame. Decided once per decode, the same way
-// on every backend, from the capability record and from whether the caller's
-// memory is a GPU-visible pool slot (gpu_host_memory.h):
+// Where Stage4 writes its frame, in either output format. Decided once per
+// decode, the same way on every backend, from the capability record and from
+// whether the caller's memory is a GPU-visible pool slot (gpu_host_memory.h):
 //   unified device:  the kernel writes the slot itself (0 copies);
 //   discrete device: the kernel writes the lane's destination region in
 //                    device memory, then one device copy moves the frame into
@@ -887,20 +887,31 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
 // ponytail: per-decode allocation for non-slot callers (tests, harnesses);
 // production callers pass pool slots. Upgrade: those callers allocate slots.
 //
+// rgba8 binds the frame as one interleaved buffer. yuv420 binds the whole
+// destination as one byte block and gives the kernel three plane views
+// cropped from it at the layout's plane offsets (ceyx::yuv420_plane_layout);
+// the offsets are 256-byte aligned, which every backend accepts as a buffer
+// binding offset, so the planes are written in place. The device block has
+// the same layout, so the discrete copy is one copy of the whole block.
+//
 // GPU work against a slot retires before the slot is released: after a
 // kernel failure the Metal command buffer may already be committed and still
 // writing the slot, and the caller may reuse the slot as soon as the decode
 // returns. So the destructor waits whenever the success path did not.
 //
-// The two Buffer members are declared before the arena binding, so the
-// binding detaches first; the slot binding is dropped in the destructor body,
-// before any Buffer destructs (a Buffer must never see a device handle it
-// does not own).
-class Stage4RgbaDestination {
+// Teardown order: plane crops, then the slot binding, then the arena binding
+// (a crop refers to its block's device handle). The two Buffer members are
+// declared before the arena binding, so the binding detaches first; the slot
+// binding is dropped in the destructor body, before any Buffer destructs (a
+// Buffer must never see a device handle it does not own).
+class Stage4Destination {
  public:
-    Stage4RgbaDestination(uint8_t* caller, int width, int height,
-                          ceyx::RawPersistentDeviceArena* arena)
-        : caller_(caller), byte_count_(static_cast<size_t>(width) * height * 4) {
+    Stage4Destination(uint8_t* caller, int32_t output_format, int width, int height,
+                      ceyx::RawPersistentDeviceArena* arena)
+        : caller_(caller), yuv420_(output_format == 1) {
+        const int64_t byte_count = ceyx::output_format_byte_count(output_format, width, height);
+        if (byte_count <= 0) return;
+        byte_count_ = static_cast<size_t>(byte_count);
         ceyx::GpuHostAllocation found{};
         size_t offset = 1;
         uint8_t* slot = caller;
@@ -911,31 +922,34 @@ class Stage4RgbaDestination {
             }
             slot = static_cast<uint8_t*>(temporary_.host);
         }
-        slot_view_ = Buffer<uint8_t>::make_interleaved(slot, width, height, 4);
+        slot_view_ = frame_view(slot, width, height);
         if (ceyx::gpu_host_memory_bind_halide_buffer(slot_view_.raw_buffer(), slot) != 0) {
             return;
         }
         slot_is_bound_ = true;
-        if (ceyx::gpu_capability_record().unified_memory) {
-            ready_ = true;
-            return;
+        if (!ceyx::gpu_capability_record().unified_memory) {
+            uses_device_output_ = true;
+            device_output_ = frame_view(nullptr, width, height);
+            device_output_binding_.emplace(arena, device_output_.raw_buffer(),
+                                           ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
+                                           byte_count_);
+            // No lane arena: Halide allocates the device output for this decode.
+            if (!*device_output_binding_ &&
+                device_output_.device_malloc(dng_halide_gpu_device_interface()) != 0) {
+                return;
+            }
         }
-        uses_device_output_ = true;
-        device_output_ = Buffer<uint8_t>::make_interleaved(static_cast<uint8_t*>(nullptr),
-                                                           width, height, 4);
-        device_output_binding_.emplace(arena, device_output_.raw_buffer(),
-                                       ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
-                                       byte_count_);
-        // No lane arena: Halide allocates the device output for this decode.
-        ready_ = *device_output_binding_ ||
-                 device_output_.device_malloc(dng_halide_gpu_device_interface()) == 0;
+        ready_ = !yuv420_ || crop_planes(width, height);
     }
 
-    ~Stage4RgbaDestination() {
+    ~Stage4Destination() {
+        if (slot_is_bound_ && !gpu_work_retired_) {
+            (void)halide_device_sync(nullptr, slot_view_.raw_buffer());
+        }
+        for (Buffer<uint8_t>& plane : planes_) {
+            (void)halide_device_release_crop(nullptr, plane.raw_buffer());
+        }
         if (slot_is_bound_) {
-            if (!gpu_work_retired_) {
-                (void)halide_device_sync(nullptr, slot_view_.raw_buffer());
-            }
             ceyx::gpu_host_memory_unbind_halide_buffer(slot_view_.raw_buffer());
         }
         device_output_binding_.reset();
@@ -945,21 +959,22 @@ class Stage4RgbaDestination {
         }
     }
 
-    Stage4RgbaDestination(const Stage4RgbaDestination&) = delete;
-    Stage4RgbaDestination& operator=(const Stage4RgbaDestination&) = delete;
+    Stage4Destination(const Stage4Destination&) = delete;
+    Stage4Destination& operator=(const Stage4Destination&) = delete;
 
     bool ready() const { return ready_; }
 
-    // The buffer the kernel writes: the slot itself, or the device output.
-    halide_buffer_t* kernel_output() {
-        return uses_device_output_ ? device_output_.raw_buffer() : slot_view_.raw_buffer();
-    }
+    // rgba8: the buffer the kernel writes, the slot itself or the device output.
+    halide_buffer_t* kernel_output() { return block(); }
 
-    // Device bytes this decode holds in addition to the caller's buffer.
-    uint64_t scratch_bytes() const {
-        const bool extra = uses_device_output_ ||
-                           temporary_.host != nullptr;
-        return extra ? byte_count_ : 0u;
+    // yuv420: the kernel's plane views (0 = Y, 1 = Cb, 2 = Cr).
+    Buffer<uint8_t>& plane(int index) { return planes_[index]; }
+
+    // RGBA8 device bytes this decode holds in addition to the caller's
+    // buffer; yuv420 has no RGBA8 scratch.
+    uint64_t rgba_scratch_bytes() const {
+        const bool extra = uses_device_output_ || temporary_.host != nullptr;
+        return extra && !yuv420_ ? byte_count_ : 0u;
     }
 
     // True when the kernel wrote the caller's own pages.
@@ -980,6 +995,20 @@ class Stage4RgbaDestination {
         gpu_work_retired_ = true;
         // Host and device are the same bytes: nothing owes a copy-back.
         slot_view_.raw_buffer()->set_device_dirty(false);
+        for (Buffer<uint8_t>& plane : planes_) {
+            plane.raw_buffer()->set_device_dirty(false);
+        }
+        if (yuv420_) {
+            // The kernels never write the alignment gaps; zero them so the
+            // whole destination is deterministic (raw_ffi_api.h).
+            uint8_t* const frame = slot_view_.raw_buffer()->host;
+            for (int index = 0; index < 3; ++index) {
+                const int64_t end = layout_.offset[index] +
+                                    static_cast<int64_t>(layout_.width[index]) * layout_.height[index];
+                const int64_t next = index < 2 ? layout_.offset[index + 1] : layout_.byte_count;
+                std::memset(frame + end, 0, static_cast<size_t>(next - end));
+            }
+        }
         if (temporary_.host != nullptr) {
             std::memcpy(caller_, temporary_.host, byte_count_);
             ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kCpuCopy, byte_count_);
@@ -988,12 +1017,47 @@ class Stage4RgbaDestination {
     }
 
  private:
+    // The whole frame over `host` (nullptr for the device output): interleaved
+    // RGBA8, or the yuv420 destination as one byte row.
+    Buffer<uint8_t> frame_view(uint8_t* host, int width, int height) const {
+        return yuv420_ ? Buffer<uint8_t>(host, static_cast<int>(byte_count_), 1)
+                       : Buffer<uint8_t>::make_interleaved(host, width, height, 4);
+    }
+
+    halide_buffer_t* block() {
+        return uses_device_output_ ? device_output_.raw_buffer() : slot_view_.raw_buffer();
+    }
+
+    // Three plane views sharing the block's device memory at the layout's
+    // byte offsets. halide_device_crop derives the byte offset from the
+    // dimension minima ((plane min - block min) * block stride, summed over
+    // the block's dimensions), so the plane is presented as starting offset
+    // bytes into the block's single row, then its minimum goes back to 0,
+    // the origin the kernels index from.
+    bool crop_planes(int width, int height) {
+        layout_ = ceyx::yuv420_plane_layout(width, height);
+        halide_buffer_t* frame = block();
+        for (int index = 0; index < 3; ++index) {
+            uint8_t* host = frame->host != nullptr ? frame->host + layout_.offset[index] : nullptr;
+            planes_[index] = Buffer<uint8_t>(host, layout_.width[index], layout_.height[index]);
+            halide_buffer_t* plane_buffer = planes_[index].raw_buffer();
+            plane_buffer->dim[0].min = static_cast<int32_t>(layout_.offset[index]);
+            const int crop_rc = halide_device_crop(nullptr, frame, plane_buffer);
+            plane_buffer->dim[0].min = 0;
+            if (crop_rc != 0 || plane_buffer->device == 0) return false;
+        }
+        return true;
+    }
+
     uint8_t* caller_ = nullptr;
+    bool yuv420_ = false;
     size_t byte_count_ = 0;
     ceyx::GpuHostAllocation temporary_{};
     Buffer<uint8_t> slot_view_;
     Buffer<uint8_t> device_output_;
     std::optional<ceyx::RawDeviceArenaRegionBinding> device_output_binding_;
+    Buffer<uint8_t> planes_[3];
+    ceyx::Yuv420PlaneLayout layout_;
     bool uses_device_output_ = false;
     bool slot_is_bound_ = false;
     bool gpu_work_retired_ = false;
@@ -1087,16 +1151,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     //
     // THE AXIS THIS BRANCHES ON IS FORMAT, NOT PLATFORM. Everything it gates is
     // gated identically on Metal and on Vulkan; there is no OS test and no
-    // backend test anywhere in the yuv420 path. Two things are refused under
-    // yuv420 on EVERY backend:
-    //   * writing the caller's pool slot in place — the backend wrap entries
-    //     take no offset, so three plane views over one slot would all alias
-    //     offset 0. That is wrong pixels, not a slower path;
-    //   * the arena's kDestinationRgba8Region — it is RGBA8-sized. Plan step 6
-    //     rules that it is left alone and that a yuv420 decode must size
-    //     correctly or REFUSE; refusing is the sanctioned reading.
-    // A consequence worth claiming rather than discovering: with both refused
-    // there is no full-frame RGBA scratch anywhere on the yuv420 path.
+    // backend test anywhere in the yuv420 path. Both formats share one
+    // destination (Stage4Destination): yuv420 planes are written in place at
+    // their aligned offsets inside the same slot or device block.
     //
     // An unrecognised format is refused outright rather than silently decoded
     // as rgba8 — a caller that asked for 1.5 B/px and received 4 B/px would
@@ -1372,55 +1429,26 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     Buffer<float> look_decode_buf(const_cast<float*>(params.look_decode.data()),
                                   static_cast<int>(params.look_decode.size()));
     // ======================================================================
-    // THE yuv420 destination: three host views over the ONE
-    // contiguous caller allocation, built here for BOTH #if arms below, so
-    // there is a single implementation of the plane geometry rather than one
-    // per backend family.
-    //
-    // Offsets are raw_ffi_api.h's frozen layout contract verbatim:
-    //   Y  at base,                     w x h
-    //   Cb at base + w*h,               ceil(w/2) x ceil(h/2)
-    //   Cr at base + w*h + cw*ch,       ceil(w/2) x ceil(h/2)
-    // Every plane is TIGHTLY PACKED: Halide::Runtime::Buffer(ptr, w, h) gives
+    // THE destination, one for both formats and both #if arms below
+    // (Stage4Destination). rgba8 kernels write kernel_output(); yuv420 kernels
+    // write the three plane views, laid out by ceyx::yuv420_plane_layout
+    // (raw_ffi_api.h). Every plane is tightly packed: Buffer(ptr, w, h) gives
     // dim(0).stride == 1 and dim(1).stride == w, which is what the generator's
-    // dim(0).set_stride(1) asserts on the kernel side. A padded row would make
-    // the frozen byte-count formula UNDER-count, i.e. a heap overrun rather
-    // than a miscount, which is why the packing is asserted on both sides.
-    //
-    // ceil, not w/2: chroma_extent is the oracle's (ceyx_yuv420_oracle.h) and
-    // the odd-dimension case is exactly where a naive halving diverges.
-    const int chroma_w_oriented = ceyx::yuv420::chroma_extent(out_w_oriented);
-    const int chroma_h_oriented = ceyx::yuv420::chroma_extent(out_h_oriented);
-    Buffer<uint8_t> y_plane_buf;
-    Buffer<uint8_t> cb_plane_buf;
-    Buffer<uint8_t> cr_plane_buf;
-    if (yuv420_output) {
-        const size_t luma_bytes =
-            static_cast<size_t>(out_w_oriented) * out_h_oriented;
-        const size_t chroma_bytes =
-            static_cast<size_t>(chroma_w_oriented) * chroma_h_oriented;
-        y_plane_buf = Buffer<uint8_t>(dst, out_w_oriented, out_h_oriented);
-        cb_plane_buf = Buffer<uint8_t>(dst + luma_bytes, chroma_w_oriented,
-                                       chroma_h_oriented);
-        cr_plane_buf = Buffer<uint8_t>(dst + luma_bytes + chroma_bytes,
-                                       chroma_w_oriented, chroma_h_oriented);
-    }
-    // The RGBA8 destination; absent under yuv420, where the three plane views
-    // above are the destination. Arms: see Stage4RgbaDestination.
+    // dim(0).set_stride(1) asserts on the kernel side.
     (void)ctx;
-    std::optional<Stage4RgbaDestination> rgba_destination;
-    halide_buffer_t* rgba_kernel_output = nullptr;
-    if (!yuv420_output) {
-        rgba_destination.emplace(dst, out_w_oriented, out_h_oriented, persistent_device_arena);
-        if (!rgba_destination->ready()) {
-            fprintf(stderr, "[Stage4] RGBA destination could not be bound\n");
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-        rgba_kernel_output = rgba_destination->kernel_output();
-        g_last_caller_destination_wrap_was_used = rgba_destination->kernel_writes_caller_pages();
+    Stage4Destination destination(dst, output_format, out_w_oriented, out_h_oriented,
+                                  persistent_device_arena);
+    if (!destination.ready()) {
+        fprintf(stderr, "[Stage4] destination could not be bound\n");
+        g_stage4_failure_reason = Stage4FailureReason::kKernel;
+        return false;
     }
-    noteStage4RgbaScratchBytes(rgba_destination ? rgba_destination->scratch_bytes() : 0u);
+    halide_buffer_t* rgba_kernel_output = destination.kernel_output();
+    Buffer<uint8_t>& y_plane_buf = destination.plane(0);
+    Buffer<uint8_t>& cb_plane_buf = destination.plane(1);
+    Buffer<uint8_t>& cr_plane_buf = destination.plane(2);
+    g_last_caller_destination_wrap_was_used = destination.kernel_writes_caller_pages();
+    noteStage4RgbaScratchBytes(destination.rgba_scratch_bytes());
 
     // The twelve parameter buffers come from the lane's parameter cache on
     // every backend: a hit binds the cached device buffer (no upload, no
@@ -1463,13 +1491,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     bind_parameter(Identity::kLookTable, look_table_buf.raw_buffer());
     bind_parameter(Identity::kLookEncode, look_encode_buf.raw_buffer());
     bind_parameter(Identity::kLookDecode, look_decode_buf.raw_buffer());
-    // The kernel overwrites the yuv420 planes, so their current contents are
-    // never uploaded.
-    if (yuv420_output) {
-        y_plane_buf.set_host_dirty(false);
-        cb_plane_buf.set_host_dirty(false);
-        cr_plane_buf.set_host_dirty(false);
-    }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     const int32_t huesat_entry_count = static_cast<int32_t>(params.huesat_table.size() / 3);
@@ -2324,18 +2345,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         return false;
     }
 
-    // Delivery, the same on every backend. RGBA8: Stage4RgbaDestination::deliver
-    // (wait, plus the device copy into the slot on a discrete device). yuv420:
-    // the plane views are host memory over the caller's buffer with
-    // Halide-allocated device planes, so each plane comes back with one
-    // device-to-host copy. ponytail: yuv420 is not written in place — the
-    // backend wrap entries take no byte offset, so planes inside one slot
-    // cannot be bound; upgrade path is an offset-taking wrap in the runtime.
-    // The device-to-host bracket covers the copies only, never a bare wait.
-    if (rgba_destination) {
-        const bool copies = !rgba_destination->kernel_writes_caller_pages();
+    // Delivery, the same on every backend and in both formats:
+    // Stage4Destination::deliver (wait, plus the device copy into the slot on
+    // a discrete device). The device-to-host bracket covers the copies only,
+    // never a bare wait.
+    {
+        const bool copies = !destination.kernel_writes_caller_pages();
         const double copy_t0 = nowMsForDeviceToHostCopyBracket();
-        const int deliver_rc = rgba_destination->deliver();
+        const int deliver_rc = destination.deliver();
         if (copies) {
             g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
         }
@@ -2345,21 +2362,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             g_stage4_failure_reason = Stage4FailureReason::kKernel;
             return false;
         }
-    } else {
-        const double copy_t0 = nowMsForDeviceToHostCopyBracket();
-        Buffer<uint8_t>* const planes[3] = {&y_plane_buf, &cb_plane_buf, &cr_plane_buf};
-        for (int i = 0; i < 3; ++i) {
-            const int plane_rc = planes[i]->copy_to_host();
-            if (plane_rc != 0) {
-                fprintf(stderr, "[Stage4] yuv420 plane %d copy_to_host failed rc=%d\n",
-                        i, plane_rc);
-                g_stage4_failure_reason = Stage4FailureReason::kKernel;
-                return false;
-            }
-            ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost,
-                                    static_cast<uint64_t>(planes[i]->size_in_bytes()));
-        }
-        g_last_device_to_host_copy_ms = nowMsForDeviceToHostCopyBracket() - copy_t0;
     }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)

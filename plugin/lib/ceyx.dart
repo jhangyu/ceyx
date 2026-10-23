@@ -84,7 +84,8 @@ export 'src/codec_format.dart'
     show
         CeyxImageFormat,
         CeyxOutputFormat,
-        ceyxOutputFormatByteCount;
+        ceyxOutputFormatByteCount,
+        ceyxYuv420PlaneOffsets;
 
 // The SINGLE yuv420 -> RGBA8 upconvert binding.
 export 'src/dng_bindings.dart' show ceyxYuv420ToRgba8;

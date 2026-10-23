@@ -686,9 +686,9 @@ class DngDecoderService {
     Pointer<DngResult> resultPointer = nullptr;
     try {
       // out_planes is NULL by contract-permitted choice: the layout is fixed
-      // (tightly packed, plane order Y/Cb/Cr, chroma ceil(w/2) x ceil(h/2)),
-      // so the descriptor would restate what ceyxOutputFormatByteCount
-      // already computes — a second source of truth for one shape.
+      // (plane order Y/Cb/Cr, offsets from ceyxYuv420PlaneOffsets), so the
+      // descriptor would restate what codec_format.dart already computes —
+      // a second source of truth for one shape.
       resultPointer = oriented
           ? decodeOrientedFormat(
               pathPointer.cast(),

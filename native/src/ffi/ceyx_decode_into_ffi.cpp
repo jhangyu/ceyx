@@ -185,27 +185,17 @@ static void ceyxFillYuv420PlaneDescriptor(CeyxYuv420PlaneDescriptor *out_planes,
   out_planes->struct_size = declared;
   if (output_format != kCeyxOutputFormatYuv420) return;  // rgba8: stays zeroed
 
-  // The frozen layout, spelled from the same oracle the kernel and the sizing
-  // function use. Nothing here re-derives ceil(w/2).
-  const int32_t chroma_w = ceyx::yuv420::chroma_extent(width);
-  const int32_t chroma_h = ceyx::yuv420::chroma_extent(height);
-  const size_t luma_bytes = static_cast<size_t>(width) * height;
-  const size_t chroma_bytes = static_cast<size_t>(chroma_w) * chroma_h;
-
-  out_planes->plane_base[0] = dst;
-  out_planes->plane_base[1] = dst + luma_bytes;
-  out_planes->plane_base[2] = dst + luma_bytes + chroma_bytes;
-  out_planes->plane_width[0] = width;
-  out_planes->plane_width[1] = chroma_w;
-  out_planes->plane_width[2] = chroma_w;
-  out_planes->plane_height[0] = height;
-  out_planes->plane_height[1] = chroma_h;
-  out_planes->plane_height[2] = chroma_h;
+  // The contract layout, from the same function the kernel destination and
+  // the sizing function use.
+  const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(width, height);
   // Row stride EQUALS plane width, by contract -- not by observation of what
   // Halide happened to produce. The kernel asserts the same packing on its own
   // side (dim(0).set_stride(1)), so the two agree by construction.
   for (int i = 0; i < 3; ++i) {
-    out_planes->plane_row_stride[i] = out_planes->plane_width[i];
+    out_planes->plane_base[i] = dst + layout.offset[i];
+    out_planes->plane_width[i] = layout.width[i];
+    out_planes->plane_height[i] = layout.height[i];
+    out_planes->plane_row_stride[i] = layout.width[i];
   }
 }
 

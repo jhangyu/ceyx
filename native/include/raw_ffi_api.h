@@ -436,30 +436,29 @@ enum CeyxOutputFormat {
 };
 
 /* ===================================================================== */
-/* DESTINATION MEMORY LAYOUT -- RULED, TIGHTLY PACKED.                   */
+/* DESTINATION MEMORY LAYOUT -- TIGHT ROWS, 256-BYTE-ALIGNED PLANES.     */
 /*                                                                        */
 /* A decode writes into a SINGLE CONTIGUOUS CALLER-OWNED allocation.      */
-/* Plane order is Y, Cb, Cr. Each plane is TIGHTLY PACKED: its row stride */
-/* EQUALS its plane width, and there is NO inter-plane padding.           */
+/* Plane order is Y, Cb, Cr. Each plane's row stride EQUALS its plane     */
+/* width. Each plane starts at a multiple of 256 bytes from the base, so  */
+/* the GPU binds every plane of a pool slot in place: 256 is the largest  */
+/* storage-buffer offset alignment Vulkan allows a device to require, and */
+/* it also satisfies Metal's buffer-offset rule. The alignment gaps after */
+/* each plane are written as zero.                                        */
 /*                                                                        */
+/*   align(x)        = x rounded up to a multiple of 256                  */
 /*   plane extents:  Y  = w x h                                           */
 /*                   Cb = ceil(w/2) x ceil(h/2)                           */
 /*                   Cr = ceil(w/2) x ceil(h/2)                           */
-/*   plane bases:    Y  = base                                            */
-/*                   Cb = base + w*h                                      */
-/*                   Cr = base + w*h + ceil(w/2)*ceil(h/2)                */
-/*   total bytes:    EXACTLY w*h + 2*(ceil(w/2) * ceil(h/2))              */
+/*   plane offsets:  Y  = 0                                               */
+/*                   Cb = align(w*h)                                      */
+/*                   Cr = align(Cb + ceil(w/2)*ceil(h/2))                 */
+/*   total bytes:    EXACTLY align(Cr + ceil(w/2)*ceil(h/2))              */
 /*                                                                        */
-/* This is not an observation about Halide's defaults, it is the          */
-/* contract: the byte-count formula below is correct ONLY under tight     */
-/* packing, and under padded rows it UNDER-ALLOCATES, which is a heap     */
-/* overrun rather than a miscount. The tests therefore ASSERT the       */
-/* returned descriptor's pointers and strides against literals, including */
-/* an ODD-dimension case where a naive w/2 differs from ceil(w/2).        */
-/*                                                                        */
-/* If a backend turns out to be unable to write this layout, that is      */
-/* the exception trigger: STOP and report for a user ruling. A          */
-/* per-backend layout is forbidden.                                       */
+/* One layout on every backend; a per-backend layout is forbidden. C++    */
+/* code reads it from ceyx::yuv420_plane_layout                           */
+/* (ceyx_output_format_size.h), Dart from ceyxYuv420PlaneLayout           */
+/* (plugin/lib/src/codec_format.dart); nothing open-codes the offsets.    */
 /* ===================================================================== */
 typedef struct CeyxYuv420PlaneDescriptor {
     uint32_t struct_size;         /* sizeof(CeyxYuv420PlaneDescriptor) */
@@ -479,7 +478,7 @@ typedef struct CeyxYuv420PlaneDescriptor {
  * must agree exactly.
  *
  *   kCeyxOutputFormatRgba8  -> w*h*4
- *   kCeyxOutputFormatYuv420 -> w*h + 2*(ceil(w/2) * ceil(h/2))
+ *   kCeyxOutputFormatYuv420 -> total bytes of the layout above
  *
  * Returns the byte count, or -1 for an unknown format / a non-positive width
  * or height. int64_t because w*h*4 overflows int32_t well inside the sensor
@@ -528,7 +527,7 @@ DngResult *ceyx_decode_into_buffer_oriented_format(
     CeyxYuv420PlaneDescriptor *out_planes);
 
 /* The single yuv420 -> RGBA8 upconvert implementation. Dart must
- * never open-code one. `src` is the tightly-packed layout above; `dst` is
+ * never open-code one. `src` is the planar layout above; `dst` is
  * w*h*4 interleaved RGBA8 with alpha 255. Conversion follows the
  * oracle in ceyx_yuv420_oracle.h: full-range BT.601, 2x2 box-average chroma.
  * Returns 0, or kCeyxErrDstTooSmall when dst_capacity < w*h*4, or -1 for a

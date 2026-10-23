@@ -1077,8 +1077,8 @@ public:
 // (row stride == plane width, asserted here by set_stride(1) on dim 0). The
 // HOST computes the three plane offsets into one contiguous caller-owned
 // destination and passes three halide_buffer_t views over it, so the FFI
-// destination stays a single buffer and the frozen byte-count formula
-// w*h + 2*ceil(w/2)*ceil(h/2) (raw_ffi_api.h) is unchanged. Shape 2 — one
+// destination stays a single buffer with the plane offsets raw_ffi_api.h
+// states. Shape 2 — one
 // output with a computed linear plane index — is BARRED: that is the
 // interleaved 1D output shape, already recorded as mis-lowering on Vulkan
 // (see the historical dead ends listed in DngRenderStage4Android).

@@ -449,7 +449,7 @@ RawErrorCode runSyntheticXTrans(const RawColorKey* tile,
     // former copy-then-release pair collapses into a resize, and there is no
     // pool checkout to forget. Sized by the contract's own sizing function
     // (raw_ffi_api.h), so rgba8 stays w*h*4 byte-for-byte and yuv420 gets
-    // w*h + 2*ceil(w/2)*ceil(h/2).
+    // its layout's byte count.
     const int64_t destination_bytes =
         ceyx_output_format_byte_count(output_format, kSynthW, kSynthH);
     rgba.assign(destination_bytes > 0 ? static_cast<size_t>(destination_bytes) : 0, 0);

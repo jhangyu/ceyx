@@ -13,9 +13,10 @@
 
 // The yuv420 entry below consumes EXACTLY the destination layout a yuv420
 // decode writes, so both the layout contract and its sizing function are taken
-// from their single definitions rather than restated here (raw_ffi_api.h:436-487
+// from their single definitions rather than restated here (raw_ffi_api.h
 // rules that open-coding the arithmetic is a defect by contract).
 #include "raw_ffi_api.h"
+#include "ceyx_output_format_size.h"
 #include "ceyx_yuv420_oracle.h"
 
 #include "still_codec_internal.h"
@@ -221,13 +222,12 @@ CEYX_FFI_EXPORT int32_t ceyx_encode_jpeg_yuv420(const uint8_t *src,
     return kCeyxEncodeErrBadBufferSize;
   }
 
-  const int32_t chroma_w = ceyx::yuv420::chroma_extent(width);
-  const int32_t chroma_h = ceyx::yuv420::chroma_extent(height);
+  const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(width, height);
+  const int32_t chroma_w = layout.width[1];
+  const int32_t chroma_h = layout.height[1];
   const uint8_t *const plane_y = src;
-  const uint8_t *const plane_cb =
-      src + static_cast<size_t>(width) * static_cast<size_t>(height);
-  const uint8_t *const plane_cr =
-      plane_cb + static_cast<size_t>(chroma_w) * static_cast<size_t>(chroma_h);
+  const uint8_t *const plane_cb = src + layout.offset[1];
+  const uint8_t *const plane_cr = src + layout.offset[2];
 
   struct jpeg_compress_struct cinfo;
   JpegErrorMgr jerr;
