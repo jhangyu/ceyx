@@ -7,13 +7,13 @@
 
 #include "raw_auto_exposure.h"
 #include "raw_contract_validate.h"
-#include "raw_gpu_pipeline.h"          // Round 2 Task 2.6: RawColorPipelineDiagnostics sidecar
-#include "raw_render_eval.h"           // Round 1 Task 1.7: RawRenderEvalFn implementation
+#include "raw_gpu_pipeline.h"          // RawColorPipelineDiagnostics sidecar
+#include "raw_render_eval.h"           // RawRenderEvalFn implementation
 #include "raw_render_params_builder.h" // matrices-only RenderParams for the estimator's bisection
 
 namespace {
 
-// Round 2 Task 2.6. See raw_adapter_last_color_diagnostics's declaration in
+// See raw_adapter_last_color_diagnostics's declaration in
 // raw_gpu_pipeline.h for why this is thread-local state rather than a wider
 // build() signature.
 thread_local RawColorPipelineDiagnostics g_adapter_color_diag{};
@@ -316,7 +316,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
                                           RawDevelopParams* out_develop,
                                           char* reason_out, size_t reason_cap) {
     if (reason_out && reason_cap > 0) reason_out[0] = '\0';
-    g_adapter_color_diag = RawColorPipelineDiagnostics{};  // Round 2 Task 2.6
+    g_adapter_color_diag = RawColorPipelineDiagnostics{};
     if (!out_input || !out_develop) return kRawErrMetadataInvalid;
 
     // auto_exposure_mode is the one RawDevelopParams field build() reads as
@@ -389,7 +389,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
         layout.cfa_pattern_count = 36;
     } else if (v.filters != 0) {
         // The 2x2 summary below is only faithful if the word really is 2-row
-        // periodic; five vendored bodies are not (round-5 finding S3, citations
+        // periodic; five vendored bodies are not (citations
         // in the header). Reject those by name rather than leaning on the
         // colour-descriptor check that happens to catch them today.
         const RawErrorCode periodic_rc =
@@ -398,7 +398,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
 
         // PLANE-relative, not visible-relative: LibRaw's filters word is indexed
         // in visible coordinates, so it is shifted by the margin parity here
-        // (round-5 origin ruling; derivation and citations in the header).
+        // (derivation and citations in the header).
         for (uint32_t row = 0; row < 2; ++row) {
             for (uint32_t col = 0; col < 2; ++col) {
                 const uint32_t idx = raw_bayer_channel_index_at_plane(
@@ -440,7 +440,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
 
     // --- black -------------------------------------------------------------
     // All THREE LibRaw terms, including the per-channel cblack[0..3] that the
-    // plan omits (round-4 finding F-R4-02) - see the header for the citation.
+    // plan omits - see the header for the citation.
     const RawErrorCode black_rc = raw_black_pattern_from_libraw(
         (layout.sample_model == kRawSampleModelLinearRgb) ? 0u : v.black_scalar,
         v.black_channel, channel_index, channel_w, channel_h,
@@ -479,7 +479,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
                                   reason_cap);
 
     // --- colour matrix -----------------------------------------------------
-    // Round 2 Task 2.6: the route this resolves to (previously discarded) is
+    // The route this resolves to (previously discarded) is
     // now kept for RawColorDiagnostics::matrix_route.
     const int matrix_route = raw_camera_to_pcs_from_libraw(
         v.rgb_cam, v.cam_xyz, v.raw_color, v.colors, &out_input->camera_to_pcs,
@@ -487,17 +487,16 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
 
     out_input->decoder_backend = ctx.diagnostics().unpack_backend;
 
-    // Round 2 Task 2.6: matrix_route is the raw_camera_to_pcs_from_libraw
+    // matrix_route is the raw_camera_to_pcs_from_libraw
     // return value captured above (previously discarded at the call site).
-    // vendor_curve_applied is Round 2 Task 2.4's frontend-level detection
+    // vendor_curve_applied is the frontend-level detection
     // (LibRawRawView::vendor_curve_applied), carried through here because
     // this is the last point in the LibRaw-owning call chain before the
     // borrowed view goes out of scope.
     g_adapter_color_diag.matrix_route = static_cast<uint32_t>(matrix_route);
     g_adapter_color_diag.vendor_curve_applied = v.vendor_curve_applied;
 
-    // --- automatic exposure baseline (Round 1 Task 1.3, generalised Task 1.6;
-    // explore_codebase_color_gap.md §6 H1: LibRaw's own CPU render entry point
+    // --- automatic exposure baseline (LibRaw's own CPU render entry point
     // (the forbidden dcraw_process call, spec §13.1) is never invoked here, so
     // LibRaw's own auto-brighten gain never applies -- this ports the
     // histogram estimator (raw_auto_exposure.h) as our own replacement) ------
@@ -520,7 +519,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
                              ? 1.0f / out_input->as_shot_neutral[c] : 1.0f;
         }
 
-        // Round 1 Task 1.7: build a matrices-only RenderParams to hand the
+        // Build a matrices-only RenderParams to hand the
         // estimator's bisection its render_eval callback. Uses a THROWAWAY
         // local RawDevelopParams rather than out_develop -- out_develop's
         // output_space/exposure_ev fields are not populated yet at this point
@@ -578,7 +577,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
             for (int c = 0; c < 3; ++c) {
                 black3[c] = black_count[c] > 0 ? black_sum[c] / black_count[c] : 0.0f;
             }
-            // Task 1.1's decision gate (native/scripts/tmp/round1_histogram_spike.md):
+            // Decision gate (measured in a histogram spike):
             // a full scan costs 12-16% of raw_unpack_ms on the largest corpus
             // file, above the 10% threshold, so stride 4x4 (plan B) is
             // required here.
@@ -625,7 +624,7 @@ RawErrorCode LibRawGpuInputAdapter::build(const LibRawFrontendContext& ctx,
         }
         // kUnsupportedLayout (and any other non-kOk status, or a layout this
         // adapter did not attempt at all) leaves auto_exposure_ev at 0.0f --
-        // out_develop carries no reason field for that. Round 2 Task 2.6:
+        // out_develop carries no reason field for that.
         // status/reason now go to the diagnostics sidecar instead (est.reason
         // is empty when status == kOk, matching RawColorDiagnostics's contract).
         if (attempted) {
@@ -755,8 +754,8 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
 
     // --- route 2 (fallback): Invert(cam_xyz), rescaled onto the PCS white ---
     // cam_xyz is `float cam_xyz[4][3]` -- 4 camera channels x 3 XYZ columns,
-    // i.e. camera-FROM-XYZ, so the 3x3 is INVERTED to get camera->XYZ (ruled in
-    // docs/logs/2026-08-25/r5-camera-to-pcs-ruling.md). The column count is fixed
+    // i.e. camera-FROM-XYZ, so the 3x3 is INVERTED to get camera->XYZ (a settled
+    // decision). The column count is fixed
     // at 3 and does NOT follow idata.colors.
     //
     // Unlike rgb_cam, Invert(cam_xyz) is NOT white-preserving, so each row is

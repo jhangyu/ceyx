@@ -1,7 +1,6 @@
 // raw_render_eval.cpp - production RawRenderEvalFn, evaluating the pipeline's
 // OWN render chain (via the DNG SDK's reference sampling functions) on ONE
-// linear camera triple. See raw_render_eval.h and
-// docs/logs/2026-09-03/raw_color_implementation_plan.md Round 1 Task 1.7.
+// linear camera triple. See raw_render_eval.h.
 //
 // Deliberately calls the SDK's own DoBaseline*/dng_function_exposure_* /
 // dng_tone_curve_acr3_default machinery rather than re-deriving the tone

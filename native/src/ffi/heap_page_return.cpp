@@ -124,7 +124,7 @@ ColdHandoff handoff_cold_pages() {
              : ColdHandoff::refused;
 #elif defined(__linux__)
   // MADV_PAGEOUT (kernel >= 5.4); needs swap/zram or the pages stay resident
-  // (F10 precondition). Selection = AOSP CachedAppOptimizer rule: private,
+  // (precondition for page-out). Selection = AOSP CachedAppOptimizer rule: private,
   // writable, non-exec, anonymous (inode 0). No name filter: Android names heap
   // VMAs [anon:...].
   constexpr int kMadvPageout = 21;

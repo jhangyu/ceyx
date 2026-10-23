@@ -39,7 +39,7 @@ int openFileUtf8(LibRaw &processor, const char *file_path) {
 // the V3 bit is OFF unless we set it. The timing helper is
 // dng_timing::elapsed_ms() (dng_timing_utils.h), not dng_now_ms().
 
-// F2 gate (round-3 review finding F2). LibRaw decides where a decoder's pixels
+// Gate on where LibRaw puts the pixels. LibRaw decides where a decoder's pixels
 // land in third_party/libraw/src/decoders/unpack.cpp:
 //   :382  else if (imgdata.idata.filters || P1.colors == 1)  -> raw_alloc is
 //         allocated AND raw_image = (ushort*)raw_alloc          (our case)
@@ -107,7 +107,7 @@ struct LibRawFrontendContext::Impl {
         return cancel_poll && cancel_poll(cancel_user) != 0;
     }
 
-    // WP10 (risk R11.5): the ONE place the open-time LibRaw options are set.
+    // The ONE place the open-time LibRaw options are set.
     // open_and_unpack and open_metadata_only both call it, so the probe and the
     // decode cannot open the same file with different decoder selection or a
     // different memory ceiling and then read different geometry from it. Also
@@ -178,7 +178,7 @@ void LibRawFrontendContext::recycle() {
     }
 }
 
-// WP10: steps 1-2 of the normative sequence and nothing else. See the contract
+// Steps 1-2 of the normative sequence and nothing else. See the contract
 // on the declaration in libraw_frontend.h for why this is not a split of the
 // single unpack() call spec section 6.2 protects.
 RawErrorCode LibRawFrontendContext::open_metadata_only(const char* file_path) {
@@ -231,7 +231,7 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
 
     // Step 1: raw decode options, recorded for observability. Extracted into
     // Impl::applyOpenTimeParams so open_metadata_only opens files with exactly
-    // these options (WP10 / risk R11.5); the behaviour here is unchanged.
+    // these options; the behaviour here is unchanged.
     impl_->applyOpenTimeParams();
 
     const auto t0 = std::chrono::high_resolution_clock::now();
@@ -343,7 +343,7 @@ RawErrorCode LibRawFrontendContext::open_and_unpack(const char* file_path) {
     view.rgb_cam = &color.rgb_cam[0][0];
     view.as_shot_wb_applied =
         static_cast<uint32_t>(color.as_shot_wb_applied != 0);
-    // Round 2 Task 2.4: measured immediately post-unpack(), before any
+    // Measured immediately post-unpack(), before any
     // postprocessing call this project never makes (spec section 13.1).
     view.vendor_curve_applied = static_cast<uint32_t>(
         raw_frontend_vendor_curve_applied(color.curve, 0x10000));

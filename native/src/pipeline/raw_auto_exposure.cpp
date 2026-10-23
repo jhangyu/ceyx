@@ -1,6 +1,5 @@
-// raw_auto_exposure.cpp - see raw_auto_exposure.h for the interface contract
-// and docs/logs/2026-09-03/raw_color_implementation_plan.md Round 1 Task 1.2
-// for the design. No LibRaw/Halide/DNG SDK header included.
+// raw_auto_exposure.cpp - see raw_auto_exposure.h for the interface contract.
+// No LibRaw/Halide/DNG SDK header included.
 #include "raw_auto_exposure.h"
 
 #include <algorithm>

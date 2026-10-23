@@ -1,5 +1,5 @@
 // dng_metal_context.h — ceyx strong override of the Halide v21 Metal context
-// hooks (R1-T2, parallel-decode campaign 2026-09-05).
+// hooks.
 //
 // WHY: the stock Halide Metal runtime keeps ONE process-wide MTLCommandQueue
 // behind a spinlock that is held across the GPU wait inside copy_to_host
@@ -10,8 +10,8 @@
 // to decode threads, and it holds its pool mutex ONLY for map/free-list
 // bookkeeping — never across any GPU wait.
 //
-// KEY = OS THREAD, per the R1-T3 audit verdict (amended, authorized):
-// tmp/verify/r1-queue-affinity.txt. `user_context` is 0x0 on every Halide entry
+// KEY = OS THREAD, per the queue-affinity audit:
+// `user_context` is 0x0 on every Halide entry
 // today, and each decode is one synchronous FFI call that cannot migrate OS
 // threads mid-call, so the calling thread is a structurally stable key for
 // exactly as long as a queue must stay pinned to one decode.
@@ -39,8 +39,7 @@ const char *dng_metal_context_marker();
 // The process-wide MTLDevice this pool owns, as an opaque handle, or nullptr
 // when no Metal device has been created yet (or the system has none).
 //
-// WHY IT EXISTS: C3 of the GPU copy-elimination campaign
-// (docs/logs/2026-09-11/plan-gpu-copy-elimination.md §5.5) allocates its own
+// WHY IT EXISTS: C3 of the GPU copy-elimination work allocates its own
 // small Stage4 parameter MTLBuffers and must allocate them from the SAME device
 // the decode queues were created from. The device is already held here, so C3's
 // entire prerequisite is this one accessor; C2 later adds its capability probe
@@ -59,7 +58,7 @@ void *metal_shared_device_handle();
 // Same handle, but CREATES the process device when it does not exist yet.
 // Returns nullptr only when the system genuinely has no Metal device.
 //
-// WHY IT EXISTS (R2 AC1 root cause): the device is created lazily inside the
+// WHY IT EXISTS (first-decode null-device root cause): the device is created lazily inside the
 // first kernel dispatch of a decode, i.e. LATER in the decode than C1's arena
 // first touch. The arena therefore saw a null device on a lane's very first
 // decode, answered "no arena", and that decode ran unarened — so the warmup
@@ -106,8 +105,8 @@ enum class ZeroCopyCapabilityOverrideState : int {
 // Side effect, deliberate and matching metal_shared_device_handle_ensure_created():
 // if no device exists yet this CREATES it (and thereby runs the probe), because
 // every caller is on the GPU decode path and a "not probed yet" answer of false
-// on a lane's first decode is exactly the class of defect that produced R2's
-// AC1 null-device-at-first-decode failure. It is never a lock-across-GPU-work:
+// on a lane's first decode is exactly the class of defect that produced the
+// null-device-at-first-decode failure. It is never a lock-across-GPU-work:
 // the pool mutex covers device creation and the state read only.
 //
 // On non-Metal builds (non-Apple) this is defined to
@@ -190,14 +189,13 @@ uint64_t zero_copy_source_mosaic_wrap_count();
 void zero_copy_note_source_mosaic_wrapped();
 
 // Resets all three to zero. For test entries that need a known starting point;
-// production never calls it. (Counter GATES should still read DELTAS, per the
-// round-2 do-not-retry note on the AC1 driver.)
+// production never calls it. (Counter GATES should still read DELTAS.)
 void reset_zero_copy_counters_for_testing();
 
 }  // namespace ceyx
 
 // C-ABI content marker, so a built binary can be proven to contain this pool by
-// symbol (nm) rather than by mtime (campaign AC4).
+// symbol (nm) rather than by mtime.
 extern "C" const char *ceyx_metal_queue_pool_v1(void);
 
 // C-ABI content marker for the C2 capability gate (plan §4.5), modelled on the

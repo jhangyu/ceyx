@@ -71,7 +71,7 @@ bool raw_build_render_params(const RawGpuInput& input,
                               const RawDevelopParams& develop,
                               RenderParams& params) {
     if (develop.output_space != kRawOutputColorSpaceSrgb) return false;
-    // Never invent a matrix (spec section 4.1.9). Phase 17 delivers 3-colour
+    // Never invent a matrix (spec section 4.1.9). This route delivers 3-colour
     // Bayer / X-Trans only, so a non-3x3 transform is unsupported rather than
     // silently reinterpreted -- m[] is row-major with in_cols stride, so
     // reading a 3x4 as a 3x3 would scramble the coefficients.
@@ -171,7 +171,7 @@ bool raw_build_render_params(const RawGpuInput& input,
     // through and would fold -999 EV into the exposure. Measured 2026-08-28 on
     // ARW, RAF and X3F; evidence in tmp/verify/ab_renders/README_AB_probe_report.md.
     //
-    // Round 1 Task 1.3 (explore_codebase_color_gap.md §6 H1): the darkness
+    // The darkness
     // defect's root cause is that LibRaw's own auto-brighten gain -- which
     // only runs inside the forbidden dcraw_process call (spec §13.1) -- is
     // never applied on this route. develop.auto_exposure_ev is the adapter's
@@ -186,10 +186,10 @@ bool raw_build_render_params(const RawGpuInput& input,
 
     // Shadows black lift, matching dng_render_halide.cpp:794-797:
     //   black = Shadows * ShadowScale * Stage3Gain * 0.001, capped at 0.99*white.
-    // Shadows is develop.shadows (Round 2 Task 2.3, contract version 4),
+    // Shadows is develop.shadows (contract version 4),
     // default-member-initialised to the SDK renderer's default of 5.0
     // (raw_pipeline_contract.h) so an unset/aggregate-initialised
-    // RawDevelopParams reproduces the pre-Task-2.3 hard-coded literal
+    // RawDevelopParams reproduces the earlier hard-coded literal
     // bit-for-bit. Clamped to [0,50] per the Global Constraints ranges;
     // non-finite falls back to the same default.
     //

@@ -20,11 +20,11 @@
 #include "dng_pipeline_config.h"
 #include "ceyx_ffi_export.h"
 
-// Mutex rework (plan Task 4): forward declaration only, so the include graph
+// Forward declaration only, so the include graph
 // stays acyclic — decode_context.h forward-declares dng_host in turn.
 struct DecodeContext;
 
-// Mutex rework (plan Task 6, R8): the in-flight decode count that divides the
+// The in-flight decode count that divides the
 // area-task fan-out. Declared rather than included: dng_pipeline.h would drag
 // the pipeline result types into every consumer of this header. Defined in
 // dng_pipeline.cpp, which every target compiling this header also compiles.
@@ -51,7 +51,7 @@ public:
             threads = configuredThreads > 0 ? configuredThreads
                                              : std::thread::hardware_concurrency();
         }
-        // Q3a (Round 2 perf diag): whichever source resolved `threads` above,
+        // Whichever source resolved `threads` above,
         // never exceed hardware_concurrency(). kDefaultAreaThreads (20, see
         // dng_pipeline_config.h) is a fixed upper bound sized for the largest
         // supported device tier; on machines with fewer logical cores it
@@ -64,7 +64,7 @@ public:
         if (hw > 0 && threads > hw) {
             threads = hw;
         }
-        // R8 (plan Task 6): bound the nested fan-out. PerformAreaTask spawns
+        // Bound the nested fan-out. PerformAreaTask spawns
         // `threads` std::async workers PER AREA TASK, and Stage-1 enters it
         // dozens of times per decode. Until the mutex rework the process-wide
         // single-flight mutex was the only thing keeping one fan-out alive at
@@ -90,13 +90,13 @@ public:
         return threads > 0 ? threads : 1;
     }
 
-    // Test seam (per-instance, not a global): lets the Task 6 divisor test
+    // Test seam (per-instance, not a global): lets the divisor test
     // exercise T = 1, 2, 4 against a host constructed the production way
     // without spinning up that many real decodes. Production never calls this,
     // so the live path always reads the real pool count.
     void setInFlightOverrideForTest(size_t n) { inFlightOverride_ = n; }
 
-    // Mutex rework (plan Task 4): per-decode state, set by
+    // Per-decode state, set by
     // dng_pipeline_decode_to_rgb_sized immediately after construction.
     // Non-owning — the context outlives the host within one decode frame.
     void setDecodeContext(DecodeContext* ctx) { decodeContext_ = ctx; }

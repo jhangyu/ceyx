@@ -15,7 +15,7 @@
 
 #include "ceyx_ffi_export.h"
 
-// JPEG XL (plan Task 9) needs no local stub here: src/jxl_codec.cpp defines
+// JPEG XL needs no local stub here: src/jxl_codec.cpp defines
 // ceyx_jxl_probe_impl/ceyx_jxl_decode_impl unconditionally and answers
 // "unsupported" internally (#if !CEYX_ENABLE_JXL) when the dist is absent,
 // per the absence-degrades rule -- the dispatch arms below call straight

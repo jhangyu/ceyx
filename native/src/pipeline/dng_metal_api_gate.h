@@ -6,8 +6,7 @@
 // THE DEFECT (read out of the shipped runtime, not hypothesised)
 // =============================================================================
 // Halide v21's _halide_metal_run memoises one bit of API capability in two
-// process-global words.  Disassembled from halide_runtime.a with relocations
-// (ceyx/docs/logs/2026-09-05/item3/arx/memo_region.txt):
+// process-global words.  Disassembled from halide_runtime.a with relocations:
 //
 //     e178  ldr  x8, [x25]     ; LOAD  metal_api_checked_device
 //     e188  cmp  x8, x0        ; is the memo for THIS device?
@@ -40,7 +39,7 @@
 // process lifetime is enforced today by dng_metal_context.cpp:12.  Parking lot.
 //
 // =============================================================================
-// WHY IT CANNOT BE BYPASSED (full argument in docs/logs/2026-09-05/item3-callers.md)
+// WHY IT CANNOT BE BYPASSED (full argument below)
 // =============================================================================
 // Every reference to either word in the whole runtime archive is inside
 // _halide_metal_run — one writer function, no second reader.  Inside it there is

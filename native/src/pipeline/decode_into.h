@@ -1,7 +1,7 @@
 // decode_into.h -- INTERNAL to the pipeline layer. Not installed, not part of
 // the C ABI; the exported entries are in include/ceyx_decode_into.h.
 //
-// T5b (2026-10-02 techdebt campaign): the decode-into body every
+// The decode-into body every
 // ceyx_decode_into_* entry shares, callable from the pipeline layer without
 // going through an exported FFI symbol.
 #pragma once

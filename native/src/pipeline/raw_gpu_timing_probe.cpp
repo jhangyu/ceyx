@@ -1,7 +1,6 @@
-// raw_gpu_timing_probe.cpp — Phase-0 per-stage GPU timing instrument
-// (T-P0a, docs/logs/2026-09-19/spec-b-kernel-levers.md §3).
+// raw_gpu_timing_probe.cpp — Phase-0 per-stage GPU timing instrument.
 //
-// WHY: RawTimingDiagnostics (include/raw_ffi_api.h:114-139) has no Stage-3 and
+// WHY: RawTimingDiagnostics (include/raw_ffi_api.h) has no Stage-3 and
 // no Stage-4 field, and gpu_submit_wait_ms is a host-side subtraction. The
 // ~9.5 ms GPU window therefore cannot be split between raw_bayer_demosaic
 // (Stage 3) and dng_render_stage4 (Stage 4) by anything that exists today, so
@@ -19,7 +18,7 @@
 //
 // ABI: log-only, per lead ruling 1 (spec §0.3). No FFI struct grows; the
 // RawTimingDiagnostics ABI is frozen. Output goes to stderr as key=value
-// lines and is consumed by native/tests/tmp analysis, never by Dart.
+// lines and is consumed by offline analysis scripts, never by Dart.
 //
 // GATE: compiled in unconditionally, inert unless CEYX_GPU_TIMING=1 is set in
 // the environment. A build-time gate would mean the measured binary is not the
@@ -223,7 +222,7 @@ int halide_metal_command_buffer_completion_handler(
     assign(queue, &lane, &submission);
   }
 
-  // Observed at lane width 8 on an M3 Ultra (native/tests/tmp/p0b-w8.txt, first
+  // Observed at lane width 8 on an M3 Ultra (first
   // baseline attempt): a command buffer can complete with GPUStartTime == 0.
   // Metal leaves both timestamps at 0 for a buffer that never actually executed
   // on the GPU. Subtracting then yields busy_ms ≈ 1.9e9 — a number that is

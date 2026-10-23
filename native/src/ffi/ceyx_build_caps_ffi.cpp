@@ -1,5 +1,4 @@
-// Build-capability observability export (WI-5, platform-parity campaign,
-// docs/logs/2026-09-12/platform-parity-plan.md step 5.1).
+// Build-capability observability export.
 //
 // Answers "what is compiled into THIS artifact" as a queryable, asserted,
 // per-platform fact instead of something only discoverable by reading CMake.
@@ -9,10 +8,9 @@
 // was actually linked, the same argument codec_capability_probe.py already
 // makes for the codec surface (native/scripts/codec_capability_probe.py:23-31).
 //
-// This surface has no Dart lookupFunction site (WI-5 plan, "Open items for
-// lead" (b)): it is asserted by native/scripts/codec_capability_probe.py's
-// --expect-cap flag via ceyx_build_capabilities, not by the WI-13 symbol
-// manifest. Keep the two mechanisms separate.
+// This surface has no Dart lookupFunction site: it is asserted by
+// native/scripts/codec_capability_probe.py's --expect-cap flag via
+// ceyx_build_capabilities, not by the exported-symbol manifest. Keep the two mechanisms separate.
 
 #include <cstring>
 
