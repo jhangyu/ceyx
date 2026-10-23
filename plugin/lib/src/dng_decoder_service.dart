@@ -346,13 +346,13 @@ class DngDecoderService {
     await CeyxNativeBufferPool.shared.warmUpFor(width * height * 4);
   }
 
-  /// Set the VkPipelineCache persistence file path (Android/Vulkan only).
+  /// Set the VkPipelineCache persistence file path (Vulkan backend only).
   ///
   /// Call BEFORE [warmupForSize] / the first decode with a writable per-app
   /// path (e.g. `<cacheDir>/dng_vk_pipeline.cache`). Native state is
   /// process-global, so setting it here is visible to worker isolates.
   /// Returns 0 when applied, -1 when unsupported on this platform/build
-  /// (macOS/Metal, or native built with DNG_VK_PIPELINE_CACHE=OFF).
+  /// (macOS/Metal).
   /// Never throws: cache problems must never break decoding.
   int setPipelineCachePath(String path) {
     if (!_initialized) initialize();

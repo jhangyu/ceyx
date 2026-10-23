@@ -459,11 +459,12 @@ verified today. Concretely: `app/ios/` exists as a Flutter runner shell but ther
 `plugin/ios/`, and Linux has only a `qLinux=1` compile-definition branch with no
 `app/linux/` or `plugin/linux/`.
 
-### Android: persistent Vulkan pipeline cache
+### Vulkan: persistent pipeline cache
 
-On Android, Halide v21's Vulkan runtime is forked (`native/halide_runtime_fork`, applied
-by weak-symbol override) to persist the driver's `VkPipelineCache` across app launches.
-Second-launch warmup drops from roughly 1500 ms to 141 ms.
+Every Vulkan build (Windows, Linux, Android) links a fork of Halide v21's Vulkan runtime
+(`native/halide_runtime_fork`) in place of the stock module. Among other changes it
+persists the driver's `VkPipelineCache` across app launches. On Android, second-launch
+warmup drops from roughly 1500 ms to 141 ms.
 
 ---
 
@@ -812,7 +813,7 @@ python3 native/scripts/verify_raw_provenance.py
 
 | Directory | Contents |
 |---|---|
-| `native/` | The C++ engine: pipeline (`src/pipeline/`), FFI surface (`src/ffi/`, `include/`), Halide generators (`generators/`), CMake config (`cmake/`), vendored dependencies (`third_party/`), the forked Halide Vulkan runtime used for Android pipeline-cache persistence (`halide_runtime_fork/`), patches applied to vendored sources (`patches/`, `sdk_patches/`), build and verification scripts (`scripts/`), tests (`tests/`) |
+| `native/` | The C++ engine: pipeline (`src/pipeline/`), FFI surface (`src/ffi/`, `include/`), Halide generators (`generators/`), CMake config (`cmake/`), vendored dependencies (`third_party/`), the forked Halide Vulkan runtime linked into every Vulkan build (`halide_runtime_fork/`), patches applied to vendored sources (`patches/`, `sdk_patches/`), build and verification scripts (`scripts/`), tests (`tests/`) |
 | `plugin/` | The `ceyx` Flutter FFI plugin: Dart bindings and decoder service (`lib/`), the production-shape probe (`bin/`), Dart tests (`test/`), and per-platform native packaging glue (`macos/`, `android/`, `windows/`) |
 | `app/` | The Flutter demo application that exercises the plugin end to end (benchmark entry points in `bin/`), with per-platform runner shells |
 | `docs/` | `legal/` (third-party license index) and `images/` (README screenshots) — that is all a clone contains. Development planning and task logs live under `docs/SOP/` and `docs/logs/` locally but are not published, so source comments citing those paths are internal cross-references you will not be able to follow. |

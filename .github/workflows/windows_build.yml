@@ -403,7 +403,6 @@ jobs:
             -DCMAKE_C_COMPILER=clang-cl \
             -DCMAKE_CXX_COMPILER=clang-cl \
             -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded \
-            -DDNG_VK_PIPELINE_CACHE=OFF \
             -DDNG_ZLIB_ROOT="${GITHUB_WORKSPACE}/zlib-install" \
             -DZLIB_ROOT="${GITHUB_WORKSPACE}/zlib-install" \
             -DZLIB_USE_STATIC_LIBS=ON ${CROSS_ARGS} 2>&1 | tee configure.log

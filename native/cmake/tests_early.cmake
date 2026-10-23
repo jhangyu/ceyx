@@ -69,9 +69,9 @@ set(CEYX_PIPELINE_STATIC_SOURCES_ANDROID
 # block) and CMake forbids mixing the plain and PRIVATE forms on one target.
 function(ceyx_link_pipeline_static target)
     if(DNG_USE_LIBJPEG)
-        target_link_libraries(${target} dng_sdk Halide::Halide ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
+        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
     else()
-        target_link_libraries(${target} dng_sdk Halide::Halide ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
     endif()
     # R2 sized decode: a target compiling dng_render_halide.cpp needs the
     # scaled kernel the sized dispatch calls (non-split branch only).
@@ -119,7 +119,7 @@ endfunction()
 function(ceyx_link_pipeline_static_android target)
     target_link_libraries(${target} PRIVATE
         dng_sdk
-        ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+        halide_runtime
         ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
@@ -220,7 +220,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_compile_definitions(test_raw_bayer_kernel_android PRIVATE
         DNG_EXPECT_GPU_DEVICE=1)
     target_link_libraries(test_raw_bayer_kernel_android PRIVATE
-        ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+        halide_runtime
         ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT}
@@ -272,57 +272,6 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # that selects the library's Stage4 archives, so this binary's view of the
     # build configuration is identical to dng_decoder_native's.
     add_dependencies(test_stage4_yuv420_output_android dng_decoder_native)
-
-    # ------------------------------------------------------------------------
-    # Halide Vulkan runtime fork (VkPipelineCache persistence).
-    # See native/halide_runtime_fork/README.md for the weak-override mechanism.
-    # The fork object is post-processed with llvm-objcopy --weaken: the fork TU
-    # and halide_runtime.a both define ~271 internal helper methods STRONG
-    # (LinkedList/BlockStorage/... — non-inline methods from src/runtime
-    # internal headers); weakening the fork object lets the archive win those
-    # (ABI-identical v21 sources) while the weak-vs-weak vulkan entry points
-    # resolve to the fork (objects precede archives on the link line —
-    # validated by disassembly).
-    # ------------------------------------------------------------------------
-    if(DNG_VK_PIPELINE_CACHE)
-        set(DNG_VK_FORK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/halide_runtime_fork)
-        add_library(halide_vulkan_fork OBJECT ${DNG_VK_FORK_DIR}/vulkan.cpp)
-        target_include_directories(halide_vulkan_fork PRIVATE
-            ${DNG_VK_FORK_DIR}
-            ${DNG_VK_FORK_DIR}/upstream)
-        # Match the upstream Halide runtime build environment:
-        # runtime_internal.h rejects hosted compiles; COMPILING_HALIDE_RUNTIME
-        # makes HalideRuntime.h use runtime_internal.h typedefs.
-        target_compile_definitions(halide_vulkan_fork PRIVATE COMPILING_HALIDE_RUNTIME)
-        target_compile_options(halide_vulkan_fork PRIVATE
-            -ffreestanding -fno-exceptions -fno-rtti)
-
-        set(DNG_VK_FORK_WEAK_OBJ ${CMAKE_CURRENT_BINARY_DIR}/halide_vulkan_fork_weak.o)
-        add_custom_command(
-            OUTPUT ${DNG_VK_FORK_WEAK_OBJ}
-            COMMAND ${CMAKE_OBJCOPY} --weaken $<TARGET_OBJECTS:halide_vulkan_fork> ${DNG_VK_FORK_WEAK_OBJ}
-            DEPENDS halide_vulkan_fork $<TARGET_OBJECTS:halide_vulkan_fork>
-            COMMENT "Weakening Halide Vulkan fork object (avoid dup-strong collisions with halide_runtime.a)"
-            VERBATIM)
-        add_custom_target(halide_vulkan_fork_weak DEPENDS ${DNG_VK_FORK_WEAK_OBJ})
-
-        # dng_decoder_native (production .so) + the three Android test
-        # binaries link halide_runtime.a directly, so all four need the fork
-        # object — otherwise the FFI harness would benchmark the stock runtime.
-        # This attaches the fork object to the SHIPPED dng_decoder_native.
-        # It stays in this test file because the fork object is defined only
-        # in this Android-cross block; moving it would change execution order.
-        foreach(_dng_vkpc_tgt
-                dng_decoder_native
-                dng_ffi_harness_android
-                test_decode_android
-                test_device_handoff_android)
-            if(TARGET ${_dng_vkpc_tgt})
-                target_sources(${_dng_vkpc_tgt} PRIVATE ${DNG_VK_FORK_WEAK_OBJ})
-                add_dependencies(${_dng_vkpc_tgt} halide_vulkan_fork_weak)
-            endif()
-        endforeach()
-    endif()
 endif()
 
 # =============================================================================

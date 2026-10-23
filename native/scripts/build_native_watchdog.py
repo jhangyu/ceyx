@@ -398,7 +398,7 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     # Verify AOT artifacts
     expected_aot = [
         # dng_pipeline.a/.h dropped: that kernel was retired 2026-07-02 (4ec5664).
-        "halide_runtime.a",
+        "halide_runtime.o",  # runtime object; stage 2 adds the Vulkan fork
         "dng_demosaic_bilinear.a", "dng_demosaic_bilinear.h",
         "dng_demosaic_warp.a", "dng_demosaic_warp.h",
         "rectilinear_warp.a", "rectilinear_warp.h",
