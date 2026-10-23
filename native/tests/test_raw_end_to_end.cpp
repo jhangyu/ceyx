@@ -327,7 +327,7 @@ struct LinearRgbFusionOff {
 // ---------------------------------------------------------------------------
 // Synthetic X-Trans frame, shared by the routing case, the FujiGreen
 // kernel-contract case and the pixel-exact case
-// (round-6 nit N2). Every caller drives the SAME 72x48 mosaic through the SAME
+// Every caller drives the SAME 72x48 mosaic through the SAME
 // public entry, so the only variable between runs is the 6x6 colour tile.
 // ---------------------------------------------------------------------------
 constexpr int kSynthW = 72;      // both multiples of the 6x6 tile

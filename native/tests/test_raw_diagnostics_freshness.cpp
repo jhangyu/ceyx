@@ -1,4 +1,4 @@
-// test_raw_diagnostics_freshness.cpp — R6 fix gate.
+// test_raw_diagnostics_freshness.cpp — decode-into diagnostics gate.
 //
 // Bug: ceyx_decode_into_buffer's generic-RAW arm (ceyx_decode_into_ffi.cpp)
 // called raw_pipeline_decode_file_into and filled DngResult::decode_ms/
@@ -8,7 +8,7 @@
 // So after a decode-into call, those two legacy queries kept describing
 // whichever legacy-entry call had last run on the thread (or "no decode has
 // run" if none ever had): stale by construction, not merely by timing.
-// WP5 has since DELETED that legacy entry, so raw_record_decode_into_diagnostics
+// That legacy entry has since been DELETED, so raw_record_decode_into_diagnostics
 // is now the sole writer of that thread-local state -- which makes this test's
 // freshness property load-bearing rather than merely corrective.
 //

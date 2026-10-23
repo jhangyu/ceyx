@@ -31,7 +31,7 @@
 
 namespace {
 
-// Plan Task 6 invariant 2 (R8/N2): PerformAreaTaskThreads() divides the
+// Invariant: PerformAreaTaskThreads() divides the
 // area-task fan-out by the in-flight decode count, floored at 1, and does so
 // AFTER the explicit > env > hardware_concurrency chain resolves. The host is
 // constructed exactly the way production constructs it — a non-zero explicit
@@ -111,7 +111,7 @@ void writeDims(const std::string &path, const DngPipelineResult &r) {
   std::fclose(fh);
 }
 
-// WP5 CONCURRENCY OWNERSHIP GAUGE — this is what replaces the process-wide
+// CONCURRENCY OWNERSHIP GAUGE — this is what replaces the process-wide
 // native RGBA pool checked-out-count leak assertion that used to run
 // after the thread join.
 //
@@ -128,7 +128,7 @@ void writeDims(const std::string &path, const DngPipelineResult &r) {
 //
 // The process-wide half of the original gauge's coverage is NOT dropped: it is
 // carried on the Dart side by CeyxNativeBufferPool.debugLiveAddresses /
-// debugTotalLiveAddresses (Task 2.5, committed as 4da9661), which counts live
+// debugTotalLiveAddresses (commit 4da9661), which counts live
 // addresses across every isolate. Native side = per-buffer identity and
 // reclaim-exactly-once; Dart side = process-wide live-address count. Together
 // they cover strictly more than the single native counter did.
@@ -158,7 +158,7 @@ void releaseResult(DngPipelineResult &r, uint8_t *callerOwnedBuf = nullptr) {
   r.rgba_ptr = nullptr;
 }
 
-// R1-T3 dual-route. ARW is the workload that motivated the parallel-decode
+// Dual-route. ARW is the workload that motivated the parallel-decode
 // campaign, but it is a structurally separate C++ path: dng_pipeline.cpp never
 // calls raw_file_router/raw_gpu_pipeline, so this harness previously failed
 // every non-DNG input with kDngErrParseFailed (-2).
@@ -181,12 +181,12 @@ void releaseResult(DngPipelineResult &r, uint8_t *callerOwnedBuf = nullptr) {
 // releaseResult are shared verbatim. Ownership now DIFFERS by route: the DNG
 // branch hands back a pool-owned RGBA8 buffer released by
 // the native RGBA pool; the RAW branch (below) hands back a test-owned
-// malloc'd buffer via raw_pipeline_decode_file_into (WP3 lead deconfliction,
-// 2026-09-07) that releaseResult must free() directly, never release to any
+// malloc'd buffer via raw_pipeline_decode_file_into
+// that releaseResult must free() directly, never release to any
 // pool — callers thread outCallerBuf through to releaseResult to keep that
 // distinction correct at every call site.
 //
-// The DNG branch is bit-for-bit the previous call and must stay so — R1-T4's
+// The DNG branch is bit-for-bit the previous call and must stay so — the
 // frozen DNG colour baseline is validated against this binary.
 // outCallerBuf: set to the malloc'd buffer address when the RAW generic route
 // is taken, nullptr otherwise (including every failure path and the DNG
@@ -207,9 +207,9 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
     develop.output_space = kRawOutputColorSpaceSrgb;
     develop.max_output_long_edge = 0u;
 
-    // WP3 lead deconfliction (2026-09-07): migrated off the null-destination
+    // Migrated off the null-destination
     // raw_pipeline_decode_file, which reaches the RGBA pool's OWNING
-    // checkout — the mode WP3 (N2, Task 3.3) is proving unreachable. This is
+    // checkout — a mode that must be unreachable. This is
     // the last test-side caller of that route. Probe the extent, malloc a
     // test-owned buffer, decode into it via the caller-buffer sibling
     // (raw_gpu_pipeline.h) added in commit 20b041d.
@@ -246,14 +246,14 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
   }
   // Probe failure falls through to the DNG path on purpose: the DNG decoder
   // produces the specific error, rather than this harness inventing one.
-  // WP5: was dng_pipeline_decode_to_rgb_sized(path, 0, r), whose rgba_ptr came
+  // Was dng_pipeline_decode_to_rgb_sized(path, 0, r), whose rgba_ptr came
   // from the native RGBA pool. With the pool retired, the DNG branch acquires
   // its output the same way the RAW branch above already does: probe, malloc a
   // TEST-OWNED buffer, decode into it. Both routes now return caller-owned
   // memory, so releaseResult has exactly one ownership rule instead of two.
   //
   // The pixels are unchanged: _into runs the same sized decode with the same
-  // max_dim 0, it only writes them somewhere the test owns. R1-T4's frozen DNG
+  // max_dim 0, it only writes them somewhere the test owns. The frozen DNG
   // colour baseline is validated against this binary and stays valid.
   {
     DngPipelineResult probe;
@@ -295,7 +295,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
 } // namespace
 
 int main(int argc, char **argv) {
-  // Plan Task 6 Step 6: the gate driver needs N before it can oversubscribe by
+  // The gate driver needs N before it can oversubscribe by
   // two, so this has to work without any decode arguments.
   if (argc >= 2 && std::string(argv[1]) == "--print-slots") {
     std::printf("%zu\n", dng_decode_slot_count());
@@ -355,12 +355,12 @@ int main(int argc, char **argv) {
   if (threads < 1) return 2;
 
   bool warmupThread = false;
-  // Round 7 task #2: assert that the corpus actually exercised the Stage-3
+  // Assert that the corpus actually exercised the Stage-3
   // workspace route. Opt-in, because a single-file serial reference process
   // over a non-Bayer file legitimately does not reach it.
   bool requireStage3Route = false;
   int repeat = 1;
-  // Round 5 review F1: number of SERIAL decodes to run, to completion, before
+  // Number of SERIAL decodes to run, to completion, before
   // the concurrent burst starts. This is the only way to express the shape that
   // discriminates the M1 fix: the prime decode both sets the process-global
   // `warmed` key AND grows exactly one slot's poly3_scratch, so the burst that
@@ -399,7 +399,7 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  // Round 5 review F1: serial prime phase. Runs to completion before any
+  // Serial prime phase. Runs to completion before any
   // worker thread exists, so the burst below starts with the `warmed` gate
   // already closed and only ONE slot pre-grown.
   for (int p = 0; p < primeCount; ++p) {
@@ -509,7 +509,7 @@ int main(int argc, char **argv) {
   decodesDone.store(true, std::memory_order_release);
   if (warmer.joinable()) warmer.join();
 
-  // WP5 ownership gauge, replacing the RGBA pool's checked-out count (see the
+  // Ownership gauge, replacing the RGBA pool's checked-out count (see the
   // long note on g_dispatched above for why this is stronger, and for which
   // half of the original coverage now lives on the Dart side).
   //
@@ -549,13 +549,13 @@ int main(int argc, char **argv) {
     failures.fetch_add(1);
   }
 
-  // Plan Task 6 AC: with N slots and N+2 caller threads, at most N contexts may
+  // With N slots and N+2 caller threads, at most N contexts may
   // ever have been live. The pool's high-water counter is incremented under the
   // same lock that hands out slots, so it cannot miss a peak.
   const size_t slots = dng_decode_slot_count();
   const size_t poolHighWater = dng_decode_max_in_flight_observed();
 
-  // Round 5 review F2: the LOAD-BEARING assertions are these two, because they
+  // The LOAD-BEARING assertions are these two, because they
   // are maintained by the decode body, not by the pool auditing its own free
   // list. `poolHighWater <= slots` is an invariant of the pool's data structure
   // and cannot fail; a pool that handed one context to two callers would keep
@@ -576,12 +576,12 @@ int main(int argc, char **argv) {
                  bodyAliases);
     failures.fetch_add(1);
   }
-  // Round 7 task #2: Stage-3 workspace exclusivity, and the coverage check that
+  // Stage-3 workspace exclusivity, and the coverage check that
   // makes an unexercised route fail loudly instead of passing silently.
   //
-  // The 2026-09-03 run of this gate was GREEN against a deliberately shared
-  // process-wide Stage-3 workspace. Root cause
-  // (docs/logs/2026-09-04/r7g3-root-cause.md): only Bayer files reach the
+  // An earlier run of this gate was GREEN against a deliberately shared
+  // process-wide Stage-3 workspace. Root cause:
+  // only Bayer files reach the
   // Stage-3 workspace, the corpus held exactly one Bayer file, so every decode
   // that could touch the shared buffer decoded the SAME image and wrote
   // identical bytes. The pixel compare was not weak — it was measuring a
@@ -640,8 +640,8 @@ int main(int argc, char **argv) {
     failures.fetch_add(1);
   }
 
-  // WP1 phase 3: the "Stage4 scratch free list never exceeds its cap" check
-  // (Plan Task 7 AC) is deleted, not migrated — it covered the RGB8-legacy
+  // The "Stage4 scratch free list never exceeds its cap" check
+  // is deleted, not migrated — it covered the RGB8-legacy
   // per-decode scratch pool, which no longer exists on any platform (it was
   // already a declared SIZE_MAX skip on macOS/Metal). There is no
   // replacement coverage because there is no replacement feature.
