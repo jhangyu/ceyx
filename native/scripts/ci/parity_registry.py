@@ -29,7 +29,7 @@ REGISTRY: dict[str, dict] = {
         "contract": "funnel step 4: idle-slot page discard (4a) + slot reuse re-arm + allocator page return (4b); step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
     "native/src/pipeline/gpu_host_memory.cpp": {
         "guard_lines": 5, "role": "adapter",
-        "contract": "GPU-visible pool slot memory: Metal no-copy shared buffer over mmap pages / Vulkan HOST_VISIBLE mapped VkBuffer adapter, plus the plain aligned host allocator (Windows _aligned_malloc / POSIX posix_memalign); one registry, find and bind path for every backend"},
+        "contract": "GPU-visible pool slot memory: Metal no-copy shared buffer over mmap pages / Vulkan HOST_VISIBLE mapped VkBuffer through the arena allocation helper, plus the plain aligned host allocator (Windows _aligned_malloc / POSIX posix_memalign); one registry, find and bind path for every backend"},
     "native/src/display/display_surface_metal.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "display surface backend: IOSurface CVPixelBuffer + Metal texture behind the one ceyx_display_surface C ABI"},
@@ -77,7 +77,7 @@ REGISTRY: dict[str, dict] = {
         "contract": "GPU timing probe backend binding"},
     "native/src/pipeline/raw_persistent_device_arena.cpp": {
         "guard_lines": 4, "role": "adapter",
-        "contract": "device allocation of the per-lane arena and parameter cache (Metal newBufferWithLength Shared/Private, Vulkan vkCreateBuffer+vkAllocateMemory HOST_VISIBLE/DEVICE_LOCAL) and lane thread identity (pthread_self vs GetCurrentThreadId); released by funnel step 1"},
+        "contract": "device allocation of the per-lane arena, parameter cache and Vulkan pool slots (Metal newBufferWithLength Shared/Private, Vulkan vkCreateBuffer+vkAllocateMemory HOST_VISIBLE/DEVICE_LOCAL) and lane thread identity (pthread_self vs GetCurrentThreadId); released by funnel step 1"},
     "plugin/lib/src/dng_bindings.dart": {
         "guard_lines": 10, "role": "adapter",
         "contract": "native library file name and loader path per OS"},

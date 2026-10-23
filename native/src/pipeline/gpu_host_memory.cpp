@@ -10,23 +10,12 @@
 #include <iterator>
 #include <map>
 #include <mutex>
-#include <type_traits>
 
 #include "dng_halide_device.h"
 #include "gpu_capability.h"
 #include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
-#if defined(CEYX_HALIDE_VULKAN_BACKEND)
-// Types only: every Vulkan entry point is resolved through the loader the
-// Halide runtime itself uses, as dng_halide_device.cpp does.
-#define VK_NO_PROTOTYPES
-#include <vulkan/vulkan.h>
-#include "HalideRuntimeVulkan.h"
-// Not declared in any public Halide v21 header; extern "C" WEAK definitions in
-// the Vulkan runtime fork linked on every Vulkan build.
-extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
-extern "C" bool halide_vulkan_is_initialized();
-#elif defined(__APPLE__)
+#if defined(__APPLE__) && !defined(CEYX_HALIDE_VULKAN_BACKEND)
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <sys/mman.h>
@@ -48,10 +37,6 @@ size_t round_up_to_alignment(size_t bytes) {
   return (bytes + kAlignmentBytes - 1) / kAlignmentBytes * kAlignmentBytes;
 }
 
-uintptr_t align_up(uintptr_t address) {
-  return (address + kAlignmentBytes - 1) / kAlignmentBytes * kAlignmentBytes;
-}
-
 void *plain_allocate(size_t bytes) {
 #if defined(_WIN32)
   return _aligned_malloc(bytes, kAlignmentBytes);
@@ -71,153 +56,32 @@ void plain_free(void *host) {
 
 struct DeviceAllocation {
   GpuHostAllocation allocation{};
-  uint64_t device = 0;  // VkDevice that owns the Vulkan objects | 0
 };
 
 #if defined(CEYX_HALIDE_VULKAN_BACKEND)
 
-struct VulkanFunctions {
-  PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties = nullptr;
-  PFN_vkCreateBuffer create_buffer = nullptr;
-  PFN_vkDestroyBuffer destroy_buffer = nullptr;
-  PFN_vkGetBufferMemoryRequirements get_buffer_memory_requirements = nullptr;
-  PFN_vkAllocateMemory allocate_memory = nullptr;
-  PFN_vkFreeMemory free_memory = nullptr;
-  PFN_vkMapMemory map_memory = nullptr;
-  PFN_vkUnmapMemory unmap_memory = nullptr;
-  PFN_vkBindBufferMemory bind_buffer_memory = nullptr;
-};
-
-// Resolved once against the Halide runtime's instance (one device per process).
-const VulkanFunctions *vulkan_functions(VkInstance instance) {
-  static const VulkanFunctions *functions = [instance]() -> const VulkanFunctions * {
-    auto get_instance_proc_address = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-        halide_vulkan_get_symbol(nullptr, "vkGetInstanceProcAddr"));
-    if (get_instance_proc_address == nullptr) return nullptr;
-    auto *loaded = new VulkanFunctions();  // leaked: used until process exit
-    auto load = [&](auto &slot, const char *name) {
-      slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(
-          get_instance_proc_address(instance, name));
-      return slot != nullptr;
-    };
-    const bool complete =
-        load(loaded->get_memory_properties, "vkGetPhysicalDeviceMemoryProperties") &&
-        load(loaded->create_buffer, "vkCreateBuffer") &&
-        load(loaded->destroy_buffer, "vkDestroyBuffer") &&
-        load(loaded->get_buffer_memory_requirements, "vkGetBufferMemoryRequirements") &&
-        load(loaded->allocate_memory, "vkAllocateMemory") &&
-        load(loaded->free_memory, "vkFreeMemory") &&
-        load(loaded->map_memory, "vkMapMemory") &&
-        load(loaded->unmap_memory, "vkUnmapMemory") &&
-        load(loaded->bind_buffer_memory, "vkBindBufferMemory");
-    return complete ? loaded : nullptr;
-  }();
-  return functions;
-}
-
-// HOST_VISIBLE | HOST_COHERENT is required. Preferred: HOST_CACHED (the CPU
-// reads every slot), then DEVICE_LOCAL matching the effective memory model
-// (unified: the GPU's own memory; discrete: system memory reached by DMA).
-int pick_memory_type(const VkPhysicalDeviceMemoryProperties &memory, uint32_t type_bits,
-                     bool unified_memory) {
-  constexpr VkMemoryPropertyFlags kRequired =
-      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  int best = -1;
-  int best_score = -1;
-  for (uint32_t index = 0; index < memory.memoryTypeCount; ++index) {
-    const VkMemoryPropertyFlags flags = memory.memoryTypes[index].propertyFlags;
-    if ((type_bits & (1u << index)) == 0 || (flags & kRequired) != kRequired) continue;
-    const bool device_local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-    const int score = ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 2 : 0) +
-                      (device_local == unified_memory ? 1 : 0);
-    if (score > best_score) {
-      best = static_cast<int>(index);
-      best_score = score;
-    }
-  }
-  return best;
-}
-
-bool device_allocate(size_t bytes, bool unified_memory, DeviceAllocation *out) {
-  halide_vulkan_memory_allocator *allocator = nullptr;
-  VkInstance instance = VK_NULL_HANDLE;
-  VkDevice device = VK_NULL_HANDLE;
-  VkPhysicalDevice physical_device = VK_NULL_HANDLE;
-  VkQueue queue = VK_NULL_HANDLE;
-  uint32_t queue_family = 0;
-  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
-  if (halide_vulkan_acquire_context(nullptr, &allocator, &instance, &device, &physical_device,
-                                    &queue, &queue_family, &messenger, true) != 0) {
+// The arena's allocation helper: HOST_VISIBLE | HOST_COHERENT mapped memory,
+// HOST_CACHED preferred, bound at the 16384-aligned host address.
+bool device_allocate(size_t bytes, DeviceAllocation *out) {
+  GpuDeviceAllocation device_allocation;
+  if (!gpu_device_allocation_create(bytes, true, &device_allocation, kAlignmentBytes)) {
     return false;
   }
-  halide_vulkan_release_context(nullptr, instance, device, queue, messenger);
-  const VulkanFunctions *vk = vulkan_functions(instance);
-  if (vk == nullptr) return false;
-
-  VkBufferCreateInfo buffer_info{};
-  buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-  buffer_info.size = bytes;
-  buffer_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-  buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  VkBuffer buffer = VK_NULL_HANDLE;
-  if (vk->create_buffer(device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) return false;
-
-  VkMemoryRequirements requirements{};
-  vk->get_buffer_memory_requirements(device, buffer, &requirements);
-  VkPhysicalDeviceMemoryProperties memory_properties{};
-  vk->get_memory_properties(physical_device, &memory_properties);
-  const int memory_type =
-      pick_memory_type(memory_properties, requirements.memoryTypeBits, unified_memory);
-  if (memory_type < 0) {
-    vk->destroy_buffer(device, buffer, nullptr);
-    return false;
-  }
-
-  // One extra alignment unit: the mapping is only guaranteed
-  // minMemoryMapAlignment-aligned, and the slot must start on a 16384 boundary.
-  VkMemoryAllocateInfo allocate_info{};
-  allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  allocate_info.allocationSize = requirements.size + kAlignmentBytes;
-  allocate_info.memoryTypeIndex = static_cast<uint32_t>(memory_type);
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  if (vk->allocate_memory(device, &allocate_info, nullptr, &memory) != VK_SUCCESS) {
-    vk->destroy_buffer(device, buffer, nullptr);
-    return false;
-  }
-  void *mapped = nullptr;
-  bool bound = vk->map_memory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS;
-  const uintptr_t host = bound ? align_up(reinterpret_cast<uintptr_t>(mapped)) : 0;
-  const VkDeviceSize offset = bound ? host - reinterpret_cast<uintptr_t>(mapped) : 0;
-  bound = bound && requirements.alignment != 0 && offset % requirements.alignment == 0 &&
-          vk->bind_buffer_memory(device, buffer, memory, offset) == VK_SUCCESS;
-  if (!bound) {
-    if (mapped != nullptr) vk->unmap_memory(device, memory);
-    vk->destroy_buffer(device, buffer, nullptr);
-    vk->free_memory(device, memory, nullptr);
-    return false;
-  }
-  out->allocation.host = reinterpret_cast<void *>(host);
+  out->allocation.host = device_allocation.host;
   out->allocation.bytes = bytes;
-  out->allocation.device_buffer = (uint64_t)buffer;
-  out->allocation.device_memory = (uint64_t)memory;
-  out->device = (uint64_t)device;
+  out->allocation.device_buffer = device_allocation.buffer;
+  out->allocation.device_memory = device_allocation.memory;
   return true;
 }
 
 void device_free(const DeviceAllocation &entry) {
-  // An entry exists only after device_allocate resolved the functions, so the
-  // null instance below never reaches the one-time load.
-  // After halide_device_release (process exit) the VkDevice and everything it
-  // owned are gone; there is nothing left to destroy.
-  if (!halide_vulkan_is_initialized()) return;
-  const VulkanFunctions *vk = vulkan_functions(VK_NULL_HANDLE);
-  if (vk == nullptr) return;
-  const VkDevice device = (VkDevice)entry.device;
-  const VkDeviceMemory memory = (VkDeviceMemory)entry.allocation.device_memory;
-  vk->destroy_buffer(device, (VkBuffer)entry.allocation.device_buffer, nullptr);
-  vk->unmap_memory(device, memory);
-  vk->free_memory(device, memory, nullptr);
+  GpuDeviceAllocation device_allocation;
+  device_allocation.buffer = entry.allocation.device_buffer;
+  device_allocation.memory = entry.allocation.device_memory;
+  device_allocation.host = entry.allocation.host;
+  device_allocation.byte_count = entry.allocation.bytes;
+  device_allocation.host_visible = true;
+  gpu_device_allocation_release(&device_allocation);
 }
 
 #elif defined(__APPLE__)
@@ -228,8 +92,11 @@ using ObjectiveCSendVoidNoArgument = void (*)(void *, SEL);
 // MTLResourceStorageModeShared | MTLResourceCPUCacheModeDefaultCache == 0.
 constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
 
-bool device_allocate(size_t bytes, bool unified_memory, DeviceAllocation *out) {
-  (void)unified_memory;  // shared storage is GPU-visible on every Metal device
+uintptr_t align_up(uintptr_t address) {
+  return (address + kAlignmentBytes - 1) / kAlignmentBytes * kAlignmentBytes;
+}
+
+bool device_allocate(size_t bytes, DeviceAllocation *out) {
   void *device = metal_shared_device_handle_ensure_created();
   if (device == nullptr) return false;
   // newBufferWithBytesNoCopy needs page-aligned mmap/vm_allocate memory. Map
@@ -292,7 +159,7 @@ bool gpu_host_memory_allocate(size_t bytes, GpuHostAllocation *out) {
   const GpuCapabilityRecord record = gpu_capability_record();
   if (record.device_selected && record.can_allocate_gpu_visible_host_memory) {
     DeviceAllocation entry;
-    if (device_allocate(rounded, record.unified_memory, &entry)) {
+    if (device_allocate(rounded, &entry)) {
       std::lock_guard<std::mutex> guard(registry_lock());
       registry()[reinterpret_cast<uintptr_t>(entry.allocation.host)] = entry;
       *out = entry.allocation;

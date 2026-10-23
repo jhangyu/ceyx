@@ -488,11 +488,9 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     }
 
     // Scaled decode: src is the full crop; dst is the (possibly) downscaled
-    // output extent. On the macOS/Metal build the shared Stage4 entry runs the
-    // pre-average scaled AOT when they differ, and is bit-identical to the
-    // previous crop path when equal. Split (Vulkan/Android/Linux) builds never
-    // reach here with a downscale — raw_pipeline_decode_to_rgba rejects it up
-    // front (no scaled AOT exists there, matching the DNG path / AC-D1).
+    // output extent. When they differ the shared Stage4 entry runs the scaled
+    // kernel of the build's family (pre-average on non-split builds, split
+    // scaled on split builds); when equal it runs the unscaled kernel.
     const uint32_t src_w = crop.width;
     const uint32_t src_h = crop.height;
     uint32_t out_w = 0, out_h = 0;
@@ -828,11 +826,9 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     }
 
     // Scaled decode: src is the full crop; dst is the (possibly) downscaled
-    // output extent. On the macOS/Metal build the shared Stage4 entry runs the
-    // pre-average scaled AOT when they differ, and is bit-identical to the
-    // previous crop path when equal. Split (Vulkan/Android/Linux) builds never
-    // reach here with a downscale — raw_pipeline_decode_to_rgba rejects it up
-    // front (no scaled AOT exists there, matching the DNG path / AC-D1).
+    // output extent. When they differ the shared Stage4 entry runs the scaled
+    // kernel of the build's family (pre-average on non-split builds, split
+    // scaled on split builds); when equal it runs the unscaled kernel.
     // src_w/src_h/out_w/out_h are computed ABOVE, before the Stage-3
     // allocation, because the fusion decision depends on them.
 
@@ -1108,11 +1104,9 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
         input.black.values, static_cast<int>(bw), static_cast<int>(bh));
 
     // Scaled decode: src is the full crop; dst is the (possibly) downscaled
-    // output extent. On the macOS/Metal build the shared Stage4 entry runs the
-    // pre-average scaled AOT when they differ, and is bit-identical to the
-    // previous crop path when equal. Split (Vulkan/Android/Linux) builds never
-    // reach here with a downscale — raw_pipeline_decode_to_rgba rejects it up
-    // front (no scaled AOT exists there, matching the DNG path / AC-D1).
+    // output extent. When they differ the shared Stage4 entry runs the scaled
+    // kernel of the build's family (pre-average on non-split builds, split
+    // scaled on split builds); when equal it runs the unscaled kernel.
     const uint32_t src_w = crop.width;
     const uint32_t src_h = crop.height;
     uint32_t out_w = 0, out_h = 0;

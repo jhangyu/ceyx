@@ -357,9 +357,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG
 # Sized decode (targetWidth): the box-filter-downscaling Stage4 variant that
 # averages the Stage3 source BEFORE the colour math. Emitted from the SAME
 # generator binary via -g/-f, so dng_render_stage4 itself stays byte-identical
-# (its output SHAs are pinned gate artifacts). The post-average
-# variant (dng_render_stage4_scaled) stays registered in DngRenderGenerator.cpp
-# for side-by-side measurement but is no longer emitted: nothing linked it.
+# (its output SHAs are pinned gate artifacts).
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.h
     COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg -f dng_render_stage4_scaled_preavg -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}

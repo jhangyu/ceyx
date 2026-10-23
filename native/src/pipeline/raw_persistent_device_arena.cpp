@@ -41,6 +41,7 @@
 // Not declared in the public Halide v21.0.0 header; an extern "C" WEAK
 // definition in the Vulkan runtime (halide_runtime_fork/upstream/vulkan_interface.h).
 extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
+extern "C" bool halide_vulkan_is_initialized();
 #elif defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -236,30 +237,40 @@ bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
   return true;
 }
 
-// First memory type allowed by `type_bits` that has every `required` flag and
-// none of the `avoided` flags; else the first that has every `required` flag.
+// Device-only: the first DEVICE_LOCAL type allowed by `type_bits`.
+// Host-visible: HOST_VISIBLE | HOST_COHERENT is required (CPU writes need no
+// flush). Preferred, in order: HOST_CACHED (the CPU reads readback buffers and
+// pool slots), then DEVICE_LOCAL matching the memory model (unified: the GPU's
+// own memory, read at device speed; discrete: system memory reached by DMA,
+// keeping staging out of device-local BAR memory).
 int32_t find_memory_type(const VkPhysicalDeviceMemoryProperties &properties,
-                         uint32_t type_bits, VkMemoryPropertyFlags required,
-                         VkMemoryPropertyFlags preferred, VkMemoryPropertyFlags avoided) {
-  for (int pass = 0; pass < 2; ++pass) {
-    const VkMemoryPropertyFlags wanted = pass == 0 ? (required | preferred) : required;
-    const VkMemoryPropertyFlags excluded = pass == 0 ? avoided : 0;
-    for (uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
-      if ((type_bits & (1u << index)) == 0) continue;
-      const VkMemoryPropertyFlags flags = properties.memoryTypes[index].propertyFlags;
-      if ((flags & wanted) == wanted && (flags & excluded) == 0) {
-        return static_cast<int32_t>(index);
-      }
+                         uint32_t type_bits, bool host_visible, bool unified_memory) {
+  const VkMemoryPropertyFlags required =
+      host_visible ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                   : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+  int32_t best = -1;
+  int best_score = -1;
+  for (uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
+    const VkMemoryPropertyFlags flags = properties.memoryTypes[index].propertyFlags;
+    if ((type_bits & (1u << index)) == 0 || (flags & required) != required) continue;
+    const bool device_local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+    const int score =
+        host_visible ? ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 2 : 0) +
+                           (device_local == unified_memory ? 1 : 0)
+                     : 0;
+    if (score > best_score) {
+      best = static_cast<int32_t>(index);
+      best_score = score;
     }
   }
-  return -1;
+  return best;
 }
 
 }  // namespace
 
 bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
-                                  GpuDeviceAllocation *out) {
-  if (out == nullptr || byte_count == 0) return false;
+                                  GpuDeviceAllocation *out, size_t host_alignment) {
+  if (out == nullptr || byte_count == 0 || (host_alignment != 0 && !host_visible)) return false;
   VulkanAllocationFunctions functions;
   if (!vulkan_allocation_functions(&functions)) return false;
 
@@ -275,28 +286,20 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
   VkMemoryRequirements requirements{};
   functions.get_buffer_memory_requirements(functions.device, buffer, &requirements);
 
-  // Host-visible: coherent, so CPU writes need no flush. A unified device
-  // prefers a device-local host-visible type (read at device speed); a
-  // discrete device keeps staging out of device-local (BAR) memory.
-  // Device-only: device-local.
-  const bool unified = gpu_capability_record().unified_memory;
-  const VkMemoryPropertyFlags required =
-      host_visible ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                   : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-  const VkMemoryPropertyFlags preferred =
-      (host_visible && unified) ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
-  const VkMemoryPropertyFlags avoided =
-      (host_visible && !unified) ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
-  const int32_t memory_type = find_memory_type(
-      functions.memory_properties, requirements.memoryTypeBits, required, preferred, avoided);
+  const int32_t memory_type =
+      find_memory_type(functions.memory_properties, requirements.memoryTypeBits, host_visible,
+                       gpu_capability_record().unified_memory);
   if (memory_type < 0) {
     functions.destroy_buffer(functions.device, buffer, nullptr);
     return false;
   }
 
+  // A host alignment adds one alignment unit: the mapping is only guaranteed
+  // minMemoryMapAlignment-aligned, so the buffer is bound at the offset where
+  // the aligned host address falls.
   VkMemoryAllocateInfo allocate_info{};
   allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-  allocate_info.allocationSize = requirements.size;
+  allocate_info.allocationSize = requirements.size + host_alignment;
   allocate_info.memoryTypeIndex = static_cast<uint32_t>(memory_type);
   VkDeviceMemory memory = VK_NULL_HANDLE;
   if (functions.allocate_memory(functions.device, &allocate_info, nullptr, &memory) !=
@@ -304,12 +307,19 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
     functions.destroy_buffer(functions.device, buffer, nullptr);
     return false;
   }
-  void *host = nullptr;
-  if (functions.bind_buffer_memory(functions.device, buffer, memory, 0) != VK_SUCCESS ||
-      (host_visible &&
-       (functions.map_memory(functions.device, memory, 0, VK_WHOLE_SIZE, 0, &host) !=
-            VK_SUCCESS ||
-        host == nullptr))) {
+  void *mapped = nullptr;
+  bool bound = !host_visible ||
+               (functions.map_memory(functions.device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) ==
+                    VK_SUCCESS &&
+                mapped != nullptr);
+  uintptr_t host = reinterpret_cast<uintptr_t>(mapped);
+  if (bound && host_alignment != 0) {
+    host = (host + host_alignment - 1) / host_alignment * host_alignment;
+  }
+  const VkDeviceSize offset = host - reinterpret_cast<uintptr_t>(mapped);
+  bound = bound && (requirements.alignment == 0 || offset % requirements.alignment == 0) &&
+          functions.bind_buffer_memory(functions.device, buffer, memory, offset) == VK_SUCCESS;
+  if (!bound) {
     functions.destroy_buffer(functions.device, buffer, nullptr);
     functions.free_memory(functions.device, memory, nullptr);  // also unmaps
     return false;
@@ -317,7 +327,7 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
 
   out->buffer = reinterpret_cast<uint64_t>(buffer);
   out->memory = reinterpret_cast<uint64_t>(memory);
-  out->host = host;
+  out->host = reinterpret_cast<void *>(host);
   out->byte_count = byte_count;
   out->host_visible = host_visible;
   return true;
@@ -326,9 +336,12 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
 void gpu_device_allocation_release(GpuDeviceAllocation *allocation) {
   if (allocation == nullptr || allocation->buffer == 0) return;
   VulkanAllocationFunctions functions;
-  // The context exists: this allocation was made on it. Every Halide Vulkan
-  // entry point waits for its own GPU work, so nothing queued still uses it.
-  if (vulkan_allocation_functions(&functions)) {
+  // After halide_device_release (process exit) the VkDevice and everything it
+  // owned are gone; nothing is left to destroy, and the context must not be
+  // created again. Otherwise the context exists: this allocation was made on
+  // it. Every Halide Vulkan entry point waits for its own GPU work, so nothing
+  // queued still uses it.
+  if (halide_vulkan_is_initialized() && vulkan_allocation_functions(&functions)) {
     functions.destroy_buffer(functions.device, reinterpret_cast<VkBuffer>(allocation->buffer),
                              nullptr);
     // Freeing mapped memory unmaps it implicitly (vkFreeMemory).
@@ -355,8 +368,8 @@ constexpr unsigned long kMetalResourceStorageModePrivateOptions = 2ul << 4;
 }  // namespace
 
 bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
-                                  GpuDeviceAllocation *out) {
-  if (out == nullptr || byte_count == 0) return false;
+                                  GpuDeviceAllocation *out, size_t host_alignment) {
+  if (out == nullptr || byte_count == 0 || (host_alignment != 0 && !host_visible)) return false;
   void *device = metal_shared_device_handle_ensure_created();
   if (device == nullptr) return false;
   void *buffer = reinterpret_cast<ObjectiveCSendNewBuffer>(objc_msgSend)(
@@ -369,7 +382,8 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
   if (host_visible) {
     host = reinterpret_cast<ObjectiveCSendNoArgument>(objc_msgSend)(
         buffer, sel_registerName("contents"));
-    if (host == nullptr) {
+    if (host == nullptr ||
+        (host_alignment != 0 && reinterpret_cast<uintptr_t>(host) % host_alignment != 0)) {
       reinterpret_cast<ObjectiveCSendVoidNoArgument>(objc_msgSend)(buffer,
                                                                    sel_registerName("release"));
       return false;

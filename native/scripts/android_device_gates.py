@@ -363,10 +363,15 @@ def main():
     serials = authorized_serials(args.adb)
     if args.serial:
         serials = [s for s in serials if s == args.serial]
-    if len(serials) != 1:
-        print(f"GATE android-device SKIP: need exactly one authorized adb device, found {serials or 'none'}"
-              f"{'' if args.adb else ' (adb not on PATH)'}")
+    if not serials and not args.serial:
+        print(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
         return SKIP_RC
+    if len(serials) != 1:
+        # More than one phone without --serial, or the requested serial is
+        # absent: a gate the caller expects to run must not turn into a skip.
+        print(f"GATE android-device FAIL: need exactly one authorized adb device"
+              f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
+        return 1
     args.android_ndk = resolve_ndk(args.android_ndk)
     if not args.android_ndk:
         print("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")

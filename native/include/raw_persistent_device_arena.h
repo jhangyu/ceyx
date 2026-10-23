@@ -128,7 +128,8 @@ bool gpu_buffer_role_is_host_visible(GpuBufferRole role);
 // One device allocation, made through the backend's own API: Metal
 // newBufferWithLength:options: (Shared or Private), Vulkan vkCreateBuffer +
 // vkAllocateMemory (HOST_VISIBLE | HOST_COHERENT, or DEVICE_LOCAL). This is
-// the only per-API code of the arena and of the parameter cache.
+// the only per-API code of the arena, the parameter cache and (Vulkan) the
+// GPU-visible pool slots.
 struct GpuDeviceAllocation {
   uint64_t buffer = 0;      // id<MTLBuffer> | VkBuffer; 0 = none
   uint64_t memory = 0;      // VkDeviceMemory | 0
@@ -139,8 +140,10 @@ struct GpuDeviceAllocation {
 
 // Allocates `byte_count` bytes on the process GPU device. Returns false, with
 // `out` untouched, when no device exists or the backend refuses.
+// `host_alignment` (host-visible only; 0 = none) makes `out->host` a multiple
+// of it; the backend refuses when it cannot.
 bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
-                                  GpuDeviceAllocation *out);
+                                  GpuDeviceAllocation *out, size_t host_alignment = 0);
 // Frees the allocation (no-op on an empty one) and resets it. The caller
 // guarantees no queued GPU work still uses it, or (Metal) relies on a
 // committed command buffer retaining the buffer.
