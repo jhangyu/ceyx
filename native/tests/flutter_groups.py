@@ -11,8 +11,8 @@ so `flutter test` compiles and boots once per group:
 
 CLI (exit 0 = pass, 1 = fail):
   python3 native/tests/flutter_groups.py --group dart-hermetic
-  python3 native/tests/flutter_groups.py --group dart-dylib --build-dir native/build
-Importable: run_group(group, repo_root, build_dir, report_path) -> int.
+  python3 native/tests/flutter_groups.py --group dart-dylib [--library-dir native/build] [--out DIR]
+In-process: run_dart_hermetic(ctx) / run_dart_dylib(ctx) -> int (ctx = run_tests.GroupContext).
 Output is a pass only when flutter exits 0, every test succeeded, none was skipped,
 at least one test ran and exactly one suite (= one compile) was booted.
 """
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 GROUPS = {
     "dart-hermetic": "test/groups/hermetic_group_test.dart",
@@ -89,39 +90,40 @@ def _library_identity(library: Path) -> str:
     return "sha256=" + hashlib.sha256(library.read_bytes()).hexdigest()
 
 
-def run_group(group: str, repo_root: Path, build_dir: Path | None, report: Path) -> int:
-    plugin = repo_root / "plugin"
+def run_group(group: str, ctx) -> int:
+    """ctx fields: repo_root, build_dir (absolute Path), artifact_dir, env (dict),
+    emit(line), judge(item, rc, text, log) -> int, inner_skips (list)."""
+    emit = ctx.emit
+    plugin = ctx.repo_root / "plugin"
     entry = plugin / GROUPS[group]
     flutter = shutil.which("flutter")
     if flutter is None:
-        print(f"[GROUP {group}] FAIL: flutter not found on PATH")
+        emit(f"[GROUP {group}] FAIL: flutter not found on PATH")
         return 1
-    env = dict(os.environ)
+    env = dict(ctx.env)
     if group == "dart-hermetic":
         env.pop(ENV_BUILD_DIR, None)
         setup = ""
     else:
-        if build_dir is None:
-            print(f"[GROUP {group}] FAIL: --build-dir is required")
-            return 1
-        library = build_dir.resolve() / library_file_name()
+        library = ctx.build_dir / library_file_name()
         if not library.is_file():
-            print(f"[GROUP {group}] FAIL: built library missing: {library}")
+            emit(f"[GROUP {group}] FAIL: built library missing: {library}")
             return 1
-        env[ENV_BUILD_DIR] = str(build_dir.resolve())
+        env[ENV_BUILD_DIR] = str(ctx.build_dir)
         setup = f"dylib={library} {_library_identity(library)} "
     version = _capture([flutter, "--version", "--machine"])
     try:
         version = json.loads(version)["frameworkVersion"]
     except (ValueError, KeyError):
         version = "unknown"
-    print(f"[GROUP {group}] setup flutter={version} {setup}entry={entry}", flush=True)
+    emit(f"[GROUP {group}] setup flutter={version} {setup}entry={entry}")
 
     started = time.monotonic()
     rc = _run([flutter, "pub", "get"], plugin, env)
     if rc != 0:
-        print(f"[GROUP {group}] FAIL: flutter pub get exited {rc}")
+        emit(f"[GROUP {group}] FAIL: flutter pub get exited {rc}")
         return 1
+    report = ctx.artifact_dir / f"flutter_group_{group}.json"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.unlink(missing_ok=True)
     rc = _run([flutter, "test", str(entry.relative_to(plugin)), "--file-reporter", f"json:{report}"],
@@ -130,25 +132,47 @@ def run_group(group: str, repo_root: Path, build_dir: Path | None, report: Path)
 
     tests = {k: t for k, t in parse_dart_json(report).items() if not t["hidden"]}
     suites = {t["suite"] for t in tests.values()}
-    failed = [t for t in tests.values() if t["result"] != "success"]
     skipped = [t for t in tests.values() if t["skipped"]]
-    for t in failed + skipped:
-        print(f"::error::{group}: {t['name']} [{t['result']}{' skipped' if t['skipped'] else ''}]")
-    verdict = rc == 0 and tests and not failed and not skipped and len(suites) == 1
-    print(f"[GROUP {group}] {'PASS' if verdict else 'FAIL'} flutter_rc={rc} tests={len(tests)} "
-          f"failed={len(failed)} skipped={len(skipped)} suites={len(suites)} seconds={elapsed:.1f}", flush=True)
-    return 0 if verdict else 1
+    for t in skipped:
+        ctx.inner_skips.append((group, t["name"]))
+        emit(f"::error::{group}: skipped test is not allowed: {t['name']}")
+    failing = [t for t in tests.values() if t["result"] != "success"]
+    judged_bad = 0
+    for t in failing:
+        text = f"{t['name']} [{t['result']}] :: " + " | ".join(" ".join(e.split()) for e in t["errors"])
+        if ctx.judge(f"{group}::{t['name'][:80]}", 1, text, report) != 0:
+            emit(f"::error::{group}: {t['name']} [{t['result']}]")
+            judged_bad += 1
+    load_error = rc != 0 and not failing
+    ok = bool(tests) and not skipped and not judged_bad and not load_error and len(suites) == 1
+    emit(f"[GROUP {group}] {'PASS' if ok else 'FAIL'} flutter_rc={rc} tests={len(tests)} "
+         f"failed={len(failing)} unjudged_failures={judged_bad} skipped={len(skipped)} "
+         f"suites={len(suites)} seconds={elapsed:.1f}")
+    return 0 if ok else 1
+
+
+def run_dart_hermetic(ctx) -> int:
+    return run_group("dart-hermetic", ctx)
+
+
+def run_dart_dylib(ctx) -> int:
+    return run_group("dart-dylib", ctx)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--group", required=True, choices=sorted(GROUPS))
-    parser.add_argument("--build-dir", type=Path, help="native build directory (dart-dylib only)")
-    parser.add_argument("--report", type=Path, help="dart JSON report path")
-    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--library-dir", type=Path, default=None,
+                        help="native build directory (dart-dylib; default native/build)")
+    parser.add_argument("--out", type=Path, help="directory for the dart JSON report")
     args = parser.parse_args()
-    report = args.report or args.repo_root / "native" / "scripts" / "tmp" / f"flutter_group_{args.group}.json"
-    return run_group(args.group, args.repo_root, args.build_dir, report)
+    root = Path(__file__).resolve().parents[2]
+    out = (args.out or root / "native" / "scripts" / "tmp").resolve()
+    ctx = SimpleNamespace(
+        repo_root=root, build_dir=(args.library_dir or root / "native" / "build").resolve(),
+        artifact_dir=out, env=dict(os.environ), emit=lambda line: print(line, flush=True),
+        judge=lambda item, rc, text, log: rc, inner_skips=[])
+    return run_group(args.group, ctx)
 
 
 if __name__ == "__main__":

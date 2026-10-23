@@ -769,7 +769,7 @@ python3 native/tests/compare_psnr.py \
 # Dart/Flutter test groups (hermetic: no native library, dylib: built library
 # plus samples; the dylib group fails when either is missing)
 python3 native/tests/flutter_groups.py --group dart-hermetic
-python3 native/tests/flutter_groups.py --group dart-dylib --build-dir native/build
+python3 native/tests/flutter_groups.py --group dart-dylib --library-dir native/build
 ```
 
 `run_decode_matrix.py` auto-enables three additional harness cases whenever their binaries
