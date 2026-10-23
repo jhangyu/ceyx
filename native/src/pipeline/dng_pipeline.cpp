@@ -890,7 +890,7 @@ bool parseDngFile(ConcurrentDngHost &host,
 //     device and Stage4 reads it.
 //   Non-Bayer otherwise (or no device-resident Stage2): SDK Stage3 on the host,
 //     one upload, Stage4.
-// The env route switches only pick the host step for an input the device
+// Test selectors: the env route switches (DNG_FUSED_DEMOSAIC_WARP, DNG_STAGE3_STAGE4_DEVICE_HANDOFF, DNG_STAGE2_STAGE4_DEVICE_HANDOFF) only force the host step for an input the device
 // route could serve. A failure on any route is a decode error.
 bool decodeStages(ConcurrentDngHost &host,
                   const PipelineConfig &config,
