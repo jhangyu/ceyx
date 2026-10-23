@@ -23,14 +23,13 @@ enum CeyxImageFormat {
 /// The pixel layout a DECODE produces. It is NOT the encode container
 /// format, which is [CeyxImageFormat] above.
 ///
-/// FROZEN by T12.0 (mem8 v3 campaign, Phase P0). Four tasks consume this
-/// shape — T12 (kernel arms), T13 (converter), T14 (binding), T15a (Halcyon
-/// seam); a consumer that needs it changed stops and reports rather than
-/// editing it.
+/// FROZEN contract. The kernel arms, the converter, the binding and the
+/// host-app seam all consume this shape; a consumer that needs it changed
+/// stops and reports rather than editing it.
 ///
-/// ADDITIVE: [rgba8] is the historical behaviour and remains ceyx's default
-/// (R-B). Halcyon overrides the default to [yuv420] on its own side
-/// (R-A/R-L); ceyx does not change its default for other consumers.
+/// ADDITIVE: [rgba8] is the historical behaviour and remains ceyx's default.
+/// Halcyon overrides the default to [yuv420] on its own side;
+/// ceyx does not change its default for other consumers.
 ///
 /// Values are append-only and are never renumbered — they cross the FFI
 /// boundary as the `int32_t output_format` argument.
@@ -53,8 +52,8 @@ enum CeyxOutputFormat {
 /// Bytes a decode of [width] x [height] in [format] occupies.
 ///
 /// Dart mirror of `ceyx_output_format_byte_count` (raw_ffi_api.h) and part of
-/// T12.0's frozen contract, not a convenience: T15's slot sizing and T14's
-/// binding call THIS function. A caller that open-codes the arithmetic is a
+/// the frozen contract, not a convenience: slot sizing and the binding
+/// call THIS function. A caller that open-codes the arithmetic is a
 /// defect by contract.
 ///
 /// * [CeyxOutputFormat.rgba8]: `w*h*4`

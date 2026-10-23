@@ -55,7 +55,7 @@ class DngImage implements Finalizable {
   /// [rgbaData] reachable for as long as it uses the address.
   final int nativeAddress;
 
-  /// WP6: how this frame's native buffer goes back to `CeyxNativeBufferPool`.
+  /// How this frame's native buffer goes back to `CeyxNativeBufferPool`.
   /// Set by the pool path that allocated it; null for every Dart-heap-backed
   /// decode and for every buffer whose sole owner is a `NativeFinalizer`, where
   /// null means "nothing to release", never "leak".
@@ -93,7 +93,7 @@ class DngImage implements Finalizable {
   double get totalMs => decodeMs + processMs;
 }
 
-/// W5 (M-6): Dart mirror of the C enum DngErrorCode (dng_error_codes.h).
+/// Dart mirror of the C enum DngErrorCode (dng_error_codes.h).
 /// Any value change in the C header MUST be reflected here.
 ///
 /// Note: warmup uses its own -1/-2 return scale (not this enum).
@@ -109,12 +109,12 @@ abstract final class DngErrorCode {
   static const int rgbaAllocFailed = -7; // FFI layer only
   static const int ol2DispatchFailed = -8;
 
-  /// R4 WP10: the caller-provided destination buffer was null, zero-capacity,
+  /// The caller-provided destination buffer was null, zero-capacity,
   /// or shorter than width*height*4. Reported BEFORE any pixel work, with
   /// width/height filled in so the caller can re-acquire at the exact extent.
   static const int dstTooSmall = -9;
 
-  /// R4 WP10: the output-extent probe reported success but produced a zero
+  /// The output-extent probe reported success but produced a zero
   /// extent.
   static const int probeFailed = -10;
   static const int stdException = -100;
@@ -132,13 +132,13 @@ class DngDecodeException implements Exception {
   String toString() => 'DngDecodeException($errorCode): $message';
 }
 
-/// R4 WP10: Dart mirror of `enum CeyxDecodeIntoError`
+/// Dart mirror of `enum CeyxDecodeIntoError`
 /// (`native/include/ceyx_decode_into.h`), the format-agnostic decode-into
 /// layer's own error scale.
 ///
 /// Deliberately DISJOINT from both the DNG scale (0..-101,
 /// `dng_error_codes.h`) and the RAW scale (-201..-212,
-/// `raw_pipeline_contract.h:112-125`), so a Dart caller can tell WHICH layer
+/// `raw_pipeline_contract.h`), so a Dart caller can tell WHICH layer
 /// spoke without knowing which route the native side took. Any value change in
 /// the C header MUST be reflected here, same rule [DngErrorCode] carries.
 abstract final class CeyxDecodeIntoError {
@@ -156,7 +156,7 @@ abstract final class CeyxDecodeIntoError {
   static const int probeFailed = -303;
 }
 
-/// R4 WP10: the destination buffer handed to [DngDecoderService
+/// The destination buffer handed to [DngDecoderService
 /// .decodeIntoPointer] was too small. Carries the extent the NATIVE layer
 /// reported, so the caller's retry is exact rather than a guess.
 ///
@@ -249,7 +249,7 @@ class _DecodeWorkerResult {
 class DngDecoderService {
   late final DngNativeBindings _bindings;
   // Service-owned finalizer, lazily created on the first _decodeZeroCopy call.
-  // WP2: the service-owned `NativeFinalizer` that used to free a
+  // The service-owned `NativeFinalizer` that used to free a
   // dylib-allocated RGBA buffer is GONE. No decode route allocates through the
   // dylib any more, so that class of buffer does not exist; reclaim is the
   // pool's, via DngImage.releaseToPool() with `_poolSafetyNet` as the backstop
@@ -324,7 +324,7 @@ class DngDecoderService {
     if (result != 0) {
       throw DngDecodeException(result, 'Native warmup failed');
     }
-    // WP6: replaces the native warmup's step-2 pool touch
+    // Replaces the native warmup's former pool touch
     // (warmPipelinePoolsForSize), deleted with the native pools. The pages
     // that matter are now the Dart pool's, so the Dart pool commits them.
     // Run on the CALLING isolate (not the spawned worker above):
@@ -332,7 +332,7 @@ class DngDecoderService {
     await CeyxNativeBufferPool.shared.warmUpFor(width * height * 4);
   }
 
-  /// R3-3: Set the VkPipelineCache persistence file path (Android/Vulkan only).
+  /// Set the VkPipelineCache persistence file path (Android/Vulkan only).
   ///
   /// Call BEFORE [warmupForSize] / the first decode with a writable per-app
   /// path (e.g. `<cacheDir>/dng_vk_pipeline.cache`). Native state is
@@ -350,7 +350,7 @@ class DngDecoderService {
     }
   }
 
-  /// R3-3: Pipeline-cache status bitmask for diagnostics/evidence:
+  /// Pipeline-cache status bitmask for diagnostics/evidence:
   /// 1 = enabled, 2 = cache object exists, 4 = cache file was loaded at
   /// startup (cross-launch hit), 8 = unsaved data pending. -1 = unsupported.
   int get pipelineCacheStatus {
@@ -455,17 +455,17 @@ class DngDecoderService {
     }
   }
 
-  /// R4 WP10: metadata-only output-extent probe.
+  /// Metadata-only output-extent probe.
   ///
   /// FORMAT-AGNOSTIC BY CONSTRUCTION — there is deliberately no route switch
-  /// here (AC16.1). The native entry routes on `raw_probe_file`: a DNG takes
+  /// here. The native entry routes on `raw_probe_file`: a DNG takes
   /// the DNG metadata probe, a generic-RAW file takes the LibRaw one, and both
   /// skip their pipeline's expensive step.
   ///
   /// Returns null when this build has no decoder for the format (`kCeyxErrFormatUnsupportedInBuild`), or when the
   /// probe fails — callers then fall back to the self-allocating adoption sink
   /// rather than guessing a size. A guess would be sized wrong on the non-Bayer
-  /// downgrade (G4) or on a format whose geometry moves during unpack (R11.1).
+  /// downgrade or on a format whose geometry moves during unpack.
   ///
   /// Must only be called on a worker isolate.
   /// Test seam: when set, [probeOutputSize] answers this instead of asking the
@@ -483,24 +483,24 @@ class DngDecoderService {
     if (override != null) return override;
     final probe = _bindings.ceyxProbeOutputSize;
 
-    final pathPtr = filePath.toNativeUtf8();
-    final wPtr = calloc<Int32>();
-    final hPtr = calloc<Int32>();
+    final pathPointer = filePath.toNativeUtf8();
+    final widthPointer = calloc<Int32>();
+    final heightPointer = calloc<Int32>();
     try {
-      final rc = probe(pathPtr.cast(), maxDim ?? 0, wPtr, hPtr);
-      if (rc != 0 || wPtr.value <= 0 || hPtr.value <= 0) return null;
-      return (width: wPtr.value, height: hPtr.value);
+      final rc = probe(pathPointer.cast(), maxDim ?? 0, widthPointer, heightPointer);
+      if (rc != 0 || widthPointer.value <= 0 || heightPointer.value <= 0) return null;
+      return (width: widthPointer.value, height: heightPointer.value);
     } finally {
-      calloc.free(wPtr);
-      calloc.free(hPtr);
-      malloc.free(pathPtr);
+      calloc.free(widthPointer);
+      calloc.free(heightPointer);
+      malloc.free(pathPointer);
     }
   }
 
-  /// R4 WP10: pointer-transfer decode INTO the caller's buffer at
+  /// Pointer-transfer decode INTO the caller's buffer at
   /// [dstAddress] ([dstCapacity] bytes).
   ///
-  /// FORMAT-AGNOSTIC BY CONSTRUCTION — no route switch here either (AC16.1);
+  /// FORMAT-AGNOSTIC BY CONSTRUCTION — no route switch here either;
   /// the native entry routes internally, which is why one binding serves both
   /// a `.dng` and an `.arw`.
   ///
@@ -512,7 +512,7 @@ class DngDecoderService {
   /// Throws [DngBufferTooSmallException] when the native layer refuses the
   /// buffer, carrying the extent IT reported so the caller's re-acquire is
   /// exact. That refusal happens before any pixel work on the DNG route; on
-  /// the RAW route it costs an unpack (AMENDMENT 2b A2.11 Q1), which is why
+  /// the RAW route it costs an unpack, which is why
   /// the probe — not the refusal — is the primary sizing mechanism.
   ///
   /// Must only be called on a worker isolate.
@@ -528,23 +528,23 @@ class DngDecoderService {
     }
     final decodeInto = _bindings.ceyxDecodeIntoBuffer;
 
-    final pathPtr = filePath.toNativeUtf8();
-    Pointer<DngResult> resultPtr = nullptr;
+    final pathPointer = filePath.toNativeUtf8();
+    Pointer<DngResult> resultPointer = nullptr;
     try {
-      resultPtr = decodeInto(
-        pathPtr.cast(),
+      resultPointer = decodeInto(
+        pathPointer.cast(),
         maxDim ?? 0,
         Pointer<Uint8>.fromAddress(dstAddress),
         dstCapacity,
       );
-      if (resultPtr != nullptr &&
-          resultPtr.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
+      if (resultPointer != nullptr &&
+          resultPointer.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
         // ONE "too small" code for ONE entry pair, so the retry stays
         // route-agnostic — which is what lets the pool's kMsgResize handler
         // stay route-agnostic too.
         throw DngBufferTooSmallException(
-          resultPtr.ref.width,
-          resultPtr.ref.height,
+          resultPointer.ref.width,
+          resultPointer.ref.height,
         );
       }
       // Reused UNCHANGED. It clears result.rgbaData before returning, which is
@@ -553,19 +553,19 @@ class DngDecoderService {
       //
       // `isRaw: false` is NOT a claim that the file is a DNG — this entry is
       // format-agnostic and Dart deliberately does not know the route
-      // (AC16.1). It is safe because `_throwDecodeError` discriminates on the
+      // It is safe because `_throwDecodeError` discriminates on the
       // CODE as well: `if (isRaw || RawErrorCode.isRawError(code))`, and the
       // two scales are disjoint by contract, so a RAW failure still raises a
       // RawDecodeException. The only behavioural difference is for a null
       // result or a null buffer WITH a success code, where the generic
       // DngDecodeException is raised instead of the RAW-flavoured one; both
       // are decode failures and callers treat any throw identically.
-      return _finishPointerTransfer(resultPtr, isRaw: false);
+      return _finishPointerTransfer(resultPointer, isRaw: false);
     } finally {
-      if (resultPtr != nullptr) {
-        _bindings.dngFreeResult(resultPtr);
+      if (resultPointer != nullptr) {
+        _bindings.dngFreeResult(resultPointer);
       }
-      malloc.free(pathPtr);
+      malloc.free(pathPointer);
     }
   }
 
@@ -689,24 +689,24 @@ class DngDecoderService {
     }
     final decodeIntoOriented = _bindings.ceyxDecodeIntoBufferOriented;
 
-    final pathPtr = filePath.toNativeUtf8();
-    Pointer<DngResult> resultPtr = nullptr;
+    final pathPointer = filePath.toNativeUtf8();
+    Pointer<DngResult> resultPointer = nullptr;
     try {
-      resultPtr = decodeIntoOriented(
-        pathPtr.cast(),
+      resultPointer = decodeIntoOriented(
+        pathPointer.cast(),
         maxDim ?? 0,
         Pointer<Uint8>.fromAddress(dstAddress),
         dstCapacity,
         exifOrientation,
       );
-      if (resultPtr != nullptr &&
-          resultPtr.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
+      if (resultPointer != nullptr &&
+          resultPointer.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
         throw DngBufferTooSmallException(
-          resultPtr.ref.width,
-          resultPtr.ref.height,
+          resultPointer.ref.width,
+          resultPointer.ref.height,
         );
       }
-      final transfer = _finishPointerTransfer(resultPtr, isRaw: false);
+      final transfer = _finishPointerTransfer(resultPointer, isRaw: false);
       final width = transfer[1] as int;
       final height = transfer[2] as int;
 
@@ -726,14 +726,14 @@ class DngDecoderService {
 
       return <Object?>[...transfer, appliedOrientation];
     } finally {
-      if (resultPtr != nullptr) {
-        _bindings.dngFreeResult(resultPtr);
+      if (resultPointer != nullptr) {
+        _bindings.dngFreeResult(resultPointer);
       }
-      malloc.free(pathPtr);
+      malloc.free(pathPointer);
     }
   }
 
-  /// mem8 T14: the FORMAT-TAKING decode-into entry (T12.0's frozen contract).
+  /// The FORMAT-TAKING decode-into entry (part of the frozen format contract).
   ///
   /// One method for both orientations, because the native side has one
   /// format-taking pair and the orientation argument is what selects between
@@ -758,16 +758,16 @@ class DngDecoderService {
     final decodeFormat = _bindings.ceyxDecodeIntoBufferFormat;
     final decodeOrientedFormat = _bindings.ceyxDecodeIntoBufferOrientedFormat;
 
-    final pathPtr = filePath.toNativeUtf8();
-    Pointer<DngResult> resultPtr = nullptr;
+    final pathPointer = filePath.toNativeUtf8();
+    Pointer<DngResult> resultPointer = nullptr;
     try {
       // out_planes is NULL by contract-permitted choice: the layout is fixed
       // (tightly packed, plane order Y/Cb/Cr, chroma ceil(w/2) x ceil(h/2)),
       // so the descriptor would restate what ceyxOutputFormatByteCount
       // already computes — a second source of truth for one shape.
-      resultPtr = oriented
+      resultPointer = oriented
           ? decodeOrientedFormat(
-              pathPtr.cast(),
+              pathPointer.cast(),
               maxDim ?? 0,
               Pointer<Uint8>.fromAddress(dstAddress),
               dstCapacity,
@@ -776,21 +776,21 @@ class DngDecoderService {
               nullptr,
             )
           : decodeFormat(
-              pathPtr.cast(),
+              pathPointer.cast(),
               maxDim ?? 0,
               Pointer<Uint8>.fromAddress(dstAddress),
               dstCapacity,
               format.value,
               nullptr,
             );
-      if (resultPtr != nullptr &&
-          resultPtr.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
+      if (resultPointer != nullptr &&
+          resultPointer.ref.errorCode == CeyxDecodeIntoError.dstTooSmall) {
         throw DngBufferTooSmallException(
-          resultPtr.ref.width,
-          resultPtr.ref.height,
+          resultPointer.ref.width,
+          resultPointer.ref.height,
         );
       }
-      final transfer = _finishPointerTransfer(resultPtr, isRaw: false);
+      final transfer = _finishPointerTransfer(resultPointer, isRaw: false);
       if (!oriented) return transfer;
 
       final appliedOrientation = selfVerifiedAppliedOrientation(
@@ -803,10 +803,10 @@ class DngDecoderService {
       );
       return <Object?>[...transfer, appliedOrientation];
     } finally {
-      if (resultPtr != nullptr) {
-        _bindings.dngFreeResult(resultPtr);
+      if (resultPointer != nullptr) {
+        _bindings.dngFreeResult(resultPointer);
       }
-      malloc.free(pathPtr);
+      malloc.free(pathPointer);
     }
   }
 
@@ -817,32 +817,32 @@ class DngDecoderService {
       initialize();
     }
 
-    final pathPtr = filePath.toNativeUtf8();
+    final pathPointer = filePath.toNativeUtf8();
     final outBuffer = calloc<Pointer<Uint8>>();
     final outSize = calloc<Int32>();
 
     try {
       final result = _bindings.extractPreviewJpeg(
-        pathPtr.cast(),
+        pathPointer.cast(),
         outBuffer.cast(),
         outSize.cast(),
       );
 
       if (result == 0 && outBuffer.value != nullptr && outSize.value > 0) {
-        final bufferPtr = outBuffer.value;
+        final bufferPointer = outBuffer.value;
         final size = outSize.value;
 
         // Copy bytes to a Dart Uint8List
-        final bytes = Uint8List.fromList(bufferPtr.asTypedList(size));
+        final bytes = Uint8List.fromList(bufferPointer.asTypedList(size));
 
         // Free the native buffer
-        _bindings.freeBuffer(bufferPtr.cast());
+        _bindings.freeBuffer(bufferPointer.cast());
 
         return bytes;
       }
       return null;
     } finally {
-      malloc.free(pathPtr);
+      malloc.free(pathPointer);
       calloc.free(outBuffer);
       calloc.free(outSize);
     }
@@ -893,7 +893,6 @@ class DngDecoderService {
   /// this service's [NativeFinalizer]; sending it to another isolate transfers
   /// neither the finalizer nor the native ownership, risking use-after-free.
   /// Use [decodeOnWorker] instead when the result must cross isolate boundaries.
-  /// (See also: Gotcha #45, memory.md — NativeFinalizer lifecycle.)
   ///
   /// Throws [DngDecodeException] on failure.
   DngImage decode(String filePath) {
@@ -927,14 +926,14 @@ class DngDecoderService {
     return service._decodeToTransferable(filePath, maxDim: maxDim);
   }
 
-  /// WP2: this isolate's pool. A Dart `static final` initialises once PER
+  /// This isolate's pool. A Dart `static final` initialises once PER
   /// ISOLATE, so an in-isolate decode gets its own free list while the native
-  /// addresses stay process-global — which is exactly the ownership model this
-  /// campaign wants: every live address belongs to the pool of the isolate
+  /// addresses stay process-global — which is exactly the ownership model wanted:
+  /// every live address belongs to the pool of the isolate
   /// that acquired it.
   CeyxNativeBufferPool get _buffers => CeyxNativeBufferPool.shared;
 
-  /// WP2 safety net for a service-decoded frame, mirroring the decode pool's
+  /// Safety net for a service-decoded frame, mirroring the decode pool's
   /// (`decode_pool.dart`). A pooled buffer is meant to come back through
   /// `DngImage.releaseToPool()`; this catches the callers that forget, and its
   /// reclaim is counted separately so a test can assert it never fired.
@@ -948,7 +947,7 @@ class DngDecoderService {
 
   /// Probes the output extent and checks out a buffer for it, SYNCHRONOUSLY.
   ///
-  /// WP2 decision, recorded because it is the one place the synchronous public
+  /// Decision recorded because it is the one place the synchronous public
   /// API forces a shape the async path does not need: [decode] cannot await, so
   /// it uses [CeyxNativeBufferPool.acquireOrNull] and, when the pool is at its
   /// cap, allocates and hands the address straight to [adoptUnpooled]. The
@@ -990,7 +989,7 @@ class DngDecoderService {
   /// what `DngBufferTooSmallException` reports, and the pool treats it as
   /// routine. Without a retry here the same disagreement came out of the PUBLIC
   /// synchronous API as a hard error, which would be a new way for a photo that
-  /// opens today to stop opening (contract R-A). The refusal carries native's
+  /// opens today to stop opening. The refusal carries native's
   /// own extent, so the second attempt is sized exactly, and a second refusal
   /// stays an error rather than looping.
   ///
@@ -1040,9 +1039,9 @@ class DngDecoderService {
       _buffers.acquireOrNull(bytes) ??
       _buffers.adoptUnpooled(malloc<Uint8>(bytes).address, bytes);
 
-  /// WP2: probe -> pool acquire -> decode-into, replacing the dylib's
+  /// Probe -> pool acquire -> decode-into, replacing the dylib's
   /// allocating legacy DNG entry. The public signature of [decode] is
-  /// unchanged (R-C), only what allocates underneath it.
+  /// unchanged, only what allocates underneath it.
   DngImage _decodeZeroCopy(String filePath, {bool isRaw = false}) {
     if (!_initialized) {
       initialize();
@@ -1053,7 +1052,7 @@ class DngDecoderService {
 
   /// Generic-RAW twin of [_decodeZeroCopy].
   ///
-  /// WP2: `ceyx_decode_into_buffer` is format-agnostic (it routes on the
+  /// `ceyx_decode_into_buffer` is format-agnostic (it routes on the
   /// container, exactly as the probe does), so this is the identical body. It
   /// stays a separate named method so [decode]'s route switch is unchanged.
   DngImage _decodeRawZeroCopy(String filePath) {
@@ -1095,7 +1094,7 @@ class DngDecoderService {
 
   /// Map a native `DngResult.error_code` onto the right exception type.
   /// RAW codes (<= -201) are disjoint from DNG codes by contract
-  /// (raw_pipeline_contract.h:12-13).
+  /// (raw_pipeline_contract.h).
   Never _throwDecodeError(int code, {required bool isRaw}) {
     if (isRaw || RawErrorCode.isRawError(code)) {
       throw RawDecodeException(
@@ -1156,7 +1155,7 @@ class DngDecoderService {
     }
   }
 
-  /// WP2: probe -> pool acquire -> decode-into -> COPY into Dart-owned bytes,
+  /// Probe -> pool acquire -> decode-into -> COPY into Dart-owned bytes,
   /// then return the pool buffer. The copy is the point of this route (the
   /// bytes must cross an isolate boundary), so the native buffer's job ends
   /// with the call and the slot goes straight back — in a `finally`, so a
@@ -1205,7 +1204,7 @@ class DngDecoderService {
   // (`decodeOnWorker` still uses them byte-for-byte) and must not change shape.
   // Only the finish step differs.
 
-  /// WP2: probe -> pool acquire -> decode-into, shipping the ADDRESS onward.
+  /// Probe -> pool acquire -> decode-into, shipping the ADDRESS onward.
   /// Unlike the transferable arms this must NOT release: ownership travels with
   /// the payload, exactly as it did when the dylib allocated it. The receiver
   /// owns the reclaim — for an address acquired on this isolate that means
@@ -1229,10 +1228,10 @@ class DngDecoderService {
   /// ladder as [_finishTransferable]; the only difference is the finish step,
   /// which hands the raw address over instead of copying the bytes.
   List<Object?> _finishPointerTransfer(
-    Pointer<DngResult> resultPtr, {
+    Pointer<DngResult> resultPointer, {
     required bool isRaw,
   }) {
-    if (resultPtr == nullptr) {
+    if (resultPointer == nullptr) {
       if (isRaw) {
         throw RawDecodeException(
           RawErrorCode.allocationFailed,
@@ -1243,7 +1242,7 @@ class DngDecoderService {
       throw DngDecodeException(-1, 'Native function returned null');
     }
 
-    final result = resultPtr.ref;
+    final result = resultPointer.ref;
 
     if (result.errorCode != 0) {
       _throwDecodeError(result.errorCode, isRaw: isRaw);
@@ -1277,7 +1276,7 @@ class DngDecoderService {
     ];
   }
 
-  // W5 (M-6): messages aligned with unified DngErrorCode enum.
+  // Messages aligned with unified DngErrorCode enum.
   String _messageForErrorCode(int code) {
     switch (code) {
       case DngErrorCode.nullPath:

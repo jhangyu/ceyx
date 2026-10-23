@@ -1,5 +1,4 @@
 // Shared worker-isolate body of CeyxStillDecoderService
-// (T8, 2026-10-02 techdebt campaign).
 //
 // Library-internal: ceyx.dart exports nothing from this file. The two public
 // services stay thin facades that keep their own names, signatures, exception
