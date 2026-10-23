@@ -41,6 +41,7 @@
 #include "dng_render_halide.h"
 #include "dng_warp_halide.h"
 #include "dng_halide_device.h"
+#include "gpu_host_memory.h"
 #include "raw_persistent_device_arena.h"
 
 namespace {
@@ -688,7 +689,8 @@ bool dispatchBayerStage3(dng_host &host,
                          dng_negative &negative,
                          const PipelineConfig &config,
                          DngPipelineStage3Timing *timing,
-                         BayerStage3OnDevice &stage3) {
+                         BayerStage3OnDevice &stage3,
+                         bool host_step_follows) {
   if (!requireGpuBackend("Stage3")) {
     return false;
   }
@@ -726,7 +728,10 @@ bool dispatchBayerStage3(dng_host &host,
   const auto dispatchStart = Clock::now();
   stage3.handle = dng_stage3_device_dispatch(
       stage2Ptr, static_cast<int>(width), static_cast<int>(height),
-      fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY);
+      fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
+      ceyx::raw_persistent_device_arena_for_current_lane(),
+      /*stage3_stays_on_device=*/!host_step_follows && !stage3.opcodes_on_host &&
+          config.route.stage3_stage4_device_handoff);
   if (timing) {
     const double ms = std::chrono::duration<double, std::milli>(
                           Clock::now() - dispatchStart)
@@ -836,7 +841,8 @@ bool runStage3WithConfig(dng_host &host,
   }
   const auto start = Clock::now();
   BayerStage3OnDevice stage3;
-  if (!dispatchBayerStage3(host, negative, config, timing, stage3) ||
+  if (!dispatchBayerStage3(host, negative, config, timing, stage3,
+                           /*host_step_follows=*/true) ||
       !runStage3HostStep(host, negative, stage3, timing)) {
     return false;
   }
@@ -965,7 +971,8 @@ bool decodeStages(ConcurrentDngHost &host,
   bool stage4Ok = false;
   if (isBayer) {
     BayerStage3OnDevice stage3;
-    if (!dispatchBayerStage3(host, negative, config, &stage3Timing, stage3)) {
+    if (!dispatchBayerStage3(host, negative, config, &stage3Timing, stage3,
+                             /*host_step_follows=*/false)) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }
@@ -1093,15 +1100,19 @@ static void prewarmStage3And4ForSize(int32_t width, int32_t height) {
   // calloc: the zero pages arrive lazily on first touch (the upload).
   std::unique_ptr<uint16_t, decltype(&std::free)> mosaic(
       static_cast<uint16_t *>(std::calloc(pixels, sizeof(uint16_t))), &std::free);
-  std::unique_ptr<uint8_t[]> scratch(new (std::nothrow) uint8_t[pixels * 4]);
-  if (!mosaic || !scratch) return;
+  // A pool slot, so the prewarm takes the production destination arm.
+  ceyx::GpuHostAllocation scratch{};
+  if (!mosaic || !ceyx::gpu_host_memory_allocate(pixels * 4, &scratch)) return;
   const WarpRectilinearParams identity = identityWarpRectilinearParams();
   DngStage3DeviceHandle *stage3 = dng_stage3_device_dispatch(
-      mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0);
-  if (stage3 == nullptr) return;
-  dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width,
-                                     height, scratch.get(), pixels * 4);
-  dng_stage3_device_release(stage3);
+      mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0,
+      /*arena=*/nullptr, /*stage3_stays_on_device=*/true);
+  if (stage3 != nullptr) {
+    dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width, height,
+                                       static_cast<uint8_t *>(scratch.host), pixels * 4);
+    dng_stage3_device_release(stage3);
+  }
+  ceyx::gpu_host_memory_free(scratch.host);
 }
 
 bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {

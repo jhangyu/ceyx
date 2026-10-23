@@ -475,8 +475,17 @@ int raw_device_arena_copy(halide_buffer_t *source, halide_buffer_t *destination)
   const int result =
       halide_buffer_copy(nullptr, source, destination->device_interface, destination);
   if (result == halide_error_code_success) {
-    gpu_transfer_note(GpuTransferKind::kDeviceToDevice,
-                      static_cast<uint64_t>(destination->size_in_bytes()));
+    // Counted by residency. A device-only region binds only to a buffer with
+    // no CPU address (see RESIDENCY ROLES), so a CPU address marks host-visible
+    // memory: host-visible -> device-only is an upload, device-only ->
+    // host-visible a readback, anything else a device-to-device copy.
+    const bool source_host_visible = source->host != nullptr;
+    const bool destination_host_visible = destination->host != nullptr;
+    const GpuTransferKind kind =
+        source_host_visible && !destination_host_visible   ? GpuTransferKind::kHostToDevice
+        : !source_host_visible && destination_host_visible ? GpuTransferKind::kDeviceToHost
+                                                           : GpuTransferKind::kDeviceToDevice;
+    gpu_transfer_note(kind, static_cast<uint64_t>(destination->size_in_bytes()));
   }
   return result;
 }

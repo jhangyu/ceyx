@@ -48,14 +48,22 @@ struct halide_buffer_t;
 // (host == nullptr), owned by the handle. `src_bayer` must stay valid until
 // the handle is released. `red_x` / `red_y` are the CFA phase (see
 // dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
+// `arena` (the calling lane's, may be nullptr) holds the upload of the mosaic
+// and, when `stage3_stays_on_device` (Stage4 reads the output on the device,
+// no host step), the output itself; without it Halide allocates both.
 // Returns nullptr when the dispatch fails.
 struct DngStage3DeviceHandle;
+namespace ceyx {
+class RawPersistentDeviceArena;
+}
 DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   int width,
                                                   int height,
                                                   const WarpRectilinearParams* warp,
                                                   int red_x,
-                                                  int red_y);
+                                                  int red_y,
+                                                  ceyx::RawPersistentDeviceArena* arena,
+                                                  bool stage3_stays_on_device);
 
 // The device-resident Stage3 buffer (device-dirty; the GPU may still be
 // writing it). Valid until dng_stage3_device_release.

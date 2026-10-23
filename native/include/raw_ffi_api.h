@@ -372,42 +372,6 @@ int32_t ceyx_debug_dng_slot_residency_counters(
     uint64_t *out_physical_slots);
 
 /* ===================================================================== */
-/* Zero-copy capability probe.                                            */
-/*                                                                        */
-/* DEBUG/PROBE API, same category as the two probes above: NOT part of     */
-/* the Dart-visible surface and nothing is added to DngResult. Defined in  */
-/* native/src/ffi/raw_ffi_api.cpp (this route's own FFI unit).           */
-/*                                                                        */
-/* out_unified_memory / out_memory_model_override report the CURRENT      */
-/* process GPU capability record (gpu_capability.h), not a                */
-/* per-decode delta: out_unified_memory is the effective unified-memory    */
-/* answer every residency decision reads; out_memory_model_override        */
-/* mirrors ceyx::GpuMemoryModelOverride by value (0=none,                  */
-/* 1=forced discrete). out_unified_memory reads 0 until a decode has     */
-/* selected a device. The three counters are PROCESS-WIDE totals since   */
-/* process start, read as deltas by the gates exactly like the two probes */
-/* above:                                                                 */
-/*   - out_destination_wrap_count: decodes that wrapped the caller's own   */
-/*     destination buffer (unified-wrapped path);                         */
-/*   - out_destination_alignment_degradation_count: decodes that hit the   */
-/*     alignment degradation (unified-degraded path: arena dst + one       */
-/*     final memcpy);                                                     */
-/*   - out_source_mosaic_wrap_count: decodes that wrapped the arena source */
-/*     region instead of letting Halide upload it.                        */
-/*                                                                        */
-/* Null-pointer convention:                                              */
-/* individual out-pointers may be null and                               */
-/* are then skipped; returns 0 if at least one was filled, -1 only when    */
-/* ALL five are null. */
-/* ===================================================================== */
-int32_t ceyx_debug_zero_copy_capability_counters(
-    int32_t *out_unified_memory,
-    int32_t *out_memory_model_override,
-    uint64_t *out_destination_wrap_count,
-    uint64_t *out_destination_alignment_degradation_count,
-    uint64_t *out_source_mosaic_wrap_count);
-
-/* ===================================================================== */
 /* Stage-4 RGBA8 destination-scratch probe.                              */
 /*                                                                        */
 /* DEBUG/PROBE API, same category as the probes above: NOT part of the    */

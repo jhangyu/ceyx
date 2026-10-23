@@ -4,12 +4,16 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "HalideBuffer.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_warp.h"
+#include "device_source_upload.h"
 #include "dng_halide_device.h"
+#include "gpu_transfer_counters.h"
+#include "raw_persistent_device_arena.h"
 #include "rectilinear_warp.h"
 
 #include <dng_host.h>
@@ -326,6 +330,7 @@ bool runWarpHalideAot(const uint16_t* src_interleaved_rgb,
                                     tile_grid.tiles_y);
 
     src_buf.set_host_dirty();
+    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice, src_buf.size_in_bytes());
     tile_bounds_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
 
@@ -348,21 +353,26 @@ bool runWarpHalideAot(const uint16_t* src_interleaved_rgb,
     if (result != 0) {
         return false;
     }
-    return dst_buf.copy_to_host() == 0;
+    if (dst_buf.copy_to_host() != 0) return false;
+    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost, dst_buf.size_in_bytes());
+    return true;
 }
 
 }  // namespace
 
-// The Stage3 output lives only on the device: host == nullptr, allocated
-// here, freed when the handle is released (or earlier by the Stage4 runner,
+// The Stage3 output lives only on the device: host == nullptr, bound to the
+// lane arena region or allocated here, detached or freed when the handle is
+// released (or earlier by the Stage4 runner,
 // which frees a consumed source; the Buffer then sees device == 0).
 struct DngStage3DeviceHandle {
     WarpRectilinearParams warp_params;
     std::unique_ptr<TileClippingGrid> tile_grid;
     std::unique_ptr<WarpCoefficientBuffers> coefficients;
-    Buffer<uint16_t> src_buf;
+    ceyx::DeviceSourceUpload source;
     Buffer<int32_t> tile_bounds_buf;
+    // Declared before its binding, so the binding detaches first.
     Buffer<uint16_t> dst_buf;
+    std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
 };
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
@@ -456,26 +466,44 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   int height,
                                                   const WarpRectilinearParams* warp,
                                                   int red_x,
-                                                  int red_y) {
+                                                  int red_y,
+                                                  ceyx::RawPersistentDeviceArena* arena,
+                                                  bool stage3_stays_on_device) {
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
     if (!src_bayer || width <= 0 || height <= 0 || device_interface == nullptr) {
         return nullptr;
     }
 
     auto handle = std::make_unique<DngStage3DeviceHandle>();
-    handle->src_buf = Buffer<uint16_t>(const_cast<uint16_t*>(src_bayer), width, height);
-    handle->src_buf.set_host_dirty();
+    // The dense mosaic, staged and uploaded the same way as the RAW route.
+    const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
+    const halide_dimension_t source_shape[2] = {{0, width, 1, 0}, {0, height, width, 0}};
+    handle->source.stage(arena, src_bayer, row_bytes, static_cast<uint32_t>(height), 2,
+                         source_shape, row_bytes * static_cast<size_t>(height));
+    if (handle->source.upload() != 0) {
+        return nullptr;
+    }
     // Interleaved RGB16 with no host allocation. A pipeline output with
     // host == nullptr AND device == 0 is a bounds query, so the device side is
-    // allocated before the kernel runs.
+    // bound (lane arena region) or allocated before the kernel runs. The arena
+    // region is device-only on a discrete device, so it serves only a Stage3
+    // that Stage4 reads on the device; the OpcodeList3 host step copies the
+    // Halide allocation back instead.
     handle->dst_buf = Buffer<uint16_t>::make_interleaved(nullptr, width, height, 3);
-    if (handle->dst_buf.device_malloc(device_interface) != 0) {
+    if (arena != nullptr && stage3_stays_on_device) {
+        handle->dst_binding.emplace(arena, handle->dst_buf.raw_buffer(),
+                                    ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region,
+                                    handle->dst_buf.size_in_bytes());
+        if (!*handle->dst_binding) handle->dst_binding.reset();
+    }
+    if (!handle->dst_binding && handle->dst_buf.device_malloc(device_interface) != 0) {
         return nullptr;
     }
 
+    const halide_buffer_t* source = handle->source.kernel_source().raw_buffer();
     int result = 0;
     if (warp == nullptr) {
-        result = dng_demosaic_bilinear(handle->src_buf.raw_buffer(),
+        result = dng_demosaic_bilinear(const_cast<halide_buffer_t*>(source),
                                        normalizeCfaPhase(red_x),
                                        normalizeCfaPhase(red_y),
                                        handle->dst_buf.raw_buffer());
@@ -490,7 +518,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   handle->tile_grid->tiles_x,
                                                   handle->tile_grid->tiles_y);
         handle->tile_bounds_buf.set_host_dirty();
-        result = dng_demosaic_warp(handle->src_buf.raw_buffer(),
+        result = dng_demosaic_warp(const_cast<halide_buffer_t*>(source),
                                    handle->coefficients->rad_buf.raw_buffer(),
                                    handle->coefficients->tan_buf.raw_buffer(),
                                    handle->tile_bounds_buf.raw_buffer(),
@@ -536,8 +564,13 @@ bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
         {0, 3, 1, 0},
     };
     Buffer<uint16_t> host_view(dst_interleaved_rgb, 3, shape);
-    return halide_buffer_copy(nullptr, handle->dst_buf.raw_buffer(), nullptr,
-                              host_view.raw_buffer()) == 0;
+    if (halide_buffer_copy(nullptr, handle->dst_buf.raw_buffer(), nullptr,
+                           host_view.raw_buffer()) != 0) {
+        return false;
+    }
+    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost,
+                            handle->dst_buf.size_in_bytes());
+    return true;
 }
 
 void dng_stage3_device_release(DngStage3DeviceHandle* handle) {

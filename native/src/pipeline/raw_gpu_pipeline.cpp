@@ -20,9 +20,6 @@
 #include "ceyx_orient.h"
 #include "dng_ffi_api.h"
 #include "dng_halide_device.h"
-// The shared MTLDevice accessor used to wrap the caller's own destination
-// memory as an MTLBuffer (native/src/pipeline/dng_metal_context.{h,cpp}).
-#include "dng_metal_context.h"
 // The process GPU capability record: the single unified-memory answer this
 // file reads (gpu_capability_record().unified_memory), never re-derived here.
 #include "gpu_capability.h"
@@ -33,12 +30,12 @@
 #include "raw_contract_validate.h"
 #include "raw_file_router.h"
 #include "raw_linear_rgb_normalize.h"
-// C1 (plan §3.2, §2.6): per-lane persistent device arena. Owned by
-// impl-b1-opus (native/include/raw_persistent_device_arena.h,
-// native/src/pipeline/raw_persistent_device_arena.cpp). nullptr from
-// raw_persistent_device_arena_for_current_lane() is always a legal answer
-// (non-Metal target, lane ceiling, allocation failure) and every call site
-// below takes today's unwrapped path when it sees one (plan §3.4).
+// Per-lane persistent device arena. nullptr from
+// raw_persistent_device_arena_for_current_lane() is always a legal answer (no
+// device, lane ceiling, allocation failure) and every call site below then
+// lets Halide allocate.
+#include "device_source_upload.h"
+#include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "raw_render_params_builder.h"
 // The single CPU-phase timing emitter. Hoisted here from ceyx_decode_into_ffi
@@ -46,11 +43,6 @@
 // FFI entry) sees the same per-lane line. Gate and schema: raw_timing_log.h.
 #include "raw_timing_log.h"
 #include "raw_xtrans_demosaic.h"
-
-#if defined(__APPLE__)
-#include <objc/message.h>
-#include <objc/runtime.h>
-#endif
 
 namespace {
 
@@ -76,100 +68,6 @@ std::atomic<uint64_t> g_fused_xtrans_render_count{0};
 // raw_fused_linear_rgb_render_count()'s comment in raw_gpu_pipeline.h.
 std::atomic<uint64_t> g_fused_linear_rgb_render_count{0};
 
-#if defined(__APPLE__)
-using ObjectiveCSendNewBufferNoCopy = void* (*)(void*, SEL, void*, unsigned long,
-                                                unsigned long, void*);
-using ObjectiveCSendReleaseNoArgument = void (*)(void*, SEL);
-// MTLResourceStorageModeShared | MTLResourceCPUCacheModeDefaultCache == 0,
-// same constant raw_persistent_device_arena.cpp uses for its own regions
-// (plan §3.1 "Storage mode").
-constexpr unsigned long kMetalResourceStorageModeSharedOptions = 0;
-#endif  // __APPLE__
-
-// C2 (plan §4.2.2, §4.3): wraps the CALLER's own RGBA destination memory as an
-// MTLBuffer via newBufferWithBytesNoCopy:length:options:deallocator:, so
-// Stage4 can write the caller's bytes directly with zero device->host copy
-// (the unified-wrapped path). Metal-only, and constructed unconditionally so
-// every call site stays free of #ifdef (plan §4.6): on a non-Metal target, or
-// whenever the caller buffer fails the §4.3 page-alignment contract, or when
-// no Metal device exists yet, get() is nullptr and the caller falls back to
-// the arena's destination region (unified-degraded) -- never a decode
-// failure, exactly the alignment probe's "a probe, never a refusal" rule.
-// The deallocator block is passed NULL: this class never owns the caller's
-// memory, so Metal must not attempt to free it (Apple's documented contract
-// for a NULL deallocator on this selector).
-class CallerDestinationMetalBufferWrap {
- public:
-    CallerDestinationMetalBufferWrap(uint8_t* dst, size_t byte_count) {
-#if defined(__APPLE__)
-        if (dst == nullptr || byte_count == 0) return;
-        if ((reinterpret_cast<uintptr_t>(dst) % ceyx::kRawDeviceArenaAlignmentBytes) != 0 ||
-            (byte_count % ceyx::kRawDeviceArenaAlignmentBytes) != 0) {
-            return;
-        }
-        void* const device = ceyx::metal_shared_device_handle();
-        if (device == nullptr) return;
-        buffer_ = reinterpret_cast<ObjectiveCSendNewBufferNoCopy>(objc_msgSend)(
-            device,
-            sel_registerName("newBufferWithBytesNoCopy:length:options:deallocator:"),
-            dst, static_cast<unsigned long>(byte_count),
-            kMetalResourceStorageModeSharedOptions, nullptr);
-#else
-        (void)dst;
-        (void)byte_count;
-#endif
-    }
-
-    ~CallerDestinationMetalBufferWrap() {
-#if defined(__APPLE__)
-        if (buffer_ != nullptr) {
-            reinterpret_cast<ObjectiveCSendReleaseNoArgument>(objc_msgSend)(
-                buffer_, sel_registerName("release"));
-        }
-#endif
-    }
-
-    CallerDestinationMetalBufferWrap(const CallerDestinationMetalBufferWrap&) = delete;
-    CallerDestinationMetalBufferWrap& operator=(const CallerDestinationMetalBufferWrap&) = delete;
-
-    void* get() const {
-#if defined(__APPLE__)
-        return buffer_;
-#else
-        return nullptr;
-#endif
-    }
-
- private:
-#if defined(__APPLE__)
-    void* buffer_ = nullptr;
-#endif
-};
-
-// C2 (plan §4.2.1, §4.4): the arena's source-region host pointer to memcpy the
-// LibRaw plane into on the unified path, or nullptr to keep today's borrowed
-// wrap over `plane.data` (gate off, no arena for this lane, or the region
-// could not grow) -- an arena/gate miss is never a decode failure (plan
-// §3.4). ensure_region_host_pointer is the C2 read-side counterpart of
-// bind_region: same grow-on-demand and failure semantics, but returns the
-// region's CPU-visible (MTLStorageModeShared) pointer instead of wrapping a
-// halide_buffer_t, because the memcpy must land BEFORE construction of the
-// Halide source view (plan §4.2.1's "construct the ... Buffer over that arena
-// host pointer").
-void* acquireZeroCopySourceHost(ceyx::RawPersistentDeviceArena* arena,
-                                bool use_zero_copy, size_t required_bytes) {
-    if (!use_zero_copy || arena == nullptr) return nullptr;
-    void* const host = arena->ensure_region_host_pointer(
-        ceyx::RawDeviceArenaRegion::kSourceMosaicRegion, required_bytes);
-    // C2 (plan §4.5): counted per decode that actually took the unified
-    // source path, so a build with the arena silently disabled cannot pass
-    // this counter's non-zero expectation.
-    if (host != nullptr) {
-        ceyx::zero_copy_note_source_mosaic_wrapped();
-    }
-    return host;
-}
-
 double nowMs() {
     // There is no dng_now_ms() in this tree; include/dng_timing_utils.h only
     // exposes an elapsed helper, so the clock read is spelled out here.
@@ -178,6 +76,7 @@ double nowMs() {
                Clock::now().time_since_epoch())
         .count();
 }
+
 
 // Borrow-only. There is no owning mode and no pool to acquire from: every entry
 // that reaches here supplies a caller-owned buffer (the
@@ -284,12 +183,12 @@ bool cancelRequested(const RawCancelToken& cancel) {
     return cancel.callback && cancel.callback(cancel.user_data) != 0;
 }
 
+// The backend the capability record says this process runs on.
 RawGpuBackend currentGpuBackend() {
-#if defined(__APPLE__)
-    return kRawGpuBackendMetal;
-#else
-    return kRawGpuBackendVulkan;
-#endif
+    const char* const api = ceyx::gpu_capability_record().api;
+    if (std::strcmp(api, "metal") == 0) return kRawGpuBackendMetal;
+    if (std::strcmp(api, "vulkan") == 0) return kRawGpuBackendVulkan;
+    return kRawGpuBackendNone;
 }
 
 // Single black/white scale for the fused normalize expression.
@@ -404,7 +303,7 @@ void makeStage3Buffer(ceyx::RawPersistentDeviceArena* arena,
 
     // FALLBACK, and it is mandatory rather than optional
     // (raw_persistent_device_arena.h: "AN ARENA FAILURE IS NEVER A DECODE
-    // FAILURE"). arena == nullptr (non-Metal build, no device, lane ceiling
+    // FAILURE"). arena == nullptr (no device, lane ceiling
     // exceeded) and a refused bind_region() both land here, and both are
     // normal answers. Allocate the host buffer exactly as the earlier code did.
     //
@@ -477,7 +376,6 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
                                  const FusedLinearRgbSource* fused_linear_rgb_source,
                                  std::atomic<uint64_t>* fused_route_counter,
                                  ceyx::RawPersistentDeviceArena* arena,
-                                 bool use_zero_copy,
                                  double gpu_t0,
                                  double host_to_device_copy_ms,
                                  double source_memcpy_ms,
@@ -534,46 +432,6 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
         return grc;
     }
 
-    // C2 (plan §4.2.2, §4.3): see runBayerBranch's identical comment -- same
-    // wrap attempt (gated on develop.caller_destination_is_page_aligned),
-    // same degraded-counter bookkeeping, same fallback shape, same RAII
-    // lifetime.
-    // Not attempted at all under yuv420, on every backend. Stage4
-    // refuses the wrap for a three-plane destination anyway
-    // (halide_metal_wrap_buffer takes no offset), so creating the MTLBuffer
-    // here would be a pure cost; and this is NOT an alignment degradation, so
-    // that counter must not move either -- a format with no wrap path is a
-    // different fact from a buffer that failed the alignment contract.
-    const bool destination_wrap_is_applicable = (develop.output_format == 0);
-    std::optional<CallerDestinationMetalBufferWrap> dst_metal_wrap;
-    if (!destination_wrap_is_applicable) {
-        // no wrap, no degradation counter
-    } else if (use_zero_copy && develop.caller_destination_is_page_aligned) {
-        // R3 gate-13/14 root cause fix: newBufferWithBytesNoCopy requires the
-        // LENGTH argument itself to be a page multiple (§4.3), not just the
-        // pointer. rgba_bytes (oriented_w*oriented_h*4, the exact image byte
-        // count) is essentially never a multiple of kRawDeviceArenaAlignmentBytes,
-        // so passing it made this class's own internal length check reject
-        // the wrap on every decode, silently degrading regardless of how well
-        // aligned the caller's real buffer was -- no refusal ever reached
-        // Stage4 because the wrap was never attempted successfully here.
-        // out.caller_dst_capacity is what the alignment probe upstream
-        // (ceyx::decodeIntoPrepare) actually checked for page-multiple-ness
-        // before setting caller_destination_is_page_aligned, and
-        // makeRgbaCheckout's kRawErrDstTooSmall guard already proved
-        // caller_dst_capacity >= rgba_bytes earlier in this branch, so the
-        // MTLBuffer covers the full extent Stage4 will write.
-        dst_metal_wrap.emplace(rgba->get(), out.caller_dst_capacity);
-    } else if (use_zero_copy) {
-        ceyx::zero_copy_note_destination_alignment_degraded();
-    }
-    void* const caller_destination_metal_buffer =
-        dst_metal_wrap ? dst_metal_wrap->get() : nullptr;
-    if (use_zero_copy && caller_destination_metal_buffer == nullptr &&
-        dst_metal_wrap.has_value()) {
-        ceyx::zero_copy_note_destination_alignment_degraded();
-    }
-
     if (fused_route_counter != nullptr) {
         fused_route_counter->fetch_add(1, std::memory_order_relaxed);
     }
@@ -589,7 +447,6 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
                                             /*ctx=*/nullptr,
                                             develop.exif_orientation,
                                             arena,
-                                            caller_destination_metal_buffer,
                                             fused_mosaic_source,
                                             develop.output_format,
                                             fused_linear_rgb_source)) {
@@ -641,60 +498,18 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     const uint32_t h = plane.height;
     const RawRect& crop = input.default_crop;
 
-    // C2 (plan §4.1.4): the single capability-gate query. Computed once and
-    // reused for both the source and destination decisions below, never
-    // re-derived (plan §4.1.2).
-    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
 
-    // C2 (plan §4.2.1): on the unified path, memcpy the plane rows into the
-    // arena's source region BEFORE constructing the Halide view, so the
-    // view's host pointer IS the arena's shared-storage memory (true
-    // zero-copy from that point on). A null return (gate off, no lane arena,
-    // or the region could not grow) keeps today's borrowed wrap over
-    // `plane.data` -- structurally the same branch, just a different source
-    // pointer (plan §4.4: one branch per buffer, not a forked pipeline).
-    const size_t src_required_bytes = static_cast<size_t>(plane.row_stride_bytes) * h;
-    void* const zero_copy_src_host =
-        acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
-    const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // This memcpy runs before gpu_t0 opens below, so it was
-    // previously billed to NOTHING (not raw_unpack_ms, which is sampled
-    // before this function runs; not gpu_process_ms/host_to_device_copy_ms,
-    // which start after this line). Time it explicitly and report it on its
-    // OWN field, out.timing.source_mosaic_copy_milliseconds, set further
-    // down -- folding it into host_to_device_copy_ms
-    // broke the gpu_submit_wait_ms == gpu_process_ms - host_copy_ms identity
-    // (the memcpy is not inside the gpu_process_ms window it would have been
-    // subtracted from), so it stays additive and separate instead.
-    double source_memcpy_ms = 0.0;
-    if (zero_copy_src_host != nullptr) {
-        // Copy full rows for all but the last, and only the pixel
-        // bytes (w * sizeof(uint16_t)) for the last row, so the read never
-        // extends past the last pixel of `plane.data` -- row_stride_bytes
-        // can exceed w*2 (padding), and the previous full-stride*h memcpy
-        // read up to that padding on the final row, which is genuinely
-        // outside the pixel rectangle (no documented LibRaw allocation
-        // guarantee was found to cite instead).
-        const double memcpy_t0 = nowMs();
-        const size_t row_bytes = static_cast<size_t>(plane.row_stride_bytes);
-        const size_t last_row_bytes = static_cast<size_t>(w) * sizeof(uint16_t);
-        if (h > 1) {
-            std::memcpy(zero_copy_src_host, plane.data, row_bytes * (h - 1));
-        }
-        std::memcpy(static_cast<uint8_t*>(zero_copy_src_host) + row_bytes * (h - 1),
-                    static_cast<const uint8_t*>(plane.data) + row_bytes * (h - 1),
-                    last_row_bytes);
-        source_memcpy_ms = nowMs() - memcpy_t0;
-        src_host_ptr = static_cast<const uint16_t*>(zero_copy_src_host);
-    }
-
-    // Borrowed, stride-aware wrap: no host copy.
+    // Stride-aware view of the mosaic; the last row is read only up to its
+    // last pixel (row_stride_bytes may include padding past it).
     halide_dimension_t src_dims[2] = {
         {0, static_cast<int32_t>(w), 1, 0},
         {0, static_cast<int32_t>(h),
          static_cast<int32_t>(plane.row_stride_bytes / 2), 0}};
-    Halide::Runtime::Buffer<const uint16_t> src_buf(src_host_ptr, 2, src_dims);
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, 2, src_dims,
+                 static_cast<size_t>(plane.row_stride_bytes) * (h - 1) +
+                     static_cast<size_t>(w) * sizeof(uint16_t));
 
     const uint32_t bw = input.black.repeat_width ? input.black.repeat_width : 1;
     const uint32_t bh = input.black.repeat_height ? input.black.repeat_height : 1;
@@ -746,20 +561,9 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
 
     Halide::Runtime::Buffer<uint16_t> stage3;
 
-    // C1 (plan §3.2 item 1-2, §2.6): wrap the source mosaic and Stage3
-    // intermediate onto their arena regions (arena acquired above, shared
-    // with the C2 gate/memcpy decision). Scope-lifetime bindings: they detach
-    // (RAII) at branch exit, i.e. AFTER the Stage4 call below returns, per
-    // plan §3.2's requirement that the RAII scope span the kernel calls.
-    // arena == nullptr and/or a failed bind_region() both leave the bindings
-    // falsy and the buffers exactly as they are today (plan §3.4 — arena
-    // absence is never a decode failure). On the zero-copy path src_buf's
-    // host pointer is already the arena's own memory (set above), so this
-    // bind just attaches the SAME region's device counterpart -- no data
-    // movement here.
-    ceyx::RawDeviceArenaRegionBinding src_arena_binding(
-        arena, src_buf.raw_buffer(), ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
-        src_required_bytes);
+    // The Stage3 intermediate binds the lane arena's device region (see
+    // makeStage3Buffer); scope-lifetime bindings detach (RAII) at branch exit,
+    // AFTER the Stage4 call below returns.
     std::optional<ceyx::RawDeviceArenaRegionBinding> stage3_arena_binding;
     if (!use_fused_bayer_render) {
         // Declaration order stays load-bearing (buffer first, binding second)
@@ -769,51 +573,24 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     }
 
     // GPU targets only upload an input whose host_dirty flag is set; without
-    // these the kernel reads freshly device-malloc'd memory. Same handshake as
-    // the Bayer reference in src/pipeline/raw_demosaic_reference.cpp. C1 (plan §3.5 "Explicitly NOT
-    // changed by C1"): set_host_dirty() stays on the fallback path — C1
-    // changes where the bytes live, not how many times they move. C2 (plan
-    // §4.2.1 item 2): when the memcpy above actually landed the bytes in the
-    // arena's shared-storage memory, host and device are the SAME bytes, so
-    // marking either dirty would re-introduce a transfer that shared storage
-    // makes unnecessary -- both flags are cleared instead.
-    if (zero_copy_src_host != nullptr) {
-        src_buf.set_host_dirty(false);
-        src_buf.set_device_dirty(false);
-    } else {
-        src_buf.set_host_dirty();
-    }
+    // it the kernel reads freshly device-malloc'd memory.
     black_buf.set_host_dirty();
     stage3.set_host_dirty(false);
 
     const double gpu_t0 = nowMs();
-    // Explicit host->device upload, timed. A fence-elimination experiment
-    // showed the call below self-elides via
-    // Halide::Runtime::Buffer::copy_to_device's own host_dirty() gate
-    // (HalideBuffer.h:1820-1824) -- it submits no command buffer and waits on
-    // no fence when this zero-copy route has already cleared host_dirty just
-    // above. A skip wrapper here would duplicate
-    // that guard and was reverted after a mutation check proved the two
-    // arms code-identical.
-    // The disassembly-derived fence is real, but only on the
-    // non-zero-copy branch below (host_dirty() left true), where this same
-    // call still performs the upload and its sync IS load-bearing.
+    // The source upload (DeviceSourceUpload::upload), timed inside the
+    // gpu_process_ms window so gpu_submit_wait_ms == gpu_process_ms -
+    // host_copy_ms keeps holding. The plane memcpy ran before gpu_t0 and is
+    // reported on its own field, out.timing.source_mosaic_copy_milliseconds.
     const double h2d_t0 = nowMs();
-    const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // NOT folding source_memcpy_ms in here --
-    // this bracket is the pure copy_to_device window, so
-    // gpu_submit_wait_ms == gpu_process_ms - host_copy_ms keeps holding.
-    // source_memcpy_ms is reported separately via
-    // out.timing.source_mosaic_copy_milliseconds below.
+    const int h2d_rc = source.upload();
     const double host_to_device_copy_ms = nowMs() - h2d_t0;
-    // R1 should-fix #6: a non-zero RC here means the upload itself failed, so
-    // the kernel below would read undefined/stale device memory. Fail via the
-    // existing kernel-failure path -- host_to_device_copy_ms stays a local
-    // that is never assigned into out.timing on this early return, so a
-    // failed copy is never reported as a measured duration.
+    // A failed upload would leave the kernel reading undefined device memory:
+    // fail via the kernel-failure path, and never report its duration.
     if (h2d_rc != 0) {
         return kRawErrKernelFailed;
     }
+    Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
     if (!use_fused_bayer_render &&
         raw_bayer_demosaic(src_buf, red_x, red_y, black_buf,
                            computeInvRange(input), stage3) != 0) {
@@ -870,66 +647,6 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         return grc;
     }
 
-    // C2 (plan §4.2.2, §4.3): attempt to wrap the caller's OWN destination
-    // memory as an MTLBuffer, so Stage4 writes it directly (unified-wrapped)
-    // instead of the arena's destination region. Only attempted when the
-    // gate is on AND the probe forwarded via `develop` says the caller's
-    // buffer actually meets the page-alignment contract -- that probe is
-    // computed once, upstream, in ceyx::decodeIntoPrepare (plan §4.3 "the one
-    // place both entries share"). Constructed unconditionally so no call site
-    // needs #ifdef (plan §4.6); its own internal check is a second,
-    // structural guard against a wrap ever being attempted on memory that
-    // fails the contract. When neither the wrap is attempted nor it succeeds,
-    // Stage4 falls back to the arena's kDestinationRgba8Region
-    // (unified-degraded) or today's behaviour -- never a decode failure.
-    // Destroyed (RAII) after the Stage4 call returns on every exit path,
-    // including the failure return just below.
-    //
-    // Counters (plan §4.5, names per impl-capability-opus's dng_metal_context.h
-    // announcement): zero_copy_note_destination_alignment_degraded() marks
-    // the decode where the gate was ON but the destination could not be
-    // wrapped for alignment reasons -- the one decision this file is in a
-    // position to see (Stage4 cannot distinguish "degraded" from "plain
-    // fallback"; both arrive there as a null caller_destination_metal_buffer).
-    // Not attempted at all under yuv420, on every backend. Stage4
-    // refuses the wrap for a three-plane destination anyway
-    // (halide_metal_wrap_buffer takes no offset), so creating the MTLBuffer
-    // here would be a pure cost; and this is NOT an alignment degradation, so
-    // that counter must not move either -- a format with no wrap path is a
-    // different fact from a buffer that failed the alignment contract.
-    const bool destination_wrap_is_applicable = (develop.output_format == 0);
-    std::optional<CallerDestinationMetalBufferWrap> dst_metal_wrap;
-    if (!destination_wrap_is_applicable) {
-        // no wrap, no degradation counter
-    } else if (use_zero_copy && develop.caller_destination_is_page_aligned) {
-        // R3 gate-13/14 root cause fix: newBufferWithBytesNoCopy requires the
-        // LENGTH argument itself to be a page multiple (§4.3), not just the
-        // pointer. rgba_bytes (oriented_w*oriented_h*4, the exact image byte
-        // count) is essentially never a multiple of kRawDeviceArenaAlignmentBytes,
-        // so passing it made this class's own internal length check reject
-        // the wrap on every decode, silently degrading regardless of how well
-        // aligned the caller's real buffer was -- no refusal ever reached
-        // Stage4 because the wrap was never attempted successfully here.
-        // out.caller_dst_capacity is what the alignment probe upstream
-        // (ceyx::decodeIntoPrepare) actually checked for page-multiple-ness
-        // before setting caller_destination_is_page_aligned, and
-        // makeRgbaCheckout's kRawErrDstTooSmall guard already proved
-        // caller_dst_capacity >= rgba_bytes earlier in this branch, so the
-        // MTLBuffer covers the full extent Stage4 will write.
-        dst_metal_wrap.emplace(rgba->get(), out.caller_dst_capacity);
-    } else if (use_zero_copy) {
-        ceyx::zero_copy_note_destination_alignment_degraded();
-    }
-    void* const caller_destination_metal_buffer =
-        dst_metal_wrap ? dst_metal_wrap->get() : nullptr;
-    if (use_zero_copy && caller_destination_metal_buffer == nullptr &&
-        dst_metal_wrap.has_value()) {
-        // The wrap was attempted (alignment probe said yes) but
-        // newBufferWithBytesNoCopy itself failed (e.g. no Metal device) --
-        // still a degraded decode, same counter.
-        ceyx::zero_copy_note_destination_alignment_degraded();
-    }
-
     // src extent (crop) vs dst extent (scaled): equal on the full-res path, so
     // the shared Stage4 takes the crop branch at
     // the sized-path crop in src/pipeline/dng_render_halide.cpp, which does the raw->dim[i].min = 0
@@ -965,7 +682,6 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
                                             /*ctx=*/nullptr,
                                             develop.exif_orientation,
                                             arena,
-                                            caller_destination_metal_buffer,
                                             use_fused_bayer_render
                                                 ? &fused_source
                                                 : nullptr,
@@ -978,18 +694,16 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     }
 
     out.diag.gpu_process_ms = nowMs() - gpu_t0;
-    // C4 (plan §6.2/§6.4/§6.7): device_to_host_copy_ms is read back from
-    // dng_render_halide.cpp's own bracket around its copy_to_host call
-    // (impl-2-sonnet's accessor, dng_render_params.h) rather than bracketed
-    // here, since that call happens inside runRenderStage4HalideAotFromDevice
-    // itself -- out of this task's file ownership. host_copy_ms and
+    // device_to_host_copy_ms is read back from dng_render_halide.cpp's own
+    // bracket around its delivery copy (dng_render_params.h), since that copy
+    // happens inside runRenderStage4HalideAotFromDevice. host_copy_ms and
     // gpu_submit_wait_ms are computed per the formula (plan §6.2 item 3) so
     // the identity gpu_submit_wait_ms == gpu_process_ms - host_copy_ms always
     // holds.
     out.timing.host_to_device_copy_ms = host_to_device_copy_ms;
     // Named separately, never folded into
     // host_to_device_copy_ms (see the h2d bracket comment above).
-    out.timing.source_mosaic_copy_milliseconds = source_memcpy_ms;
+    out.timing.source_mosaic_copy_milliseconds = source.memcpy_ms;
     out.timing.device_to_host_copy_ms =
         runRenderStage4LastDeviceToHostCopyMilliseconds();
     out.timing.host_copy_ms =
@@ -1060,39 +774,18 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     const uint32_t h = plane.height;
     const RawRect& crop = input.default_crop;
 
-    // C2 (plan §4.1.4): see runBayerBranch's identical comment.
-    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
 
-    // C2 (plan §4.2.1): see runBayerBranch's identical comment.
-    const size_t src_required_bytes = static_cast<size_t>(plane.row_stride_bytes) * h;
-    void* const zero_copy_src_host =
-        acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
-    const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // See runBayerBranch's identical comment -- timed and
-    // reported on its own field below, last row copied short to avoid
-    // reading past the pixel rectangle.
-    double source_memcpy_ms = 0.0;
-    if (zero_copy_src_host != nullptr) {
-        const double memcpy_t0 = nowMs();
-        const size_t row_bytes = static_cast<size_t>(plane.row_stride_bytes);
-        const size_t last_row_bytes = static_cast<size_t>(w) * sizeof(uint16_t);
-        if (h > 1) {
-            std::memcpy(zero_copy_src_host, plane.data, row_bytes * (h - 1));
-        }
-        std::memcpy(static_cast<uint8_t*>(zero_copy_src_host) + row_bytes * (h - 1),
-                    static_cast<const uint8_t*>(plane.data) + row_bytes * (h - 1),
-                    last_row_bytes);
-        source_memcpy_ms = nowMs() - memcpy_t0;
-        src_host_ptr = static_cast<const uint16_t*>(zero_copy_src_host);
-    }
-
+    // Stride-aware view of the mosaic; the last row is read only up to its
+    // last pixel (row_stride_bytes may include padding past it).
     halide_dimension_t src_dims[2] = {
         {0, static_cast<int32_t>(w), 1, 0},
         {0, static_cast<int32_t>(h),
          static_cast<int32_t>(plane.row_stride_bytes / 2), 0}};
-    Halide::Runtime::Buffer<const uint16_t> src_buf(src_host_ptr, 2, src_dims);
-
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, 2, src_dims,
+                 static_cast<size_t>(plane.row_stride_bytes) * (h - 1) +
+                     static_cast<size_t>(w) * sizeof(uint16_t));
     // The kernel indexes the tile as cfa(x % 6, y % 6) with dim 0 stride 1, so
     // the row-major descriptor array wraps directly (src/raw_demosaic_
     // reference.cpp:228 builds the identical buffer for the same kernel).
@@ -1127,12 +820,6 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     // load-bearing — see makeStage3Buffer.
     Halide::Runtime::Buffer<uint16_t> stage3;
 
-    // Same lane-arena bind as runBayerBranch — see that
-    // branch's comment for the full rationale. Structurally identical sibling
-    // arena acquired above, shared with the zero-copy gate.
-    ceyx::RawDeviceArenaRegionBinding src_arena_binding(
-        arena, src_buf.raw_buffer(), ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
-        src_required_bytes);
     std::optional<ceyx::RawDeviceArenaRegionBinding> stage3_arena_binding;
     if (!use_fused_xtrans_render) {
         // Declaration order stays load-bearing (buffer first, binding second)
@@ -1140,32 +827,19 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
         // destruction order is unchanged whichever route ran.
         makeStage3Buffer(arena, w, h, stage3, stage3_arena_binding);
     }
-
-    // C2 (plan §4.2.1 item 2): see runBayerBranch's identical comment.
-    if (zero_copy_src_host != nullptr) {
-        src_buf.set_host_dirty(false);
-        src_buf.set_device_dirty(false);
-    } else {
-        src_buf.set_host_dirty();
-    }
     cfa_buf.set_host_dirty();
     black_buf.set_host_dirty();
     stage3.set_host_dirty(false);
 
     const double gpu_t0 = nowMs();
-    // C4 (plan §6.2 item 1): explicit host->device upload, timed. Same
-    // re-attribution as runBayerBranch -- see that branch's comment for the
-    // 2026-09-19 fence investigation (spec-a Route A, REFUTED-BY-CODE).
+    // Same upload and timing as runBayerBranch.
     const double h2d_t0 = nowMs();
-    const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // See runBayerBranch's identical comment.
+    const int h2d_rc = source.upload();
     const double host_to_device_copy_ms = nowMs() - h2d_t0;
-    // Same convention as runBayerBranch -- fail via the
-    // existing kernel-failure path on a non-zero RC, so host_to_device_copy_ms
-    // is never reported for a failed copy.
     if (h2d_rc != 0) {
         return kRawErrKernelFailed;
     }
+    Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
     if (!use_fused_xtrans_render &&
         raw_xtrans_demosaic(src_buf, cfa_buf, black_buf,
                             computeInvRange(input), stage3) != 0) {
@@ -1189,8 +863,8 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
                                /*fused_linear_rgb_source=*/nullptr,
                                use_fused_xtrans_render ? &g_fused_xtrans_render_count
                                                        : nullptr,
-                               arena, use_zero_copy,
-                               gpu_t0, host_to_device_copy_ms, source_memcpy_ms, out);
+                               arena,
+                               gpu_t0, host_to_device_copy_ms, source.memcpy_ms, out);
 }
 
 // The third sibling of runBayerBranch/runXTransBranch: same borrowed stride-aware
@@ -1235,35 +909,7 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     const uint32_t h = plane.height;
     const RawRect& crop = input.default_crop;
 
-    // C2 (plan §4.1.4): see runBayerBranch's identical comment.
-    const bool use_zero_copy = ceyx::gpu_capability_record().unified_memory;
     ceyx::RawPersistentDeviceArena* arena = ceyx::raw_persistent_device_arena_for_current_lane();
-
-    // C2 (plan §4.2.1): see runBayerBranch's identical comment. row_stride_bytes
-    // already accounts for the three interleaved components, so the required
-    // byte count is the same row_stride_bytes*h shape as the mosaic branches.
-    const size_t src_required_bytes = static_cast<size_t>(plane.row_stride_bytes) * h;
-    void* const zero_copy_src_host =
-        acquireZeroCopySourceHost(arena, use_zero_copy, src_required_bytes);
-    const uint16_t* src_host_ptr = static_cast<const uint16_t*>(plane.data);
-    // See runBayerBranch's identical comment. Last row copied
-    // short at w*3 components (3 interleaved channels per pixel here, unlike
-    // the mosaic branches' single component per pixel).
-    double source_memcpy_ms = 0.0;
-    if (zero_copy_src_host != nullptr) {
-        const double memcpy_t0 = nowMs();
-        const size_t row_bytes = static_cast<size_t>(plane.row_stride_bytes);
-        const size_t last_row_bytes =
-            static_cast<size_t>(w) * 3 * sizeof(uint16_t);
-        if (h > 1) {
-            std::memcpy(zero_copy_src_host, plane.data, row_bytes * (h - 1));
-        }
-        std::memcpy(static_cast<uint8_t*>(zero_copy_src_host) + row_bytes * (h - 1),
-                    static_cast<const uint8_t*>(plane.data) + row_bytes * (h - 1),
-                    last_row_bytes);
-        source_memcpy_ms = nowMs() - memcpy_t0;
-        src_host_ptr = static_cast<const uint16_t*>(zero_copy_src_host);
-    }
 
     // Foveon fusion (2026-10-02): the fusion decision needs the output scale
     // BEFORE the source is wrapped (the fused kernel takes a flat 1-D source)
@@ -1286,15 +932,12 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     const int32_t src_row_stride_elements =
         static_cast<int32_t>(plane.row_stride_bytes / 2);
 
-    // Borrowed, stride-aware 3-D wrap: no host copy. row_stride_bytes comes
-    // from the decoder's pitch and already accounts for the three components.
-    // Fused route: a FLAT 1-D view of the same memory, the shape the fused
-    // kernel declares on every backend. Its extent is the exact pixel
-    // footprint ((h-1) full rows + w*3 components), NOT row_stride*h: the last
-    // row of plane.data may be short (see the last-row memcpy above), and
-    // copy_to_device copies the whole extent. Two-stage route: unchanged 3-D
-    // wrap. Same variable either way, so the arena bind, dirty flags and
-    // upload below are untouched.
+    // Stride-aware 3-D view; row_stride_bytes comes from the decoder's pitch
+    // and already accounts for the three components. Fused route: a FLAT 1-D
+    // view of the same memory, the shape the fused kernel declares on every
+    // backend. Its extent is the exact pixel footprint ((h-1) full rows + w*3
+    // components), NOT row_stride*h: the last row of plane.data may be short,
+    // and the staging copy reads exactly that extent.
     halide_dimension_t src_dims[3] = {
         {0, static_cast<int32_t>(w), 3, 0},
         {0, static_cast<int32_t>(h), src_row_stride_elements, 0},
@@ -1304,10 +947,10 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
         static_cast<int32_t>(static_cast<int64_t>(h - 1) * src_row_stride_elements +
                              static_cast<int64_t>(w) * 3),
         1, 0};
-    Halide::Runtime::Buffer<const uint16_t> src_buf =
-        use_fused_linear_rgb_render
-            ? Halide::Runtime::Buffer<const uint16_t>(src_host_ptr, 1, &flat_src_dim)
-            : Halide::Runtime::Buffer<const uint16_t>(src_host_ptr, 3, src_dims);
+    ceyx::DeviceSourceUpload source;
+    source.stage(arena, plane.data, plane.row_stride_bytes, h, use_fused_linear_rgb_render ? 1 : 3,
+                 use_fused_linear_rgb_render ? &flat_src_dim : src_dims,
+                 static_cast<size_t>(flat_src_dim.extent) * sizeof(uint16_t));
 
     // Per-COMPONENT black, three entries. The kernel indexes black(c) with
     // c in {0,1,2}, matching the dst channel order. component_black[c] >=
@@ -1323,41 +966,22 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     // load-bearing — see makeStage3Buffer.
     Halide::Runtime::Buffer<uint16_t> stage3;
 
-    // Same lane-arena bind as runBayerBranch — see that
-    // branch's comment for the full rationale. Structurally identical sibling
-    // arena acquired above, shared with the zero-copy gate.
-    ceyx::RawDeviceArenaRegionBinding src_arena_binding(
-        arena, src_buf.raw_buffer(), ceyx::RawDeviceArenaRegion::kSourceMosaicRegion,
-        src_required_bytes);
     std::optional<ceyx::RawDeviceArenaRegionBinding> stage3_arena_binding;
     if (!use_fused_linear_rgb_render) {
         makeStage3Buffer(arena, w, h, stage3, stage3_arena_binding);
-    }
-
-    // C2 (plan §4.2.1 item 2): see runBayerBranch's identical comment.
-    if (zero_copy_src_host != nullptr) {
-        src_buf.set_host_dirty(false);
-        src_buf.set_device_dirty(false);
-    } else {
-        src_buf.set_host_dirty();
     }
     black_buf.set_host_dirty();
     stage3.set_host_dirty(false);
 
     const double gpu_t0 = nowMs();
-    // C4 (plan §6.2 item 1): explicit host->device upload, timed. Same
-    // re-attribution as runBayerBranch -- see that branch's comment for the
-    // 2026-09-19 fence investigation (spec-a Route A, REFUTED-BY-CODE).
+    // Same upload and timing as runBayerBranch.
     const double h2d_t0 = nowMs();
-    const int h2d_rc = src_buf.copy_to_device(dng_halide_gpu_device_interface());
-    // See runBayerBranch's identical comment.
+    const int h2d_rc = source.upload();
     const double host_to_device_copy_ms = nowMs() - h2d_t0;
-    // Same convention as runBayerBranch -- fail via the
-    // existing kernel-failure path on a non-zero RC, so host_to_device_copy_ms
-    // is never reported for a failed copy.
     if (h2d_rc != 0) {
         return kRawErrKernelFailed;
     }
+    Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
     if (!use_fused_linear_rgb_render && raw_linear_rgb_normalize(src_buf, black_buf,
                                  computeInvRangeLinearRgb(input), stage3) != 0) {
         return kRawErrKernelFailed;
@@ -1379,8 +1003,8 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
                                use_fused_linear_rgb_render
                                    ? &g_fused_linear_rgb_render_count
                                    : nullptr,
-                               arena, use_zero_copy,
-                               gpu_t0, host_to_device_copy_ms, source_memcpy_ms, out);
+                               arena,
+                               gpu_t0, host_to_device_copy_ms, source.memcpy_ms, out);
 }
 
 }  // namespace
@@ -1663,22 +1287,10 @@ RawErrorCode decodeFileImpl(const char* file_path,
     effective.output_space = develop.output_space;
     effective.exif_orientation = develop.exif_orientation;
     effective.shadows = develop.shadows;
-    // Root cause of a real bug (this list's own documented
-    // failure mode): adapter.build() resets `effective` to
-    // RawDevelopParams{} internally, so the alignment probe the caller
-    // passed in was silently dropping to its false default before
-    // runBayerBranch/runXTransBranch/runLinearRgbBranch ever saw it -- every
-    // decode through this entry point took the degraded destination path
-    // regardless of how aligned the caller's buffer actually was, exactly
-    // matching test_zero_copy_capability_paths's symptom
-    // (destination_wrap_count delta 0, alignment_degradation delta nonzero).
-    effective.caller_destination_is_page_aligned =
-        develop.caller_destination_is_page_aligned;
-    // The requested output format is a CALLER knob, so it belongs
-    // in this list for the same reason exif_orientation and the alignment probe
-    // do -- adapter.build() would otherwise reset it to rgba8 and every yuv420
-    // request through this entry would silently decode rgba8 into a
-    // 1.5 B/px-sized destination.
+    // The requested output format is a CALLER knob, so it belongs in this
+    // list for the same reason exif_orientation does -- adapter.build() would
+    // otherwise reset it to rgba8 and every yuv420 request through this entry
+    // would silently decode rgba8 into a 1.5 B/px-sized destination.
     effective.output_format = develop.output_format;
     if (build_rc != kRawSuccess) {
         std::fprintf(stderr, "[RawPipeline] contract FAIL (%s: %s)\n",

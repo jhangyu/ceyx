@@ -88,53 +88,6 @@ bool metal_device_allocated_bytes(uint64_t *out);
 // through gpu_capability.h. No other translation unit queries the MTLDevice
 // for capabilities.
 
-// ---------------------------------------------------------------------------
-// C2 counters (plan §4.5). FROZEN names, read by
-// ceyx_debug_zero_copy_capability_counters() in the FFI layer.
-//
-// Defined here rather than at their increment sites because the sites live in
-// three different files owned by three implementers, while the reader is one
-// FFI entry: one definition point keeps the counters link-visible to everyone
-// and lets the C2 sub-tasks land in any order.
-//
-// Monotonic, process-wide, relaxed atomics — they are diagnostic tallies, never
-// control flow, so no ordering is needed between them and the decode work they
-// count. Debug/probe only; nothing is added to DngResult.
-//
-// The zero_copy_note_* mutators are the increment side. Ownership of the
-// increment SITES (lead ruling, 2026-09-11):
-//   * destination wrapped      — Stage4 (dng_render_halide.cpp), at the
-//                                wrap-success point.
-//   * source mosaic wrapped    — RAW pipeline (raw_gpu_pipeline.cpp).
-//   * alignment degraded       — RAW pipeline (raw_gpu_pipeline.cpp), NOT
-//                                Stage4: Stage4 cannot distinguish a degraded
-//                                decode from a plain fallback decode, so
-//                                counting it there would conflate the two and
-//                                hide exactly the permanent degradation this
-//                                counter exists to expose.
-// All seven functions are defined on EVERY platform (on non-Metal builds the
-// counters simply stay at zero), so no call site needs an #if.
-// ---------------------------------------------------------------------------
-
-// Decodes that wrapped the caller destination (unified-wrapped path).
-uint64_t zero_copy_destination_wrap_count();
-void zero_copy_note_destination_wrapped();
-
-// Decodes that hit the alignment degradation (unified-degraded path). This is
-// the counter that stops a silent PERMANENT degradation from reading as
-// success, so it must be incremented on every degraded decode, not once.
-uint64_t zero_copy_destination_alignment_degradation_count();
-void zero_copy_note_destination_alignment_degraded();
-
-// Decodes that wrapped the arena source region instead of letting Halide
-// upload — proves the input-side change actually ran.
-uint64_t zero_copy_source_mosaic_wrap_count();
-void zero_copy_note_source_mosaic_wrapped();
-
-// Resets all three to zero. For test entries that need a known starting point;
-// production never calls it. (Counter GATES should still read DELTAS.)
-void reset_zero_copy_counters_for_testing();
-
 }  // namespace ceyx
 
 // C-ABI content marker, so a built binary can be proven to contain this pool by

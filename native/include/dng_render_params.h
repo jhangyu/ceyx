@@ -189,39 +189,15 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         DecodeContext* ctx = nullptr,
                                         // EXIF 1..8; anything else is treated as 1.
                                         int32_t exif_orientation = 1,
-                                        // Caller-selected per-lane device arena.
-                                        // nullptr keeps every existing caller
-                                        // (including the DNG route) bit-identical.
-                                        // Parameter order is fixed:
-                                        // arena FIRST, any later destination-wrap
-                                        // parameter SECOND.
+                                        // The calling lane's device arena
+                                        // (destination region on a discrete
+                                        // device); nullptr lets Halide allocate.
                                         ceyx::RawPersistentDeviceArena* persistent_device_arena = nullptr,
-                                        // Non-null means the caller has already
-                                        // created an MTLBuffer covering `dst`
-                                        // (id<MTLBuffer>, retained by the
-                                        // caller for the whole call). Stage4
-                                        // then wraps its output buffer around
-                                        // that MTLBuffer instead of letting
-                                        // Halide device-malloc, skips the
-                                        // device->host copy entirely and
-                                        // substitutes an explicit
-                                        // halide_device_sync at exactly the
-                                        // position the copy occupied (that copy is the
-                                        // only GPU synchronisation point on
-                                        // this path, so removing it without the
-                                        // sync returns before the GPU has
-                                        // written the pixels).
-                                        // nullptr keeps every existing
-                                        // caller (including the DNG route)
-                                        // bit-identical. Order is fixed:
-                                        // arena FIRST,
-                                        // destination wrap SECOND.
-                                        void* caller_destination_metal_buffer = nullptr,
                                         // Fusion: non-null selects
                                         // the FUSED kernel. Everything else on
                                         // this path -- the per-lane render
-                                        // parameter upload cache, the destination
-                                        // arena/MTLBuffer decision, the device
+                                        // parameter cache, the destination
+                                        // decision, the device
                                         // sync, the D2H copy bracket and the
                                         // failure-reason publication -- is SHARED,
                                         // not duplicated: the fused route differs
@@ -248,14 +224,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         //
                                         // THE BRANCH THIS PARAMETER DRIVES TURNS
                                         // ON FORMAT, NEVER ON PLATFORM: under
-                                        // yuv420 both the caller-MTLBuffer wrap
-                                        // and the arena destination region are
-                                        // refused IDENTICALLY on Metal and on
-                                        // Vulkan (halide_metal_wrap_buffer takes
-                                        // no offset, so three views over one
-                                        // MTLBuffer would all alias offset 0 --
-                                        // wrong pixels, not a slower path; and
-                                        // kDestinationRgba8Region is RGBA8-sized).
+                                        // yuv420 the planes are never written in
+                                        // place, on every backend (the wrap
+                                        // entries take no offset).
                                         int32_t output_format = 0,
                                         // Foveon fusion: non-null selects the
                                         // fused linear-RGB kernel (see
@@ -272,18 +243,11 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
 // call to fill out.timing.device_to_host_copy_ms.
 double runRenderStage4LastDeviceToHostCopyMilliseconds();
 
-// Did the LAST call to
-// runRenderStage4HalideAotFromDevice on THIS thread actually use the caller's
-// destination MTLBuffer wrap (true zero-copy), as opposed to the arena or
-// today's path? Same thread_local + reset-at-entry discipline as the copy
-// bracket above, and for the same reason: overlapping decodes on other lanes
-// must not clobber this lane's reading.
-//
-// This is the per-decode signal; it is NOT the same thing as
-// ceyx::zero_copy_destination_wrap_count(), which is process-wide and
-// monotonic and therefore racy to attribute to a single decode. Reads false
-// when the caller passed no MTLBuffer AND when a wrap was refused — in both
-// cases that decode genuinely did not take the zero-copy path.
+// Did the LAST call to runRenderStage4HalideAotFromDevice on THIS thread have
+// the kernel write the caller's own pool slot (unified device, zero copies)?
+// Same thread_local + reset-at-entry discipline as the copy bracket above, and
+// for the same reason: overlapping decodes on other lanes must not clobber this
+// lane's reading.
 // Consumed by raw_gpu_pipeline.cpp to fill
 // RawTimingDiagnostics.unified_memory_path_active.
 bool runRenderStage4LastCallerDestinationWrapWasUsed();
@@ -313,8 +277,8 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 // When armed, runRenderStage4HalideAotFromDevice treats an otherwise
 // successful Stage4 dispatch as a kernel failure at the post-submission
 // position, so a gate can observe what
-// the wrapped-destination error path does while a committed command buffer is
-// still writing the caller's pages. Process-wide, not thread_local: the gate
+// the in-place destination error path does while a committed command buffer
+// is still writing the caller's pool slot. Process-wide, not thread_local: the gate
 // arms once and then drives concurrent lanes.
 //
 // extern "C" so drivers can declare it locally without dragging this header's
