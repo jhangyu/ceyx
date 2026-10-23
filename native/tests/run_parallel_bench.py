@@ -36,11 +36,8 @@ Throughput gate (exit-code-bearing, separate subcommand):
   run_parallel_bench.py gate --record ... --api metal --memory-model unified
 Pre-registered judging rules (written before any number was taken):
   1. throughput = images / wall seconds at widths 1, 2, 4; per (route, width)
-     the BEST of GATE_REPEATS timed runs after one discarded run (background
-     load only ever slows a run, and run-to-run spread on a quiet machine
-     exceeds 5%, so the median flaked against a 0.95 floor; the median and
-     spread are still recorded);
-  2. FAIL if the best is below min_ratio (0.95) x the host's recorded best
+     the MEDIAN of GATE_REPEATS timed runs after one discarded run;
+  2. FAIL if a median is below min_ratio (0.95) x the host's recorded median
      (the file stores that floor next to the numbers);
   3. scaling check, from the host entry's api and memory_model: Vulkan needs
      width-2 >= 1.2 x width-1, a discrete-memory device needs >= 1.3 x;
@@ -48,7 +45,10 @@ Pre-registered judging rules (written before any number was taken):
      collapse is tracked in the baseline entry), and that is printed;
   4. a host with no baseline entry exits 77 (declared skip, never a pass);
   5. any failed decode FAILS the gate;
-  6. up to GATE_ATTEMPTS rounds, samples pooled, stop at the first pass.
+  6. one verdict per invocation, no re-run until pass;
+  7. --record REFUSES to write a baseline whose coefficient of variation exceeds
+     GATE_RECORD_MAX_CV (3%) in any row: that is how a non-quiet machine is
+     detected. Baselines and verdicts are taken only in a quiet window.
 """
 import argparse
 import json
@@ -137,7 +137,7 @@ GATE_WIDTHS = (1, 2, 4)
 GATE_REPEATS = 5
 GATE_MIN_RATIO = 0.95
 GATE_SKIP_RC = 77
-GATE_ATTEMPTS = 3
+GATE_RECORD_MAX_CV = 0.03
 BURST_MARKER = "[prime] done, burst starts now"
 # Scaling thresholds by (api, memory_model); None = no scaling check.
 GATE_SCALING = {("vulkan", "unified"): 1.2, ("vulkan", "discrete"): 1.3,
@@ -216,11 +216,10 @@ def gate_measure(args, root):
 
 def gate_summary(samples):
     med = statistics.median(samples)
-    best = max(samples)
-    return {"best_img_s": round(best, 3), "median_img_s": round(med, 3), "min_img_s": round(min(samples), 3),
+    return {"median_img_s": round(med, 3), "min_img_s": round(min(samples), 3),
             "max_img_s": round(max(samples), 3),
             "cv": round(statistics.pstdev(samples) / med, 4),
-            "floor_img_s": round(best * GATE_MIN_RATIO, 3),
+            "floor_img_s": round(med * GATE_MIN_RATIO, 3),
             "samples": [round(x, 3) for x in samples]}
 
 
@@ -229,16 +228,17 @@ def gate_judge(entry, measured):
     for route, by_width in measured.items():
         for width, samples in by_width.items():
             recorded = entry["routes"][route]["widths"][str(width)]
-            best = max(samples)
-            ok = best >= recorded["floor_img_s"]
+            median = statistics.median(samples)
+            ok = median >= recorded["floor_img_s"]
             bad += not ok
-            print(f"{'ok  ' if ok else 'FAIL'} {route} width={width} best={best:.2f} "
-                  f"floor={recorded['floor_img_s']:.2f} (baseline best {recorded['best_img_s']:.2f})")
+            print(f"{'ok  ' if ok else 'FAIL'} {route} width={width} median={median:.2f} "
+                  f"floor={recorded['floor_img_s']:.2f} (baseline {recorded['median_img_s']:.2f}, "
+                  f"cv now {statistics.pstdev(samples) / median:.3f} recorded {recorded['cv']})")
         need = entry["scaling_min_two_lane_over_one"]
         if need is None:
             print(f"scaling {route}: check not enabled for api={entry['api']} memory_model={entry['memory_model']}")
         else:
-            ratio = max(by_width[2]) / max(by_width[1])
+            ratio = statistics.median(by_width[2]) / statistics.median(by_width[1])
             ok = ratio >= need
             bad += not ok
             print(f"{'ok  ' if ok else 'FAIL'} scaling {route}: width2/width1={ratio:.2f} need>={need}")
@@ -254,7 +254,6 @@ def gate_main(argv):
     ap.add_argument("--api", choices=("metal", "vulkan"), help="with --record")
     ap.add_argument("--memory-model", choices=("unified", "discrete"), help="with --record")
     ap.add_argument("--commit", help="with --record: commit the build came from")
-    ap.add_argument("--attempts", type=int, default=GATE_ATTEMPTS)
     ap.add_argument("--workdir", default="native/scripts/tmp/throughput_gate")
     args = ap.parse_args(argv)
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -265,6 +264,11 @@ def gate_main(argv):
         if not (args.api and args.memory_model and args.commit):
             sys.exit("--record needs --api, --memory-model and --commit")
         measured = gate_measure(args, root)
+        noisy = [f"{r} width={w} cv={gate_summary(x)['cv']}" for r, m in measured.items()
+                 for w, x in m.items() if gate_summary(x)["cv"] > GATE_RECORD_MAX_CV]
+        if noisy:
+            print(f"RECORD REFUSED: spread above {GATE_RECORD_MAX_CV} - machine not quiet: {noisy}")
+            return 1
         entry = {"recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                  "commit": args.commit, "api": args.api, "memory_model": args.memory_model,
                  "runs_per_width": GATE_REPEATS, "min_ratio": GATE_MIN_RATIO,
@@ -282,17 +286,7 @@ def gate_main(argv):
     if entry is None:
         print(f"GATE throughput SKIP: no baseline entry for host {key} in {args.baseline}")
         return GATE_SKIP_RC
-    # Other load on the machine only ever slows a run, a real regression
-    # persists: pool samples over up to GATE_ATTEMPTS rounds, stop at first pass.
-    pooled = {}
-    for attempt in range(1, args.attempts + 1):
-        for route, by_width in gate_measure(args, root).items():
-            for width, samples in by_width.items():
-                pooled.setdefault(route, {}).setdefault(width, []).extend(samples)
-        bad = gate_judge(entry, pooled)
-        if not bad:
-            break
-        print(f"attempt {attempt}/{args.attempts} below floor" + (", re-measuring" if attempt < args.attempts else ""))
+    bad = gate_judge(entry, gate_measure(args, root))
     print(f"GATE throughput {'FAIL' if bad else 'PASS'} host={key}")
     return 1 if bad else 0
 
