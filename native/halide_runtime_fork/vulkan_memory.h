@@ -17,6 +17,9 @@
 //   3. Regions created by halide_vulkan_wrap_vk_buffer (external regions, no
 //      owning block) are accepted by create_crop / destroy_crop.
 //   4. vk_clear_device_buffer only records the fill; the caller submits it.
+//   5. Block and region sizes are rounded up to the driver memory alignment
+//      (conform_block_request, conform), so every split-off region starts aligned
+//      and fits its block.
 // =============================================================================
 
 #include "internal/block_allocator.h"
@@ -709,7 +712,12 @@ int VulkanMemoryAllocator::conform_block_request(void *instance_ptr, MemoryReque
                    << "dedicated=" << (request->dedicated ? "true" : "false") << ")\n";
 #endif
 
-    request->size = memory_requirements.size;
+    // [CEYX-FORK] Regions inside the block are placed at multiples of the memory
+    // alignment and rounded up to it, so the block must cover the request rounded
+    // the same way. Drivers that report an unrounded size (lavapipe, MoltenVK)
+    // otherwise get a block smaller than its only region.
+    size_t block_alignment = memory_requirements.alignment ? memory_requirements.alignment : 1;
+    request->size = ((memory_requirements.size + block_alignment - 1) / block_alignment) * block_alignment;
     request->properties.alignment = memory_requirements.alignment;
     return halide_error_code_success;
 }
@@ -1105,12 +1113,15 @@ int VulkanMemoryAllocator::conform(void *user_context, MemoryRequest *request) {
         }
     }
 
-    // Ensure the request ends on an aligned address
-    if (request->alignment > config.nearest_multiple) {
-        request->properties.nearest_multiple = request->alignment;
+    size_t actual_alignment = conform_alignment(request->alignment, memory_requirements.alignment);
+
+    // [CEYX-FORK] Ensure the request ends on an aligned address. Judged on the
+    // alignment the driver requires, not the requested one: a split-off
+    // remainder region starts where this region ends and must be bindable.
+    if (actual_alignment > request->properties.nearest_multiple) {
+        request->properties.nearest_multiple = actual_alignment;
     }
 
-    size_t actual_alignment = conform_alignment(request->alignment, memory_requirements.alignment);
     size_t actual_offset = aligned_offset(request->offset, actual_alignment);
     size_t actual_size = conform_size(actual_offset, memory_requirements.size, actual_alignment, request->properties.nearest_multiple);
 
