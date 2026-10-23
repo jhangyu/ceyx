@@ -1489,24 +1489,32 @@ public:
     }
 
     // GPU storage of the cell sum: a fixed-size per-thread array of
-    // storage_extent x storage_extent x 3 floats (the region one destination
+    // region_extent x region_extent x 3 floats (the region one destination
     // sample needs, see build_split_scaled_rgb8), all three channels summed in
-    // one pass over the cell. A fixed size is what keeps it out of a device
-    // heap that scales with the frame; it is float and per thread, so no
-    // Workgroup array exists. CPU targets keep Halide's default placement.
+    // one pass over the cell. The caller computes it at the consumer's GPU
+    // thread loop. A fixed size is what keeps it out of a device heap that
+    // scales with the frame; every loop over the region is unrolled so every
+    // array index is a constant. It is float and per thread, so no Workgroup
+    // array exists. CPU targets keep Halide's default placement.
     static void schedule_cell_sum(const Target &target, Func cell_sum,
-                                  int storage_extent) {
+                                  int region_extent) {
         if (!target.has_gpu_feature()) return;
         Var x("x"), y("y"), c("c");
         cell_sum.bound(c, 0, 3)
-            .bound_storage(x, storage_extent)
-            .bound_storage(y, storage_extent)
+            .bound_extent(x, region_extent)
+            .bound_extent(y, region_extent)
+            .unroll(x)
+            .unroll(y)
             .unroll(c);
         // Channel innermost: one pass over the cell gathers all three channels
         // of each source pixel (by default the cell loops are innermost, i.e.
         // one pass per channel).
         std::vector<RVar> cell = cell_sum.rvars();
-        cell_sum.update().reorder(c, cell[0], cell[1]).unroll(c);
+        cell_sum.update()
+            .reorder(c, cell[0], cell[1], x, y)
+            .unroll(x)
+            .unroll(y)
+            .unroll(c);
     }
 };
 
@@ -1567,8 +1575,13 @@ public:
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
 
-    Func box_average{"box_average"};
-    Func cell_sum;
+    // Each plane is its own GPU kernel and reads the box over its own
+    // footprint (luma one destination point per sample, chroma a 2x2 block),
+    // so each plane gets its own box instance and cell-sum Func, computed at
+    // that plane's thread loop with a fixed region.
+    Func y_box_average{"y_box_average"}, cb_box_average{"cb_box_average"},
+        cr_box_average{"cr_box_average"};
+    Func y_cell_sum, cb_cell_sum, cr_cell_sum;
 
     void generate() {
         Var x("x"), y("y");
@@ -1576,13 +1589,51 @@ public:
         cb_plane.dim(0).set_stride(1);
         cr_plane.dim(0).set_stride(1);
 
+        // Every instance runs the ONE plane writer and keeps one of its
+        // planes; the other two are never called, so they are not part of
+        // the pipeline.
+        Func y_from_y("y_from_y"), cb_from_y("cb_from_y"), cr_from_y("cr_from_y");
+        Func y_from_cb("y_from_cb"), cb_from_cb("cb_from_cb"), cr_from_cb("cr_from_cb");
+        Func y_from_cr("y_from_cr"), cb_from_cr("cb_from_cr"), cr_from_cr("cr_from_cr");
+        y_cell_sum = build_planes_from_box(x, y, y_box_average, y_from_y,
+                                           cb_from_y, cr_from_y);
+        cb_cell_sum = build_planes_from_box(x, y, cb_box_average, y_from_cb,
+                                            cb_from_cb, cr_from_cb);
+        cr_cell_sum = build_planes_from_box(x, y, cr_box_average, y_from_cr,
+                                            cb_from_cr, cr_from_cr);
+        y_plane(x, y) = y_from_y(x, y);
+        cb_plane(x, y) = cb_from_cb(x, y);
+        cr_plane(x, y) = cr_from_cr(x, y);
+    }
+
+    void schedule() {
+        Var x("x"), y("y");
+        scheduleYuv420Planes(get_target(), guard_tail, x, y,
+                             y_plane, cb_plane, cr_plane);
+        // The chroma region is a fixed, unrolled 2x2 so every per-thread
+        // index is a constant: a per-thread array addressed from a
+        // data-dependent region min gave wrong chroma on lavapipe while Metal
+        // was exact.
+        if (get_target().has_gpu_feature()) {
+            y_cell_sum.compute_at(y_plane, Var("xi"));
+            cb_cell_sum.compute_at(cb_plane, Var("xi"));
+            cr_cell_sum.compute_at(cr_plane, Var("xi"));
+        }
+        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), y_cell_sum, 1);
+        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cb_cell_sum, 2);
+        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cr_cell_sum, 2);
+    }
+
+private:
+    Func build_planes_from_box(Var x, Var y, Func &box_average, Func &plane_y,
+                               Func &plane_cb, Func &plane_cr) {
         Expr red, green, blue;
-        cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
+        Func cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
             *this, x, y, diag_stage, box_average, red, green, blue);
 
         // Three single-value INLINE Funcs, no Tuple: the same shape as
         // DngRenderStage4SplitYuv420 (see its comment for the D2 defect).
-        Func rgb8_r("rgb8_r"), rgb8_g("rgb8_g"), rgb8_b("rgb8_b");
+        Func rgb8_r, rgb8_g, rgb8_b;
         rgb8_r(x, y) = red;
         rgb8_g(x, y) = green;
         rgb8_b(x, y) = blue;
@@ -1590,18 +1641,8 @@ public:
         ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
                                   y_plane.dim(0).extent(),
                                   y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
-    }
-
-    void schedule() {
-        Var x("x"), y("y");
-        scheduleYuv420Planes(get_target(), guard_tail, x, y,
-                             y_plane, cb_plane, cr_plane);
-        // Default placement: Halide computes the cell sum inside each plane
-        // kernel, where one luma sample needs one point and one chroma sample
-        // at most 2x2 destination points.
-        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cell_sum,
-                                                      2);
+                                  plane_y, plane_cb, plane_cr);
+        return cell_sum;
     }
 };
 
