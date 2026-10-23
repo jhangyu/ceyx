@@ -57,7 +57,6 @@ GATES: dict[str, str] = {
     "test_idle_funnel": "runner:native/scripts/prepush.py",
     "test_virtual_region": "runner:native/scripts/prepush.py",
     "test_dng_slot_decommit_real": "manual:test_dng_slot_decommit_real <dng_file>",
-    "test_zero_copy_capability_paths": "manual:test_zero_copy_capability_paths [<raw_file>...]",
     "test_concurrent_raw_decode": "manual:test_concurrent_raw_decode  (multi-lane RAW concurrency; see header Usage)",
     "test_concurrent_raw_decode_wrapped": "manual:test_concurrent_raw_decode_wrapped  (unified-wrapped under load; see header Usage)",
     "test_slot_config": "manual:test_slot_config  (R4 item 1 configurable slot cap; no args)",
