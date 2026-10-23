@@ -484,7 +484,7 @@ void build_dng_render_stage4_rgb8_exprs(
             return clamp(g * 255.0f + 0.5f, 0.0f, 255.0f);
         };
 
-        // ARCH2-A PORT (2026-09-20, root-cause fix). The three values
+        // Root-cause fix. The three values
         // leave as the CLAMPED FLOAT and each caller performs its OWN birth
         // cast. They are deliberately not born here, and that is the point.
         //
@@ -500,8 +500,8 @@ void build_dng_render_stage4_rgb8_exprs(
         // the yuv420 path, and this file was violating it while the fused
         // yuv420 class's own header claimed compliance.
         //
-        // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it as
-        // ARCH2-A: dng_render_stage4_split_expr.h:432-436 emits
+        // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it:
+        // dng_render_stage4_split_expr.h:432-436 emits
         // cast<int32_t>(encode8(...)) with this same value-identity argument,
         // and that family's yuv420 arm is byte-exact against the host-forward
         // control on device. The FUSED family never received the port. This

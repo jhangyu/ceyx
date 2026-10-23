@@ -182,7 +182,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${HALIDE_DIR}/include)
     ceyx_link_pipeline_static_android(dng_ffi_harness_android)
 
-    # matrix-eng ask (2026-07-04, Task #3): Android cross-build of the device-handoff
+    # Android cross-build of the device-handoff
     # PSNR gate (Stage3->Stage4 device-dirty handoff vs host-copy fallback), mirroring
     # dng_ffi_harness_android above but for tests/test_device_handoff.cpp. Uses the
     # Android/Vulkan Stage4 AOT variant (dng_render_stage4_split.a), not the Metal
@@ -539,8 +539,8 @@ target_link_libraries(test_concurrent_raw_decode PRIVATE dng_decoder_native)
 # against a natural-gate reference and both asserted via the
 # ceyx_debug_zero_copy_capability_counters probe. Same link shape as
 # test_concurrent_raw_decode above: calls only through raw_pipeline_decode_
-# file_into, never compiles dng_render_halide.cpp directly, so the round-2
-# handoff's "list render_parameter_upload_cache.cpp + raw_persistent_device_
+# file_into, never compiles dng_render_halide.cpp directly, so the
+# "list render_parameter_upload_cache.cpp + raw_persistent_device_
 # arena.cpp + dng_metal_context.cpp" rule does not apply here -- one link
 # against the whole library covers it, same as its sibling gate.
 add_executable(test_zero_copy_capability_paths

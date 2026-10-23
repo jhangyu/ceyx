@@ -55,7 +55,7 @@
 # compiled out: RawSpeed3's FujiDecompressor `#pragma omp parallel` plus
 # LibRaw's remaining `#pragma omp parallel for` loops. NOTE: LibRaw's Fuji
 # strip decode (src/decoders/fuji_compressed.cpp) no longer depends on OpenMP
-# at all -- round-2 patch 09 (2026-08-28) replaced its OpenMP branch with an
+# at all -- LibRaw patch 09 replaced its OpenMP branch with an
 # unconditional std::thread pool on every platform, so the Fuji path stays
 # parallel even on mobile and any OpenMP-less toolchain.
 if(ANDROID OR IOS)

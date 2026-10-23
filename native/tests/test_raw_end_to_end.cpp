@@ -646,7 +646,7 @@ int main(int argc, char** argv) {
     std::string first_linear_path, first_linear_id;
 
     for (const Sample& s : samples) {
-        if (s.id.rfind("malformed_", 0) == 0) continue;   // malformed-input case owns these
+        if (s.id.rfind("malformed_", 0) == 0) continue;   // test_raw_hardening (malformed_x3f etc.) owns these
         // expect_route "frontend_only" entries are explicitly NOT router corpus
         // samples (see the manifest note on frontend_switch_lossless_dng): they
         // exist to exercise the frontend's forced-backend switch, and the router
@@ -1704,7 +1704,8 @@ int main(int argc, char** argv) {
     // review (decision D-10). The LibRaw-oracle +-12% framing is retired --
     // it is a LibRaw-class reference and the user's expectation is
     // camera/Adobe-brighter, so the oracle was measuring against the wrong
-    // target.     // These pins detect drift. They do not validate the rendering: with the
+    // target.
+    // These pins detect drift. They do not validate the rendering: with the
     // oracle retired there is no independent correctness check on these five
     // values. Their job is to make any future change to these renders an
     // attributable, signed decision rather than a silent shift. (The

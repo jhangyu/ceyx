@@ -613,7 +613,7 @@ target_include_directories(test_ceyx_decode_into PRIVATE
 target_link_libraries(test_ceyx_decode_into dng_decoder_native)
 add_dependencies(test_ceyx_decode_into dng_decoder_native)
 
-# --- r5 remediation (Task #3, 2026-09-06): -213/-301 error-map regression ---
+# --- -213/-301 error-map regression ---
 # See test_errmap_dst_too_small.cpp header comment for exactly what this does
 # and does not cover (the ceyx_decode_into_ffi.cpp:154 RAW-arm branch is
 # structurally unreachable via the public API with the current sample corpus;
@@ -629,7 +629,7 @@ target_include_directories(test_errmap_dst_too_small PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_errmap_dst_too_small dng_decoder_native)
 add_dependencies(test_errmap_dst_too_small dng_decoder_native)
-# --- end r5 remediation Task #3 ---
+# --- end error-map regression ---
 
 # --- decode-into path must populate legacy RAW diagnostics ---------
 # It calls raw_last_diagnostics(), which is declared alongside

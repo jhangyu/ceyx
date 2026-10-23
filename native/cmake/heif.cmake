@@ -143,8 +143,8 @@ if(DNG_ENABLE_HEIF)
         # see its PROVENANCE.md) rather than built on demand: no machine in this
         # project can produce Windows binaries locally, so it is a reviewed,
         # byte-pinned input. It is the ONLY hint -- the unsuffixed path is not
-        # appended, because a heif-dist/ left behind by a developer's
-        # earlier macOS build holds Mach-O dylibs, and letting the search fall
+        # appended, because a heif-dist/ holding Mach-O dylibs would
+        # match, and letting the search fall
         # through to it would surface as a link error naming the decoder rather
         # than naming this mismatch. (The same hazard applies to a dist left
         # behind by build_deps.py's heif-stack build.)
@@ -367,8 +367,8 @@ if(DNG_ENABLE_HEIF)
         # Looked up BY NAME PREFIX, not by positional list(GET ... N), so a
         # future change to the declared list's order or length cannot
         # silently pick the wrong companion -- the same trap the APPLE branch
-        # above already dodges this way (round-1 commit 791888ac), and the
-        # plan's known round-2 parking-lot trap for this exact branch.
+        # above already dodges this way (commit 791888ac), and the
+        # known trap for this exact branch.
         set(_ceyx_heif_dll_name "")
         set(_ceyx_de265_dll_name "")
         foreach(_ceyx_companion IN LISTS CEYX_SHIPPED_WINDOWS_COMPANIONS)

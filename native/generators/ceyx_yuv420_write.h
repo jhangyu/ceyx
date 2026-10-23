@@ -56,7 +56,7 @@
 namespace ceyx {
 
 #ifdef CEYX_DBGVK_WIDE32
-// Scratch-probe marker (Task #9). Arbitrary, but must be a value the real luma
+// Scratch-probe marker. Arbitrary, but must be a value the real luma
 // arithmetic cannot produce, so a degenerate plane is distinguishable from a
 // real one. Not present in any shipping build.
 inline constexpr int32_t kDbgWideMarker = 0x5A5A5A;
@@ -177,11 +177,11 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
         // hence floor(S/65536) = H + (L >> 16), which is what the oracle
         // computes, for every input. Bounds: tr <= 4996725, tg <= 4904925,
         // tb <= 1905105, L <= 294908, H <= 253, result <= 255 -- so the
-        // unclamped uint8 store below cannot overflow. The pre-registered
-        // content check that the simplifier does not refold the split back into
-        // a single dot product is checked in the generated IR
-        // (%int_19235 present / 38470 absent; re-confirmed for the shipping
-        // build).
+        // unclamped uint8 store below cannot overflow. That the simplifier
+        // does not refold the split back into a single dot product was
+        // verified once by inspecting the generated IR (%int_19235 present /
+        // 38470 absent, re-confirmed for the shipping build) -- no standing
+        // test checks it.
         static_assert(o::kGToY % 2 == 0,
                       "the split below halves kGToY exactly; an odd "
                       "coefficient voids the exactness proof");

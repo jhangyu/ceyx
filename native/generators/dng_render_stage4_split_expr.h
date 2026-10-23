@@ -149,7 +149,7 @@ void build_dng_render_stage4_split_rgb8(
         Expr s_g = cast<float>(src_rgb(clamp(base + 1, 0, max_idx))) * src_scale;
         Expr s_b = cast<float>(src_rgb(clamp(base + 2, 0, max_idx))) * src_scale;
 
-        // ARCH2-A (validation round, Task #14). The channel is quantised to
+        // The channel is quantised to
         // the SAME integer value but is BORN int32, never uint8. The argument
         // is already clamped to [0.0f, 255.0f], so it is non-negative and in
         // range for both conversions, and cast<uint8_t> / cast<int32_t>
@@ -424,7 +424,7 @@ void build_dng_render_stage4_split_rgb8(
             return clamp(g * 255.0f + 0.5f, 0.0f, 255.0f);
         };
 
-        // ARCH2-A: THE SHIPPING PATH'S 8-BIT BIRTH (diag_stage = -1 ends here).
+        // THE SHIPPING PATH'S 8-BIT BIRTH (diag_stage = -1 ends here).
         // encode8 already clamps to [0.0f, 255.0f], so cast<int32_t> yields
         // the identical integer cast<uint8_t> yielded, for every input.
         emit_rgb8(cast<int32_t>(encode8(f_r)),

@@ -36,9 +36,10 @@ enum CeyxDecodeIntoError {
 /// no ReadStage1Image); generic-RAW inputs take the LibRaw metadata probe
 /// (open_file, no unpack). Both skip the expensive step by construction.
 /// Byte requirement for the matching decode is (*out_width)*(*out_height)*4.
-/// Returns 0, or a negative code: kCeyxErrDstTooSmall is never returned here;
-/// kCeyxErrFormatUnsupportedInBuild means this build has no decoder for that
-/// format (generic RAW compiled out).
+/// Returns 0, or a negative code: kCeyxErrDstTooSmall and
+/// kCeyxErrFormatUnsupportedInBuild are never returned here. Failures come
+/// from routing (raw_probe_file), from the metadata probe (a RAW-scale or
+/// DNG-scale error code) or are kCeyxErrProbeFailed.
 int32_t ceyx_probe_output_size(const char *file_path, int32_t max_dim,
                                int32_t *out_width, int32_t *out_height);
 

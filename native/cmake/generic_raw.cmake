@@ -751,7 +751,7 @@ set(JPEG_VERSION_STRING \"62\")
     set(ENABLE_RAWSPEED OFF)
     # Desktop OpenMP (RAW decode accel round, 2026-08-27): unlocks LibRaw's
     # remaining `#pragma omp parallel for` loops. (LibRaw's Fuji strip decode
-    # is no longer among them -- round-2 patch 09 moved it to an unconditional
+    # is no longer among them -- LibRaw patch 09 moved it to an unconditional
     # std::thread pool.) Gated by the same
     # CEYX_ENABLE_DESKTOP_OPENMP computed above (desktop ON / mobile OFF, and
     # forced OFF if no libomp was found) so LibRaw and RawSpeed3 can never

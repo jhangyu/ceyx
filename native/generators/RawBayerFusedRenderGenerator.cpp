@@ -273,7 +273,7 @@ public:
 //
 // TYPE RULES, both load-bearing and both paid for on device this campaign:
 //   (a) 304e3abd -- never birth a colour channel in an 8/16-bit type on the
-//       yuv420 path. The channel is born int32 in generate() (ARCH2-A), and
+//       yuv420 path. The channel is born int32 in generate(), and
 //       the ONLY narrow type on the path is the uint8 plane store itself,
 //       which is never an arithmetic operand.
 //
@@ -420,7 +420,7 @@ public:
             look_has_table, look_has_encoding,
             enc_r, enc_g, enc_b);
 
-        // ARCH2-A: THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
+        // THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
         // root-cause fix and it is a PORT, not an invention -- the split
         // Stage-4 family already births int32 at
         // dng_render_stage4_split_expr.h:432-436, and its yuv420 arm is

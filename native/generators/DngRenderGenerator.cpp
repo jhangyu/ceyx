@@ -35,7 +35,7 @@ class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target (finding F-V3-9).
+    // Compiles on Metal AND on the Android Vulkan target.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Android Vulkan workaround: Android AOT uses dense planar RGB src.
@@ -235,10 +235,10 @@ public:
 // TailStrategy::GuardWithIf COMPILES on this target (RC=0 for
 // arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query,
 // host-vulkan and host-metal), verified with a positive control showing the
-// guard_tail=true/false archives differ in size and SHA-256 (finding F-V3-9). The comment previously
+// guard_tail=true/false archives differ in size and SHA-256. The comment previously
 // here claimed it required Vulkan v1.3 dynamic workgroup sizes; that claim was
-// false as stated. Device CORRECTNESS of the guard is gated on real hardware
-// (see the device gate); note that TailStrategy::Auto already bounds the tail on this
+// false as stated. Device CORRECTNESS of the guard is gated on real hardware;
+// note that TailStrategy::Auto already bounds the tail on this
 // device, so guard_tail=false is NOT a red-state correctness control here.
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
@@ -246,7 +246,7 @@ public:
     GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target (finding F-V3-9).
+    // Compiles on Metal AND on the Android Vulkan target.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // W2: single flat-1D interleaved src (replaces three planar src_r/g/b).
@@ -362,7 +362,7 @@ public:
     // kernel had, now with coalesced 4-byte interleaved stores.
     void finalize(Var x, Var y) {
         Var c("c");
-        // ARCH2-A: out8_* are now int32-valued in [0,255] (the colour body no
+        // out8_* are now int32-valued in [0,255] (the colour body no
         // longer BIRTHS an 8-bit type; see dng_render_stage4_split_expr.h).
         // This store is where the bytes are formed and is the only narrow
         // conversion left on this path; it is exact, because the value was
@@ -1056,7 +1056,7 @@ class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4Scal
 public:
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target (finding F-V3-9).
+    // Compiles on Metal AND on the Android Vulkan target.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
