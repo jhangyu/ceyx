@@ -302,6 +302,7 @@ endif()
         src/ffi/ceyx_decode_into_ffi.cpp
         # The decode-into body lives in the pipeline layer.
         src/pipeline/decode_into.cpp
+        src/pipeline/device_memory_admission.cpp
         src/ffi/raw_ffi_api.cpp)
     target_link_libraries(test_concurrent_decode
         libraw_vendored

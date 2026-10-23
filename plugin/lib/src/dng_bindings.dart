@@ -294,6 +294,7 @@ class DngNativeBindings {
   late final DngDecodeConfigureSlotsDart dngDecodeConfigureSlots;
   late final DngDecodeConfiguredSlotsDart _dngDecodeConfiguredSlots;
   late final DngDecodeRecommendedSlotsDart _dngDecodeRecommendedSlots;
+  late final DngDecodeRecommendedSlotsDart _dngDecodeEffectiveSlots;
   late final DngDecodeRecommendationClassPixelsDart
   _dngDecodeRecommendationClassPixels;
 
@@ -357,6 +358,10 @@ class DngNativeBindings {
   int recommendedSlotsForPixels(int pixels) =>
       _dngDecodeRecommendedSlots(pixels);
 
+  /// Slots that actually run at once for a frame of [pixels]: the configured
+  /// count limited by free device memory. Display only; pass 0 for 61 MP.
+  int effectiveSlotsForPixels(int pixels) => _dngDecodeEffectiveSlots(pixels);
+
   /// Pixel count of recommendation class [index] (0 = 24 MP, 1 = 61 MP,
   /// 2 = 108 MP), so the host need not hardcode the frame sizes.
   int recommendationClassPixels(int index) =>
@@ -383,6 +388,11 @@ class DngNativeBindings {
           DngDecodeRecommendedSlotsNative,
           DngDecodeRecommendedSlotsDart
         >('dng_decode_recommended_slots_for_pixels');
+    _dngDecodeEffectiveSlots = _lib
+        .lookupFunction<
+          DngDecodeRecommendedSlotsNative,
+          DngDecodeRecommendedSlotsDart
+        >('dng_decode_effective_slots_for_pixels');
     _dngDecodeRecommendationClassPixels = _lib
         .lookupFunction<
           DngDecodeRecommendationClassPixelsNative,

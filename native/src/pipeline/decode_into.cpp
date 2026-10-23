@@ -24,6 +24,8 @@
 #include "dng_error_codes.h"
 #include "dng_ffi_api.h"
 #include "dng_pipeline.h"
+#include "decode_context.h"
+#include "device_memory_admission.h"
 #include "dng_render_params.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
@@ -173,6 +175,14 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  bool destination_is_page_aligned,
                                  int32_t output_format,
                                  DngResult *result) {
+  // Admission, both routes: reserve the device footprint of the probed output
+  // extent first (waits while the device memory budget is full), then the DNG
+  // route takes its decode slot inside dng_pipeline and the RAW route takes
+  // one below. Same order everywhere, so the two waits cannot deadlock.
+  const ceyx::DeviceMemoryReservation reservation(
+      ceyx::decode_device_footprint_bytes(
+          static_cast<uint64_t>(result->width) *
+          static_cast<uint64_t>(result->height)));
   if (route == kRawRouteDng) {
     // The DNG route now
     // SERVES the format instead of refusing it. The earlier refusal lived here
@@ -211,6 +221,9 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     result->process_ms = pipeline.process_ms;
     return;
   }
+
+  // The RAW route joins the same slot pool the DNG route admits through.
+  const DecodeSlotPool::Slot rawDecodeSlot = decodeSlotPool().acquire();
 
   RawDevelopParams develop{};
   develop.exposure_ev = 0.0f;

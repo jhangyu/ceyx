@@ -193,7 +193,7 @@ const String kMsgShutdown = 'shutdown';
 /// instead, so there is no window in which a fresh worker runs at the old cap.
 const String kMsgConfigSlots = 'config_slots';
 
-/// `[kMsgSlotsAck, int effective, int rec24, int rec61, int rec108]`
+/// `[kMsgSlotsAck, int effective, int rec24, int rec61, int rec108, int memoryLimited]`
 ///
 /// `effective` is the value the native layer actually adopted. The pool logs
 /// any difference from the request, because a silently narrowed cap is the
@@ -474,6 +474,11 @@ class CeyxDecodePool {
   // supporting dylib has answered. Display only — never a clamp.
   List<int>? _nativeRecommendations;
 
+  // Slots that actually run at once for the default 61 MP frame once free
+  // device memory is taken into account, reported on the same ack. Display
+  // only — never a clamp. Null until a worker has answered.
+  int? _nativeMemoryLimitedSlots;
+
   int _generation = 0;
   int _nextRequestId = 1;
   bool _disposed = false;
@@ -738,6 +743,12 @@ class CeyxDecodePool {
   List<int>? get nativeRecommendations => _nativeRecommendations == null
       ? null
       : List<int>.unmodifiable(_nativeRecommendations!);
+
+  /// Slots that actually run at once for the default 61 MP frame (the
+  /// configured width limited by free device memory; further decodes queue).
+  /// Null until a worker has reported. DISPLAY ONLY: the user's setting is
+  /// never clamped by it.
+  int? get nativeMemoryLimitedSlots => _nativeMemoryLimitedSlots;
 
   void _setNativeSlotTarget(int value) {
     if (value == _nativeSlotTarget) return;
@@ -1636,6 +1647,7 @@ class CeyxDecodePool {
           raw[3] as int,
           raw[4] as int,
         ];
+        _nativeMemoryLimitedSlots = raw[5] as int;
         logger(
           'pool|worker=${worker.index}|slots|requested=$_nativeSlotTarget'
           '|effective=$effective',
@@ -2250,7 +2262,14 @@ void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
     final r108 = service.nativeRecommendedSlots(
       pixels: service.nativeRecommendationClassPixels(2),
     );
-    return <Object?>[kMsgSlotsAck, effective, r24, r61, r108];
+    return <Object?>[
+      kMsgSlotsAck,
+      effective,
+      r24,
+      r61,
+      r108,
+      service.nativeEffectiveSlots(),
+    ];
   }
 
   if (nativeSlotTarget > 0) {
