@@ -13,7 +13,7 @@
 #include <vector>
 // W4 (2026-08-21, Windows port): <sys/mman.h>/<unistd.h> do not exist in the
 // MSVC/clang-cl environment. Their former user here, Stage3WorkspacePool, was
-// deleted by the mutex rework (plan Task 4); the same lazy-commit semantics
+// deleted by the mutex rework; the same lazy-commit semantics
 // (mmap / VirtualAlloc MEM_RESERVE|MEM_COMMIT) now live in DecodeArena in
 // decode_context.h, which carries its own platform include block.
 #if defined(_WIN32)
@@ -39,7 +39,7 @@
 #include <dng_pixel_buffer.h>
 #include <dng_render.h>
 
-// T12.7: THE output-format sizing oracle, the same header the FFI capacity
+// THE output-format sizing oracle, the same header the FFI capacity
 // refusal and the Stage-4 runners use. The DNG route's own capacity checks go
 // through it so one formula governs every destination on both routes.
 #include "ceyx_output_format_size.h"
@@ -162,7 +162,7 @@ bool applyOpcodeList3(dng_host &host, dng_negative &negative,
   return true;
 }
 
-// Mutex rework (plan Task 4): the process-wide Stage-3 workspace pool class and
+// Mutex rework: the process-wide Stage-3 workspace pool class and
 // its singleton accessor were deleted here. That mmap pool handed the same
 // pointer to every
 // decode, so two concurrent decodes wrote the same Stage-3 workspace. The
@@ -171,7 +171,7 @@ bool applyOpcodeList3(dng_host &host, dng_negative &negative,
 // property the pool existed for (~262ms eager zero-fill avoided) while being
 // unshareable by construction. See prepareStage3WorkspacePtr below.
 
-// WP5: the checkout-style RGBA output pool that lived here is DELETED, along
+// The checkout-style RGBA output pool that lived here is DELETED, along
 // with its acquire/release/checked_out_count accessors and the three C-linkage
 // bridges that exported them. Every full-resolution RGBA output address in the
 // process is now owned by a CeyxNativeBufferPool on a Dart isolate and reaches
@@ -179,24 +179,23 @@ bool applyOpcodeList3(dng_host &host, dng_negative &negative,
 
 }  // namespace (reopened below)
 
-// Mutex rework (plan Task 6, R7), re-derived for R4 item 1 (rulings r-1/r-5/
-// r-6). N contexts, constructed at first use and RESIZABLE thereafter: the
-// host's configured lane width arrives through dng_decode_configure_slots()
-// and is applied immediately (grow at once, shrink as in-flight decodes
-// finish). The old policy clamp at 4 is gone, and there is no memory-derived
+// Mutex rework, re-derived for the host-configured lane width. N contexts,
+// constructed at first use and RESIZABLE thereafter: the host's configured
+// lane width arrives through dng_decode_configure_slots() and is applied
+// immediately (grow at once, shrink as in-flight decodes finish). The old policy clamp at 4 is gone, and there is no memory-derived
 // clamp in its place — PipelineConfig::decodeRecommendedSlots() is ADVISORY
 // and is displayed by the host, never enforced here.
 //
 // PipelineConfig::decodeSlotCount() supplies only the pre-configuration
-// default. See docs/logs/2026-09-05/slot-memory-rederivation.md.
-// mem8 T3 (SR-6). "Has the slot pool actually been constructed?", recorded at
+// default.
+// "Has the slot pool actually been constructed?", recorded at
 // the single place construction can happen (decodeSlotPool() below).
 //
-// WHY NOT g_configured_slots (dng_pipeline.cpp:421): that atomic is written by
+// WHY NOT g_configured_slots: that atomic is written by
 // only TWO of decodeSlotPool()'s callers — dng_decode_resize_slots and
 // dng_decode_slot_count — while the DECODE PATH ITSELF constructs the pool
-// without ever writing it (decodeSlotPool().acquire() at :1647 and :1803). A
-// process that has decoded DNGs, i.e. exactly the state whose pages T3 exists
+// without ever writing it (decodeSlotPool().acquire() in the decode entry points). A
+// process that has decoded DNGs, i.e. exactly the state whose pages the idle release exists
 // to reclaim, can therefore still read g_configured_slots == 0. Guarding the
 // idle funnel on it would skip the DNG half forever while every synthetic test
 // stayed green, because those tests construct their own DecodeSlotPool and
@@ -205,7 +204,7 @@ bool applyOpcodeList3(dng_host &host, dng_negative &negative,
 static std::atomic<bool> g_slot_pool_constructed{false};
 
 DecodeSlotPool &decodeSlotPool() {
-  // Round 5 review F5: DELIBERATELY LEAKED. A by-value function-local static
+  // DELIBERATELY LEAKED. A by-value function-local static
   // would run N Metal device_free calls (stage2_device_dst survives
   // reset_for_reuse by design) plus N x 1.5 GiB munmap during static
   // destruction, ordered only by static-destruction rules relative to the
@@ -222,15 +221,15 @@ DecodeSlotPool &decodeSlotPool() {
   return *pool;
 }
 
-// mem8 T3 (SR-6). Answers the idle funnel's "is there a DNG slot pool at all?"
+// Answers the idle funnel's "is there a DNG slot pool at all?"
 // WITHOUT constructing one — which is the entire point, since touching the
 // accessor above would mmap 8 x 1.5 GiB on a pure-RAW session just to answer a
-// bookkeeping question (T3.5 hazard row 3).
+// bookkeeping question.
 bool dng_decode_slot_pool_exists() {
   return g_slot_pool_constructed.load(std::memory_order_acquire);
 }
 
-// Round 5 review F2: decode-body occupancy census, deliberately INDEPENDENT of
+// Decode-body occupancy census, deliberately INDEPENDENT of
 // the pool's own counters. `DecodeSlotPool::in_flight_` can never exceed the
 // slot count — that is an invariant of the data structure, so asserting it
 // cannot fail. These counters are maintained by the decode itself, so a pool
@@ -284,13 +283,13 @@ size_t dng_decode_body_alias_events() {
   return v < 0 ? 0 : static_cast<size_t>(v);
 }
 
-// Round 7 task #2: Stage-3 workspace exclusivity registry.
+// Stage-3 workspace exclusivity registry.
 //
 // Two decodes must never hold the same Stage-3 workspace at the same time. The
 // concurrent pixel-compare gate cannot see that violation unless the two
 // decodes happen to hold DIFFERENT data and the race window is actually hit —
 // on 2026-09-03 neither was true and a fully shared workspace produced
-// byte-identical output (docs/logs/2026-09-04/r7g3-root-cause.md). This detects
+// byte-identical output. This detects
 // the aliasing directly, so it is independent of corpus, timing and delay.
 //
 // Ownership, not just presence, is what is recorded: ONE decode legitimately
@@ -407,15 +406,15 @@ size_t dng_decode_slot_count_relaxed() {
   return published > 0 ? published : PipelineConfig::decodeSlotCount();
 }
 
-// mem8 T3 (SR-6), instrumentation only. The RAW value of g_configured_slots —
+// Instrumentation only. The RAW value of g_configured_slots —
 // 0 meaning "never published" — with NO fallback to the configured default and
 // NO side effect. The accessor directly above cannot serve this purpose: it
 // substitutes PipelineConfig::decodeSlotCount() when the atomic is 0, so it can
 // never report the "not published yet" state that is the whole subject here.
 //
-// It exists so the T3 guard swap is MECHANICALLY CHECKABLE rather than argued.
-// D8 constructs the pool through a path that does not publish (the same shape
-// as the decode path at :1647/:1803) and then asserts this reads 0 — i.e. the
+// It exists so the slot-pool-existence guard swap is MECHANICALLY CHECKABLE rather than argued.
+// A test constructs the pool through a path that does not publish (the same shape
+// as the decode path) and then asserts this reads 0 — i.e. the
 // frozen spec's `g_configured_slots != 0` predicate would SKIP the DNG idle
 // half — while dng_decode_slot_pool_exists() reads true and the half FIRES.
 // Without this accessor that discrimination could only be asserted by reading
@@ -424,7 +423,7 @@ size_t dng_decode_published_slot_count_raw() {
   return g_configured_slots.load(std::memory_order_relaxed);
 }
 
-// mem8 T3-real. DEBUG/TEST INSTRUMENTATION ONLY — see the contract on the
+// DEBUG/TEST INSTRUMENTATION ONLY — see the contract on the
 // declaration in dng_pipeline.h.
 //
 // The guard is load-bearing and is the SAME one the idle funnel uses: reading
@@ -457,16 +456,16 @@ void dng_decode_resize_slots(size_t n) {
   if (n < 1) n = 1;
   decodeSlotPool().resize(n);
   g_configured_slots.store(n, std::memory_order_relaxed);
-  // Round 2 plan §2.2 / §3.5: this is the single existing funnel for
+  // This is the single existing funnel for
   // lane-width changes (its only caller is dng_ffi_api.cpp's
-  // dng_decode_configure_slots). C1's persistent device arena is budgeted
+  // dng_decode_configure_slots). The persistent device arena is budgeted
   // here — configuration sets the ceiling, allocation happens lazily on each
-  // lane's first decode (§2.2, ruling R-2026-09-11-2). Do not add a second
+  // lane's first decode. Do not add a second
   // hook site elsewhere.
   ceyx::raw_persistent_device_arena_configure_lane_count(n);
 }
 
-// mem8 T3 (SR-6). Idle-release the arenas and scratch of FREE decode contexts
+// Idle-release the arenas and scratch of FREE decode contexts
 // in excess of `floor`. Returns bytes released.
 //
 // THIS IS A SECOND ENTRY ON THE SLOT POOL, BUT NOT A SECOND LANE-WIDTH POLICY.
@@ -480,7 +479,7 @@ void dng_decode_resize_slots(size_t n) {
 size_t dng_decode_decommit_free_slots_to_floor(size_t floor) {
   // Never construct the pool to answer this. A pure-RAW session has no DNG
   // contexts to reclaim and must not pay 8 x 1.5 GiB of mmap for an idle
-  // timer's bookkeeping question (T3.5 hazard row 3).
+  // timer's bookkeeping question.
   if (!dng_decode_slot_pool_exists()) return 0;
   return decodeSlotPool().decommit_free_to_floor(floor);
 }
@@ -507,7 +506,7 @@ size_t dng_decode_arena_high_water_bytes() {
   return decodeSlotPool().high_water_bytes();
 }
 
-// mem8 T3 (SR-6). Instantaneous committed arena bytes across every context.
+// Instantaneous committed arena bytes across every context.
 //
 // DELIBERATELY NOT the same quantity as dng_decode_arena_high_water_bytes()
 // directly above. High-water is MONOTONIC and is the existing disclosure
@@ -520,7 +519,7 @@ size_t dng_decode_committed_context_bytes() {
   return decodeSlotPool().committed_context_bytes();
 }
 
-// mem8 T3 (SR-6) decommit bookkeeping, for the probe. A call count that moves
+// Decommit bookkeeping, for the probe. A call count that moves
 // with zero contexts touched is the degenerate case (free_.size() <= floor),
 // which is success; a call count that never moves means the idle path is not
 // wired at all.
@@ -535,7 +534,7 @@ size_t dng_decode_contexts_decommitted_count() {
 
 namespace {
 
-// WP5: ScopedRgbaCheckout is DELETED. Its whole job was to return a
+// ScopedRgbaCheckout is DELETED. Its whole job was to return a
 // pool-owned buffer on a failure path. With the pool gone, the Stage4 output is
 // always the caller's buffer, which the library must never release on ANY path
 // -- so there is nothing left to guard, and no guard is the correct shape. It
@@ -543,14 +542,14 @@ namespace {
 // future reader to give it something to do.
 
 // Acquire the Stage4 output buffer: an interleaved RGBA8 buffer from the
-// checkout-style output pool. WP1 phase 3: RGB8 output no longer exists.
+// checkout-style output pool. RGB8 output no longer exists.
 // Reuses an already-set ptr (e.g. a device-handoff fallback re-entering
 // runStage4ToRgb) to avoid leaking a previously checked-out buffer.
 // R2 sized decode: the single place that decides the Stage4 MaximumSize cap.
 // maxDim <= 0, or a maxDim at least as large as the input, yields exactly the
 // previous expression (max of input extents) — so the full-resolution path is
 // unchanged by construction rather than by inspection.
-// WP10: the single definition of "what max_dim actually applies".
+// The single definition of "what max_dim actually applies".
 //
 // Only the Bayer/CFA route builds a Stage3 image and can reach the scaled
 // Stage4 kernel. Non-Bayer (lossy) input has no Stage3 image at all, so a sized
@@ -582,7 +581,7 @@ uint32_t stage4MaximumSize(uint32_t inputWidth, uint32_t inputHeight,
   return requested < full ? requested : full;
 }
 
-// WP5: this no longer ACQUIRES anything -- it validates that the caller's
+// This no longer ACQUIRES anything -- it validates that the caller's
 // buffer is present and large enough. The name is kept because every call site
 // reads "can I write Stage4 output here?", which is still exactly what it
 // answers. A null ptr used to mean "allocate from the pool"; with the pool
@@ -594,12 +593,12 @@ bool acquireStage4OutputBuffer(const PipelineConfig &config,
                                uint8_t *&ptr, size_t &size,
                                int32_t output_format) {
   (void)config;
-  // T12.7: the floor is the FORMAT's byte count, from the one sizing oracle --
+  // The floor is the FORMAT's byte count, from the one sizing oracle --
   // w*h*4 for rgba8 exactly as before, w*h + 2*ceil(w/2)*ceil(h/2) for yuv420.
   // Keeping the *4 here would refuse every yuv420 decode with a buffer that is
   // in fact correctly sized, and (in the opposite direction, had the check been
   // dropped) is precisely the 4-B/px-into-a-1.5-B/px-destination overrun that
-  // T12.5's route refusal existed to prevent.
+  // the earlier route refusal existed to prevent.
   const int64_t need_signed = ceyx::output_format_byte_count(
       output_format, static_cast<int32_t>(width), static_cast<int32_t>(height));
   if (need_signed < 0) {
@@ -624,17 +623,17 @@ bool acquireStage4OutputBuffer(const PipelineConfig &config,
   return true;
 }
 
-// WP5/WP6: the pool-warming helper that lived here is DELETED outright, not
-// left as an empty function. After WP1 removed its RGB8 half and WP5 removed its RGBA half, all
+// The pool-warming helper that lived here is DELETED outright, not
+// left as an empty function. After its RGB8 half and then its RGBA half were removed, all
 // that remained was the per-size `alreadyWarmed` cache whose only purpose was
 // to skip the two memsets that are now gone. A warm entry point that warms
 // nothing is exactly the silently-inert shape this contract exists to remove.
 // The warmedW/warmedH statics died with it. The page pre-commit it provided is
-// served by the Dart pool writing to its own buffer (WP6).
+// served by the Dart pool writing to its own buffer.
 
 class ScopedStage2DeviceHandoff {
  public:
-  // Mutex rework (plan Task 5): the signature gains the host so the guard can
+  // Mutex rework: the signature gains the host so the guard can
   // reach the per-decode context. No session mutex: the state is per-decode,
   // so publish -> consume -> reset cannot interleave with another decode's
   // sequence.
@@ -676,8 +675,7 @@ class ScopedStage2DeviceHandoff {
 // (b) But an empty caller vector with NO DecodeContext must still work. A
 //     plain `dng_host` caller has no arena, and the original code let that
 //     case fall through every branch and return nullptr, which broke
-//     dng_pipeline_run_stage3 for its own documented usage
-//     (docs/logs/2026-09-03/task8-matrix-pre.txt:114).
+//     dng_pipeline_run_stage3 for its own documented usage.
 // Branch 3 serves (b) without breaking (a): it is reached only when ctx is
 // null, i.e. exactly the plain-host case.
 uint16_t *prepareStage3WorkspacePtr(std::vector<uint16_t> *callerWorkspace,
@@ -689,9 +687,9 @@ uint16_t *prepareStage3WorkspacePtr(std::vector<uint16_t> *callerWorkspace,
   if (callerWorkspace && callerWorkspace->size() == elements) {
     ptr = callerWorkspace->data();
   } else if (ctx) {
-    // F2 (R3 review parking lot, folded into Task 6): one Stage-3 workspace
-    // per decode, not one per call. runHalideStage3And4Fused (:954) and
-    // runHalideStage3ForBayer (:757) BOTH reach here within a single decode
+    // One Stage-3 workspace
+    // per decode, not one per call. runHalideStage3And4Fused and
+    // runHalideStage3ForBayer BOTH reach here within a single decode
     // whenever the fused path falls back, and the bump arena has no free() —
     // so the un-cached version charged two full W*H*3 uint16 workspaces
     // against a reserve sized for one (1.73 GB vs the 1.5 GiB reserve at the
@@ -699,7 +697,7 @@ uint16_t *prepareStage3WorkspacePtr(std::vector<uint16_t> *callerWorkspace,
     // the old process-wide pool did not have). Sizing the reserve for two was
     // the alternative and was rejected: it doubles the per-slot figure that
     // the slot count divides against, and on Windows that doubling is charged
-    // against the system commit limit (parking-lot F3) for a path that runs at
+    // against the system commit limit for a path that runs at
     // most once per decode.
     //
     // Reuse is safe because the second caller only runs after the first has
@@ -733,7 +731,7 @@ uint16_t *prepareStage3WorkspacePtr(std::vector<uint16_t> *callerWorkspace,
   return ptr;
 }
 
-// Phase 10 Sprint D-B F2: zero-copy Stage2 borrow for contiguous dng_simple_image.
+// Zero-copy Stage2 borrow for contiguous dng_simple_image.
 // Bayer Stage2 images produced by Adobe DNG SDK are row-major contiguous uint16,
 // so we can borrow the pointer directly and skip the 48MB memcpy (84ms).
 bool borrowStage2Bayer16(dng_image *stage2,
@@ -764,7 +762,7 @@ bool borrowStage2Bayer16(dng_image *stage2,
   return true;
 }
 
-// Phase 11 W4 — consolidates the Stage2 borrow + fallback-copy + extract timing
+// Consolidates the Stage2 borrow + fallback-copy + extract timing
 // block that previously lived verbatim in both runHalideStage3ForBayer and
 // runHalideStage3And4Fused. Pure refactor; behaviour preserved bit-exact:
 // on success stage2Ptr points either into the borrowed simple_image buffer or
@@ -844,7 +842,7 @@ bool runHalideStage3ForBayer(dng_host &host,
   uint32_t height = 0;
   uint32_t planes = 0;
 
-  // Phase 10 Sprint D-B F2 + Phase 11 W4: zero-copy borrow with copy fallback,
+  // Zero-copy borrow with copy fallback,
   // consolidated into extractStage2Bayer16.
   uint16_t *stage2Ptr = nullptr;
   std::vector<uint16_t> stage2Data;
@@ -854,12 +852,12 @@ bool runHalideStage3ForBayer(dng_host &host,
   }
 
   const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
-  // Phase 10 Sprint D-B F1: use pool-backed ptr instead of vector resize.
+  // Use pool-backed ptr instead of vector resize.
   const size_t stage3ElementCount = static_cast<size_t>(width) * height * 3;
   uint16_t *stage3Ptr = prepareStage3WorkspacePtr(stage3Workspace, stage3ElementCount, timing,
                                                   dng_decode_context_for(host));
   if (!stage3Ptr) return false;
-  // Round 7 task #2: the workspace is live from here until the last read of its
+  // The workspace is live from here until the last read of its
   // pixels below. A second decode registering the same pointer inside this
   // scope is an alias event, whether or not it changes a single output byte.
   ScopedStage3Workspace stage3WorkspaceScope(
@@ -958,7 +956,7 @@ bool runHalideStage3ForBayer(dng_host &host,
     }
   }
 
-  // Round 7 task #2 item 3: the Stage-3 workspace is now fully written and is
+  // The Stage-3 workspace is now fully written and is
   // about to be read. THIS is the window in which a second decode's write
   // corrupts this decode's pixels. Until now dngRaceDelay() had exactly one
   // call site (the Stage-2 OL2 window at :1399), so DNG_RACE_DELAY_US widened a
@@ -1009,9 +1007,9 @@ bool runHalideStage3ForBayer(dng_host &host,
 
 // Forward declaration needed because runHalideStage3And4Fused is defined before
 // runStage4ToRgb but may call it in its fallback path.
-// M-1: stage4_out_ptr/stage4_out_size — internal names; WP1 phase 3: the
+// stage4_out_ptr/stage4_out_size — internal names; the
 // buffer always holds RGBA8 now (RGB8 output no longer exists).
-// Productionization plan §1.4 (Task 3): exif_orientation is an explicit
+// exif_orientation is an explicit
 // trailing argument threaded from decodeToRgbSizedImpl through decodeStages
 // to every Stage4 call site, default 1 (identity) for the unoriented callers.
 bool runStage4ToRgb(dng_host &host, dng_negative &negative,
@@ -1021,13 +1019,13 @@ bool runStage4ToRgb(dng_host &host, dng_negative &negative,
                     uint8_t *&stage4_out_ptr, size_t &stage4_out_size,
                     uint32_t &outW, uint32_t &outH,
                     int32_t exif_orientation,
-                    // T12.7: the CeyxOutputFormat, threaded exactly the way
+                    // The CeyxOutputFormat, threaded exactly the way
                     // exif_orientation is. Stated here as well as at the
                     // definition below, because this declaration is what the
                     // fused path's fallback call binds against.
                     int32_t output_format);
 
-// Phase 8.2.2 — Stage3→Stage4 GPU device handoff.
+// Stage3→Stage4 GPU device handoff.
 // Dispatches Stage3 (async), does Stage4 CPU prep while GPU runs, then calls
 // Stage4 directly from the device buffer (no Stage3 copy_to_host).
 // Returns true when BOTH Stage3 and Stage4 completed (via device path or
@@ -1058,7 +1056,7 @@ bool runHalideStage3And4Fused(dng_host &host,
   dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
   uint32_t width = 0, height = 0, planes = 0;
 
-  // Phase 10 Sprint D-B F2 + Phase 11 W4: see extractStage2Bayer16.
+  // See extractStage2Bayer16.
   uint16_t *stage2Ptr = nullptr;
   std::vector<uint16_t> stage2Data;
   if (!extractStage2Bayer16(stage2, stage2Ptr, stage2Data, width, height,
@@ -1073,12 +1071,12 @@ bool runHalideStage3And4Fused(dng_host &host,
                                     warpParams))
     return false;
 
-  // Phase 10 Sprint D-B F1: use pool-backed ptr instead of vector resize.
+  // Use pool-backed ptr instead of vector resize.
   const size_t stage3ElementCount = static_cast<size_t>(width) * height * 3;
   uint16_t *stage3Ptr = prepareStage3WorkspacePtr(stage3Workspace, stage3ElementCount, timing,
                                                   dng_decode_context_for(host));
   if (!stage3Ptr) return false;
-  // Round 7 task #2: same exclusivity scope as the Bayer host route. On the
+  // Same exclusivity scope as the Bayer host route. On the
   // shipped device-handoff path these pixels are never read back — the poison
   // probe proved that — but the workspace is still HANDED OUT here, and a
   // registry that only watched the read would miss a sharing defect on the
@@ -1437,20 +1435,20 @@ bool decodeStages(ConcurrentDngHost &host,
   }
 #endif
 
-  // Phase 10 Sprint D-B F1: do NOT eagerly resize stage3Workspace here.
+  // Do NOT eagerly resize stage3Workspace here.
   // FFI path gets lazy mmap arena memory via prepareStage3WorkspacePtr; this
   // eliminates the ~262ms zero-fill that was inside decodeStart-decodeEnd.
   // test_decode harness passes its own pre-sized vector so is unaffected.
   std::vector<uint16_t> stage3Workspace;
   DngPipelineStage3Timing stage3Timing;
 
-  // WP5: no output-buffer guard. result.rgba_ptr is the CALLER's buffer on
+  // No output-buffer guard. result.rgba_ptr is the CALLER's buffer on
   // every path, so the caller keeps ownership on every exit -- success, failure
   // and exception alike -- and this function must not free or release it.
   // The guard that used to sit here existed only to return a pool-owned buffer;
   // with no pool there is nothing to return.
 
-  // Phase 8.2.2: try fused Stage3+4 device handoff when applicable.
+  // Try fused Stage3+4 device handoff when applicable.
   bool allDone = false;
   if (isBayer) {
     allDone = runHalideStage3And4Fused(
@@ -1507,7 +1505,7 @@ bool decodeStages(ConcurrentDngHost &host,
 
 } // namespace
 
-// Mutex rework (plan Task 4): the one definition of the context accessor,
+// Mutex rework: the one definition of the context accessor,
 // placed in the single translation unit that already sees both dng_host and
 // ConcurrentDngHost. Declared in decode_context.h.
 DecodeContext *dng_decode_context_for(dng_host &host) {
@@ -1517,7 +1515,7 @@ DecodeContext *dng_decode_context_for(dng_host &host) {
   return concurrent ? concurrent->decodeContext() : nullptr;
 }
 
-// WP5: the three C-linkage RGBA-pool bridges (acquire / release /
+// The three C-linkage RGBA-pool bridges (acquire / release /
 // checked_out_count) are DELETED along with the pool they forwarded to.
 
 // Single-flight mutex serializing the public FFI entry points against the
@@ -1529,9 +1527,7 @@ DecodeContext *dng_decode_context_for(dng_host &host) {
 // Mutex rework (2026-09-03): a shared_mutex. WARMUP IS ALWAYS EXCLUSIVE (all
 // five sub-steps) — that is what keeps the invariant above true. Decodes hold
 // the SHARED lock and overlap; every item the exclusive decode lock used to
-// protect now has its own guard. See
-// docs/logs/2026-09-03/mutex-rework-spec.md §2 for the audit and
-// docs/logs/2026-09-03/gate-results.md for the evidence.
+// protect now has its own guard.
 static std::shared_mutex &pipelineSingleFlightMutex() {
   // Leaked on purpose: see pool_lock() in dng_metal_context.cpp (teardown-reachable).
   static std::shared_mutex *m = new std::shared_mutex();
@@ -1557,7 +1553,7 @@ static std::atomic<int> &pendingDecodeCount() {
 }
 
 #if defined(__ANDROID__)
-// R3-3: VkPipelineCache persistence bridge (weak — resolves to the Halide
+// VkPipelineCache persistence bridge (weak — resolves to the Halide
 // Vulkan runtime fork when compiled in, nullptr otherwise; see
 // native/halide_runtime_fork/README.md). prepare() eagerly creates the
 // context + cache object and returns the status bitmask (bit 4 = the cache
@@ -1586,14 +1582,14 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // Yield to pending decode between steps.
   if (pendingDecodeCount().load(std::memory_order_acquire) > 0) return true;
 
-  // WP5: step 2 (the output-pool page pre-commit) is DELETED with the pool.
+  // Step 2 (the output-pool page pre-commit) is DELETED with the pool.
   // It acquired one full-size RGBA buffer, memset it, and released it, purely
   // to fault the pages in ahead of the first decode. Those pages now belong to
   // a Dart-side CeyxNativeBufferPool buffer, so the pre-commit belongs there
-  // too (WP6). Steps 1 and 3+ are unaffected.
+  // too. Steps 1 and 3+ are unaffected.
 
 #if defined(__ANDROID__)
-  // R3-3 Option B (user-approved trade-off, 2026-07-05): when the persistent
+  // User-approved trade-off: when the persistent
   // VkPipelineCache was loaded from disk this launch (cross-launch HIT,
   // status bit 4), skip the full-size S3/S4 prewarm dispatches below —
   // pipeline compilation, their main purpose, is already served from the
@@ -1625,10 +1621,10 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
 #endif
 
   // Step 3: Stage3 fused demosaic+WarpRectilinear GPU pipeline prewarm.
-  // T9 (W7-C): do NOT prewarm polynomial3 here. polynomial3 is the Stage2
+  // Do NOT prewarm polynomial3 here. polynomial3 is the Stage2
   // lossy MapPolynomial pipeline; the lossless Bayer main path (S3 fused + S4
   // render) never dispatches it, so building it during the startup warmup is
-  // ~300ms of pure waste plus a ~3x144MB eager memset (Gotcha #62). Lossy
+  // ~300ms of pure waste plus a ~3x144MB eager memset. Lossy
   // decodes self-prewarm lazily at decodeStages() (`if (!isBayer)` guard,
   // per-size cached), so the only effect of skipping here is that the very
   // first lossy decode of a size pays the build instead of the idle warmup —
@@ -1669,14 +1665,14 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // cold ~440ms vs warm ~192ms). No-op on non-Android; per-size cached inside.
   // G3: give the prewarm a real destination so its D2H warms host pages —
   // eliminates ~63ms first-decode copy_host cold penalty (SM8650 measurement:
-  // 80.5→17.0ms). WP5: this used to borrow a buffer from the RGBA output pool.
+  // 80.5→17.0ms). This used to borrow a buffer from the RGBA output pool.
   // With the pool deleted it uses a LOCAL scratch that is freed immediately.
   // This is prewarm scratch, not decode output: it never escapes this scope and
   // is never handed to a caller, so it does not reintroduce library-owned
-  // full-resolution output. WP6 RESOLUTION (2026-09-08): KEEP. This scratch is
-  // a different mechanism than WP6's actual scope (the deleted step-2 pool
-  // page pre-commit, replaced by CeyxNativeBufferPool.warmUpFor on the Dart
-  // side). dng_render_stage4_prewarm_for_size has a 2-arg (GPU-only) and a
+  // full-resolution output. Decision: KEEP. This scratch is
+  // a different mechanism than the pre-commit step
+  // (the deleted step-2 pool page pre-commit, replaced by
+  // CeyxNativeBufferPool.warmUpFor on the Dart side). dng_render_stage4_prewarm_for_size has a 2-arg (GPU-only) and a
   // 4-arg (+ D2H into dst) overload; without a destination here the code
   // falls back to the 2-arg form and silently loses the measured D2H
   // page-warm saving above. It never touches any pool in either direction, so
@@ -1711,20 +1707,20 @@ bool dng_pipeline_run_stage3(dng_host &host,
                              timing, stage3_workspace);
 }
 
-// WP10: metadata-only output-extent probe.
+// Metadata-only output-extent probe.
 //
-// This is a deliberate PARTIAL duplicate of parseDngFile (:1466-1492): it runs
+// This is a deliberate PARTIAL duplicate of parseDngFile: it runs
 // the same Parse/PostParse pair and stops one line short of
 // negative->ReadStage1Image. That omission is the entire point — Stage 1 is the
 // expensive step and the output extent does not depend on it, because
-// computeOutputSize (dng_render_halide.cpp:481-503) reads only
+// computeOutputSize (dng_render_halide.cpp) reads only
 // DefaultFinalWidth/Height, AspectRatio and the renderer's MaximumSize, all of
 // which are populated by PostParse.
 //
 // The renderer setup below mirrors decodeStages (:1238-1241, :1248-1250) and
 // reuses the SAME two sizing functions rather than re-deriving the rule. If a
 // future change makes the extent depend on Stage-1 pixels, the probe and the
-// decode will disagree and AC11.6 goes red — which is what it is for.
+// decode will disagree and the probe/decode agreement check goes red — which is what it is for.
 bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
                                     DngPipelineResult &result) {
   result = DngPipelineResult{};
@@ -1805,7 +1801,7 @@ bool dng_pipeline_decode_to_rgb(const char *file_path,
 }
 
 namespace {
-// WP10 (AMENDMENT 3, A3.2): the shared decode body. `dst` is a PARAMETER, bound
+// The shared decode body. `dst` is a PARAMETER, bound
 // AFTER the reset below — that is the whole reason it is not a pre-set field on
 // `result`.
 //
@@ -1835,16 +1831,14 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
   // Mutex rework (2026-09-03): decodes hold the SHARED lock and overlap.
   // Warmup holds the EXCLUSIVE lock (all five sub-steps), which is what keeps
   // the invariant above true. Every item the exclusive decode lock used to
-  // protect now has its own guard — see
-  // docs/logs/2026-09-03/mutex-rework-spec.md §2 for the audit and
-  // docs/logs/2026-09-03/gate-results.md for the evidence.
+  // protect now has its own guard.
   std::shared_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
   result = DngPipelineResult{};          // unchanged reset, still first
   // ...and the caller-buffer binding happens AFTER it, every time, by
   // construction. Moving this above the reset, or reintroducing a pre-set
   // field, silently disables the whole caller-owned-buffer path — the
-  // pre-registered mutation M-5 deletes these four lines and AC15.4's
-  // pointer-identity check on the DNG route must go red.
+  // pointer-identity check on the DNG route goes red if these four lines are
+  // deleted.
   if (dst) {
     result.rgba_ptr = dst;
     result.rgba_size = dst_capacity;
@@ -1857,7 +1851,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
 
   try {
     PipelineConfig config = PipelineConfig::loadFromEnv();
-    // WP1 phase 3: RGBA8 output on all platforms is unconditional now — the
+    // RGBA8 output on all platforms is unconditional now — the
     // config-gated rollback to RGB8 (and its DNG_FUSE_RGBA env override) no
     // longer exists.
     // L-11: GPU backend banner — once-per-process to avoid per-decode spam.
@@ -1880,7 +1874,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     const uint32_t decodeThreads =
         config.threads.area_threads > 0 ? config.threads.area_threads
                                         : PipelineConfig::kDefaultAreaThreads;
-    // Mutex rework (plan Task 6, R7): per-decode state container, now drawn
+    // Mutex rework: per-decode state container, now drawn
     // from the fixed slot pool instead of the stack. acquire() BLOCKS when N
     // decodes are already in flight — this is the admission control that makes
     // the worst-case footprint a stateable constant, since the FFI entry has
@@ -1894,11 +1888,11 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     //
     // The arena is reserved address space, not resident memory — pages arrive
     // on first touch. The arithmetic behind kDecodeArenaReserveBytes is in
-    // dng_pipeline_config.h; the slot arithmetic is in
-    // docs/logs/2026-09-03/task6-memory.md.
+    // dng_pipeline_config.h; the slot count comes from
+    // the host's configured lane width.
     DecodeSlotPool::Slot decodeSlot = decodeSlotPool().acquire();
     DecodeContext &decodeCtx = decodeSlot.context();
-    // Round 5 review F2: counts THIS decode, not the pool's opinion of it.
+    // Counts THIS decode, not the pool's opinion of it.
     // Declared after the slot and before any decode work, so its lifetime is
     // exactly the body the bound is a claim about.
     DecodeBodyCensus decodeCensus(decodeCtx);
@@ -1917,7 +1911,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     const bool ok =
         decodeStages(host, config, *negative, metadata, max_dim, decodeStart,
                      result, exif_orientation, output_format);
-    // WP1 phase 3: decodeStages now writes directly into result.rgba_ptr —
+    // decodeStages now writes directly into result.rgba_ptr —
     // RGB8 output no longer exists, so there is nothing left to promote.
     return ok;
   } catch (const dng_exception &e) {
@@ -1950,7 +1944,7 @@ bool dng_pipeline_decode_to_rgb_sized(const char *file_path, int32_t max_dim,
                               /*output_format=*/0);
 }
 
-// WP10: the caller-owned-buffer sibling. Additive; the two entries share one
+// The caller-owned-buffer sibling. Additive; the two entries share one
 // body, so the caller-buffer path can never drift from the ordinary decode.
 bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
@@ -1960,7 +1954,7 @@ bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                               /*output_format=*/0);
 }
 
-// Productionization plan §1.4 (Task 3, Step 3.2): the oriented sibling.
+// The oriented sibling.
 // exif_orientation threads as an explicit argument all the way down —
 // decodeToRgbSizedImpl -> decodeStages -> the three Stage4 dispatchers — and
 // is never placed on PipelineConfig (that struct is env-loaded route/settings

@@ -26,7 +26,7 @@
 
 #if defined(__ANDROID__)
 // W7-E S4 prewarm per-size cache + crash-attribution markers (Android-only).
-// T9: mmap MAP_ANON lazy-zero dummy buffers (Gotcha #62).
+// mmap MAP_ANON lazy-zero dummy buffers.
 #include <sys/mman.h>
 #include <unordered_set>
 #endif
@@ -48,18 +48,18 @@
 // slot count for per-decode buffer bookkeeping.
 #include "dng_pipeline.h"
 #include "dng_render_params.h"
-// C2 (plan §4.5): zero_copy_note_destination_wrapped(). Declared for EVERY
+// zero_copy_note_destination_wrapped(). Declared for EVERY
 // platform, so this include needs no guard even though the wrap itself is
 // Metal-only.
 #include "dng_metal_context.h"
 #include "raw_persistent_device_arena.h"
 #include "dng_rect.h"
 #include "dng_render_stage4.h"
-// mem8 v3 T20: the fused Bayer demosaic+render AOT entry. Included
+// The fused Bayer demosaic+render AOT entry. Included
 // unconditionally -- it is built for every backend (no platform guard), which
 // is the whole point of the parity design.
 #include "raw_bayer_fused_render.h"
-// mem8 v3 T12.6 (arm A): the fused kernel's own yuv420 output variant.
+// The fused kernel's own yuv420 output variant.
 // Unconditional for the same reason its RGBA8 sibling is -- one archive, every
 // backend.
 #include "raw_bayer_fused_render_yuv420.h"
@@ -70,7 +70,7 @@
 #include "raw_xtrans_fused_render_yuv420.h"
 #include "raw_linear_rgb_fused_render.h"
 #include "raw_linear_rgb_fused_render_yuv420.h"
-// mem8 v3 T12: the yuv420 OUTPUT VARIANT of each Stage-4 family. Each sits
+// The yuv420 OUTPUT VARIANT of each Stage-4 family. Each sits
 // under the SAME conditional as its RGBA8 sibling below, because it is the same
 // kernel family with a different destination arity -- selecting between them is
 // a FORMAT decision made here on the host, never an Expr inside a kernel.
@@ -86,7 +86,7 @@
 // only — the split (Android/Vulkan) branch has no scaled AOT and refuses
 // sized requests instead (see runRenderStage4HalideAotFromDevice).
 #include "dng_render_stage4_scaled_preavg.h"
-// T7: and its yuv420 output variant, linked under the same condition by
+// And its yuv420 output variant, linked under the same condition by
 // cmake/ffi.cmake. Same geometry, same colour body, different destination.
 #include "dng_render_stage4_scaled_preavg_yuv420.h"
 #endif
@@ -101,7 +101,7 @@
 #include "HalideRuntimeMetal.h"
 #endif
 
-// NOTE: G2 (Round 2) — the Android/Vulkan Stage4 kernel now writes interleaved
+// NOTE: the Android/Vulkan Stage4 kernel now writes interleaved
 // RGBA8 directly (same dst layout as macOS; construct re-verified 0-error on
 // Halide v21 Vulkan by the G2 pre-check Probe A). The planar-output workaround
 // (planar D2H + repackPlanarToRGBAMT / repackPlanarToInterleavedMT +
@@ -113,7 +113,7 @@ namespace {
 
 using Halide::Runtime::Buffer;
 
-// Q2 (Round 2 perf diag): runtime gate for this file's per-decode diagnostic
+// Runtime gate for this file's per-decode diagnostic
 // stderr prints (and the chrono::now() calls that exist only to time them).
 // Mirrors the pipelineVerbose() lazy-cache pattern in dng_pipeline.cpp
 // (same DNG_PIPELINE_VERBOSE env; a separate TU-local static since that
@@ -130,22 +130,22 @@ bool pipelineVerbose() {
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
 // G2: the split Stage4 generator emits interleaved RGBA8 directly (macOS
 // layout; Probe-A verified). The only remaining host pass is the alpha-strip
-// RGB8 output no longer exists (WP1 phase 3); the fused production path
+// RGB8 output no longer exists; the fused production path
 // D2Hs straight into the caller's RGBA buffer.
 
 }  // namespace (reopened below)
 
 namespace {
 
-// WP1 phase 3: the alpha-strip helper for legacy RGB8 callers is deleted —
+// The alpha-strip helper for legacy RGB8 callers is deleted —
 // RGB8 output no longer exists on any platform.
 
 #endif
 
 #if !defined(DNG_STAGE4_SPLIT_KERNEL)
-// Task 7: the per-decode scratch pool this gate targeted only ever existed
+// The per-decode scratch pool this gate targeted only ever existed
 // when DNG_STAGE4_SPLIT_KERNEL is defined (the Android/Windows layout) and is
-// gone entirely now (WP1 phase 3). On this build there is nothing to bound
+// gone entirely now. On this build there is nothing to bound
 // and no gate evidence to produce. SIZE_MAX is the "not compiled here"
 // answer, which the concurrent gate prints as an explicit skip: a plain 0
 // would be indistinguishable from "the cap held", i.e. a green light for an
@@ -154,7 +154,7 @@ namespace {
 
 namespace {
 
-// WP1 phase 3: the per-decode strip scratch for legacy RGB8 callers is
+// The per-decode strip scratch for legacy RGB8 callers is
 // deleted — RGB8 output no longer exists on any platform.
 
 #endif
@@ -188,8 +188,8 @@ dng_point computeOutputSize(const dng_negative& negative,
 }
 
 
-// struct RenderParams moved to include/dng_render_params.h (Phase 17 Task 8,
-// extract-only: no member added, removed, reordered or re-defaulted).
+// struct RenderParams moved to include/dng_render_params.h (extract-only: no
+// member added, removed, reordered or re-defaulted).
 
 void copyRenderSettings(const dng_render& src, dng_render& dst) {
     dst.SetWhiteXY(src.WhiteXY());
@@ -201,7 +201,7 @@ void copyRenderSettings(const dng_render& src, dng_render& dst) {
     dst.SetMaximumSize(src.MaximumSize());
 }
 
-// Mutex rework (plan Task 7, review finding A7): acquire() returns a raw
+// Mutex rework: acquire() returns a raw
 // dng_host* that concurrent decodes share. AUDITED SAFE, cache retained
 // deliberately — recorded here so the next reader does not re-open a settled
 // question:
@@ -473,8 +473,8 @@ void toIdentityHueSat(std::vector<float>& table) {
 }
 
 }  // namespace
-// T8 extract-only: moved out of the anonymous namespace so the LibRaw builder
-// can make "identity" explicit (spec 7.1.4). Body unchanged.
+// Extract-only: moved out of the anonymous namespace so the LibRaw builder
+// can make "identity" explicit. Body unchanged.
 
 void toIdentityHueSatMap(std::vector<float>& table,
                          int32_t& hue_div,
@@ -488,7 +488,7 @@ void toIdentityHueSatMap(std::vector<float>& table,
     has_table = 0;
 }
 
-namespace {  // T8: reopen the file-local namespace.
+namespace {  // reopen the file-local namespace.
 
 void promoteHueSatMapTo3D(std::vector<float>& table,
                           int32_t& val_div) {
@@ -547,7 +547,7 @@ void ensureSafeHueSatMap(std::vector<float>& table,
 }
 
 }  // namespace
-// T8 extract-only: moved out of the anonymous namespace. Body unchanged.
+// Extract-only: moved out of the anonymous namespace. Body unchanged.
 
 void toIdentityCurve(std::vector<float>& table) {
     table.resize(dng_1d_table::kTableSize + 2);
@@ -558,7 +558,7 @@ void toIdentityCurve(std::vector<float>& table) {
     table[static_cast<size_t>(dng_1d_table::kTableSize + 1)] = 1.0f;
 }
 
-namespace {  // T8: reopen the file-local namespace.
+namespace {  // reopen the file-local namespace.
 
 void copyHueSatMap(const dng_hue_sat_map& map,
                    std::vector<float>& out,
@@ -589,7 +589,7 @@ void copyHueSatMap(const dng_hue_sat_map& map,
 }
 
 }  // namespace
-// T8 extract-only: buildRenderParams, runRenderStage4HalideAot and
+// Extract-only: buildRenderParams, runRenderStage4HalideAot and
 // runRenderStage4HalideAotFromDevice are one contiguous block moved out of the
 // anonymous namespace so the LibRaw frontend can reach THE shared Stage4 core.
 // Bodies unchanged. The namespace reopens after the last of the three.
@@ -739,7 +739,7 @@ bool buildRenderParams(dng_host& host,
     }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // Gotcha #92: the split kernel reads the hue/sat maps as one flat,
+    // The split kernel reads the hue/sat maps as one flat,
     // component-major table and always samples the 3D path, so the shape must be
     // sanitized + promoted here. The Tuple kernel takes an (n,3) 2D buffer and
     // does its own 2D/3D selection — kernel-variant concern, not platform.
@@ -758,9 +758,8 @@ bool buildRenderParams(dng_host& host,
     return true;
 }
 
-// Productionization plan section 1.6 — Stage4 failure-reason channel (Task 2
-// fix cycle 1, review blocker B-1). Thread-local so overlapping decodes (which
-// take a shared_lock and run concurrently as of Task 8) cannot clobber each
+// Stage4 failure-reason channel. Thread-local so overlapping decodes (which
+// take a shared_lock and run concurrently) cannot clobber each
 // other's reason. Both runners reset this to kNone on entry; see the staleness
 // contract on the declaration in dng_render_params.h.
 static thread_local Stage4FailureReason g_stage4_failure_reason =
@@ -795,8 +794,8 @@ double runRenderStage4LastDeviceToHostCopyMilliseconds() {
     return g_last_device_to_host_copy_ms;
 }
 
-// C2 (plan §4.2.2): per-decode "the caller destination wrap was actually used"
-// signal, thread_local for exactly the reason the C4 bracket above is — an
+// Per-decode "the caller destination wrap was actually used"
+// signal, thread_local for exactly the reason the device-to-host copy bracket above is — an
 // overlapping decode on another lane must not clobber this lane's reading.
 // This is deliberately NOT derived from zero_copy_destination_wrap_count():
 // that counter is process-wide and monotonic, so reading it per decode is a
@@ -809,7 +808,7 @@ bool runRenderStage4LastCallerDestinationWrapWasUsed() {
     return g_last_caller_destination_wrap_was_used;
 }
 
-// mem8 v3 T12 (Y5) — RGBA8 destination-scratch accounting.
+// RGBA8 destination-scratch accounting.
 //
 // WHAT IS COUNTED, stated precisely because a vaguely-defined counter is worse
 // than none: the RGBA8-shaped DESTINATION bytes this decode caused to exist IN
@@ -824,7 +823,7 @@ bool runRenderStage4LastCallerDestinationWrapWasUsed() {
 //   * no device destination is involved at all;
 //   * the output format is yuv420, whose destination is three planes totalling
 //     1.5 B/px -- there is no RGBA8 scratch anywhere on that path.
-// The third is Y5's claim. It is only readable AS a claim because the first
+// The third is the scratch-accounting claim. It is only readable AS a claim because the first
 // two make the counter capable of reporting nonzero: the rgba8 arena/device
 // path moves it to a full w*h*4, which is the positive control that keeps a
 // yuv420 zero from being indistinguishable from an unwired counter.
@@ -857,14 +856,14 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes() {
     return g_rgba_scratch_high_water_bytes.load(std::memory_order_relaxed);
 }
 
-// R4-T3 (S1 proof): TEST-ONLY fault injection. The S1 hazard is the
+// TEST-ONLY fault injection. The hazard is the
 // kernel-failure return that happens AFTER halide_metal_run has already
 // committed a command buffer writing the caller's pages; a real nonzero AOT
 // result almost always means the failure surfaced BEFORE commit, which is why
 // the hazard is not reachable by ordinary means and why a check for it could
 // never be seen red without this hook. Arming it makes
 // runRenderStage4HalideAotFromDevice treat an otherwise SUCCESSFUL kernel
-// dispatch as failed, at exactly the post-submission position S1 describes.
+// dispatch as failed, at exactly the post-submission position that hazard describes.
 //
 // Process-wide (not thread_local) on purpose: the gate arms it once on the
 // main thread and then drives concurrent lanes, which is the only load under
@@ -873,12 +872,12 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes() {
 // Disarmed (0) in every production configuration; nothing in the shipping
 // code path ever calls the setter.
 //
-// Shipping decision recorded (round-4 review N-3): the setter/getter pair
+// Shipping decision: the setter/getter pair
 // below IS exported from the production dylib (nm confirms
 // `T _dngRenderStage4SetKernelFailureInjectionArmed`). It is not guarded
 // behind a test-build macro on purpose -- test_concurrent_raw_decode_wrapped
 // (native/tests/test_concurrent_raw_decode_wrapped.cpp) links this symbol
-// dynamically against the shipping dylib to drive the S1 red/green fault-
+// dynamically against the shipping dylib to drive the red/green fault-
 // injection evidence chain, and a test-build guard would remove the symbol
 // from exactly the binary that evidence chain depends on. Default-armed
 // state is 0 and no production caller exists (verified: grep over native/,
@@ -900,7 +899,7 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
 }
 
 #if defined(__APPLE__)
-// C2 (plan §4.2.2, §8.2 hazard 5): RAII wrapper for the CALLER-supplied
+// RAII wrapper for the CALLER-supplied
 // destination MTLBuffer. The arena regions have RawDeviceArenaRegionBinding;
 // the caller-wrapped destination has no arena object, so it needs its own guard
 // in this translation unit. Same shape, same reason: a failure return that
@@ -910,7 +909,7 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
 struct CallerDestinationMetalBufferBinding {
     halide_buffer_t* halide_buffer = nullptr;
     bool bound = false;
-    // R4-T3 (S1, round-3 review): has the caller's in-flight GPU work already
+    // Has the caller's in-flight GPU work already
     // been retired for this binding? Set ONLY by the explicit
     // halide_device_sync at the old copy_to_host position on the success path.
     // While false, the destructor below must do the waiting itself.
@@ -946,7 +945,7 @@ struct CallerDestinationMetalBufferBinding {
         bound = true;
     }
 
-    // R4-T3 (S1): called at the ONE success-path sync site, after
+    // Called at the ONE success-path sync site, after
     // halide_device_sync has returned 0. Anything else — a kernel-failure
     // return, a sync that itself failed, or any future early exit added
     // between the kernel call and the success sync — leaves this false and is
@@ -955,7 +954,7 @@ struct CallerDestinationMetalBufferBinding {
 
     ~CallerDestinationMetalBufferBinding() {
         if (bound && halide_buffer != nullptr) {
-            // S1 (round-3 review, dng_render_halide.cpp kernel-failure return):
+            // Kernel-failure return:
             // detaching is NOT waiting. Once this binding detaches, the
             // pipeline releases the caller's MTLBuffer and the FFI hands an
             // error back to Dart, which is free to release or reuse the
@@ -1012,7 +1011,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
         return false;
     }
 
-    // mem8 v3 T12.7 — the output-format decision, made ONCE here and read by
+    // The output-format decision, made ONCE here and read by
     // the destination, dispatch and copy-back blocks below. Deliberately the
     // VERBATIM shape of runRenderStage4HalideAotFromDevice's decision (this
     // file, the from-device runner): same axis, same refusals, same wording,
@@ -1023,7 +1022,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     // backend test anywhere in it. An unrecognised format is refused outright
     // rather than silently decoded as rgba8 — a caller that asked for 1.5 B/px
     // and received 4 B/px would overrun its own destination. That refusal is
-    // the same correctness obligation T12.5's DNG-route carve-out discharged by
+    // the same correctness obligation the earlier DNG-route carve-out discharged by
     // refusing the whole route; serving the route means honouring it HERE, at
     // the one place that knows the destination's real shape.
     const bool yuv420_output = (output_format == 1);  // kCeyxOutputFormatYuv420
@@ -1039,11 +1038,11 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     const int out_w_oriented = orient_transposes ? dst_h : dst_w;
     const int out_h_oriented = orient_transposes ? dst_w : dst_h;
 
-    // T7b: orientation stops HERE. The kernels take six affine coefficients
+    // Orientation stops HERE. The kernels take six affine coefficients
     // {a_x,b_x,c_x,a_y,b_y,c_y} and evaluate ux = a_x*x + b_x*y + c_x,
     // uy = a_y*x + b_y*y + c_y — no branch of any kind survives into the GPU
     // code, because two in-kernel formulations mis-lowered on Adreno 750
-    // (F-T6-1 select chain, F-T8-1 boolean flags) while their CPU controls were
+    // (a select chain and boolean flags) while their CPU controls were
     // 8/8 correct. The unoriented extents fold into c_x/c_y, so dst_w/dst_h are
     // not passed separately any more.
     int32_t orient_coeffs[6];
@@ -1064,7 +1063,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
             static_cast<size_t>(src_h);
         const size_t src_bytes =
             (dense_elems > strided_elems ? dense_elems : strided_elems) * sizeof(uint16_t);
-        // T12.7: the destination extent this check reasons about is FORMAT-
+        // The destination extent this check reasons about is FORMAT-
         // dependent, exactly as in the from-device runner. Keeping the *4 here
         // would over-state the yuv420 destination by 2.67x and refuse decodes
         // whose buffers do not actually overlap.
@@ -1089,7 +1088,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // W2: zero-copy wrap the SDK interleaved RGB buffer as one flat 1D plane and
-    // let the GPU gather src_rgb(base + c) directly (Gotcha #95, probe GO). The
+    // let the GPU gather src_rgb(base + c) directly. The
     // former host repack_src (interleaved->3 dense planar) is eliminated — the
     // bytes uploaded are identical, only the host CPU repack is removed.
     // Q2: these timepoints only feed the verbose-gated [Stage4-Perf] print
@@ -1146,7 +1145,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     Buffer<float> look_decode_buf(const_cast<float*>(params.look_decode.data()),
                                   static_cast<int>(params.look_decode.size()));
     // ======================================================================
-    // mem8 v3 T12.7 — THE yuv420 destination: three host views over the ONE
+    // THE yuv420 destination: three host views over the ONE
     // contiguous caller allocation, built here for BOTH #if arms below, so
     // there is a single implementation of the plane geometry rather than one
     // per backend family. This block is the from-device runner's verbatim; the
@@ -1180,7 +1179,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     // verified). The caller's buffer is already RGBA8 (W*H*4) — the D2H lands
     // there with zero host repack.
     //
-    // T12.7: constructed ONLY on the rgba8 path. Left default-constructed under
+    // Constructed ONLY on the rgba8 path. Left default-constructed under
     // yuv420 deliberately — a descriptor claiming w*h*4 bytes over a buffer the
     // caller sized at w*h*1.5 would be a live mis-description even if nothing
     // dereferenced it.
@@ -1194,7 +1193,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
 #else
     // W7 (M-11): macOS generator outputs RGBA8 (4 channels, alpha=255 in-kernel).
     // The caller's buffer is already RGBA8 (W*H*4) — write directly.
-    // T12.7: same rgba8-only construction as the split arm above.
+    // Same rgba8-only construction as the split arm above.
     (void)ctx;
     uint8_t* dst_rgba = dst;
     Buffer<uint8_t> dst_buf;
@@ -1226,7 +1225,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     look_table_buf.set_host_dirty();
     look_encode_buf.set_host_dirty();
     look_decode_buf.set_host_dirty();
-    // T12.7: the destination is three planes under yuv420 and one interleaved
+    // The destination is three planes under yuv420 and one interleaved
     // buffer otherwise; each is marked not-host-dirty for the same reason (the
     // kernel is about to overwrite it, so uploading its current contents would
     // be pure waste).
@@ -1247,7 +1246,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     const int32_t look_entry_count = static_cast<int32_t>(params.look_table.size() / 3);
     // G2: dst_width scalar retired — the RGBA dst buffer extents carry the
     // output geometry.
-    // T12.7: the yuv420 dispatch arm of the SPLIT family on the HOST-SOURCE
+    // The yuv420 dispatch arm of the SPLIT family on the HOST-SOURCE
     // entry. Selected by FORMAT and by nothing else — the identical selector
     // the from-device runner uses, which is what keeps this parity rather than
     // a platform (or route) fork. The argument list is dng_render_stage4_split's
@@ -1301,7 +1300,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
         /*crop_l=*/0,
         /*crop_t=*/0,
         src_scale,
-        // T7b: the six affine coefficients sit immediately after src_scale in
+        // The six affine coefficients sit immediately after src_scale in
         // every Stage4 kernel family. No orientation value reaches the kernel.
         orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
         orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
@@ -1333,7 +1332,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     auto t2 = verbose_timing ? std::chrono::high_resolution_clock::now()
                              : std::chrono::high_resolution_clock::time_point{};
 #else
-    // T12.7: the yuv420 dispatch arm of the NON-SPLIT family, mirroring the
+    // The yuv420 dispatch arm of the NON-SPLIT family, mirroring the
     // split arm above. Selected by FORMAT and by nothing else. The argument
     // list is dng_render_stage4's verbatim; only the destination differs,
     // because both kernels come from the same colour body
@@ -1372,7 +1371,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
                                    cr_plane_buf.raw_buffer())
         : dng_render_stage4(src_buf.raw_buffer(),
                                          src_scale,
-                                         // T7b: six affine coefficients
+                                         // Six affine coefficients
                                          // immediately after src_scale.
                                          orient_coeffs[0], orient_coeffs[1],
                                          orient_coeffs[2], orient_coeffs[3],
@@ -1410,7 +1409,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
         return false;
     }
 
-    // T12.7: under yuv420 the destination is three plane buffers, so the D2H is
+    // Under yuv420 the destination is three plane buffers, so the D2H is
     // three copies rather than one. Shared by both #if arms below for the same
     // reason the plane construction is: one implementation of the geometry.
     const auto copy_yuv420_planes_to_host = [&]() -> bool {
@@ -1474,7 +1473,7 @@ bool runRenderStage4HalideAot(const uint16_t* src,
     return true;
 }
 
-// Phase 8.2.2 - Stage3->Stage4 device handoff.
+// Stage3->Stage4 device handoff.
 // Android/Vulkan uses a host-side planar repack before Stage4. Other targets
 // keep the original device buffer handoff path.
 // R2 sized decode: src_w/src_h are the SOURCE crop extent (DefaultCropArea),
@@ -1518,9 +1517,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // Same reset discipline: a stale `true` from this lane's previous decode
     // would report a zero-copy decode that never happened.
     g_last_caller_destination_wrap_was_used = false;
-    // T12 (Y5): same discipline again. Without this reset a yuv420 decode that
+    // Same discipline again. Without this reset a yuv420 decode that
     // returns early would report the PRECEDING rgba8 decode's scratch and
-    // falsify Y5 in the pessimistic direction; a decode that never reaches the
+    // falsify that claim in the pessimistic direction; a decode that never reaches the
     // destination decision would report it in the optimistic one.
     g_last_rgba_scratch_bytes = 0;
 
@@ -1534,7 +1533,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         (fused_mosaic_source != nullptr) || (fused_linear_rgb_source != nullptr);
     const bool fused_xtrans =
         (fused_mosaic_source != nullptr && fused_mosaic_source->xtrans_cfa != nullptr);
-    // T20: on the fused route this buffer is a 2D CFA mosaic, not a 3D RGB16
+    // On the fused route this buffer is a 2D CFA mosaic, not a 3D RGB16
     // frame, so the dimension floor differs. Everything else is validated
     // identically. Foveon fusion: the linear-RGB source is a flat 1-D frame.
     if (fused_mosaic_source && fused_linear_rgb_source) {
@@ -1557,7 +1556,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         return false;
     }
 
-    // mem8 v3 T12 — the output-format decision, made ONCE here and read by the
+    // The output-format decision, made ONCE here and read by the
     // destination, dispatch and copy-back blocks below.
     //
     // THE AXIS THIS BRANCHES ON IS FORMAT, NOT PLATFORM. Everything it gates is
@@ -1581,7 +1580,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     if (output_format != 0 && !yuv420_output) {
         return false;
     }
-    // mem8 v3 T12.6: ARM A HAS LANDED. The refusal that used to sit here
+    // The fused yuv420 variant is implemented. The refusal that used to sit here
     // ("fused + yuv420 is not implemented") is gone together with the caller's
     // matching fusion-off condition in raw_gpu_pipeline.cpp -- they were always
     // a pair, and removing one alone would leave a path that silently
@@ -1598,7 +1597,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     const int out_w_oriented = orient_transposes ? dst_h : dst_w;
     const int out_h_oriented = orient_transposes ? dst_w : dst_h;
 
-    // T7b: identical derivation to runRenderStage4HalideAot — orientation stops
+    // Identical derivation to runRenderStage4HalideAot — orientation stops
     // here and only the six affine coefficients reach the kernel.
     int32_t orient_coeffs[6];
     ceyx_orient_affine_coeffs(exif_orientation, dst_w, dst_h, orient_coeffs);
@@ -1617,7 +1616,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     if (stage3_device_buf->host != nullptr) {
         const uint8_t* s = stage3_device_buf->host;
         const size_t src_bytes = stage3_device_buf->size_in_bytes();
-        // T12: the destination extent this check reasons about is FORMAT-
+        // The destination extent this check reasons about is FORMAT-
         // dependent. Keeping the *4 here would over-state the yuv420
         // destination by 2.67x and refuse decodes whose buffers do not
         // actually overlap.
@@ -1639,7 +1638,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
 #endif
 
     const bool scaled = (src_w != dst_w || src_h != dst_h);
-    // T20.0 scope boundary, enforced rather than documented: the fused kernel
+    // Scope boundary, enforced rather than documented: the fused kernel
     // covers the UNSCALED Stage-4 variant only. There is no fused _scaled or
     // _scaled_preavg archive, so a scaled request must REFUSE here rather than
     // silently crop (which would produce a wrong-sized image) or fall back to
@@ -1649,7 +1648,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     if (any_fused_source && scaled) {
         return false;
     }
-    // T7 (2026-09-20): the scaled x yuv420 cross USED to refuse here, because
+    // The scaled x yuv420 cross USED to refuse here, because
     // no archive covered it. It now has one — dng_render_stage4_scaled_preavg_
     // yuv420, dispatched in the arm below — so the refusal is gone rather than
     // relaxed: the hole it guarded was filled, which is the only legitimate way
@@ -1661,7 +1660,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // below, RGBA8 included. That is pre-existing and untouched: it is a
     // geometry gap on that family, not a format divergence introduced here.
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // Android/Vulkan has no scaled AOT (Gotcha #93/#96 unverifiable without a
+    // Android/Vulkan has no scaled AOT (unverifiable without a
     // real device). Refuse rather than crop; the caller falls back to the host
     // path, which resamples correctly via the SDK.
     if (scaled) {
@@ -1676,18 +1675,17 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     const bool verbose_timing_fd = pipelineVerbose();
     auto t0_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
-    // G1 (Round 2): zero-copy device alias — bind the producer's Vulkan device
+    // Zero-copy device alias — bind the producer's Vulkan device
     // allocation directly as the kernel's flat-1D src, eliminating the W4-4-era
     // full-frame copy_to_host + device_deallocate + re-upload round trip.
     // Halide v21's Vulkan runtime is synchronous per dispatch (vkQueueWaitIdle
     // inside halide_vulkan_run), so the Stage3/Stage2 producer kernel has
-    // already finished — no extra sync needed. Evidence + patch plan:
-    // docs/logs/2026-07-04/Task_g1_vulkan_handoff_spike.md.
+    // already finished — no extra sync needed.
     int sw = 0;
     int sh = 0;
     int src_row_stride_px = 0;
     int flat_len = 0;
-    // T20-fix F2: the FUSED route's source is the 2-D CFA MOSAIC, not the 3-D
+    // The FUSED route's source is the 2-D CFA MOSAIC, not the 3-D
     // interleaved RGB16 Stage-3 frame, so none of the flat-1D reshape below
     // applies to it — raw_bayer_fused_render declares a 2-D `src` input on
     // every backend (RawBayerFusedRenderGenerator.cpp:84), and reading dim[2]
@@ -1728,13 +1726,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // decref() would device_free the borrowed handle on destruction.
     // ponytail: borrowed handle without retain. The borrow is sound because the
     // producer buffer is PER-DECODE: stage3_device_buf is owned by the calling
-    // decode's DecodeContext (Task 4 arena / Task 5 handoff state), so no other
+    // decode's DecodeContext (arena / handoff state), so no other
     // decode can observe or free it while this reshape aliases it, and its
     // lifetime is bounded by the caller's frame, which outlives this view.
     //
     // The ORIGINAL justification, now obsolete, was "decodes are single-flight
     // through this path" — i.e. the process-wide exclusive decode mutex. That
-    // reason no longer holds: as of Task 8 (2026-09-04) decodes take a
+    // reason no longer holds: decodes take a
     // shared_lock and overlap by default. The borrow stays correct for the
     // per-decode-ownership reason above, NOT for mutual exclusion.
     //
@@ -1751,7 +1749,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         src_flat.dimensions = 1;
         src_flat.dim = &flat_dim;
     }
-    // T20-fix F2: on the fused route src_flat stays the borrowed 2-D mosaic
+    // On the fused route src_flat stays the borrowed 2-D mosaic
     // view (dimensions/dim untouched, pointing at the producer buffer's own dim
     // array, whose lifetime bounds this call). The borrow discipline — raw
     // halide_buffer_t, never a Runtime::Buffer — is identical and holds for the
@@ -1774,7 +1772,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     }
     // Non-owning wrapper — do NOT call set_host_dirty; data is on the GPU.
     Buffer<uint16_t> src_buf(*stage3_device_buf);
-    // T20 fused route: the mosaic is passed WHOLE and the crop travels as
+    // Fused route: the mosaic is passed WHOLE and the crop travels as
     // kernel scalars instead (see FusedMosaicSource's comment — cropping the
     // mosaic would change both the CFA phase and the boundary wrap at the crop
     // edge, and the result would no longer be byte-identical to the two-stage
@@ -1811,7 +1809,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                             static_cast<int>(params.encode_gamma.size()));
     Buffer<float> cw_buf(const_cast<float*>(params.camera_white), 3);
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // T20-fix F2: dng_render_stage4_split declares these four FLAT;
+    // dng_render_stage4_split declares these four FLAT;
     // raw_bayer_fused_render declares them in the same 2-D shapes the
     // non-split Stage-4 family uses (RawBayerFusedRenderGenerator.cpp:123-125,
     // 133 — one generator, one signature, both backends). Only the declared
@@ -1854,7 +1852,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     Buffer<float> look_decode_buf(const_cast<float*>(params.look_decode.data()),
                                   static_cast<int>(params.look_decode.size()));
     // ======================================================================
-    // mem8 v3 T12 — THE yuv420 destination: three host views over the ONE
+    // THE yuv420 destination: three host views over the ONE
     // contiguous caller allocation, built here for BOTH #if arms below, so
     // there is a single implementation of the plane geometry rather than one
     // per backend family.
@@ -1891,7 +1889,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // G2: interleaved RGBA8 dst (macOS layout; Probe-A verified). The caller's
     // RGBA buffer is written directly.
     //
-    // T12: constructed ONLY on the rgba8 path. Left default-constructed under
+    // Constructed ONLY on the rgba8 path. Left default-constructed under
     // yuv420 deliberately — a descriptor claiming w*h*4 bytes over a buffer the
     // caller sized at w*h*1.5 would be a live mis-description even if nothing
     // dereferenced it, and size_in_bytes() on it is what the arena binding
@@ -1903,16 +1901,16 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         dst_rgba_buf = Buffer<uint8_t>::make_interleaved(
             dst_rgba_and, out_w_oriented, out_h_oriented, 4);
     }
-    // Round 2 plan §3.2 item 3 / §3.5: when the caller supplied a persistent
+    // When the caller supplied a persistent
     // device arena, bind the destination's DEVICE side to the arena's
     // kDestinationRgba8Region. The host side stays the caller's buffer (`dst`)
-    // unchanged; copy_to_host() below still runs — C1 only changes where the
-    // device bytes live, not how many transfers happen (that is C2's business,
+    // unchanged; copy_to_host() below still runs — this only changes where the
+    // device bytes live, not how many transfers happen (that is separate work,
     // not landed yet). I-F: this is entirely gated on the parameter the caller
     // passed in; the DNG route always passes nullptr here (see the DNG-side
     // call site) and observes zero behaviour change.
     //
-    // Round 3 plan §4.2.2 (C2): three-way, in priority order —
+    // Three-way, in priority order —
     //   1. caller_destination_metal_buffer non-null: wrap the caller's own
     //      MTLBuffer (true zero-copy; the kernel writes `dst` directly and the
     //      copy_to_host below is replaced by halide_device_sync);
@@ -1924,7 +1922,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     bool destination_is_caller_wrapped = false;
 #if defined(__APPLE__)
     std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
-    // T12: REFUSED under yuv420, on every backend (see the format comment at
+    // REFUSED under yuv420, on every backend (see the format comment at
     // the top of this function). halide_metal_wrap_buffer takes no offset, so
     // the three plane views would all alias offset 0 of the caller's MTLBuffer
     // — wrong pixels, not a slower path.
@@ -1943,13 +1941,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         }
     }
 #else
-    // No halide_metal_wrap_buffer off Metal (plan §4.6): the parameter is
+    // No halide_metal_wrap_buffer off Metal: the parameter is
     // accepted and ignored, so every caller compiles unchanged.
     (void)caller_destination_metal_buffer;
 #endif
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_arena_binding;
-    // T12: REFUSED under yuv420, on every backend. kDestinationRgba8Region is
-    // RGBA8-sized; plan step 6 rules it must size correctly or refuse, and no
+    // REFUSED under yuv420, on every backend. kDestinationRgba8Region is
+    // RGBA8-sized; the design requires it to size correctly or refuse, and no
     // full-frame RGBA scratch exists on this path by design.
     if (!yuv420_output && !destination_is_caller_wrapped &&
         persistent_device_arena != nullptr) {
@@ -1957,7 +1955,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
                                    dst_rgba_buf.raw_buffer()->size_in_bytes());
     }
-    // T12 (Y5): recorded at the point the destination decision is FINAL, so it
+    // Recorded at the point the destination decision is FINAL, so it
     // reports what this decode actually arranged rather than what was
     // requested. Zero under yuv420 (no RGBA8 destination exists) and zero when
     // the caller's own pages were wrapped (nothing extra materialised).
@@ -1970,7 +1968,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // directly.
     (void)ctx;
     uint8_t* dst_rgba_fd = dst;
-    // T12: constructed ONLY on the rgba8 path — same reasoning as the split
+    // Constructed ONLY on the rgba8 path — same reasoning as the split
     // arm's dst_rgba_buf above. The yuv420 destination is the three plane views
     // built before this #if, shared by both arms.
     Buffer<uint8_t> dst_buf;
@@ -1978,17 +1976,17 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         dst_buf = Buffer<uint8_t>::make_interleaved(dst_rgba_fd, out_w_oriented,
                                                     out_h_oriented, 4);
     }
-    // Round 2 plan §3.2 item 3 / §3.5: see the split-kernel arm's comment
+    // See the split-kernel arm's comment
     // above — same gating, same RAII detach-on-scope-exit discipline (I-D),
     // applied to the fused/macOS destination buffer instead.
     //
-    // Round 3 plan §4.2.2 (C2): same three-way priority as the split arm above
+    // Same three-way priority as the split arm above
     // (caller MTLBuffer wrap → arena region → today's behaviour), and the same
     // declaration-order rule (guards destruct before dst_buf).
     bool destination_is_caller_wrapped = false;
 #if defined(__APPLE__)
     std::optional<CallerDestinationMetalBufferBinding> dst_caller_binding;
-    // T12: REFUSED under yuv420, on every backend (see the format comment at
+    // REFUSED under yuv420, on every backend (see the format comment at
     // the top of this function). halide_metal_wrap_buffer takes no offset, so
     // the three plane views would all alias offset 0 of the caller's MTLBuffer
     // — wrong pixels, not a slower path.
@@ -2006,14 +2004,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     (void)caller_destination_metal_buffer;
 #endif
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_arena_binding;
-    // T12: REFUSED under yuv420, on every backend — see the split arm.
+    // REFUSED under yuv420, on every backend — see the split arm.
     if (!yuv420_output && !destination_is_caller_wrapped &&
         persistent_device_arena != nullptr) {
         dst_arena_binding.emplace(persistent_device_arena, dst_buf.raw_buffer(),
                                    ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
                                    dst_buf.raw_buffer()->size_in_bytes());
     }
-    // T12 (Y5): see the split arm — same accounting, same three zero cases.
+    // See the split arm — same accounting, same three zero cases.
     noteStage4RgbaScratchBytes(
         (yuv420_output || destination_is_caller_wrapped)
             ? 0u
@@ -2068,8 +2066,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         return true;
     };
 
-    // Identities fixed by plan §5.0's buffer table; stable across calls
-    // because AC5's cache-hit accounting is keyed on this ordering.
+    // Identities fixed by the render-parameter buffer table; stable across calls
+    // because the cache-hit accounting is keyed on this ordering.
     using Identity = ceyx::RenderParameterBufferIdentity;
     const bool exp_wrapped = wrap_param_buffer(Identity::kExposureRamp, exp_buf.raw_buffer());
     const bool tone_wrapped = wrap_param_buffer(Identity::kToneCurve, tone_buf.raw_buffer());
@@ -2121,7 +2119,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     look_table_buf.set_host_dirty(!look_table_wrapped);
     look_encode_buf.set_host_dirty(!look_encode_wrapped);
     look_decode_buf.set_host_dirty(!look_decode_wrapped);
-    // T12: the destination is three planes under yuv420 and one interleaved
+    // The destination is three planes under yuv420 and one interleaved
     // buffer otherwise; each is marked not-host-dirty for the same reason (the
     // kernel is about to overwrite it, so uploading its current contents would
     // be pure waste).
@@ -2142,7 +2140,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     const int32_t look_entry_count = static_cast<int32_t>(params.look_table.size() / 3);
     // G2: dst_width scalar retired — the RGBA dst buffer extents carry the
     // output geometry.
-    // mem8 v3 T20-fix F2: the FUSED dispatch arm on the SPLIT (Vulkan) branch.
+    // The FUSED dispatch arm on the SPLIT (Vulkan) branch.
     // Selected by the presence of fused_mosaic_source and by nothing else —
     // the identical selector the non-split arm uses, which is what makes the
     // route parity rather than platform divergence (repo rule: no multi-platform
@@ -2180,14 +2178,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             const_cast<float*>(fused_linear_rgb_source->black_values), 3);
         fused_linear_black_buf.set_host_dirty();
     }
-    // T12: the yuv420 dispatch arm of the SPLIT family. Selected by FORMAT and
+    // The yuv420 dispatch arm of the SPLIT family. Selected by FORMAT and
     // by nothing else — the same selector the non-split arm below uses, which
     // is what keeps this parity rather than a platform fork. The argument list
     // is dng_render_stage4_split's verbatim; only the destination differs (three
     // plane buffers instead of one interleaved RGBA8 buffer), because both
     // kernels are generated from the same colour body
     // (dng_render_stage4_split_expr.h).
-    // T12.6 (arm A): fused AND yuv420 -- the fused kernel's own plane-writing
+    // Fused AND yuv420 -- the fused kernel's own plane-writing
     // entry. Tested FIRST because it is the intersection of the two selectors
     // below; both of those remain exactly as they were for the other three
     // combinations. The argument list is raw_bayer_fused_render's verbatim with
@@ -2417,7 +2415,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  fused_mosaic_source->inv_range,
                                  crop_l, crop_t, src_w, src_h,
                                  src_scale,
-                                 // T7b: six affine coefficients immediately
+                                 // Six affine coefficients immediately
                                  // after src_scale, same order and meaning as
                                  // in the split kernel call below.
                                  orient_coeffs[0], orient_coeffs[1],
@@ -2454,7 +2452,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         crop_l,
         crop_t,
         src_scale,
-        // T7b: the six affine coefficients sit immediately after src_scale in
+        // The six affine coefficients sit immediately after src_scale in
         // every Stage4 kernel family. No orientation value reaches the kernel.
         orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
         orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
@@ -2486,7 +2484,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     auto t2_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
 #else
-    // mem8 v3 T20: the FUSED Bayer demosaic+render kernel. Selected by the
+    // The FUSED Bayer demosaic+render kernel. Selected by the
     // presence of fused_mosaic_source and by nothing else -- no platform guard,
     // no OS test. The fused archive's argument tail from src_scale onward is
     // IDENTICAL to dng_render_stage4's, which is what lets this be one extra
@@ -2527,12 +2525,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // takes dst_w/dst_h as explicit scalars so its box geometry never depends
     // on output bounds inference. scaled==false reproduces the previous call
     // exactly.
-    // T12: the yuv420 dispatch arm of the NON-SPLIT family, mirroring the split
+    // The yuv420 dispatch arm of the NON-SPLIT family, mirroring the split
     // arm above. Selected by FORMAT and by nothing else. The argument list is
     // dng_render_stage4's verbatim; only the destination differs, because both
     // kernels come from the same colour body (dng_render_stage4_expr.h).
     //
-    // T12.6 (arm A): fused AND yuv420, the non-split family's copy of the split
+    // Fused AND yuv420, the non-split family's copy of the split
     // arm's new branch above -- same selector, same order, same argument list
     // modulo this family's source buffer. Neither is a platform guard: both
     // branches exist on both families and are chosen by format alone.
@@ -2644,7 +2642,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         y_plane_buf.raw_buffer(),
                                         cb_plane_buf.raw_buffer(),
                                         cr_plane_buf.raw_buffer())
-        // T7: scaled AND yuv420. Ordered BEFORE the unscaled yuv420 arm for the
+        // Scaled AND yuv420. Ordered BEFORE the unscaled yuv420 arm for the
         // same reason the fused-and-yuv420 arm precedes it: the more specific
         // selector must win. Its argument list is
         // dng_render_stage4_scaled_preavg's verbatim — including dst_w/dst_h in
@@ -2793,7 +2791,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          fused_mosaic_source->inv_range,
                                          crop_l, crop_t, src_w, src_h,
                                          src_scale,
-                                         // T7b: six affine coefficients
+                                         // Six affine coefficients
                                          // immediately after src_scale, same
                                          // order and meaning as below.
                                          orient_coeffs[0], orient_coeffs[1],
@@ -2825,7 +2823,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         : scaled
         ? dng_render_stage4_scaled_preavg(src_buf.raw_buffer(),
                                          src_scale,
-                                         // T7b: six affine coefficients
+                                         // Six affine coefficients
                                          // immediately after src_scale.
                                          orient_coeffs[0], orient_coeffs[1],
                                          orient_coeffs[2], orient_coeffs[3],
@@ -2860,7 +2858,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          dst_buf.raw_buffer())
         : dng_render_stage4(src_buf.raw_buffer(),
                                          src_scale,
-                                         // T7b: six affine coefficients
+                                         // Six affine coefficients
                                          // immediately after src_scale.
                                          orient_coeffs[0], orient_coeffs[1],
                                          orient_coeffs[2], orient_coeffs[3],
@@ -2889,10 +2887,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_has_encoding,
                                          dst_buf.raw_buffer());
 #endif
-    // R4-T3 (S1 proof): test-only, disarmed in every production configuration.
+    // Test-only, disarmed in every production configuration.
     // Placed HERE — after the dispatch above has already committed a Metal
     // command buffer that writes the destination — because that is precisely
-    // the window S1 is about: a failure surfacing post-submission. Shadowing
+    // the window that hazard is about: a failure surfacing post-submission. Shadowing
     // `result` keeps the injection from touching the kernel call itself.
     const int injected_result =
         dngRenderStage4KernelFailureInjectionIsArmed()
@@ -2907,7 +2905,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         return false;
     }
 
-    // T12: ONE device->host copy-back for the three planes, shared by both #if
+    // ONE device->host copy-back for the three planes, shared by both #if
     // arms below so the plane copy exists once rather than once per backend
     // family. The C4 bracket spans all three copies, which is the honest
     // reading: collectively they ARE this path's device->host transfer.
@@ -2938,7 +2936,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // Lead-assigned scope addition: bracket only, no change to the call or
     // its error handling. Plan §6.2 item 1's device->host boundary.
     //
-    // C2 (plan §4.2.2, §4.3, §8.2 item 3): when the destination is the caller's
+    // When the destination is the caller's
     // own MTLBuffer the kernel already wrote the caller's pages, so the copy is
     // skipped — but copy_to_host was ALSO the only GPU synchronisation point on
     // this path (halide_metal_run only COMMITS; dng_metal_context.cpp:22-27).
@@ -2954,7 +2952,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             g_stage4_failure_reason = Stage4FailureReason::kKernel;
             return false;
         }
-        // R4-T3 (S1): the wait has happened HERE, so the binding's destructor
+        // The wait has happened HERE, so the binding's destructor
         // must not repeat it. Only reached on sync_rc == 0. Guarded by the
         // same condition that declares the binding at all: off Metal
         // `destination_is_caller_wrapped` is always false, so this block is
@@ -2970,7 +2968,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // bracket reports ~0 output copy on the wrapped path, which is the
         // honest reading: no device->host copy ran.
     } else if (yuv420_output) {
-        // T12: three plane copies instead of one interleaved copy. Reached on
+        // Three plane copies instead of one interleaved copy. Reached on
         // every backend, because the wrapped path above is refused under
         // yuv420 everywhere.
         if (!copy_yuv420_planes_to_host()) return false;
@@ -3026,7 +3024,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // Lead-assigned scope addition: bracket only, no change to the call or
     // its error handling. Plan §6.2 item 1's device->host boundary.
     //
-    // C2 (plan §4.2.2, §4.3, §8.2 item 3): see the split arm's comment — the
+    // See the split arm's comment — the
     // wrapped destination skips the copy and substitutes the explicit
     // completion wait at exactly the position copy_to_host occupied, because
     // that copy was this path's ONLY GPU synchronisation point.
@@ -3037,7 +3035,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             g_stage4_failure_reason = Stage4FailureReason::kKernel;
             return false;
         }
-        // R4-T3 (S1): see the split arm — the wait happened here, so the
+        // See the split arm — the wait happened here, so the
         // binding destructor's fallback wait is not repeated.
 #if defined(__APPLE__)
         if (dst_caller_binding) dst_caller_binding->note_gpu_work_retired();
@@ -3045,7 +3043,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         dst_buf.raw_buffer()->set_device_dirty(false);
         // g_last_device_to_host_copy_ms stays 0.0 — no device->host copy ran.
     } else if (yuv420_output) {
-        // T12: see the split arm — same three plane copies, same condition.
+        // See the split arm — same three plane copies, same condition.
         if (!copy_yuv420_planes_to_host()) return false;
     } else {
         const double copy_t0 = nowMsForDeviceToHostCopyBracket();
@@ -3064,9 +3062,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     return true;
 }
 
-namespace {  // T8: reopen the file-local namespace after the extracted core.
+namespace {  // reopen the file-local namespace after the extracted core.
 
-// WP1 phase 3: the vector-taking overload this pool-backed one used to fall
+// The vector-taking overload this pool-backed one used to fall
 // back from is deleted (it was the RGB8 legacy path). This is now the only
 // runHalideFullOrSdkFallback. No resize, no page-fault cost.  SDK
 // fallback path (renderer.Render()) is not available here since we cannot
@@ -3092,7 +3090,7 @@ bool runHalideFullOrSdkFallback(dng_host& host,
     // (w*h*C), so the capacity check below is correct for every orientation and
     // is deliberately made against the UNORIENTED extent.
     //
-    // T12.7: the floor is the FORMAT's byte count, from the one sizing oracle
+    // The floor is the FORMAT's byte count, from the one sizing oracle
     // (ceyx_output_format_size.h) the FFI capacity refusal and the plane
     // descriptor also use — w*h*4 for rgba8 exactly as before. Both formulas
     // are symmetric in w and h, so the invariance-under-transposition note
@@ -3197,7 +3195,7 @@ bool runHalideFullOrSdkFallback(dng_host& host,
         return false;
     }
 
-    // WP1 phase 3: the SDK CPU fallback below writes interleaved RGB8; RGB8
+    // The SDK CPU fallback below writes interleaved RGB8; RGB8
     // output no longer exists (the caller's buffer is always RGBA8 now), so
     // this path is permanently refused rather than emitting RGB-in-RGBA. The
     // GPU render is mandatory; callers already refuse SDK CPU fallback.
@@ -3258,7 +3256,7 @@ const char* renderHalideModeName(RenderHalideMode mode) {
 
 #if defined(__ANDROID__)
 namespace {
-// T9 (Gotcha #62): lazy-zero scratch for warmup dummy buffers. mmap MAP_ANON
+// Lazy-zero scratch for warmup dummy buffers. mmap MAP_ANON
 // hands back zero-pages committed only on first touch (the Halide H2D upload),
 // avoiding std::vector(N,0)'s eager full-buffer memset (~2s for the ~410MB of
 // S4 dummy src+dst at 6048x4024). munmap (or free for the calloc fallback)
@@ -3321,7 +3319,7 @@ static void prewarm_stage4_impl(int width, int height,
     }
 
     // Identity RenderParams via the exact toIdentity*/ensureSafeHueSatMap path
-    // buildRenderParams uses for the linear/no-profile case (Gotcha #92 shape
+    // buildRenderParams uses for the linear/no-profile case (shape
     // sanitization). The AOT kernel only reads the float members + dims/flags;
     // the SDK-object scaffolding is unused. Values are irrelevant (output
     // discarded) — only buffer shapes drive the Vulkan pipeline specialization.
@@ -3420,7 +3418,7 @@ void dng_render_stage4_prewarm_for_size(int width, int height,
 }
 
 // ---------------------------------------------------------------------------
-// Pool-backed overloads (Phase 10 Sprint E-rgb-pool)
+// Pool-backed overloads
 // These wrap the vector overloads using a non-owning std::vector that points
 // at caller-allocated (mmap pool) memory.  The vector's allocator is bypassed
 // by constructing it from an existing pointer; instead we build a minimal
@@ -3538,7 +3536,7 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
 
     // Pool path: buffer is already committed — no resize, no page fault.
     // W7-B: fused path outputs RGBA8.
-    // T12.7: format-sized floor, from the same oracle as every other capacity
+    // Format-sized floor, from the same oracle as every other capacity
     // decision on this route — see runHalideFullOrSdkFallback above.
     const int64_t needed_signed = ceyx::output_format_byte_count(
         output_format, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h));
@@ -3562,7 +3560,7 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         static_cast<int>(out_w), static_cast<int>(out_h),
         params, out_rgb_ptr,
         dng_decode_context_for(host), exif_orientation,
-        // T12.7: the DNG route passes no arena, no caller MTLBuffer and no
+        // The DNG route passes no arena, no caller MTLBuffer and no
         // fused source — those three stay nullptr exactly as before; only the
         // format is new, and it reaches the SAME runner the generic-RAW route
         // reaches, so the two routes share one dispatch decision.
