@@ -25,9 +25,9 @@ Cases:
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
   kernels, stage4-oriented, stage4-yuv420
                the Android builds of ceyx_kernel_tests, test_stage4_oriented
-               and test_stage4_yuv420_output, run on the device (default mode
-               only: the bit-exact case already compares the two modes).
-               Exit 0 plus a "[<X> SUMMARY] executed=<n>" line with n > 0 passes.
+               and test_stage4_yuv420_output, run on the device in each mode.
+               Exit 0 plus the host runner's pass line (or a "[<X> SUMMARY]
+               executed=<n>" line with n > 0) passes.
 
 Setup, done once per run: the adb serial (--serial, required when more than
 one authorized device is attached: two phones never turn into a guess), the
@@ -35,7 +35,7 @@ Android build of every target (--build) and one push of every binary and sample.
 
 Pre-registered rules added by this runner (each gate's own rules stay in its
 script and are reused unchanged):
-  1. A matrix, idle-memory or throughput case FAILS unless its device output
+  1. A matrix, idle-memory, throughput or stage4-yuv420 case FAILS unless its device output
      holds a capability line ("gpu|ev=capability|") with api=vulkan, and in the
      discrete mode also override=discrete and unified_memory=0: otherwise the
      mode under test was not exercised.
@@ -85,6 +85,10 @@ DEVICE_TESTS = {
 DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng",
                        "image_samples/raw_sample.arw", "image_samples/raw_corpus/fuji_xt3.raf",
                        "image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f")
+# Device tests that select a GPU device, so they read CEYX_GPU_MEMORY_MODEL (gpu_capability.cpp) and
+# print the capability line rule 1 checks. kernels and stage4-oriented never select a device: the
+# override does not reach them, so their discrete run repeats the default run.
+MODE_READING_DEVICE_TESTS = ("stage4-yuv420",)
 CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
 BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
@@ -372,7 +376,7 @@ def case_device_test(device, case, log):
         print(f"{binary}: exit 0 but no SUMMARY line with executed > 0 (vacuous run)")
         rc = 1
     print("\n".join(l for l in text.splitlines() if "SUMMARY" in l or l.startswith(("VERDICT", "STAGE4_ORIENTED_RESULT")))[-2000:])
-    return rc
+    return rc, (text if case in MODE_READING_DEVICE_TESTS else None)
 
 
 def build(args):
@@ -458,7 +462,7 @@ def main(argv=None, announce=print):
     results = []
     try:
         for case in args.cases:
-            modes = ["both"] if case in BOTH_MODE_CASES else ["default"] if case in DEVICE_TESTS else args.modes
+            modes = ["both"] if case in BOTH_MODE_CASES else args.modes
             for mode in modes:
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
@@ -469,7 +473,7 @@ def main(argv=None, announce=print):
                     elif case == "transfer-bytes":
                         rc, text = case_transfer_bytes(device, args, log), None
                     elif case in DEVICE_TESTS:
-                        rc, text = case_device_test(device, case, log), None
+                        rc, text = case_device_test(device, case, log)
                     elif case == "idle-memory":
                         rc, text = case_idle_memory(device, args, log)
                     elif case == "throughput":
