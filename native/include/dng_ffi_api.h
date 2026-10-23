@@ -99,11 +99,10 @@ int64_t dng_decode_recommendation_class_pixels(int32_t index);
 /// for host apps.
 int64_t ceyx_physical_memory_bytes(void);
 
-/// Set the VkPipelineCache persistence file path (Android/Vulkan only).
+/// Set the VkPipelineCache persistence file path (Vulkan backend only).
 /// Call BEFORE the first warmup/decode with a writable per-app path (e.g.
 /// <cacheDir>/dng_vk_pipeline.cache). Pass NULL or "" to disable.
-/// No-op (returns -1) on platforms/builds without the Halide Vulkan runtime
-/// fork (macOS, or CMake -DDNG_VK_PIPELINE_CACHE=OFF). Never fails a decode:
+/// No-op (returns -1) on the Metal backend (macOS). Never fails a decode:
 /// invalid paths or I/O errors silently fall back to uncached compilation.
 /// Returns 0 when the setting was applied.
 int32_t dng_decoder_set_pipeline_cache_path(const char *path);

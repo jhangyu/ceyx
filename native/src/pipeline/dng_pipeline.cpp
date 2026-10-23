@@ -1552,14 +1552,13 @@ static std::atomic<int> &pendingDecodeCount() {
   return count;
 }
 
-#if defined(__ANDROID__)
-// VkPipelineCache persistence bridge (weak — resolves to the Halide
-// Vulkan runtime fork when compiled in, nullptr otherwise; see
-// native/halide_runtime_fork/README.md). prepare() eagerly creates the
-// context + cache object and returns the status bitmask (bit 4 = the cache
-// file was loaded AND validated this launch — a rejected/corrupted envelope
-// does NOT set it).
-extern "C" __attribute__((weak)) int dng_vk_pipeline_cache_prepare(void);
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+// VkPipelineCache persistence bridge, implemented by the Halide Vulkan
+// runtime fork (native/halide_runtime_fork/README.md). prepare() eagerly
+// creates the context + cache object and returns the status bitmask (bit 4 =
+// the cache file was loaded AND validated this launch — a rejected/corrupted
+// envelope does NOT set it).
+extern "C" int dng_vk_pipeline_cache_prepare(void);
 #endif
 
 bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
@@ -1588,7 +1587,7 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // a Dart-side CeyxNativeBufferPool buffer, so the pre-commit belongs there
   // too. Steps 1 and 3+ are unaffected.
 
-#if defined(__ANDROID__)
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
   // User-approved trade-off: when the persistent
   // VkPipelineCache was loaded from disk this launch (cross-launch HIT,
   // status bit 4), skip the full-size S3/S4 prewarm dispatches below —
@@ -1599,9 +1598,9 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // user-approved limitation; launch→first-image total improves ~1550→~810ms.
   // Keyed off bit 4 only: control (no cache path), corrupted or
   // driver-mismatched cache files all keep the full prewarm. Defeatable via
-  // DNG_VK_SKIP_PREWARM_ON_HIT=0 (and DNG_VK_PIPELINE_CACHE=0 disables the
-  // whole feature). No-op on macOS/fork-less builds (weak symbol = nullptr).
-  if (&dng_vk_pipeline_cache_prepare != nullptr) {
+  // DNG_VK_SKIP_PREWARM_ON_HIT=0 (and env DNG_VK_PIPELINE_CACHE=0 disables
+  // the whole feature). Compiled out on the Metal backend.
+  {
     const char *defeat = std::getenv("DNG_VK_SKIP_PREWARM_ON_HIT");
     const bool allowSkip = !(defeat && defeat[0] == '0' && defeat[1] == '\0');
     if (allowSkip) {

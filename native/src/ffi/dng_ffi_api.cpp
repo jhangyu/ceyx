@@ -39,18 +39,17 @@
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// VkPipelineCache persistence bridge (Android/Vulkan only).
+// VkPipelineCache persistence bridge (Vulkan backend only).
 // The implementation lives in the Halide Vulkan runtime fork
-// (native/halide_runtime_fork/, CMake option DNG_VK_PIPELINE_CACHE). The
-// symbols are referenced WEAK so this file still links when the fork is not
-// compiled in (macOS/Metal, or the option is OFF): unresolved weak = nullptr
-// on ELF, and the wrappers below degrade to "unsupported" no-ops.
+// (native/halide_runtime_fork/), linked into every Vulkan build, which
+// defines CEYX_HALIDE_VULKAN_BACKEND. On Metal the wrappers below are
+// "unsupported" no-ops.
 // ---------------------------------------------------------------------------
-#if defined(__ANDROID__)
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
 extern "C" {
-__attribute__((weak)) int dng_vk_pipeline_cache_set_path(const char *path);
-__attribute__((weak)) int dng_vk_pipeline_cache_save(void);
-__attribute__((weak)) int dng_vk_pipeline_cache_status(void);
+int dng_vk_pipeline_cache_set_path(const char *path);
+int dng_vk_pipeline_cache_save(void);
+int dng_vk_pipeline_cache_status(void);
 }
 #endif
 
@@ -58,10 +57,8 @@ namespace {
 // Best-effort flush; must never affect the caller's result (red line:
 // cache I/O failure on any path must never fail a decode).
 inline void dngAutoSaveVkPipelineCache() {
-#if defined(__ANDROID__)
-  if (&dng_vk_pipeline_cache_save != nullptr) {
-    (void)dng_vk_pipeline_cache_save();
-  }
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+  (void)dng_vk_pipeline_cache_save();
 #endif
 }
 }  // namespace
@@ -117,23 +114,20 @@ const char *cold_handoff_label(ceyx::ColdHandoff outcome) {
 extern "C" {
 
 CEYX_FFI_EXPORT int32_t dng_decoder_set_pipeline_cache_path(const char *path) {
-#if defined(__ANDROID__)
-  if (&dng_vk_pipeline_cache_set_path != nullptr) {
-    return static_cast<int32_t>(dng_vk_pipeline_cache_set_path(path));
-  }
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+  return static_cast<int32_t>(dng_vk_pipeline_cache_set_path(path));
 #else
   (void)path;
-#endif
   return -1;  // unsupported on this build
+#endif
 }
 
 CEYX_FFI_EXPORT int32_t dng_decoder_pipeline_cache_status(void) {
-#if defined(__ANDROID__)
-  if (&dng_vk_pipeline_cache_status != nullptr) {
-    return static_cast<int32_t>(dng_vk_pipeline_cache_status());
-  }
-#endif
+#if defined(CEYX_HALIDE_VULKAN_BACKEND)
+  return static_cast<int32_t>(dng_vk_pipeline_cache_status());
+#else
   return -1;  // unsupported on this build
+#endif
 }
 
 // The two allocating full-resolution decode entries and their shared body

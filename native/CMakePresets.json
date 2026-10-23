@@ -55,8 +55,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang-cl",
         "CMAKE_CXX_COMPILER": "clang-cl",
-        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
-        "DNG_VK_PIPELINE_CACHE": "OFF"
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded"
       }
     },
     {
@@ -66,8 +65,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-linux",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "DNG_VK_PIPELINE_CACHE": "OFF"
+        "CMAKE_BUILD_TYPE": "Release"
       }
     }
   ],

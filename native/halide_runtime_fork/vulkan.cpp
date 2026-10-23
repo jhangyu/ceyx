@@ -1438,8 +1438,8 @@ WEAK int halide_vulkan_release_unused_device_allocations(void *user_context) {
 }
 
 // [CEYX-FORK] FFI-facing pipeline-cache controls. New strong symbols (not
-// present upstream); dng_ffi_api.cpp references them as weak imports so
-// builds without this fork TU (macOS, or DNG_VK_PIPELINE_CACHE=OFF) still link.
+// present upstream); dng_ffi_api.cpp and dng_pipeline.cpp call them when
+// CEYX_HALIDE_VULKAN_BACKEND is defined (set by the halide_runtime target).
 
 // Set (or clear, with nullptr/"") the cache file path. Should be called
 // before the first decode/warmup; a later change only affects future saves.

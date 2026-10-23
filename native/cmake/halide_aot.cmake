@@ -522,6 +522,8 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         # Halide runtime build environment: runtime_internal.h rejects hosted
         # compiles; COMPILING_HALIDE_RUNTIME selects the runtime typedefs.
         target_compile_definitions(halide_runtime PRIVATE COMPILING_HALIDE_RUNTIME)
+        # Consumers call the fork's pipeline-cache entries only on this backend.
+        target_compile_definitions(halide_runtime INTERFACE CEYX_HALIDE_VULKAN_BACKEND=1)
         if(MSVC)
             target_compile_options(halide_runtime PRIVATE /clang:-ffreestanding /GR-)
         else()
