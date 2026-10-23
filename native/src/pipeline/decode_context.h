@@ -124,22 +124,6 @@ class DecodeArena {
   size_t committed_ = 0;
 };
 
-// M-5: Value object grouping the writeback destination pointer and its
-// interleaved layout geometry. Moved here from dng_opcodelist2_halide.cpp
-// together with DeviceHandoffState.
-struct WritebackTarget {
-  uint16_t *base = nullptr;
-  int32_t col_step = 0;
-  int32_t row_step = 0;
-  int32_t plane_step = 0;
-
-  // True iff a valid writeback destination has been captured.
-  bool has_target() const { return base != nullptr; }
-
-  // Reset to empty / invalid state.
-  void reset() { *this = WritebackTarget{}; }
-};
-
 // A2: Stage-2 -> Stage-4 device-handoff state. Moved verbatim from the
 // anonymous namespace of dng_opcodelist2_halide.cpp EXCEPT that its
 // `std::mutex mu` is gone: the object now lives on a per-decode context, so
@@ -151,7 +135,6 @@ struct WritebackTarget {
 // copies of one fact — exactly the shape this rework exists to remove.
 struct DeviceHandoffState {
   bool valid = false;
-  bool host_copied = false;
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t planes = 0;
@@ -163,10 +146,6 @@ struct DeviceHandoffState {
   // decode. Lives here so it outlives the call frame and the device buffer can
   // safely reference it.
   std::vector<uint16_t> poly3_scratch;
-  // M-5: Destination for scattering GPU results back into the dng_image host
-  // memory. Owned by the decode that published it — no cross-decode validity
-  // question exists, which is what the single-flight mutex used to answer.
-  WritebackTarget writeback;
 };
 
 struct DecodeContext {
@@ -203,37 +182,11 @@ struct DecodeContext {
   int stage2_dst_w = 0;
   int stage2_dst_h = 0;
 
-  // The ONE Stage-3 workspace this decode is
-  // allowed to bump-allocate. Both Stage-3 entry points call
-  // prepareStage3WorkspacePtr (both in dng_pipeline.cpp), and on the
-  // fused -> non-fused fallback BOTH run within one decode. The arena has no
-  // free(), so without this cache the decode charged two full W*H*3 uint16
-  // workspaces against a reserve sized for one — 1.73 GB against a 1.5 GiB
-  // reserve at the 12000x9000 design frame, i.e. allocate() returning nullptr
-  // where the old process-wide pool succeeded. Invisible on the 6000x4000
-  // corpus, which is why it needed to be reasoned about rather than measured.
-  //
-  // Safe to share between the two callers. The fused entry hands the pointer to
-  // a Halide buffer that wraps it (dng_warp_halide.cpp:1181). The HOST side of
-  // that buffer is written in exactly one place: copy_to_host inside
-  // demosaic_warp_rectilinear_halide_finish (dng_warp_halide.cpp:1244-1284).
-  // demosaic_warp_rectilinear_halide_cancel (:1286-1294) does NOT copy — it
-  // deletes the impl and drops the device allocation — so a cancelled handle
-  // never touches this memory at all. Every path that falls through to the
-  // second caller has already finished or cancelled its handle, and the one
-  // path that returns with a handle still live (the Stage-4 output-buffer
-  // acquisition failure) leaks it without ever calling finish, so it too never
-  // writes here.
-  uint16_t *stage3_workspace = nullptr;
-  size_t stage3_workspace_elements = 0;
-
   // Called when a pooled slot is handed back, never mid-decode. Must clear
   // every pointer that names arena storage: reset() rewinds the bump offset,
   // so a cached pointer would alias the NEXT decode's allocations.
   void reset_for_reuse() {
     arena.reset();
-    stage3_workspace = nullptr;
-    stage3_workspace_elements = 0;
   }
 
   // Device memory is never kept warm at idle (memory-reclamation M1.7): a floor
@@ -275,8 +228,6 @@ struct DecodeContext {
     release_idle_device_state();
 
     handoff.buffer.reset();
-    stage3_workspace = nullptr;
-    stage3_workspace_elements = 0;
   }
 };
 

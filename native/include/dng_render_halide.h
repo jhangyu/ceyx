@@ -9,36 +9,6 @@
 
 #include "dng_pipeline_config.h"
 
-enum class RenderHalideMode {
-    SDK = 0,
-    HALIDE_METAL = 1,
-    HALIDE_GPU = 2,  // Platform-adaptive: Metal on Apple, Vulkan on Android
-    AUTO = 3,
-};
-
-const char* renderHalideModeName(RenderHalideMode mode);
-
-// Pool-backed overload: out_rgb_ptr must point to a pre-allocated buffer of
-// at least out_rgb_size bytes (caller guarantees size >= W*H*3).
-// Avoids vector resize / page-fault cost on the hot FFI path.
-bool render_stage4_halide(dng_host& host,
-                          dng_negative& negative,
-                          const dng_render& renderer,
-                          RenderHalideMode mode,
-                          const PipelineConfig& config,
-                          uint8_t* out_rgb_ptr,
-                          size_t out_rgb_size,
-                          uint32_t& out_w,
-                          uint32_t& out_h,
-                          int32_t exif_orientation = 1,
-                          // A CeyxOutputFormat value
-                          // (raw_ffi_api.h). 0 = rgba8, the default, so every
-                          // existing caller is bit-identical; 1 = planar
-                          // yuv420, in which case out_rgb_ptr is ONE contiguous
-                          // allocation of ceyx_output_format_byte_count bytes
-                          // holding the three planes at the frozen offsets.
-                          int32_t output_format = 0);
-
 // R2 sized decode: the output extent the Stage4 render will produce for this
 // negative + renderer (honours renderer.MaximumSize()). Lets the pipeline size
 // its Stage4 output buffer by OUTPUT extent before the render runs, instead of
@@ -48,16 +18,13 @@ void dng_render_stage4_output_size(const dng_negative& negative,
                                    uint32_t& out_w,
                                    uint32_t& out_h);
 
-// Stage3→Stage4 device-side handoff.
-// stage3_device_buf must be device-dirty (from demosaic_warp dispatch).
-// src_scale is typically 1.0f/65535.0f for uint16 Stage3 data.
-// Returns false when not applicable (resample needed, params build failure,
-// or renderHalideTryFull disabled) — caller must fall back to finish()+
-// render_stage4_halide().
 struct halide_buffer_t;
 
-// Pool-backed overload for device handoff path.
-// The caller passes a pre-loaded PipelineConfig.
+// Stage4 from a device-resident Stage3 buffer (interleaved RGB16, origin at
+// the Stage3 image origin; DefaultCropArea is applied here). src_scale is
+// 1 / pixel range of the Stage3 data. out_rgb_ptr is the caller's destination
+// of at least ceyx_output_format_byte_count(output_format, w, h) bytes.
+// Returns false on any failure; there is no other route behind it.
 bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               dng_negative& negative,
                                               const dng_render& renderer,
@@ -69,28 +36,32 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               uint32_t& out_w,
                                               uint32_t& out_h,
                                               int32_t exif_orientation = 1,
-                                              // See
-                                              // render_stage4_halide above —
-                                              // same CeyxOutputFormat meaning,
-                                              // forwarded to the from-device
-                                              // runner's own format parameter.
+                                              // A CeyxOutputFormat value
+                                              // (raw_ffi_api.h). 0 = rgba8;
+                                              // 1 = planar yuv420 in ONE
+                                              // contiguous allocation at the
+                                              // frozen plane offsets.
                                               int32_t output_format = 0);
 
-// W7-E: idle-time prewarm of the Stage4 render AOT kernel
-// (dng_render_stage4_split) at the actual image size, so the GPU pipeline
-// state is built and cached before the first real decode of that resolution.
-// Dispatches one pass on a zeroed dummy src with an identity RenderParams
-// (built from the same toIdentity*/ensureSafeHueSatMap path buildRenderParams
-// uses) and discards the result. Per-size cached; Android-only body (no-op on
-// other platforms so macOS warmup behaviour is unchanged).
-//
-// G3: optional dst_rgba_ptr overload — when provided, the prewarm kernel
-// writes to the caller's RGBA8 buffer (typically the pool RGBA buffer) instead
-// of an internal dummy. This warms the GPU DMA path to the exact host pages
-// production's copy_to_host will target, eliminating the ~63ms first-D2H
-// page-fault / staging-buffer cold penalty.
-void dng_render_stage4_prewarm_for_size(int width, int height);
-void dng_render_stage4_prewarm_for_size(int width, int height,
-                                         uint8_t* dst_rgba_ptr,
-                                         size_t dst_rgba_size);
+// Stage4 from the negative's host Stage3 image (the OpcodeList3 host step):
+// one upload of that image, then the same device runner as above.
+bool render_stage4_halide_from_stage3_image(dng_host& host,
+                                            dng_negative& negative,
+                                            const dng_render& renderer,
+                                            const PipelineConfig& config,
+                                            uint8_t* out_rgb_ptr,
+                                            size_t out_rgb_size,
+                                            uint32_t& out_w,
+                                            uint32_t& out_h,
+                                            int32_t exif_orientation = 1,
+                                            int32_t output_format = 0);
 
+// Idle-time prewarm of the Stage4 render kernel at one size, so the GPU
+// pipeline state is built before the first real decode of that resolution.
+// One identity-parameter dispatch from `stage3_device_buf` (a width x height
+// interleaved RGB16 device buffer) into dst_rgba_ptr (width*height*4 bytes);
+// the result is discarded. Same body on every backend.
+void dng_render_stage4_prewarm_for_size(halide_buffer_t* stage3_device_buf,
+                                        int width, int height,
+                                        uint8_t* dst_rgba_ptr,
+                                        size_t dst_rgba_size);

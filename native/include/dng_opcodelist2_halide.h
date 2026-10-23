@@ -49,10 +49,10 @@ struct Stage2Opcode2DeviceHandoff {
 };
 
 // Pipeline-only guard: when enabled, the batched MapPolynomial path leaves its
-// output device-resident and records a handoff buffer instead of immediately
-// copying back into the SDK Stage2 image. Callers must either consume the
-// device buffer or call halide_stage2_ol2_device_handoff_copy_to_host() before
-// returning to any host-owned Stage3 path.
+// output device-resident and records a handoff buffer instead of copying back
+// into the SDK Stage2 image — only when those three opcodes end OpcodeList2
+// and cover the whole image, so the buffer IS the complete Stage2. The host
+// Stage2 image is then stale; the caller must render Stage4 from the buffer.
 //
 // All of this state is per-decode now,
 // carried on the DecodeContext reached through `host`. A plain dng_host has no
@@ -63,7 +63,6 @@ void halide_stage2_ol2_set_device_handoff_enabled(dng_host &host, bool enabled);
 void halide_stage2_ol2_clear_device_handoff(dng_host &host);
 bool halide_stage2_ol2_get_device_handoff(dng_host &host,
                                           Stage2Opcode2DeviceHandoff &out);
-bool halide_stage2_ol2_device_handoff_copy_to_host(dng_host &host);
 
 // M-6: Query/clear the OL2 GPU dispatch failure flag.  Replaces the old
 // DngOl2DispatchError throw-as-control-flow path.  When a GPU dispatch fails,
