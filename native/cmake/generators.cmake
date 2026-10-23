@@ -40,7 +40,7 @@ if(NOT DNG_CROSS_BUILD)
     find_package(Halide REQUIRED COMPONENTS Halide)
 
     # W6 M-4: DngHalideGenerator.cpp (legacy dng_pipeline all-in-one kernel) archived.
-    # The standalone halide_runtime.a below replaces its runtime-anchor role.
+    # The standalone libhalide_runtime.a below replaces its runtime-anchor role.
     # Source retained in src/ for reference; not compiled.
 
     if(WIN32)

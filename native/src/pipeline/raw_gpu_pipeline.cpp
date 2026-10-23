@@ -1434,29 +1434,6 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
         return out.error;
     }
 
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // Scaled/sized decode has no AOT on the split (Vulkan/Android/Linux) build,
-    // and the raw path has no host SDK fallback. Reject a
-    // sized request that would actually downscale — matching the DNG path's
-    // documented rejection (linux-vulkan-handover.md §3 / AC-D1) rather than
-    // silently returning full resolution, which would violate the caller's
-    // max_output_long_edge contract. A cap >= the crop long edge is satisfiable
-    // at full resolution, so it is allowed through unchanged.
-    if (develop.max_output_long_edge > 0) {
-        const uint32_t long_edge =
-            std::max(input.default_crop.width, input.default_crop.height);
-        if (develop.max_output_long_edge < long_edge) {
-            std::fprintf(stderr,
-                         "[RawPipeline] sized decode unsupported on this build "
-                         "(no scaled AOT); requested max_long_edge=%u vs crop "
-                         "long edge %u\n",
-                         develop.max_output_long_edge, long_edge);
-            out.error = kRawErrSizedUnsupported;
-            return out.error;
-        }
-    }
-#endif
-
     char reason[256] = {0};
     const RawErrorCode validated = raw_validate_gpu_input(&input, reason, sizeof(reason));
     raw_contract_print("RawGpuPipeline", &input, validated, reason, stdout);
