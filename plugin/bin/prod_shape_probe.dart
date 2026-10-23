@@ -9,9 +9,11 @@
 //   and its `decodeOnWorker` call; the same shape as
 //   app/bin/benchmark_zero_copy.dart.
 //
-// COVERAGE LIMIT: this probe is run via
-// tool/run_prod_shape_probe.sh, which sets DNG_NATIVE_BUILD_DIR so
-// `load()` resolves through candidate 3 (env override) — see
+// Invocation, from plugin/:
+//   DNG_NATIVE_BUILD_DIR=<dir containing libdng_decoder_native.dylib> \
+//     dart run bin/prod_shape_probe.dart <path to .dng> [--maxdim=N]
+//
+// COVERAGE LIMIT: with DNG_NATIVE_BUILD_DIR set, `load()` resolves through candidate 3 (env override) — see
 // dng_bindings.dart's `DngNativeBindings.load()` candidate list. It does
 // NOT exercise candidate 1 (DYLD_LIBRARY_PATH bare name), candidate 2
 // (app-bundle Frameworks/), or candidates 4a/4b (script-relative dart run
@@ -45,9 +47,8 @@
 // not the app bundle. The only candidate reachable inside `flutter test`
 // would be DNG_NATIVE_BUILD_DIR (3) via an ad-hoc env var — exactly the
 // per-invocation dependency the flutter test suite must not carry. A
-// standalone `dart run` probe with a committed runner script that sets its
-// own environment internally (see tool/run_prod_shape_probe.sh) has no such
-// problem: running the script is the whole interface.
+// standalone `dart run` probe has no such problem: the environment variable
+// is part of the invocation.
 
 import 'dart:io';
 

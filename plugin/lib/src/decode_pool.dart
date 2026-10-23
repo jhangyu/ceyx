@@ -605,7 +605,8 @@ class CeyxDecodePool {
   ///
   /// ACTIVATION is a property of CONFIGURATION, not of identity: a policy is
   /// created only for a buffer pool whose `idleFloor < maxBuffers`, i.e. one
-  /// that was actually built to shrink. `CeyxNativeBufferPool.shared` is (per  /// the deliberate ruling) the only such pool in production, while the
+  /// that was actually built to shrink. `CeyxNativeBufferPool.shared` is (per
+  /// the deliberate ruling) the only such pool in production, while the
   /// default constructor leaves `idleFloor == maxBuffers`. That is deliberate
   /// on two counts: a pool that cannot shrink never arms a pointless timer,
   /// and the whole existing test suite — which builds its own pools — keeps
@@ -970,8 +971,8 @@ class CeyxDecodePool {
       _putSizeCache(key, _kNoPooledRoute);
       return null;
     }
-    // size for the format actually requested. THE CONTRACT'S
-    // sizing function never open-coded arithmetic — under
+    // Compute the size for the format actually requested with THE CONTRACT'S
+    // sizing function, never open-coded arithmetic — under
     // yuv420 an under-allocation is a heap overrun, not a miscount.
     final bytes = ceyxOutputFormatByteCount(format, width, height);
     _putSizeCache(key, bytes, extent: (width, height));

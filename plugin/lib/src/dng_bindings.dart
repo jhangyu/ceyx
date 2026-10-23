@@ -95,9 +95,7 @@ typedef DngDecodeRecommendationClassPixelsDart = int Function(int index);
 //
 // One pair, not two: the entries live in an ALWAYS-COMPILED translation unit
 // (`native/src/ffi/ceyx_decode_into_ffi.cpp`), so both symbols exist in every
-// build. A request for an output format this library cannot produce gets a
-// clean kCeyxErrFormatUnsupportedInBuild from the probe instead of a missing
-// symbol.
+// build. A failed probe returns a negative code instead of a missing symbol.
 typedef CeyxProbeOutputSizeNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,
@@ -199,6 +197,11 @@ typedef CeyxPhysicalMemoryBytesDart = int Function();
 // ceyxOutputFormatByteCount does not already state. Typed as Pointer<Void>
 // for the same reason — mirroring the struct would create a second source of
 // truth for a shape nobody reads.
+// Failure causes, as returned by the native probe: an unrecognized file
+// (the route sniff fails), a metadata-probe failure (the DNG or LibRaw
+// metadata read fails, kCeyxErrProbeFailed when no finer code exists), and an
+// output format the library does not know (kCeyxErrFormatUnsupportedInBuild,
+// -302).
 typedef CeyxProbeOutputSizeFormatNative =
     ffi.Int32 Function(
       ffi.Pointer<Utf8> filePath,
@@ -337,10 +340,6 @@ class DngNativeBindings {
   late final DngExtractPreviewJpegDart extractPreviewJpeg;
   late final DngFreeBufferDart freeBuffer;
 
-  /// Pointer to the C `dng_free_result` function for NativeFinalizer (if we were finalizing the whole result)
-  late final ffi.Pointer<ffi.NativeFunction<DngFreeResultNative>>
-  dngFreeResultPointer;
-
   /// The slot count the native layer is currently configured for.
   int configuredSlots() => _dngDecodeConfiguredSlots();
 
@@ -462,9 +461,6 @@ class DngNativeBindings {
       'dng_free_result',
     );
 
-    dngFreeResultPointer = _lib.lookup<ffi.NativeFunction<DngFreeResultNative>>(
-      'dng_free_result',
-    );
 
     extractPreviewJpeg = _lib
         .lookup<ffi.NativeFunction<DngExtractPreviewJpegNative>>(

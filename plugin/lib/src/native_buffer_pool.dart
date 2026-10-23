@@ -442,7 +442,8 @@ class CeyxNativeBufferPool {
 
   /// Pre-commits the pages of one pooled buffer at [bytes], so the first real
   /// decode does not pay the ~96MB first-touch page-fault. Replaces the
-  /// native warmup's step-2 pool touch (`warmPipelinePoolsForSize`), deleted  /// with the native pools. Idempotent per size: a second call at the
+  /// native warmup's step-2 pool touch (`warmPipelinePoolsForSize`), deleted
+  /// with the native pools. Idempotent per size: a second call at the
   /// same size is a no-op, because the pages are already committed.
   ///
   /// Fills the WHOLE buffer rather than touching one byte per page: page size

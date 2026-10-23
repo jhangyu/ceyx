@@ -49,7 +49,7 @@ class DngImage implements Finalizable {
 
   /// Address of the native RGBA buffer [rgbaData] views, or 0 when the bytes
   /// are Dart-heap-owned (the legacy TransferableTypedData arm). Non-zero
-  /// ONLY on the H2-A pointer-transfer path
+  /// ONLY on the pointer-transfer path
   /// ([CeyxDecodePool]'s `_materialize`). The buffer's lifetime is still
   /// [rgbaData]'s lifetime (NativeFinalizer); an address holder MUST keep
   /// [rgbaData] reachable for as long as it uses the address.
@@ -461,9 +461,8 @@ class DngDecoderService {
   /// the DNG metadata probe, a generic-RAW file takes the LibRaw one, and both
   /// skip their pipeline's expensive step.
   ///
-  /// Returns null when this library cannot produce the requested output
-  /// format (`kCeyxErrFormatUnsupportedInBuild`), or when the
-  /// probe fails — callers then fall back to the self-allocating adoption sink
+  /// Returns null when the probe fails (unrecognized file, metadata-probe
+  /// failure, or an output format the library does not know) — callers then fall back to the self-allocating adoption sink
   /// rather than guessing a size. A guess would be sized wrong on the non-Bayer
   /// downgrade or on a format whose geometry moves during unpack.
   ///
@@ -1198,7 +1197,7 @@ class DngDecoderService {
     );
   }
 
-  // --- pointer-transfer route (H2-A) --------------------------------------
+  // --- pointer-transfer route --------------------------------------
   // Deliberately parallel to _decodeDngToTransferable / _decodeRawToTransferable
   // rather than a shared generic: those two are the A/B control for this one
   // (`decodeOnWorker` still uses them byte-for-byte) and must not change shape.

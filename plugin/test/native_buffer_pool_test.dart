@@ -653,7 +653,7 @@ void main() {
   //
   // Both symbols exist in every build, so availability is legitimately TRUE —
   // but a request the library cannot serve gets no extent from the native
-  // probe (e.g. kCeyxErrFormatUnsupportedInBuild). Probe and decode fail
+  // probe (e.g. an unrecognized file or a metadata-probe failure). Probe and decode fail
   // TOGETHER, so no slot is ever acquired and there is no window in which the pool believes a buffer is in
   // use while the worker ignores its address.
   //
@@ -1289,7 +1289,7 @@ void _probeSizeThenDecodeWorker(List<Object?> bootstrap) {
 }
 
 /// Stands in for a dylib whose probe reports no extent: the format-agnostic
-/// symbols ARE present, but the probe cannot serve the request (native `kCeyxErrFormatUnsupportedInBuild`, which
+/// symbols ARE present, but the probe cannot serve the request (an unrecognized file or a metadata-probe failure, which
 /// `probeOutputSize` surfaces as null and the worker sends as 0x0).
 ///
 /// Decodes are answered like [_dstAddressWorker], so the fallback still
