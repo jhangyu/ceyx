@@ -679,10 +679,9 @@ class DngNativeBindings {
     final env = environment ?? Platform.environment;
     final execDir = File(Platform.resolvedExecutable).parent.path;
 
-    // Resolve the script-relative candidates (repo layout). When running
-    // `dart run bin/benchmark_*.dart` the script is at
-    // <repo>/app/bin/benchmark_*.dart → parent = <repo>/app/bin, and
-    // native/ sits at the repo root, so the repo
+    // Resolve the script-relative candidates (repo layout). When running a
+    // script from <repo>/app/bin, its parent is <repo>/app/bin and native/
+    // sits at the repo root, so the repo
     // root is TWO levels up: ../../native/{dist,build}.
     final scriptDir = Platform.script.toFilePath(windows: false);
     final scriptParent = File(scriptDir).parent.path;
