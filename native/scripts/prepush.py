@@ -1508,7 +1508,23 @@ def gpu_gate_steps(host: str) -> list:
         Step("test-gate-idle-memory", "run_gpu_gates.py idle-memory: device allocated size back to floor after idle shrink",
              ALL_HOSTS, t_gpu_gate("idle-memory", ["native/tests/run_gpu_gates.py", "idle-memory", "--build-dir", build]),
              group="test"),
+        Step("test-gate-android-device", "android_device_gates.py --build: decode matrix, bit-exact, idle memory, "
+             "throughput on the attached Android phone (Vulkan), default and forced-discrete modes; "
+             f"rc {GPU_GATE_SKIP_RC} = no authorized adb device (SKIP)",
+             ALL_HOSTS, t_android_device_gates, group="test"),
     ]
+
+
+def t_android_device_gates(ctx: Ctx):
+    """Runs on any host with adb and an Android NDK; rc 77 (no authorized
+    device, or a declared skip inside) is a SKIP with the script's reason line."""
+    argv = ctx.py("native/scripts/android_device_gates.py", "--build")
+    emit(f"PREPUSH_EXEC: {' '.join(argv)}")
+    rc, out = capture(argv, ctx.clone, env=ctx.base_env())
+    sys.stdout.write(out)
+    if rc == GPU_GATE_SKIP_RC:
+        return (SKIP, next((l for l in out.splitlines() if "SKIP" in l), "declared skip"))
+    return rc
 
 
 def t_flutter(subdir: str):
