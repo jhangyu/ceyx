@@ -21,13 +21,19 @@ dev_dependencies:
 
 flutter:
   plugin:
+    # pluginClass: the display-surface texture registrar bridge
+    # (plugin/lib/src/display_surface.dart). Decoding stays on FFI.
     platforms:
       macos:
         ffiPlugin: true
+        pluginClass: CeyxDisplayPlugin
       android:
         ffiPlugin: true
+        package: com.example.ceyx
+        pluginClass: CeyxDisplayPlugin
       windows:
         ffiPlugin: true
+        pluginClass: CeyxDisplayPluginCApi
       # ORDERING CONTRACT: this entry and a committed
       # linux/Libraries/libdng_decoder_native.so must reach the default branch
       # TOGETHER. Declaring the platform alone makes every consuming
@@ -35,3 +41,4 @@ flutter:
       # bundled library — see linux/CMakeLists.txt.
       linux:
         ffiPlugin: true
+        pluginClass: CeyxDisplayPlugin

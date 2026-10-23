@@ -1,5 +1,10 @@
-// Packaging-only Android library: it contributes nothing but jniLibs, so that
-// Gradle packs libdng_decoder_native.so into the host APK.
+// Android library: it packs libdng_decoder_native.so (jniLibs) into the host
+// APK and holds one plugin class, CeyxDisplayPlugin, which registers native
+// display surfaces as Flutter image textures.
+//
+// minSdk 29: ImageReader with a usage argument (API 29) and the engine's
+// HardwareBuffer import path need it (user ruling: display path on every
+// platform, Android floor raised to 29).
 //
 // No `buildscript {}` block on purpose — the Android Gradle Plugin is supplied
 // by the host application's build (Flutter's plugin loader includes this
@@ -15,7 +20,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 21
+        minSdk = 29
     }
 
     // ponytail: arm64 only — that is the only ABI the native build produces

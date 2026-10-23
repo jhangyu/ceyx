@@ -86,6 +86,11 @@ WINDOWS_OS_ALLOWLIST = frozenset({
     # is a gate gap newly exposed, NOT a regression in the artifact: the
     # released v0.1.24 libomp declares the same import.
     "PSAPI.DLL",
+    # Display surface (native/src/display/display_surface_vulkan_windows.cpp):
+    # the shared D3D11 texture the engine opens through ANGLE. Both are
+    # System32 libraries on every Windows SKU, rule (1)+(2).
+    "d3d11.dll",
+    "dxgi.dll",
 })
 WINDOWS_OS_ALLOWLIST_PREFIXES = ("api-ms-win-",)
 
@@ -150,10 +155,15 @@ ANDROID_OS_ALLOWLIST = frozenset({
     # find_library() and hard-links it into dng_decoder_native, FATAL-ing when
     # absent -- so this import is deliberate, not accidental. libvulkan.so is
     # an Android PLATFORM library (guaranteed from API 24; plugin/android/
-    # build.gradle declares minSdk 21 but ffi.cmake's own message pins the
+    # build.gradle declares minSdk 29; ffi.cmake's own message pins the
     # Vulkan requirement at android-24), never shipped inside an app, so it
     # belongs on the OS allowlist rather than in the staged set.
     "libvulkan.so",
+    # Display surface (native/src/display/display_surface_vulkan_android.cpp):
+    # AHardwareBuffer_* and AHardwareBuffer_fromHardwareBuffer. An NDK stable
+    # PLATFORM library (API 26+ for these symbols; minSdk is 29), never
+    # shipped inside an app.
+    "libandroid.so",
 })
 
 ALLOWLISTS = {

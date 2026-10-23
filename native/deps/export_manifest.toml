@@ -40,6 +40,36 @@ source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
+name       = "ceyx_display_surface_create"
+platforms  = "all"
+source     = "native/src/display/display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
+name       = "ceyx_display_surface_fill_test_pattern"
+platforms  = "all"
+source     = "native/src/display/display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
+name       = "ceyx_display_surface_present"
+platforms  = "all"
+source     = "native/src/display/display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
+name       = "ceyx_display_surface_release"
+platforms  = "all"
+source     = "native/src/display/display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
+name       = "ceyx_display_surface_resize"
+platforms  = "all"
+source     = "native/src/display/display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
 name       = "ceyx_encode_error_name"
 platforms  = "all"
 source     = "native/src/ffi/encode_ffi_api.cpp"

@@ -1,10 +1,8 @@
-# Packaging-only CMake project: it carries the prebuilt
-# libdng_decoder_native.so into the host app's build output directory. There is
-# no plugin class and no source is compiled here — `ffiPlugin: true` in
-# pubspec.yaml means Flutter's tooling only needs this file to discover the
-# bundled-library path, it does not generate any Dart<->C++ registration for it.
+# Carries the prebuilt libdng_decoder_native.so into the host app's build
+# output directory, and builds the one plugin class (ceyx_display_plugin.cc)
+# that registers native display surfaces as Flutter GL textures.
 #
-# Mirrors the packaging-only siblings in this package: windows/CMakeLists.txt
+# Mirrors the siblings in this package: windows/CMakeLists.txt
 # (`ceyx_bundled_libraries`), macOS (ceyx.podspec, `vendored_libraries`) and
 # Android (build.gradle, `jniLibs`).
 #
@@ -16,25 +14,40 @@ cmake_minimum_required(VERSION 3.14)
 project(ceyx_library LANGUAGES CXX)
 
 # ---------------------------------------------------------------------------
-# CRITICAL: variable name contract
+# CRITICAL: name contract
 #
-# Halcyon's generated linux/flutter/generated_plugins.cmake does:
+# pubspec.yaml declares `pluginClass`, so the host's generated
+# linux/flutter/generated_plugins.cmake treats this package as a
+# method-channel plugin:
 #
-#   foreach(ffi_plugin ${FLUTTER_FFI_PLUGIN_LIST})
-#     add_subdirectory(flutter/ephemeral/.plugin_symlinks/${ffi_plugin}/linux plugins/${ffi_plugin})
-#     list(APPEND PLUGIN_BUNDLED_LIBRARIES ${${ffi_plugin}_bundled_libraries})
-#   endforeach(ffi_plugin)
+#   foreach(plugin ${FLUTTER_PLUGIN_LIST})
+#     add_subdirectory(flutter/ephemeral/.plugin_symlinks/${plugin}/linux plugins/${plugin})
+#     target_link_libraries(${BINARY_NAME} PRIVATE ${plugin}_plugin)
+#     list(APPEND PLUGIN_BUNDLED_LIBRARIES $<TARGET_FILE:${plugin}_plugin>)
+#     list(APPEND PLUGIN_BUNDLED_LIBRARIES ${${plugin}_bundled_libraries})
+#   endforeach(plugin)
 #
-# `${ffi_plugin}` resolves to the pubspec package name `ceyx`, so the
-# dereferenced variable name at that call site is literally
-# `ceyx_bundled_libraries`. If this file sets any other name (a typo, wrong
-# case, missing package prefix), `${ceyx_bundled_libraries}` is simply empty in
-# the parent scope — CMake does not error, `flutter build linux` succeeds, and
-# the .so is silently never copied next to the executable. The failure only
-# shows up later as a runtime `DynamicLibrary.open` error with no compile-time
-# signal pointing back here. Do not rename this variable; do not drop
-# PARENT_SCOPE.
+# `${plugin}` resolves to the pubspec package name `ceyx`, so the target must
+# be named `ceyx_plugin` and the library list `ceyx_bundled_libraries`. With
+# any other name CMake does not error, `flutter build linux` succeeds, and the
+# .so is silently never copied next to the executable — the failure only shows
+# up later as a runtime `DynamicLibrary.open` error. Do not rename either; do
+# not drop PARENT_SCOPE.
 # ---------------------------------------------------------------------------
+
+set(PLUGIN_NAME "ceyx_plugin")
+add_library(${PLUGIN_NAME} SHARED "ceyx_display_plugin.cc")
+apply_standard_settings(${PLUGIN_NAME})
+set_target_properties(${PLUGIN_NAME} PROPERTIES CXX_VISIBILITY_PRESET hidden)
+target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)
+target_include_directories(${PLUGIN_NAME} INTERFACE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# libepoxy resolves GL entry points in the engine's context; the engine uses
+# it too, and libgtk-3-dev (a Flutter Linux build prerequisite) pulls it in.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(CEYX_EPOXY REQUIRED IMPORTED_TARGET epoxy)
+target_link_libraries(${PLUGIN_NAME} PRIVATE flutter PkgConfig::GTK PkgConfig::CEYX_EPOXY
+  ${CMAKE_DL_LIBS})
 
 # The .so is produced by the Linux Build (Vulkan native) workflow, which writes
 # native/build-linux/libdng_decoder_native.so, and is committed here afterwards.
