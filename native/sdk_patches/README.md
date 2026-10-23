@@ -3,8 +3,6 @@
 Patches applied to `third_party/dng_sdk/source/` (the LIVE compiled vendor tree).
 
 These diffs are maintained for traceability and to aid future SDK upgrades.
-For the full patch index (including timing instrumentation patches), see
-`docs/reference/sdk_patch_index.md`.
 
 ## Bridge-Related Patches
 
@@ -19,8 +17,6 @@ Inserts two Halide GPU dispatch calls in `dng_opcode_list::Apply()`:
 Both hook into the Stage2 OpcodeList2 Halide bridge (`dng_opcodelist2_halide.h`).
 Also adds `#include "dng_opcodelist2_halide.h"` at the top.
 
-Introduced in Phase 10 Sprint C3/C4.
-
 ### 2. dng_lens_correction.h — WarpParams accessor
 
 **File**: `dng_lens_correction_h.patch`
@@ -30,7 +26,7 @@ returning a const reference to the protected `fWarpParams` member. Required by
 `dng_warp_halide.cpp` to extract warp polynomial coefficients for the Halide
 Stage3 fused demosaic+warp kernel without friend access.
 
-Discovered during W6 H-3 bridge source move (previously resolved implicitly
+Discovered during the bridge source move (previously resolved implicitly
 via the `dng_sdk_custom/source/` include path overlay).
 
 ## Portability Patches
@@ -58,4 +54,3 @@ From the `native/` directory:
 
 - When upgrading the Adobe DNG SDK, replay these patches and re-run the
   decode matrix (`run_decode_matrix.py --repeat 3`) before trusting results.
-- Update `docs/reference/sdk_patch_index.md` when adding or modifying patches.

@@ -1,26 +1,20 @@
 // Format-agnostic reusable-buffer entries. ALWAYS compiled: this TU is in
-// NATIVE_SOURCES via the GLOB_RECURSE at cmake/pipeline.cmake:90 and is named
-// in none of the EXCLUDE filters. The generic-RAW arm is guarded by
-// DNG_ENABLE_GENERIC_RAW, which reaches this TU through libraw_vendored's
-// INTERFACE definition (cmake/generic_raw.cmake, libraw_vendored target) — so in an
-// OFF build the SYMBOLS still exist and a RAW input gets a specific error,
-// rather than the Dart lookup finding nothing and the whole feature going
-// silently missing.
+// NATIVE_SOURCES via the GLOB_RECURSE in cmake/pipeline.cmake and is named in
+// none of the EXCLUDE filters. LibRaw is always built in, so the generic-RAW
+// arm is unconditional.
 #include "ceyx_decode_into.h"
-#include "decode_into.h"  // T5b: body lives in src/pipeline/decode_into.cpp
+#include "decode_into.h"  // body lives in src/pipeline/decode_into.cpp
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
 #include "ceyx_orient.h"
-// mem8 v3 T12: the frozen output-format contract (CeyxOutputFormat, the plane
+// The frozen output-format contract (CeyxOutputFormat, the plane
 // descriptor, the format-taking entry declarations) and THE sizing arithmetic.
-// Included UNCONDITIONALLY, unlike the DNG_ENABLE_GENERIC_RAW block below,
-// because the format entries must EXIST in every build for the same reason
-// this file's header records for its format-agnostic siblings: a symbol that
-// is absent in some builds ships a feature that is silently missing, whereas a
-// specific error code is diagnosable.
+// The format entries exist in every build: a symbol that is absent in some
+// builds ships a feature that is silently missing, whereas a specific error
+// code is diagnosable.
 #include "ceyx_output_format_size.h"
 #include "dng_error_codes.h"
 #include "dng_ffi_api.h"
@@ -28,10 +22,8 @@
 #include "dng_render_params.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
-#if defined(DNG_ENABLE_GENERIC_RAW)
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // R3-T4: kRawDeviceArenaAlignmentBytes
-#endif
+#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 #if defined(_WIN32)
@@ -39,24 +31,17 @@
 #endif
 
 namespace {
-// R4 (gpu-copy-elimination campaign): the ONE physical alignment constant the
-// pool allocator, the arena (raw_persistent_device_arena.h) and the
-// ceyx::decodeIntoPrepare probe below all agree on. Kept as a private literal
-// here (rather than including the arena header unconditionally) so this pair
-// stays compiled in every build configuration, including
-// DNG_ENABLE_GENERIC_RAW=OFF; the static_assert further down is what keeps it
-// from drifting out of sync with the arena's own constant whenever that
-// header IS available in this TU.
+// The ONE physical alignment constant the pool allocator, the arena
+// (raw_persistent_device_arena.h) and the ceyx::decodeIntoPrepare probe all
+// agree on. Kept as a private literal here; the static_assert below keeps it
+// from drifting out of sync with the arena's own constant.
 constexpr size_t kCeyxPoolAlignmentBytes = 16384;
 }  // namespace
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
 static_assert(kCeyxPoolAlignmentBytes == ceyx::kRawDeviceArenaAlignmentBytes,
               "the pool allocator's alignment must match the arena's and the "
               "ceyx::decodeIntoPrepare alignment probe's — one physical "
-              "constant, checked here whenever this TU has visibility into "
-              "the arena header");
-#endif
+              "constant");
 
 extern "C" {
 
@@ -129,8 +114,7 @@ static void ceyxMapStage4FailureReason(DngResult *result) {
   }
 }
 
-// WP5 (user ruling R3): the AC-2.6 scratch-failure test hook and its flag are
-// DELETED. The degradation arm they existed to exercise no longer exists -- the
+// The scratch-failure test hook and its flag are DELETED. The degradation arm they existed to exercise no longer exists -- the
 // fused kernel writes oriented pixels straight into the caller's buffer, so no
 // scratch is taken -- which left the flag written by its setter and read by
 // nothing.
@@ -159,12 +143,12 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
     return result;
   }
 
-  // Fused path (Task 9: the only path now, on every platform). The kernel
+  // Fused path (the only path, on every platform). The kernel
   // writes oriented pixels straight into the caller's buffer. No scratch, no
   // second pass, no degradation arm — the transposing in-place impossibility
   // that motivated them no longer exists.
   //
-  // R-19 (named behaviour change, plan §3 Task 4): post-fusion there is no
+  // Named behaviour change: post-fusion there is no
   // successful-but-unoriented return value any more. Previously a scratch
   // shortage under memory pressure still produced a viewable photo
   // (unoriented, with the host rotating). Now an orientation failure IS a
@@ -201,8 +185,8 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
 }
 
 // ===========================================================================
-// mem8 v3 T12 milestone 3 — the FORMAT-TAKING entries of the frozen T12.0
-// contract (raw_ffi_api.h). Additive siblings of the three above, which are
+// The FORMAT-TAKING entries of the frozen output-format contract
+// (raw_ffi_api.h). Additive siblings of the three above, which are
 // UNCHANGED and remain rgba8.
 //
 // They live beside those siblings rather than in the FFI file the plan's file
@@ -337,8 +321,8 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
 
 // Deliberate absence, recorded so it is not "fixed" later: there is NO
 // failure-path release in this file, and there is nothing left that could need
-// one. `dst` is the CALLER's buffer on every path, and WP5 deleted the RGBA
-// output pool, so there is no pool to release anything to and no library-owned
+// one. `dst` is the CALLER's buffer on every path, and the RGBA
+// output pool no longer exists, so there is no pool to release anything to and no library-owned
 // buffer to give back. Freeing dst here would corrupt a Dart-owned address.
 //
 // This paragraph used to carry an exception: the oriented entry's transposing

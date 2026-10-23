@@ -1,4 +1,4 @@
-// Phase 10 Sprint C — Stage 2 OpcodeList2 GPU bridge.
+// Stage 2 OpcodeList2 GPU bridge.
 //
 // Currently only handles dngOpcode_MapPolynomial (opcodeID = 8). The bridge
 // is plugged into dng_opcode_list::Apply() before SDK opcode dispatch; if it
@@ -54,7 +54,7 @@ struct Stage2Opcode2DeviceHandoff {
 // device buffer or call halide_stage2_ol2_device_handoff_copy_to_host() before
 // returning to any host-owned Stage3 path.
 //
-// Mutex rework (plan Task 5, A2/A6): all of this state is per-decode now,
+// All of this state is per-decode now,
 // carried on the DecodeContext reached through `host`. A plain dng_host has no
 // context, so these become no-ops / "no handoff available" for harness callers
 // — the same behaviour those callers got before, since they never published a
@@ -70,7 +70,7 @@ bool halide_stage2_ol2_device_handoff_copy_to_host(dng_host &host);
 // the dispatch functions set this flag and return normally (0 for batch, false
 // for single); the caller (SDK opcode loop + pipeline) checks and acts on it.
 //
-// Mutex rework (plan Task 5, B1): the flag is per-decode, carried on the
+// The flag is per-decode, carried on the
 // DecodeContext reached through `host`. It used to be a process-global pair,
 // so under a shared decode lock one decode's clear could land between another
 // decode's set and check — returning success with the MapPolynomial colour
@@ -84,6 +84,6 @@ void halide_stage2_ol2_clear_dispatch_failure(dng_host &host);
 // mutex-protected set keyed by (width << 32 | height). No-op when
 // DNG_STAGE2_OL2_PREWARM=0 or DNG_STAGE2_OL2_HALIDE=0.
 //
-// Takes the host as of plan Task 5: besides the Metal warm-up it pre-grows the
+// Takes the host: besides the Metal warm-up it pre-grows the
 // poly3 scratch, which is now per-decode state on the host's DecodeContext.
 void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height);

@@ -1,11 +1,10 @@
 #pragma once
 
-// Per-decode state container. Mutex rework (2026-09-03), plan Task 4.
+// Per-decode state container.
 //
 // Everything a decode mutates lives here, so two concurrent decodes share no
 // object either one can name. This replaces the previous approach of guarding
-// each shared static individually — see
-// docs/logs/2026-09-03/mutex-rework-spec.md §2.4 for why that approach was
+// each shared static individually. That approach was
 // rejected (an audit of this codebase missed three shared items; a design whose
 // correctness depends on the inventory being complete is the wrong bet when the
 // failure mode is wrong pixels).
@@ -57,7 +56,7 @@ class DecodeArena {
     if (!region_.ensure_committed(aligned + bytes)) return nullptr;
     offset_ = aligned + bytes;
     if (offset_ > high_water_) high_water_ = offset_;
-    // mem8 T3 (SR-6): committed_ tracks pages touched SINCE the last
+    // committed_ tracks pages touched SINCE the last
     // decommit(), so it re-grows naturally after a decommit while high_water_
     // keeps its monotonic, process-lifetime meaning.
     if (offset_ > committed_) committed_ = offset_;
@@ -68,12 +67,12 @@ class DecodeArena {
   size_t high_water() const { return high_water_; }
   size_t capacity() const { return region_.capacity(); }
 
-  // mem8 T3-real. DEBUG/TEST INSTRUMENTATION ONLY — the mapping's base, so a
+  // DEBUG/TEST INSTRUMENTATION ONLY — the mapping's base, so a
   // test can ask the kernel how many of THESE pages are host-resident.
   //
   // Exists because no region-scanning heuristic can answer that question
   // soundly. Three were tried and three were wrong, each failing silently with
-  // a plausible number (native/tests/tmp/t3real-90-signoff-facts.txt): matching
+  // a plausible number: matching
   // a region by size finds nothing; matching any region ">= 1 GiB" is
   // UNFALSIFIABLE, because the kernel SPLITS a reservation at the
   // touched/untouched boundary so the surviving large region is always the
@@ -87,7 +86,7 @@ class DecodeArena {
   // undefined by construction.
   const void *base_address() const { return region_.base(); }
 
-  // mem8 T3 (SR-6). Bytes this arena has actually TOUCHED and not yet handed
+  // Bytes this arena has actually TOUCHED and not yet handed
   // back to the OS. Distinct from high_water() on purpose:
   //   high_water() is MONOTONIC and is the process's disclosure figure
   //                 (dng_decode_arena_high_water_bytes). D-P1-4 pins it: a
@@ -98,7 +97,7 @@ class DecodeArena {
   //                 physical pages".
   size_t committed_bytes() const { return committed_; }
 
-  // mem8 T3 (SR-6): hand the touched pages back to the OS, keeping the
+  // Hand the touched pages back to the OS, keeping the
   // reservation and capacity intact.
   //
   // PRECONDITION, asserted rather than documented-only: offset_ == 0, i.e. this
@@ -120,14 +119,14 @@ class DecodeArena {
   VirtualRegion region_;
   size_t offset_ = 0;
   size_t high_water_ = 0;
-  // mem8 T3 (SR-6): see committed_bytes(). Maintained in allocate() with one
+  // See committed_bytes(). Maintained in allocate() with one
   // comparison on an already-hot-but-cheap path.
   size_t committed_ = 0;
 };
 
 // M-5: Value object grouping the writeback destination pointer and its
-// interleaved layout geometry. Moved here from dng_opcodelist2_halide.cpp by
-// plan Task 5 (A2) together with DeviceHandoffState.
+// interleaved layout geometry. Moved here from dng_opcodelist2_halide.cpp
+// together with DeviceHandoffState.
 struct WritebackTarget {
   uint16_t *base = nullptr;
   int32_t col_step = 0;
@@ -147,7 +146,7 @@ struct WritebackTarget {
 // only the decode that owns it can name it and publish -> consume -> reset
 // cannot interleave with another decode's sequence.
 // The old struct's `requested` field is NOT reproduced here: it was the
-// process-global enable flag that plan Task 5 (A6) replaces with
+// process-global enable flag that is replaced by
 // DecodeContext::handoff_enabled below. Keeping both would leave two writable
 // copies of one fact — exactly the shape this rework exists to remove.
 struct DeviceHandoffState {
@@ -175,7 +174,7 @@ struct DecodeContext {
       : arena(arena_reserve_bytes) {}
   DecodeArena arena;
 
-  // Round 5 review F2: occupancy flag owned by the DECODE, not by the pool.
+  // Occupancy flag owned by the DECODE, not by the pool.
   // Set on entry to the decode body and cleared on exit (DecodeBodyCensus in
   // dng_pipeline.cpp). It exists so the slot bound can be checked against
   // something outside the pool's own bookkeeping: `in_flight_ <= slots` is an
@@ -204,9 +203,9 @@ struct DecodeContext {
   int stage2_dst_w = 0;
   int stage2_dst_h = 0;
 
-  // F2 (parking lot, R3 review): the ONE Stage-3 workspace this decode is
+  // The ONE Stage-3 workspace this decode is
   // allowed to bump-allocate. Both Stage-3 entry points call
-  // prepareStage3WorkspacePtr (dng_pipeline.cpp:757 and :954), and on the
+  // prepareStage3WorkspacePtr (both in dng_pipeline.cpp), and on the
   // fused -> non-fused fallback BOTH run within one decode. The arena has no
   // free(), so without this cache the decode charged two full W*H*3 uint16
   // workspaces against a reserve sized for one — 1.73 GB against a 1.5 GiB
@@ -247,7 +246,7 @@ struct DecodeContext {
     stage2_dst_h = 0;
   }
 
-  // mem8 T3 (SR-6). The IDLE counterpart of reset_for_reuse(): that one makes a
+  // The IDLE counterpart of reset_for_reuse(): that one makes a
   // context ready for the next decode and deliberately keeps everything warm;
   // this one hands the memory back because no decode is expected soon.
   //
@@ -270,7 +269,7 @@ struct DecodeContext {
     std::vector<uint16_t>().swap(handoff.poly3_scratch);
 
     // A11c: the Stage-2 device-resident scratch. Its destructor issues a Metal
-    // device free — the same class of teardown as T1's release_metal_buffer,
+    // device free — the same class of teardown as release_metal_buffer,
     // with the same precondition (quiescent, this context is in the free list,
     // no in-flight command buffer), which the caller guarantees.
     release_idle_device_state();
@@ -281,7 +280,7 @@ struct DecodeContext {
   }
 };
 
-// mem8 T3-real. DEBUG/TEST INSTRUMENTATION ONLY: one decode arena's mapped
+// DEBUG/TEST INSTRUMENTATION ONLY: one decode arena's mapped
 // range, for host-residency measurement over exactly those bytes. `bytes` is
 // the arena's monotonic high_water, i.e. the widest prefix it has ever handed
 // out, which is the correct span to interrogate precisely because it survives
@@ -424,7 +423,7 @@ class DecodeSlotPool {
     cv_.notify_all();
   }
 
-  // mem8 T3 (SR-6). Idle-release the arenas and scratch of FREE contexts in
+  // Idle-release the arenas and scratch of FREE contexts in
   // excess of `floor`, keeping the first `floor` entries of free_ warm.
   // Returns the committed arena bytes released, for the funnel's byte figure.
   //
@@ -459,7 +458,7 @@ class DecodeSlotPool {
   }
 
   // Sum of committed arena bytes across every context, checked out or not.
-  // This is the accessor the T3 acceptance reads; it is an instantaneous
+  // This is the accessor the idle-release check reads; it is an instantaneous
   // quantity, unlike high_water_bytes() which is monotonic by design.
   size_t committed_context_bytes() const {
     std::lock_guard<std::mutex> lock(mu_);
@@ -468,7 +467,7 @@ class DecodeSlotPool {
     return total;
   }
 
-  // mem8 T3-real. DEBUG/TEST INSTRUMENTATION ONLY. Copies out each context's
+  // DEBUG/TEST INSTRUMENTATION ONLY. Copies out each context's
   // arena range so a test can measure host residency over EXACTLY those bytes.
   //
   // READ-ONLY and side-effect free: it takes the same lock every sibling
@@ -552,7 +551,7 @@ class DecodeSlotPool {
   size_t in_flight_ = 0;
   size_t high_water_in_flight_ = 0;
   size_t target_ = 1;
-  // mem8 T3 (SR-6) idle-decommit bookkeeping; guarded by mu_ like every other
+  // Idle-decommit bookkeeping; guarded by mu_ like every other
   // counter here.
   size_t decommit_calls_ = 0;
   size_t contexts_decommitted_ = 0;

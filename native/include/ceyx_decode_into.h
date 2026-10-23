@@ -1,19 +1,16 @@
 #pragma once
 
-// Format-agnostic reusable-buffer decode entries (WP10, AMENDMENT 3).
+// Format-agnostic reusable-buffer decode entries.
 //
 // ONE entry pair covers every route. The caller does not know, and does not
 // need to know, whether a path is a DNG or a generic RAW: ceyx_probe_output_size
 // and ceyx_decode_into_buffer route internally on raw_probe_file.
 //
 // WHY THESE ARE ALWAYS PRESENT. The translation unit that defines them
-// (src/ffi/ceyx_decode_into_ffi.cpp) is always compiled; only the generic-RAW
-// ARM inside it is guarded by DNG_ENABLE_GENERIC_RAW. A build with generic RAW
-// compiled out therefore still EXPORTS both symbols, and a RAW input to that
-// build gets kCeyxErrFormatUnsupportedInBuild. That is deliberately better than
-// omitting the symbols: a Dart guarded lookup that finds nothing ships a
-// feature which is silently absent and green everywhere, whereas a specific
-// error code is diagnosable.
+// (src/ffi/ceyx_decode_into_ffi.cpp) is always compiled, and LibRaw is always
+// built in, so both symbols exist on every platform. An unknown output format
+// gets kCeyxErrFormatUnsupportedInBuild: a specific error code is diagnosable,
+// whereas a missing symbol ships a feature that is silently absent.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -39,16 +36,17 @@ enum CeyxDecodeIntoError {
 /// no ReadStage1Image); generic-RAW inputs take the LibRaw metadata probe
 /// (open_file, no unpack). Both skip the expensive step by construction.
 /// Byte requirement for the matching decode is (*out_width)*(*out_height)*4.
-/// Returns 0, or a negative code: kCeyxErrDstTooSmall is never returned here;
-/// kCeyxErrFormatUnsupportedInBuild means this build has no decoder for that
-/// format (generic RAW compiled out).
+/// Returns 0, or a negative code: kCeyxErrDstTooSmall and
+/// kCeyxErrFormatUnsupportedInBuild are never returned here. Failures come
+/// from routing (raw_probe_file), from the metadata probe (a RAW-scale or
+/// DNG-scale error code) or are kCeyxErrProbeFailed.
 int32_t ceyx_probe_output_size(const char *file_path, int32_t max_dim,
                                int32_t *out_width, int32_t *out_height);
 
 /// Format-agnostic decode into a CALLER-OWNED buffer.
 /// OWNERSHIP: dst is never freed and never retained by the library.
 /// On success result->rgba_data == dst (pointer identity is the contract).
-/// WP5: the caller no longer needs to clear result->rgba_data before
+/// The caller no longer needs to clear result->rgba_data before
 /// dng_free_result() -- that call frees ONLY the struct now. Clearing it first
 /// remains harmless.
 /// dst NULL / capacity 0 / capacity < w*h*4 -> kCeyxErrDstTooSmall with
@@ -78,15 +76,15 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
                                             size_t dst_capacity,
                                             int32_t exif_orientation);
 
-/// WP5 (user ruling R3): the AC-2.6 scratch-failure test hook
+/// The scratch-failure test hook
 /// (ceyx_debug_force_scratch_failure) is now INERT. There is no scratch
 /// checkout and no degradation arm left for it to force a failure against;
 /// its flag has zero readers. The symbol is still exported for ABI stability
 /// only -- calling it is a no-op.
 
-/// R4 (gpu-copy-elimination campaign, Round 4): a page-aligned allocator pair
+/// A page-aligned allocator pair
 /// for the Dart-side pooled RGBA buffers. `package:ffi`'s `malloc` has no
-/// aligned form, and the C2 zero-copy wrap
+/// aligned form, and the zero-copy wrap
 /// (`ceyx::decodeIntoPrepare`'s `out_destination_is_page_aligned` probe, this
 /// TU's .cpp) only ever answers true for a destination whose pointer AND
 /// capacity are BOTH multiples of the same page-size constant the arena uses
@@ -100,10 +98,8 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 /// -- they keep using ordinary `malloc`, because an unaligned adopted pointer
 /// is legal input to the alignment probe (it just answers false).
 ///
-/// ALWAYS COMPILED (same TU as the rest of this header, no
-/// DNG_ENABLE_GENERIC_RAW guard): the alignment constant is a fixed number,
-/// not a generic-RAW-only concept, so these two symbols exist in every build
-/// configuration.
+/// ALWAYS COMPILED (same TU as the rest of this header): the alignment
+/// constant is a fixed number, so these two symbols exist on every platform.
 ///
 /// `ceyx_pool_aligned_alloc` rounds `byte_count` UP to the next 16384-byte
 /// multiple before allocating, so the returned capacity is itself a multiple

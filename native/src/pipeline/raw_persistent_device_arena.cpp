@@ -1,7 +1,5 @@
 // raw_persistent_device_arena.cpp — C1 implementation. See
-// native/include/raw_persistent_device_arena.h for the design and the plan
-// references (docs/logs/2026-09-11/plan-gpu-copy-elimination.md §2.1-§2.2,
-// §3.1-§3.4).
+// native/include/raw_persistent_device_arena.h for the design.
 //
 // PLATFORM SHAPE: the Metal body below is guarded by
 // `#if defined(__APPLE__)`, exactly as
@@ -58,7 +56,7 @@ std::atomic<uint64_t> g_binding_count{0};
 std::atomic<uint64_t> g_resident_device_bytes{0};
 std::atomic<size_t> g_live_lane_count{0};
 
-// Idle-release counters (mem8 SR-1, T1.2 step 6). Same shape and same reason
+// Idle-release counters. Same shape and same reason
 // as the five above.
 std::atomic<uint64_t> g_shrink_call_count{0};
 std::atomic<uint64_t> g_shrink_lanes_released{0};
@@ -73,8 +71,7 @@ std::atomic<size_t> g_configured_lane_count{0};
 
 // [[maybe_unused]]: these three helpers serve the Metal body only; the portable
 // stub below compiles without them.
-// UNCONFIGURED DEFAULT (R2 N2, lead ruling docs/logs/2026-09-11/
-// gpu-copy-elimination-execution-contract.md "Rulings during execution"):
+// UNCONFIGURED DEFAULT:
 // when nothing has called raw_persistent_device_arena_configure_lane_count(),
 // this deliberately returns the absolute ceiling rather than some smaller
 // number. That is safe because arenas are lazily allocated per ACTUALLY
@@ -104,9 +101,9 @@ std::atomic<size_t> g_configured_lane_count{0};
   return "unknown";
 }
 
-// Pre-registered line format, plan §2.6. Deliberately unconditional (no env
+// Pre-registered line format. Deliberately unconditional (no env
 // var): every event it reports — allocation, growth, binding failure, release —
-// is rare by construction, and AC1's "gate forced off" style evidence depends on
+// is rare by construction, and the "gate forced off" style evidence depends on
 // the lines being readable without opting in. Steady-state decodes emit nothing.
 [[maybe_unused]] void log_arena_event(const char *event, RawDecodeLaneIdentifier lane_identifier,
                      RawDeviceArenaRegion region, size_t byte_count) {
@@ -380,7 +377,7 @@ bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
                                      std::memory_order_relaxed);
 
     // A growth reallocation is counted SEPARATELY and never folded into the
-    // allocation count, so AC1 stays judgeable (plan §3.3).
+    // allocation count, so the first-decode check stays judgeable.
     if (is_growth) {
       g_growth_reallocation_count.fetch_add(1, std::memory_order_relaxed);
       log_arena_event("growth_reallocation", lane_identifier_, region,
@@ -418,8 +415,7 @@ bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
   }
 
   storage.bound_halide_buffer = halide_buffer;
-  // RELEASE, paired with the ACQUIRE load in has_live_binding() (mem8 T1.2
-  // step 4). WHAT THIS CLOSES: a binding established BEFORE another thread's
+  // RELEASE, paired with the ACQUIRE load in has_live_binding(). WHAT THIS CLOSES: a binding established BEFORE another thread's
   // has_live_binding() read is now guaranteed visible to that read, so an
   // idle shrink can no longer miss an already-live binding through staleness
   // alone. WHAT IT DOES NOT CLOSE, and must never be mistaken for: a binding
@@ -572,7 +568,7 @@ uint64_t RawPersistentDeviceArena::resident_device_bytes() const {
 }
 
 RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
-  // Device acquisition CREATES the device when absent (R2 AC1 root cause). The
+  // Device acquisition CREATES the device when absent (first-decode null-device root cause). The
   // plain metal_shared_device_handle() cannot be used here: the device is
   // created lazily inside the first kernel dispatch, which happens LATER in the
   // decode than this first-touch call, so on a lane's very first decode the
@@ -670,7 +666,7 @@ void raw_persistent_device_arena_release_all_lanes() {
 namespace {
 
 RawArenaShrinkOutcome shrink_to_lane_floor_impl(size_t floor) {
-  // IDLE RELEASE (mem8 SR-1). The full contract — floor semantics, the legal
+  // IDLE RELEASE. The full contract — floor semantics, the legal
   // zero floor, the all-zeros no-op, "objects are never destroyed", and the
   // caller-side quiescence precondition — is stated once on the declaration in
   // raw_persistent_device_arena.h and is not restated here.

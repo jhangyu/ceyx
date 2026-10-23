@@ -6,7 +6,7 @@
 // core. Nothing here is new logic: the struct body and the function signatures
 // are byte-for-byte what dng_render_halide.cpp already defined.
 //
-// This is one shared Stage4 core, not a per-decoder copy (spec section 13.1):
+// This is one shared Stage4 core, not a per-decoder copy:
 // exactly two run* declarations exist below, and both frontends call them.
 
 #include <cstdint>
@@ -74,14 +74,13 @@ bool buildRenderParams(dng_host& host,
                        const PipelineConfig& config,
                        RenderParams& params);
 
-// Mutex rework (plan Task 4): per-decode state container. Forward declaration
+// Per-decode state container. Forward declaration
 // only — the definition lives in src/pipeline/decode_context.h, which is not on
 // every consumer's include path. A null ctx means "no decode frame" (the plain
 // dng_host harness paths); see the two Stage-4 entry points below.
 struct DecodeContext;
 
-// Productionization plan section 1.6 — Stage4 failure-reason channel
-// (Task 2 fix cycle 1, review blocker B-1).
+// Stage4 failure-reason channel.
 //
 // The two Stage4 runners below return bool, which cannot distinguish an
 // overlap refusal from a kernel/copy failure. The FFI layer needs exactly that
@@ -104,7 +103,7 @@ struct DecodeContext;
 // things, silently destroy the dst-too-small bounded-retry contract by turning
 // a recoverable size error into a kernel failure.
 //
-// The value is thread-local (decodes overlap under a shared_lock since Task 8,
+// The value is thread-local (decodes overlap under a shared_lock,
 // so a plain static would let concurrent decodes clobber each other). The two
 // runners additionally reset on entry, which is retained as defence in depth
 // for direct runner callers — but it is NOT the contract, and no consumer may
@@ -117,9 +116,9 @@ struct DecodeContext;
 // refusal). The FFI layer must keep its existing generic error for that case
 // and must not translate kNone into -402 or -403.
 //
-// Deliberately declared HERE and not in ceyx_orient.h: Phase 4 (Task 9)
-// removes ceyx_orient.cpp from the shipping dylib, and this channel has to
-// outlive that deletion. It also carries no PipelineConfig dependency —
+// Deliberately declared HERE and not in ceyx_orient.h: the
+// orient implementation TU is not part of the shipping dylib, and this channel
+// has to outlive it. It also carries no PipelineConfig dependency —
 // PipelineConfig is env/route settings and this is per-call data.
 enum class Stage4FailureReason : int32_t {
     kNone    = 0,
@@ -138,11 +137,10 @@ void dngRenderStage4ResetFailureReason();
 Stage4FailureReason dngRenderStage4LastFailureReason();
 
 // THE shared Stage4 core. Plain buffers + RenderParams, no decoder state.
-// Signature transcribed from dng_render_halide.cpp:932-944.
+// Signature transcribed from the render path in dng_render_halide.cpp.
 //
-// WP1 phase 3: the fuse-mode parameter (and the RGB8 strip path it gated)
-// is deleted — every caller hard-passed the fused arm; RGB8 output no
-// longer exists.
+// The fuse-mode parameter (and the RGB8 strip path it gated) does not exist:
+// every caller passes the fused arm, and RGB8 output no longer exists.
 bool runRenderStage4HalideAot(const uint16_t* src,
                               int src_w,
                               int src_h,
@@ -156,12 +154,11 @@ bool runRenderStage4HalideAot(const uint16_t* src,
                               const RenderParams& params,
                               uint8_t* dst,
                               DecodeContext* ctx = nullptr,
-                              // Productionization plan section 1.3 (Task 2).
                               // EXIF 1..8; anything else is treated as 1. dst_w/dst_h
                               // stay the UNORIENTED extent; this runner is the ONLY
                               // place that converts them to the oriented extent.
                               int32_t exif_orientation = 1,
-                              // mem8 v3 T12.7: a CeyxOutputFormat value
+                              // A CeyxOutputFormat value
                               // (raw_ffi_api.h) -- 0 = rgba8 (today's behaviour
                               // and the default, so every existing caller is
                               // bit-identical), 1 = planar yuv420. Identical
@@ -172,11 +169,11 @@ bool runRenderStage4HalideAot(const uint16_t* src,
                               // route reaches; it takes the format so the DNG
                               // route is served by the SAME colour body as the
                               // generic-RAW route rather than by a second
-                              // implementation (user no-divergence ruling
-                              // 2026-09-20, which retired T12.5's carve-out).
+                              // implementation (user no-divergence ruling,
+                              // which retired the earlier DNG-route carve-out).
                               int32_t output_format = 0);
 
-// mem8 v3 T20 (fusion), widened 2026-10-02 to every 2-D CFA mosaic: the extra
+// Fusion, for every 2-D CFA mosaic: the extra
 // inputs a FUSED demosaic+render kernel needs beyond the Stage-4 render
 // parameters. Present => a fused entry is dispatched and `stage3_device_buf`
 // carries the CFA MOSAIC rather than a Stage-3 RGB16 frame. `xtrans_cfa`
@@ -227,19 +224,16 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         const RenderParams& params,
                                         uint8_t* dst,
                                         DecodeContext* ctx = nullptr,
-                                        // Productionization plan section 1.3 (Task 2).
                                         // See runRenderStage4HalideAot above.
                                         int32_t exif_orientation = 1,
-                                        // Round 2 plan section 3.5 / 4.2.2 (C1):
-                                        // caller-selected per-lane device arena.
-                                        // I-F: nullptr keeps every existing caller
+                                        // Caller-selected per-lane device arena.
+                                        // nullptr keeps every existing caller
                                         // (including the DNG route) bit-identical.
-                                        // Parameter order fixed by plan section 4.2.2:
-                                        // arena FIRST, any later C2 destination-wrap
+                                        // Parameter order is fixed:
+                                        // arena FIRST, any later destination-wrap
                                         // parameter SECOND.
                                         ceyx::RawPersistentDeviceArena* persistent_device_arena = nullptr,
-                                        // Round 3 plan section 4.2.2 (C2):
-                                        // non-null means the caller has already
+                                        // Non-null means the caller has already
                                         // created an MTLBuffer covering `dst`
                                         // (id<MTLBuffer>, retained by the
                                         // caller for the whole call). Stage4
@@ -249,19 +243,18 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         // device->host copy entirely and
                                         // substitutes an explicit
                                         // halide_device_sync at exactly the
-                                        // position the copy occupied (plan
-                                        // section 8.2 item 3 — that copy is the
+                                        // position the copy occupied (that copy is the
                                         // only GPU synchronisation point on
                                         // this path, so removing it without the
                                         // sync returns before the GPU has
                                         // written the pixels).
-                                        // I-F: nullptr keeps every existing
+                                        // nullptr keeps every existing
                                         // caller (including the DNG route)
-                                        // bit-identical. Order fixed by plan
-                                        // section 4.2.2: arena FIRST,
+                                        // bit-identical. Order is fixed:
+                                        // arena FIRST,
                                         // destination wrap SECOND.
                                         void* caller_destination_metal_buffer = nullptr,
-                                        // mem8 v3 T20 (fusion): non-null selects
+                                        // Fusion: non-null selects
                                         // the FUSED kernel. Everything else on
                                         // this path -- the per-lane render
                                         // parameter upload cache, the destination
@@ -275,7 +268,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         // bit-identical.
                                         const FusedMosaicSource* fused_mosaic_source =
                                             nullptr,
-                                        // mem8 v3 T12: a CeyxOutputFormat value
+                                        // A CeyxOutputFormat value
                                         // (raw_ffi_api.h) -- 0 = rgba8 (today's
                                         // behaviour and the default, so every
                                         // existing caller is bit-identical),
@@ -308,16 +301,15 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         const FusedLinearRgbSource*
                                             fused_linear_rgb_source = nullptr);
 
-// Lead-assigned scope addition (2026-09-11, plan §6.2 item 1 — C4
-// device->host copy bracket). Owned by impl-2-sonnet alongside
+// Device->host copy bracket. Written only by
 // dng_render_halide.cpp's runRenderStage4HalideAotFromDevice, which is the
 // sole writer. Reset to 0.0 at entry of every call to that function; set to
 // the measured elapsed ms only when its copy_to_host actually runs.
-// impl-4-sonnet reads this from raw_gpu_pipeline.cpp right after the Stage4
+// raw_gpu_pipeline.cpp reads this right after the Stage4
 // call to fill out.timing.device_to_host_copy_ms.
 double runRenderStage4LastDeviceToHostCopyMilliseconds();
 
-// Round 3 (C2, plan §4.2.2): did the LAST call to
+// Did the LAST call to
 // runRenderStage4HalideAotFromDevice on THIS thread actually use the caller's
 // destination MTLBuffer wrap (true zero-copy), as opposed to the arena or
 // today's path? Same thread_local + reset-at-entry discipline as the copy
@@ -333,7 +325,7 @@ double runRenderStage4LastDeviceToHostCopyMilliseconds();
 // RawTimingDiagnostics.unified_memory_path_active.
 bool runRenderStage4LastCallerDestinationWrapWasUsed();
 
-// mem8 v3 T12 (Y5) — RGBA8 destination-scratch accounting. The full definition
+// RGBA8 destination-scratch accounting. The full definition
 // of what is and is not counted is at the writer (dng_render_halide.cpp); the
 // short form: the RGBA8-shaped destination bytes a decode materialised IN
 // ADDITION to the caller's own buffer, i.e. the arena destination region or
@@ -354,10 +346,10 @@ bool runRenderStage4LastCallerDestinationWrapWasUsed();
 uint64_t runRenderStage4LastRgbaScratchBytes();
 uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 
-// R4-T3 (S1 proof) — TEST-ONLY fault injection, never called by shipping code.
+// TEST-ONLY fault injection, never called by shipping code.
 // When armed, runRenderStage4HalideAotFromDevice treats an otherwise
 // successful Stage4 dispatch as a kernel failure at the post-submission
-// position described by round-3 review finding S1, so a gate can observe what
+// position, so a gate can observe what
 // the wrapped-destination error path does while a committed command buffer is
 // still writing the caller's pages. Process-wide, not thread_local: the gate
 // arms once and then drives concurrent lanes.
@@ -368,9 +360,9 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 extern "C" void dngRenderStage4SetKernelFailureInjectionArmed(int armed);
 extern "C" int dngRenderStage4KernelFailureInjectionIsArmed();
 
-// Needed by the LibRaw builder so "identity" is explicit, never uninitialised
-// (spec section 7.1.4). Signatures transcribed from dng_render_halide.cpp:663-667
-// and :731 — note all four ints are by reference; the helper itself sets the
+// Needed by the LibRaw builder so "identity" is explicit, never uninitialised.
+// Signatures transcribed from dng_render_halide.cpp. Note all four ints are
+// by reference; the helper itself sets the
 // divisions to 2/2/2 and has_table to 0.
 void toIdentityHueSatMap(std::vector<float>& table,
                          int32_t& hue_div,

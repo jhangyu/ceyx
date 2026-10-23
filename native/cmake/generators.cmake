@@ -1,19 +1,18 @@
 # generators.cmake - Halide find_package and the generator executables
 #
 # Extracted verbatim from native/CMakeLists.txt (pre-split lines 404-569)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# by the 2026-08-25 Ceyx restructure. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
-# Phase 14: In cross-build mode, skip Halide find_package and all generator targets.
+# In cross-build mode, skip Halide find_package and all generator targets.
 # We only need Halide headers for AOT-generated .h includes.
 if(NOT DNG_CROSS_BUILD)
-    # 2026-08-26 Ceyx restructure Round 2 Stream 2B: generator sources moved to
-    # native/generators/ (build-time-only tools, never shipped; see structure
-    # audit M3). GEN_DIR points the add_executable() calls below there; the
+    # Generator sources live in
+    # native/generators/ (build-time-only tools, never shipped). GEN_DIR points the add_executable() calls below there; the
     # generators still #include "dng_halide_utils.h" from the same directory.
     set(GEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/generators)
     list(APPEND CMAKE_PREFIX_PATH ${HALIDE_DIR})
-    # R2 fix (F4, round-1 review, second half): find_package(ZLIB), called
+    # find_package(ZLIB), called
     # from inside the RawSpeed3 subdirectory further below (deliberately
     # placed after this find_package(Halide) call within THIS configure),
     # always caches its find results (ZLIB_INCLUDE_DIR, ZLIB_LIBRARY_DEBUG,
@@ -56,7 +55,7 @@ if(NOT DNG_CROSS_BUILD)
         set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
     endif()
 
-    # R2 fix (F4, round-1 review, third leg — the actual root cause):
+    # Root cause of the cached-ZLIB failure:
     # HalideConfig.cmake (third_party/halide/lib/cmake/Halide/HalideConfig.cmake)
     # never calls find_dependency(ZLIB) for the plain `Halide` component (only
     # for the unused PNG/JPEG components), so `Halide::Generator`'s link
@@ -84,14 +83,14 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_demosaic_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # P17 T9: fused normalize + Bayer demosaic generator for the generic RAW
+    # Fused normalize + Bayer demosaic generator for the generic RAW
     # route. New generator on purpose: dng_demosaic_bilinear's AOT output is a
     # pinned regression artifact and the DNG route must not normalize twice.
     add_executable(raw_bayer_demosaic_generator ${GEN_DIR}/RawBayerDemosaicGenerator.cpp)
     target_include_directories(raw_bayer_demosaic_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
     target_link_libraries(raw_bayer_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # mem8 T20: fused Bayer demosaic + Stage-4 render generator (single
+    # Fused Bayer demosaic + Stage-4 render generator (single
     # dispatch, no materialised intermediate; shares the Stage-4 colour
     # arithmetic via dng_render_stage4_expr.h).
     add_executable(raw_bayer_fused_render_generator ${GEN_DIR}/RawBayerFusedRenderGenerator.cpp)
@@ -113,14 +112,14 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(raw_linear_rgb_fused_render_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
     target_link_libraries(raw_linear_rgb_fused_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # P17 T11: fused normalize + X-Trans 6x6 demosaic generator for the
+    # Fused normalize + X-Trans 6x6 demosaic generator for the
     # generic RAW route. Separate kernel from the Bayer one: the CFA is a
     # runtime 6x6 buffer, not a 2x2 phase pair.
     add_executable(raw_xtrans_demosaic_generator ${GEN_DIR}/RawXTransDemosaicGenerator.cpp)
     target_include_directories(raw_xtrans_demosaic_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
     target_link_libraries(raw_xtrans_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # P19 T7: normalize-only pre-pass for the generic-RAW linear-RGB (Foveon
+    # Normalize-only pre-pass for the generic-RAW linear-RGB (Foveon
     # X3F) route. No demosaic, no neighbourhood access -- see the class
     # comment in RawLinearRgbNormalizeGenerator.cpp.
     add_executable(raw_linear_rgb_normalize_generator ${GEN_DIR}/RawLinearRgbNormalizeGenerator.cpp)
@@ -135,7 +134,7 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_render_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
-    # Phase 10 Sprint C1: MapPolynomial AOT generator (Stage 2 OpcodeList2 GPU).
+    # MapPolynomial AOT generator (Stage 2 OpcodeList2 GPU).
     add_executable(dng_opcode_polynomial_generator
         ${GEN_DIR}/DngOpcodePolynomialGenerator.cpp)
     target_include_directories(dng_opcode_polynomial_generator PRIVATE ${GEN_DIR})
@@ -167,11 +166,11 @@ if(NOT DNG_CROSS_BUILD)
         )
         add_custom_target(dng_stage_halide_dll DEPENDS ${DNG_STAGED_HALIDE_DLL})
 
-        # DERIVED, not hand-maintained (mem8 T20).
+        # DERIVED, not hand-maintained.
         #
         # This list previously named its nine generators literally. That is a
         # duplicate of the add_executable() calls above, and it drifted: the
-        # fused generator added for T20 was absent from it. The consequence was
+        # fused generator added later was absent from it. The consequence was
         # invisible on macOS and Linux and would have broken only WINDOWS --
         # the generator would build, then fail to RUN for want of a staged
         # Halide.dll, taking its AOT custom command down with it. The same

@@ -1,10 +1,10 @@
 // dng_metal_context.cpp — strong override of the weak Halide v21 Metal context
-// hooks. See dng_metal_context.h for the why. R1-T2, 2026-09-05.
+// hooks. See dng_metal_context.h for the why.
 //
 // MECHANISM: Halide declares halide_metal_acquire_context /
 // halide_metal_release_context WEAK. A strong definition compiled INTO
-// libdng_decoder_native.dylib wins over the archive's weak one (verified in
-// R1-T3 with `nm -m`: the symbols flip from "weak external" to "external"). An
+// libdng_decoder_native.dylib wins over the archive's weak one (verified
+// with `nm -m`: the symbols flip from "weak external" to "external"). An
 // executable-side definition would NOT win, because macOS two-level namespace
 // binds the dylib to its own copy.
 //
@@ -18,14 +18,14 @@
 //     [1, PipelineConfig::kAbsoluteMaxDecodeSlots].
 //   * A thread's queue is chosen on its FIRST acquire and never changes
 //     afterwards. This is the correctness crux: Halide takes and releases the
-//     context once PER ENTRY POINT (R1-T3 logs: 46 acquires / 46 releases for
+//     context once PER ENTRY POINT (queue logs: 46 acquires / 46 releases for
 //     one DNG decode, depth returns to 0 between entries), so a queue that is
 //     returned to a free pool at depth 0 could hand the same decode a DIFFERENT
 //     queue for `run` and for `copy_to_host`. halide_metal_run only COMMITS
 //     (metal_v21.cpp:861) — the wait happens later inside copy_to_host — and
 //     Metal orders command buffers only WITHIN one queue. A per-entry queue
 //     would therefore let the copy-back start before the kernel finished:
-//     precisely the nondeterminism campaign AC5 exists to catch. Sticky binding
+//     precisely the nondeterminism the bit-identical-output check exists to catch. Sticky binding
 //     makes "all entries of one decode use one queue" structural.
 //   * When more decode threads exist than `cap`, extra threads SHARE an
 //     existing queue round-robin (stable for that thread's life). Sharing a
@@ -47,7 +47,7 @@
 //     semantics: success, existing device (may be null), NULL queue. This path
 //     is guaranteed to execute in production — the process-teardown
 //     halide_metal_device_release arrives on the main thread after every decode
-//     thread has joined (R1-T3 mandatory carry-forward). It must never crash
+//     thread has joined. It must never crash
 //     and must never be handed a queue belonging to another key.
 
 #if defined(__APPLE__)
@@ -128,7 +128,7 @@ bool device_reports_unified_memory(void *device) {
 // static destructors / atexit (halide_metal_device_release), i.e. AFTER
 // function-local statics in this TU would have been destroyed — locking a
 // destroyed std::mutex aborts with "mutex lock failed: Invalid argument"
-// (observed by the R1-T3 probe). The stock runtime has the same property (its
+// (observed with a probe). The stock runtime has the same property (its
 // thread_lock is a POD spinlock with no destructor), so leaking is parity.
 std::mutex &pool_lock() {
   static std::mutex *m = new std::mutex();
@@ -230,8 +230,8 @@ void run_capability_probe_locked() {
     }
   }
 
-  // Plan §4.1.3: unconditional (NOT behind DNG_METAL_QUEUE_LOG) — the
-  // acceptance gates grep for this line, and AC6's "gate forced off" evidence
+  // Unconditional (NOT behind DNG_METAL_QUEUE_LOG) — the
+  // acceptance gates grep for this line, and the "gate forced off" evidence
   // depends on reading the mode without setting an env var.
   std::fprintf(stderr,
                "zerocopy|ev=capability|device=%s|unified_memory=%d|"
@@ -417,8 +417,8 @@ bool zero_copy_path_is_enabled() {
   std::lock_guard<std::mutex> g(pool_lock());
   // Creating the device here is the documented, intended side effect: every
   // caller is on the GPU decode path (see the header). Answering "false,
-  // not probed yet" on a lane's first decode is precisely the R2 AC1 defect
-  // shape — a first decode silently taking a different path than every
+  // not probed yet" on a lane's first decode is precisely the first-decode
+  // null-device defect shape — a first decode silently taking a different path than every
   // subsequent one.
   if (!g_capability_probe_has_run) {
     if (!ensure_device_locked()) {
@@ -472,7 +472,7 @@ extern "C" int halide_metal_acquire_context(void *user_context,
                                             struct halide_metal_device **device_ret,
                                             struct halide_metal_command_queue **queue_ret,
                                             bool create) {
-  (void)user_context;  // 0x0 on every entry today (R1-T3); the key is the thread.
+  (void)user_context;  // 0x0 on every entry today; the key is the thread.
   const uintptr_t key = reinterpret_cast<uintptr_t>(pthread_self());
 
   void *device = nullptr;
@@ -558,7 +558,7 @@ extern "C" int halide_metal_release_context(void *user_context) {
 // Non-Metal builds (non-Apple). Plan §4.6: the C2
 // capability gate must still have a definition here, returning "fallback"
 // unconditionally, so that raw_gpu_pipeline.cpp contains NO `#if` — the branch
-// is a runtime bool on every platform and AC4's "both paths identical output"
+// is a runtime bool on every platform and the "both paths identical output" check
 // stays a property of one source text. Vulkan has an equivalent capability
 // (halide_vulkan_wrap_* / VK_MEMORY_PROPERTY_HOST_VISIBLE); adopting it is
 // explicitly a later phase, not this slice.

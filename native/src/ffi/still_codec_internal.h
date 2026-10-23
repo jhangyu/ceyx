@@ -4,10 +4,10 @@
  * implementations that src/ffi/still_ffi_api.cpp and
  * src/ffi/encode_ffi_api.cpp dispatch into.
  *
- * Ownership boundary (2026-08-30 codec expansion plan):
- *   webp_codec.cpp  -> ceyx_webp_*_impl      (Task 8)
- *   jxl_codec.cpp   -> ceyx_jxl_*_impl       (Task 9)
- *   heif_encode.cpp -> ceyx_heif_*_impl      (Task 7)
+ * Ownership boundary:
+ *   webp_codec.cpp  -> ceyx_webp_*_impl
+ *   jxl_codec.cpp   -> ceyx_jxl_*_impl
+ *   heif_encode.cpp -> ceyx_heif_*_impl
  *
  * Every impl obeys the same contracts as the public entry that calls it:
  * buffers are malloc'd for the caller, *out is NULL and *out_len is 0 on any
@@ -28,7 +28,7 @@ extern "C" {
  * They carry hidden visibility (2026-09-01 Ruling 6) so they do not appear in
  * the dylib's exported-symbol table, matching CeyxHeifHasDecoderFor below. */
 
-/* --- WebP (Task 8, webp_codec.cpp) --------------------------------------- */
+/* --- WebP (webp_codec.cpp) ----------------------------------------------- */
 __attribute__((visibility("hidden")))
 int32_t ceyx_webp_probe_impl(const char *path, uint32_t *w, uint32_t *h);
 __attribute__((visibility("hidden")))
@@ -40,7 +40,7 @@ int32_t ceyx_webp_encode_impl(const uint8_t *rgba, int32_t width, int32_t height
                               const CeyxEncodeMetadata *meta,
                               uint8_t **out, size_t *out_len);
 
-/* --- JPEG XL (Task 9, jxl_codec.cpp) ------------------------------------- */
+/* --- JPEG XL (jxl_codec.cpp) --------------------------------------------- */
 __attribute__((visibility("hidden")))
 int32_t ceyx_jxl_probe_impl(const char *path, uint32_t *w, uint32_t *h);
 __attribute__((visibility("hidden")))
@@ -52,7 +52,7 @@ int32_t ceyx_jxl_encode_impl(const uint8_t *rgba, int32_t width, int32_t height,
                              const CeyxEncodeMetadata *meta,
                              uint8_t **out, size_t *out_len);
 
-/* --- HEIC / AVIF (Task 7, heif_encode.cpp) ------------------------------- */
+/* --- HEIC / AVIF (heif_encode.cpp) --------------------------------------- */
 /* `format` is kCeyxFormatHeic or kCeyxFormatAvif; it selects
  * heif_compression_HEVC vs heif_compression_AV1. */
 __attribute__((visibility("hidden")))
@@ -65,7 +65,7 @@ __attribute__((visibility("hidden")))
 int32_t ceyx_heif_still_decode_impl(const char *path, int32_t max_dim,
                                     CeyxStillResult *out);
 
-/* Per-codec runtime queries (Task 6, 2026-09-01 D3-a probe-semantics split):
+/* Per-codec runtime queries (split from the probe semantics):
  * ask the loaded libheif whether it was actually built with the HEVC (HEIC)
  * or AV1 (AVIF) codec, rather than only whether the HEIF route is compiled
  * in. `format` is kCeyxFormatHeic or kCeyxFormatAvif; any other value (and
@@ -79,8 +79,8 @@ __attribute__((visibility("hidden"))) int32_t CeyxHeifHasDecoderFor(int32_t form
 __attribute__((visibility("hidden"))) int32_t CeyxHeifHasEncoderFor(int32_t format);
 
 /* Maps a HeifErrorCode (-301..-310) onto the CeyxStillErrorCode (-501..-511)
- * scale. Defined in heif_encode.cpp (Task 7) but called by still_ffi_api.cpp
- * (Task 8) as well, so it is declared here and is NOT a file-local static.
+ * scale. Defined in heif_encode.cpp but called by still_ffi_api.cpp
+ * as well, so it is declared here and is NOT a file-local static.
  * Anything unrecognised maps to kCeyxStillErrDecodeFailed. */
 int32_t ceyx_map_heif_to_still_error(int32_t heif_code);
 

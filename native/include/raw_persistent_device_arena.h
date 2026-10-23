@@ -1,20 +1,19 @@
-// raw_persistent_device_arena.h — C1 of the GPU copy-elimination campaign
-// (plan docs/logs/2026-09-11/plan-gpu-copy-elimination.md §2.1-§2.2, §2.6,
-// §3.1-§3.4, R2-T1).
+// raw_persistent_device_arena.h — per-lane persistent device regions for
+// generic-RAW decode.
 //
 // WHY: every generic-RAW decode implicitly device-mallocs and device-frees the
 // same three buffers — the uint16 mosaic source, the interleaved RGB16 Stage3
-// intermediate and the RGBA8 destination (plan §1.2's inventory). The arena
+// intermediate and the RGBA8 destination. The arena
 // holds those three device regions per decode lane for the process lifetime, so
 // a steady-state decode performs zero new device allocations. That delta is
-// exactly what acceptance criterion AC1 measures, through
+// exactly what the allocation-count gate measures, through
 // raw_persistent_device_arena_allocation_count() below.
 //
-// LANE SCOPE (plan §2.1 Candidate A, §8.2 hazard 1): one arena per lane, keyed
+// LANE SCOPE: one arena per lane, keyed
 // on the calling thread's identity — on Apple that is bit-for-bit
 // reinterpret_cast<uintptr_t>(pthread_self()), the same derivation
 // dng_metal_context.cpp uses for the sticky Metal queue key, and the same one
-// the C3 render-parameter cache already uses (it calls this module). On Windows
+// the render-parameter cache already uses (it calls this module). On Windows
 // the key is GetCurrentThreadId() instead, because clang-cl has no pthread at
 // all; that branch never coexists with Metal, so the invariant it would have to
 // preserve does not apply there. Because the queue is bound to
@@ -23,26 +22,25 @@
 // region can never be written by a kernel on one queue while being read by a
 // copy on another. A lane is single-threaded, so the arena itself needs no
 // synchronisation; only the lane map does, and that lock is never held across
-// GPU work (invariant I-B, plan §8.2 hazard 4).
+// GPU work.
 //
-// REUSE SAFETY DEPENDS ON A BLOCKING STAGE4 (plan §8.2 hazard 2): reusing a
+// REUSE SAFETY DEPENDS ON A BLOCKING STAGE4: reusing a
 // region for frame N+1 before frame N's command buffer completes would corrupt
 // frame N. Today that handshake exists implicitly — the shared Stage4 call
-// blocks until the GPU command completes (raw_gpu_pipeline.cpp:897-902), so one
+// blocks until the GPU command completes (in raw_gpu_pipeline.cpp), so one
 // decode per lane is fully retired before the next begins. ANY future change
 // that makes Stage4 non-blocking invalidates arena reuse and must add an
 // explicit completion handshake here.
 //
-// SIZING IS ACTUAL-SIZE, NOT WORST-CASE (user ruling R-2026-09-11-2, plan
-// §3.1): a region is allocated at its first bind, at exactly the byte count
+// SIZING IS ACTUAL-SIZE, NOT WORST-CASE (user ruling): a region is allocated at its first bind, at exactly the byte count
 // that bind needs. A later, larger frame reallocates THAT region of THAT lane
 // only, counted in raw_persistent_device_arena_growth_reallocation_count() and
 // never in the allocation count, so a growth event stays visible instead of
-// hiding inside AC1's headline number (plan §3.3). Worst-case sizing was
+// hiding inside the allocation count's headline number. Worst-case sizing was
 // rejected because 12 bytes/pixel/lane is ~5.9GB resident at eight lanes on a
 // 61 MP frame.
 //
-// LIFETIME (plan §2.2): the lane count is a budget published by
+// LIFETIME: the lane count is a budget published by
 // dng_decode_resize_slots; nothing is pre-allocated, because a thread identity
 // does not exist before the thread runs. A lane above a shrunken width releases
 // its own regions at the start of its next decode — lanes are never destroyed
@@ -54,7 +52,7 @@
 // which arrives from atexit (dng_metal_context.cpp:47-51). The OS reclaims the
 // device and its buffers at process exit.
 //
-// NULLPTR IS ALWAYS LEGAL (plan §3.4, §2.5): raw_persistent_device_arena_for_current_lane()
+// NULLPTR IS ALWAYS LEGAL: raw_persistent_device_arena_for_current_lane()
 // returns nullptr on non-Metal targets, when no Metal device exists, when the
 // lane ceiling is exceeded and on any allocation failure. Every call site must
 // then take today's path verbatim. AN ARENA FAILURE IS NEVER A DECODE FAILURE;
@@ -88,8 +86,7 @@ using RawDecodeLaneIdentifier = uintptr_t;
 
 RawDecodeLaneIdentifier raw_persistent_device_arena_current_lane_identifier();
 
-// The three device regions of plan §3.1's table, one per entry in the §1.2
-// allocation inventory.
+// The three device regions, one per buffer a decode would otherwise allocate.
 enum class RawDeviceArenaRegion {
   kSourceMosaicRegion = 0,             // uint16 mosaic source, pixels * 2 bytes
   kStageThreeInterleavedRgb16Region = 1,  // uint16 interleaved x3, pixels * 6
@@ -105,8 +102,8 @@ constexpr size_t kRawDeviceArenaMaximumLaneCount = 16;
 
 // Apple Silicon page size. newBufferWithLength:options: already returns
 // page-aligned storage, but the arena ASSERTS it rather than assuming it,
-// because C2's caller-destination wrapping depends on the same property and the
-// two must be checked by one rule (plan §3.1).
+// because caller-destination wrapping depends on the same property and the
+// two must be checked by one rule.
 constexpr size_t kRawDeviceArenaAlignmentBytes = 16384;
 
 // The per-lane owner of the three device regions. Touched only by its own lane,
@@ -126,14 +123,14 @@ class RawPersistentDeviceArena {
   // halide_metal_wrap_buffer, growing (reallocating) the region first when
   // `required_byte_count` exceeds its current size. Returns false on any
   // failure with `halide_buffer` left untouched, in which case the caller
-  // proceeds with the un-wrapped buffer exactly as today (plan §3.4).
+  // proceeds with the un-wrapped buffer exactly as today.
   bool bind_region(halide_buffer_t *halide_buffer, RawDeviceArenaRegion region,
                    size_t required_byte_count);
 
-  // halide_metal_detach_buffer; NEVER halide_device_free (invariant I-D).
+  // halide_metal_detach_buffer; NEVER halide_device_free.
   void detach_region(halide_buffer_t *halide_buffer);
 
-  // R3-T2, C2 (plan §4.2.1, §4.3): read-side counterpart of bind_region, for
+  // Read-side counterpart of bind_region, for
   // callers that need to memcpy into the region's CPU-visible
   // (MTLStorageModeShared) memory BEFORE constructing a halide_buffer_t over
   // it -- bind_region only ever writes a halide_buffer's `device` field, never
@@ -141,11 +138,11 @@ class RawPersistentDeviceArena {
   // Same grow-on-demand and failure semantics as bind_region: allocates the
   // region on first use, reallocates (grows) it when `required_byte_count`
   // exceeds its current size -- counted in the SAME allocation/growth
-  // counters bind_region uses, so AC1 and its growth accounting see one
+  // counters bind_region uses, so the allocation count and its growth accounting see one
   // consistent history regardless of which entry point touched a region --
   // and returns nullptr on any failure, in which case the caller proceeds
   // with today's path exactly as a false bind_region() return would mean
-  // (plan §3.4: an arena failure is never a decode failure). Never allocates
+  // (an arena failure is never a decode failure). Never allocates
   // or grows for a required_byte_count of 0.
   void *ensure_region_host_pointer(RawDeviceArenaRegion region,
                                    size_t required_byte_count);
@@ -193,7 +190,7 @@ class RawPersistentDeviceArena {
 RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane();
 
 // RAII wrapper over bind_region/detach_region, so an early return inside a
-// decode branch cannot leak a binding (plan §3.2, §8.2 hazard 5). Constructing
+// decode branch cannot leak a binding. Constructing
 // it with a null arena is legal and yields a binding that reports false.
 class RawDeviceArenaRegionBinding {
  public:
@@ -223,12 +220,12 @@ class RawDeviceArenaRegionBinding {
 // for release at their own next quiescent point. Cannot fail.
 void raw_persistent_device_arena_configure_lane_count(size_t lane_count);
 
-// Test/reset entry: detaches and releases everything reachable, for a clean AC1
+// Test/reset entry: detaches and releases everything reachable, for a clean
 // warmup baseline. Safe to call with no lanes alive.
 void raw_persistent_device_arena_release_all_lanes();
 
 // What one shrink pass did. Reported rather than logged-only because the Dart
-// idle path (T2) logs the byte figure and the T1 gate asserts on the lane
+// idle path logs the byte figure and the gate asserts on the lane
 // counts.
 struct RawArenaShrinkOutcome {
   size_t lanes_released = 0;
@@ -236,7 +233,7 @@ struct RawArenaShrinkOutcome {
   uint64_t bytes_released = 0;
 };
 
-// IDLE RELEASE (mem8 SR-1, plan docs/logs/2026-09-12/mem8-plan.md T1).
+// IDLE RELEASE.
 // Releases the device regions of every lane in excess of `floor`, so a process
 // that has gone quiet hands its arena bytes back instead of holding a full
 // lane-width of Stage-3 intermediates until exit.
@@ -260,34 +257,32 @@ struct RawArenaShrinkOutcome {
 // (e) THE CALLER MUST GUARANTEE DECODE QUIESCENCE. The per-lane
 //     has_live_binding() check below is a BACKSTOP that refuses an obviously
 //     busy lane; it is not a lock and cannot exclude a binding that starts
-//     after it reads. The only real clock is the pool's own quiescence window
-//     (T2).
+//     after it reads. The only real clock is the pool's own quiescence window.
 // (f) Lanes below the floor keep their regions resident and untouched; there
 //     is no purgeable state.
 RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(
     size_t floor);
 
-// R2.5 review S-3: the free-function raw_persistent_device_arena_owns_buffer()
-// (a lock-held scan across every lane's arena) was removed after the S-2
-// call-site fix left it with zero callers — it was itself the cross-lane data
-// race I-A forbids (S2, R2 review). Use
+// The free-function raw_persistent_device_arena_owns_buffer() (a lock-held
+// scan across every lane's arena) does not exist: it would itself be a
+// cross-lane data race. Use
 // RawPersistentDeviceArena::owns_buffer() on the lane-local arena instead.
 
-// Counters (plan §2.6). All process-wide totals since process start.
+// Counters. All process-wide totals since process start.
 //
-// THE AC1 COUNTER: total device allocations the arena has made, INCLUDING
-// warmup. AC1 is judged on the delta across N post-warmup decodes being 0.
+// THE ALLOCATION COUNTER: total device allocations the arena has made, INCLUDING
+// warmup. The gate judges the delta across N post-warmup decodes being 0.
 uint64_t raw_persistent_device_arena_allocation_count();
 
 // Device allocations caused by a frame exceeding an existing region. Counted
 // separately and NEVER folded into the allocation count, so a growth event is
-// visible rather than hidden inside AC1's headline number (plan §3.3).
+// visible rather than hidden inside the allocation count's headline number.
 uint64_t raw_persistent_device_arena_growth_reallocation_count();
 
 // Successful bind_region calls. A run where this is 0 while the arena is
-// nominally enabled is the "arena silently not used" failure of plan §8; AC1
+// nominally enabled is the "arena silently not used" failure; the gate
 // must assert it is non-zero, otherwise a build with the arena disabled passes
-// AC1 trivially.
+// trivially.
 uint64_t raw_persistent_device_arena_binding_count();
 
 // Currently held device bytes across every live lane.
@@ -295,7 +290,7 @@ uint64_t raw_persistent_device_arena_resident_device_bytes();
 
 size_t raw_persistent_device_arena_live_lane_count();
 
-// --- Idle-release counters (mem8 SR-1, T1.2 step 6) ---------------------
+// --- Idle-release counters -----------------------------------------------
 // Process-wide totals since process start, in the same shape as the five
 // above. They exist so a shrink that quietly did nothing is distinguishable
 // from one that had nothing to do: a call count that moves with zero lanes

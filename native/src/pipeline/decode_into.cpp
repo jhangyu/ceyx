@@ -1,7 +1,7 @@
 // decode_into.cpp -- the caller-buffer decode body shared by every
 // ceyx_decode_into_* C entry (src/ffi/ceyx_decode_into_ffi.cpp).
 //
-// T5b (2026-10-02 techdebt campaign): moved verbatim out of the FFI layer so
+// Moved verbatim out of the FFI layer so
 // raw_gpu_pipeline.cpp's DNG forwarding branch calls it directly instead of
 // calling back up through an exported FFI entry. Residual, deliberately
 // not moved: the non-exported diagnostics recorders it calls still live in
@@ -15,13 +15,11 @@
 #include <cstdlib>
 
 #include "ceyx_orient.h"
-// mem8 v3 T12: the frozen output-format contract (CeyxOutputFormat, the plane
+// The frozen output-format contract (CeyxOutputFormat, the plane
 // descriptor, the format-taking entry declarations) and THE sizing arithmetic.
-// Included UNCONDITIONALLY, unlike the DNG_ENABLE_GENERIC_RAW block below,
-// because the format entries must EXIST in every build for the same reason
-// this file's header records for its format-agnostic siblings: a symbol that
-// is absent in some builds ships a feature that is silently missing, whereas a
-// specific error code is diagnosable.
+// The format entries exist in every build: a symbol that is absent in some
+// builds ships a feature that is silently missing, whereas a specific error
+// code is diagnosable.
 #include "ceyx_output_format_size.h"
 #include "dng_error_codes.h"
 #include "dng_ffi_api.h"
@@ -30,10 +28,8 @@
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
 #include "../ffi/heap_page_return.h"
-#if defined(DNG_ENABLE_GENERIC_RAW)
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // R3-T4: kRawDeviceArenaAlignmentBytes
-#endif
+#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 
@@ -61,7 +57,6 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
     return 0;
   }
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
   uint32_t w = 0, h = 0;
   const RawErrorCode rc = raw_pipeline_probe_output_size(
       file_path, max_dim > 0 ? static_cast<uint32_t>(max_dim) : 0u, &w, &h);
@@ -69,15 +64,12 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
   *out_width = static_cast<int32_t>(w);
   *out_height = static_cast<int32_t>(h);
   return 0;
-#else
-  return kCeyxErrFormatUnsupportedInBuild;
-#endif
 }
 
 // ---------------------------------------------------------------------------
 // Phases 1-2 and phase 3, EXTRACTED (not copied) so that
 // ceyx_decode_into_buffer and ceyx_decode_into_buffer_oriented cannot drift.
-// Task 2 constraint, spec §4 Task 2 "Behavior": the route probe, extent probe
+// Constraint: the route probe, extent probe
 // and capacity refusal are shared verbatim; only the phase-3 DESTINATION and
 // the post-decode orientation differ between the two entries.
 // ---------------------------------------------------------------------------
@@ -86,7 +78,7 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
 // false, `result` already carries the error (and, on a capacity refusal, the
 // extent) and is ready to be returned to the caller as-is.
 //
-// `out_destination_is_page_aligned` (R3-T4, plan §4.3): a PROBE, never a
+// `out_destination_is_page_aligned`: a PROBE, never a
 // refusal. Always written before returning true (left at its caller-supplied
 // value -- typically zero-initialised false -- on any `false` return, since
 // no decode will use it then). May be null; the plain (non-generic-RAW-only)
@@ -120,10 +112,9 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // re-acquire an EXACT slot and retry once, rather than guessing again.
   // NOTE for the oriented entry: w*h*4 is invariant under transposition, so
   // this same refusal is correct for every orientation and the caller's
-  // pre-acquired slot size never has to know which one was requested
-  // (spec §1.3, asserted by AC-2.4).
+  // pre-acquired slot size never has to know which one was requested.
   //
-  // mem8 v3 T12: the floor is the FORMAT's byte count, from the frozen
+  // The floor is the FORMAT's byte count, from the frozen
   // contract's own sizing function -- w*h*4 for rgba8 exactly as before, and
   // w*h + 2*ceil(w/2)*ceil(h/2) for yuv420. The invariance-under-transposition
   // note above still holds for both formats: transposing swaps w and h, and
@@ -146,11 +137,11 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
     return false;
   }
 
-  // memreclaim spec §9.1: the slot may have been discarded by idle funnel
+  // The slot may have been discarded by idle funnel
   // step 4a; re-arm it before phase 3's first write (no-op off macOS).
   ceyx::prepare_slot_reuse(const_cast<uint8_t *>(dst), dst_capacity);
 
-  // R3-T4 (plan §4.3): the alignment probe, immediately after the capacity
+  // The alignment probe, immediately after the capacity
   // check, in the one function both entries share. `newBufferWithBytesNoCopy:
   // length:options:deallocator:` requires the pointer page-aligned AND the
   // length a page multiple -- checked here with the SAME constant C1's arena
@@ -158,24 +149,20 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // the two must be checked by one rule (plan §3.1). This is a performance
   // signal only: an unaligned destination degrades to the arena-staged copy
   // path (plan §4.3 "Degradation path"), it never refuses the decode.
-#if defined(DNG_ENABLE_GENERIC_RAW)
   if (out_destination_is_page_aligned) {
     const auto address = reinterpret_cast<uintptr_t>(dst);
     *out_destination_is_page_aligned =
         (address % ceyx::kRawDeviceArenaAlignmentBytes == 0) &&
         (dst_capacity % ceyx::kRawDeviceArenaAlignmentBytes == 0);
   }
-#else
-  if (out_destination_is_page_aligned) *out_destination_is_page_aligned = false;
-#endif
   return true;
 }
 
 // Phase 3: decode through the route's caller-buffer sibling, each of which
 // binds dst AFTER its own internal result reset (A3.2). `dst` is whatever
 // buffer the caller wants the pixels in — the caller's own buffer for both
-// entries now that the GPU kernel writes ORIENTED pixels directly (plan §1.4,
-// §1.5 Task 4). exif_orientation is forwarded to the `_oriented` pipeline
+// entries now that the GPU kernel writes ORIENTED pixels directly.
+// exif_orientation is forwarded to the `_oriented` pipeline
 // entry / `RawDevelopParams::exif_orientation` on both routes; the plain
 // entry (`ceyx_decode_into_buffer`) calls this with 1, so the two entries
 // share one body and can never drift.
@@ -187,8 +174,8 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  int32_t output_format,
                                  DngResult *result) {
   if (route == kRawRouteDng) {
-    // mem8 v3 T12.7 (user no-divergence ruling 2026-09-20): the DNG route now
-    // SERVES the format instead of refusing it. T12.5's refusal lived here
+    // The DNG route now
+    // SERVES the format instead of refusing it. The earlier refusal lived here
     // because the DNG route's Stage-4 entry is the host-source runner rather
     // than the device-handoff one the format thread first reached; that runner
     // takes the format now, dispatching the SAME yuv420 AOT variants from the
@@ -225,7 +212,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     return;
   }
 
-#if defined(DNG_ENABLE_GENERIC_RAW)
   RawDevelopParams develop{};
   develop.exposure_ev = 0.0f;
   develop.tone_curve_strength = 1.0f;
@@ -235,13 +221,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // Plan §1.4 (RAW side): a field on RawDevelopParams, not a new FFI entry —
   // develop is already constructed locally here on every call.
   develop.exif_orientation = exif_orientation;
-  // R3-T4 (plan §4.3): forwarded probe result; the pipeline reads this to
+  // Forwarded probe result; the pipeline reads this to
   // decide whether the unified-wrapped destination path is even attemptable
   // for this call (raw_pipeline_contract.h's field comment has the full
   // contract). Never a refusal signal -- false just means the degraded/
   // fallback destination shape is taken.
   develop.caller_destination_is_page_aligned = destination_is_page_aligned;
-  // mem8 v3 T12: the requested output format, on the same principle as
+  // The requested output format, on the same principle as
   // exif_orientation above -- a field on RawDevelopParams, not a new pipeline
   // entry, because `develop` is already built locally on every call. From here
   // it reaches the three Stage-4 call sites and, through them, the one place
@@ -251,13 +237,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   RawPipelineResult out;
   const RawErrorCode rc =
       raw_pipeline_decode_file_into(file_path, develop, dst, dst_capacity, out);
-  // R6 fix: record out.diag/out.color_diag into thread-local state on every
+  // Record out.diag/out.color_diag into thread-local state on every
   // call, success or failure, so raw_last_diagnostics() and
   // raw_last_color_diagnostics() always describe the most recent decode on this
   // thread. This decode-INTO entry point used to skip that recording entirely —
   // a caller who decoded here and then queried raw_last_diagnostics() got
   // whatever the deleted allocating RAW entry had left behind (or "no decode has
-  // run" if none had), never THIS call's diagnostics. WP5 deleted that entry, so
+  // run" if none had), never THIS call's diagnostics. That entry was deleted, so
   // this call is now the SOLE writer; recording unconditionally, before the
   // success check, is what makes the queries honest on a failed decode too.
   raw_record_decode_into_diagnostics(&out.diag, &out.color_diag);
@@ -277,7 +263,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   result->decode_ms = out.diag.raw_unpack_ms;
   result->process_ms = out.diag.gpu_process_ms;
   if (rc != kRawSuccess) {
-    // WP10 boundary map (lead ruling, 2026-09-06). kRawErrDstTooSmall (-213) is
+    // Boundary map: kRawErrDstTooSmall (-213) is
     // INTERNAL: it is what makeRgbaCheckout's POST-UNPACK capacity backstop
     // returns. That backstop is a genuinely different event from the pre-decode
     // refusal above — the pre-check runs before either pipeline is entered,
@@ -292,7 +278,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     result->error_code = (rc == kRawErrDstTooSmall)
                              ? static_cast<int32_t>(kCeyxErrDstTooSmall)
                              : static_cast<int32_t>(rc);
-    // WP10 stale-extent fix. The probe's extent was written above, but on a
+    // Stale-extent fix. The probe's extent was written above, but on a
     // post-unpack refusal it is the extent that JUST PROVED INSUFFICIENT —
     // handing it back makes the caller re-acquire the same failing size, so the
     // retry can never advance and a bounded retry becomes "photo will not open".
@@ -310,10 +296,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   result->width = static_cast<int32_t>(out.width);
   result->height = static_cast<int32_t>(out.height);
   return;
-#else
-  result->error_code = kCeyxErrFormatUnsupportedInBuild;
-  return;
-#endif
 }
 
 DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,

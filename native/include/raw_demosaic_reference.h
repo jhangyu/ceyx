@@ -5,7 +5,7 @@
 // the host-side AOT wrappers. The reference implements the IDENTICAL arithmetic
 // as the Halide expression (same rounding constants), so a kernel-vs-reference
 // difference is a codegen effect, not an algorithm comparison - which is what
-// makes the >=99 dB / max_abs<=1 gate meaningful (spec section 11.2.1).
+// makes the >=99 dB / max_abs<=1 gate meaningful.
 
 #include <cstdint>
 

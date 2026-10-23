@@ -8,7 +8,7 @@
 # WebP comes from vcpkg (D5, 2026-08-31): native/vcpkg/vcpkg.json pins libwebp
 # to exactly 1.6.0 and the overlay triplets keep it STATIC (only libheif and
 # libde265 are dynamic, for the LGPL-3 §4(d)(1) relink duty). It replaces the
-# dist that native/scripts/fetch_libwebp_dist.sh used to build, on exactly the
+# dist that a since-retired fetch script used to build, on exactly the
 # platforms that script covered — macOS and Linux. Resolution is
 # find_package(WebP CONFIG), i.e. the WebPConfig.cmake the vcpkg port installs
 # (portfile.cmake: vcpkg_cmake_config_fixup(PACKAGE_NAME WebP ...)), reached
@@ -49,7 +49,7 @@ if(CEYX_ENABLE_WEBP)
     # names them. sharpyuv: libwebp 1.6 factors its YUV conversion out, and
     # omitting it surfaces as undefined _SharpYuvConvert at dylib link time.
     # libwebpmux + webpdemux: EXIF/XMP/ICC embedding needs the mux writer and
-    # the demux reader (2026-08-30, plan Task 8). libwebpmux is in the port's
+    # the demux reader (2026-08-30). libwebpmux is in the port's
     # default feature set, so no `features` entry in vcpkg.json is required to
     # get it — but it IS required to keep it, which is why the target is
     # asserted below rather than assumed.
@@ -77,10 +77,10 @@ if(CEYX_ENABLE_WEBP)
         set(CEYX_WEBP_ENABLED 1)
         message(STATUS "WebP encode+mux: vcpkg WebP ${WebP_VERSION} (${CEYX_WEBP_REQUIRED_TARGETS})")
     elseif(WIN32)
-        # Windows keeps the COMMITTED dist (native/third_party/libwebp-dist-windows,
-        # Task 6) as its source, and it is NOT a degraded fallback — it is the
+        # Windows keeps the COMMITTED dist (native/third_party/libwebp-dist-windows)
+        # as its source, and it is NOT a degraded fallback — it is the
         # only acquisition path this platform has ever had.
-        # fetch_libwebp_dist.sh (deleted by D5/A5.4) had no Windows branch at
+        # The retired libwebp dist script had no Windows branch at
         # all: manifest.toml [component.libwebp].source.default states in so
         # many words that the Windows dist was built once, by hand, by a
         # since-deleted script on a GitHub runner, and that no `source.windows`

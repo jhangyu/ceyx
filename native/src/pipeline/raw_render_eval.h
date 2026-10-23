@@ -1,7 +1,6 @@
 // raw_render_eval.h - the production RawRenderEvalFn implementation.
 //
-// Plan: docs/logs/2026-09-03/raw_color_implementation_plan.md Round 1 Task
-// 1.7. Unlike raw_auto_exposure.h, this header (and its .cpp) MAY include the
+// Unlike raw_auto_exposure.h, this header (and its .cpp) MAY include the
 // DNG SDK freely -- it is the one deliberate hole in the estimator's
 // SDK-free constraint, kept in its own translation unit so the estimator
 // itself stays testable with no raw file and no SDK.

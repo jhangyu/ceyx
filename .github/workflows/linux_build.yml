@@ -343,11 +343,9 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: python3 native/scripts/build_deps.py fetch halide
 
-      # native/third_party/libraw is gitignored; DNG_ENABLE_GENERIC_RAW defaults
-      # ON (native/CMakeLists.txt) and cmake/tests.cmake hard-fails configure
-      # without it, so this has to run before the build. Not disabling the
-      # feature to route around the missing vendor tree: that would drop the
-      # generic RAW frontend from the shipped binary, not just fix CI.
+      # native/third_party/libraw is gitignored; LibRaw is always built in and
+      # cmake/generic_raw.cmake hard-fails configure without it, so this has to
+      # run before the build.
       - name: Cache vendored LibRaw + RawSpeed3 + LibRaw-cmake (pinned revisions)
         uses: actions/cache@v4
         with:

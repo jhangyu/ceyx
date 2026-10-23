@@ -236,9 +236,8 @@ jobs:
       - name: Fetch vendored Halide v21 distribution
         run: python3 native/scripts/build_deps.py fetch halide
 
-      # Configure fails without this (cmake/tests.cmake requires LibRaw
-      # unless DNG_ENABLE_GENERIC_RAW=OFF, which we will not disable just to
-      # skip a fetch step — see deps/fetch_libraw.py for what it vendors).
+      # Configure fails without this (LibRaw is always built in, so the fetch
+      # must precede configure — see deps/fetch_libraw.py for what it vendors).
       # Cached like the Halide distribution: the script is idempotent (each
       # component checks a .vendor-rev sidecar and skips its clone when the
       # pinned revision already matches), so restoring third_party/libraw and

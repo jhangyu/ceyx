@@ -84,7 +84,7 @@ public:
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             // [W1 materialization] compute_root demosaic into a 3D device buffer so
-            // the bicubic warp samples a precomputed plane instead of re-running the
+            // the bicubic warp samples a precomputed plane instead of running the
             // 144 gather/px demosaic per tap. macOS Metal: Stage3 fused -17% bit-exact.
             // [W6 H6 fix] align_bounds(x/y, 8, 0) forces this materialized allocation's
             // buffer min to literal 0 (no halo-derived min expression). The default

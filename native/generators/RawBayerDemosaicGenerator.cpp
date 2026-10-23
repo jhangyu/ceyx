@@ -2,7 +2,7 @@
 //
 // A NEW generator rather than an edit to DngDemosaicGenerator.cpp, for two
 // reasons: dng_demosaic_bilinear's AOT output hashes are pinned regression
-// artifacts (Gotcha #99), and the DNG route feeds already-linearised Stage2
+// artifacts, and the DNG route feeds already-linearised Stage2
 // data that must not be normalised a second time.
 //
 // NORMALIZE MUST NOT BE MATERIALISED AT ROOT. The schedule below contains no
@@ -15,7 +15,7 @@
 //    forbade any materialised producer and claimed "the acceptance gate greps
 //    this file for that directive and requires zero occurrences". No such gate
 //    ever existed anywhere in this tree -- the claim was prose describing an
-//    enforcer that was never written. T22 then measured the actual variable on
+//    enforcer that was never written. A later measurement found the actual variable on
 //    Adreno 750 / Vulkan: a Func materialised at a GPU loop level becomes an
 //    array in the Workgroup storage class, and THAT driver miscompiles the
 //    array when its element type is narrower than 32 bits. uint8 gives
@@ -36,7 +36,7 @@
 //    covered without editing it. It has been observed FAILING on an injected
 //    uint32->uint16 narrowing on both backends.
 //
-// WHAT THE RULE DOES NOT FORBID, as of mem8 v3 T20: fusing this demosaic into
+// WHAT THE RULE DOES NOT FORBID, as of the fused kernel: fusing this demosaic into
 // the Stage-4 render so no Stage-3 frame is ever allocated. That is
 // RawBayerFusedRenderGenerator.cpp, which reuses the same expression via
 // build_demosaic_expr(). Note it stages NOTHING at all -- not because of this
@@ -61,7 +61,7 @@ public:
 
     // L3 (spec-b sec4.3): the normalized mosaic staged as its own producer so
     // the 9 demosaic taps share one normalize per source pixel instead of
-    // each independently re-running map_repeat_coord + black lookup + scale.
+    // each independently running map_repeat_coord + black lookup + scale.
     // Stays an EXPRESSION-level producer scheduled compute_at the GPU tile --
     // never root -- per this file's acceptance gate (see header comment).
     Func normalized{"normalized"};

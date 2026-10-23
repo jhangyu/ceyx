@@ -68,7 +68,7 @@ inline Halide::Expr map_repeat_coord(Halide::Expr coord, Halide::Expr size) {
 // Generalised CFA-aware edge clamp for repeats other than 2 (X-Trans is 6).
 // Deliberately a SEPARATE function: `map_repeat_coord` above must keep
 // emitting byte-identical IR, because the DNG demosaic/warp AOT outputs are
-// pinned regression artifacts (Gotcha #99).  Re-expressing the old helper in
+// pinned regression artifacts.  Re-expressing the old helper in
 // terms of this one is therefore NOT acceptable, even though the bodies are
 // structurally identical with repeat_n == kCfaRepeat.
 inline Halide::Expr map_repeat_coord_n(Halide::Expr coord, Halide::Expr size,
@@ -171,7 +171,7 @@ inline Halide::Expr build_demosaic_expr(
 // X-Trans 6x6 demosaic, MOVED here verbatim from RawXTransDemosaicGenerator.cpp
 // (X-Trans fusion, 2026-10-02) so the two-stage kernel and the fused
 // demosaic+render kernel run ONE body. The extraction is proven inert by the
-// SHA-256 of raw_xtrans_demosaic.a before == after (same method as T20's
+// SHA-256 of raw_xtrans_demosaic.a before == after (same method as the
 // dng_render_stage4_expr.h extraction).
 //
 // Returns the u16-ROUNDED value on purpose: the fused render's Stage-4 input is

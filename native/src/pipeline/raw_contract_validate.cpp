@@ -21,7 +21,7 @@ size_t sampleSizeBytes(RawSampleType type) {
 
 // a*b with an explicit overflow guard; returns false when the product would
 // not fit. Everything downstream allocates from these products, so this runs
-// before any allocation (spec section 10.1).
+// before any allocation.
 bool mulChecked(int64_t a, int64_t b, int64_t* out) {
     if (a < 0 || b < 0) return false;
     if (a != 0 && b > INT64_MAX / a) return false;
@@ -34,7 +34,7 @@ bool mulChecked(int64_t a, int64_t b, int64_t* out) {
 // results plus the sample size — each multiplicand is individually safe
 // (bounded by the row/col mulChecked() calls above), but the *sum* of two
 // near-INT64_MAX products can still overflow, and that addition was
-// previously unguarded (UBSan-proven, parking-lot blocker: docs/logs/2026-08-25/round-2-handoff.md).
+// previously unguarded (UBSan-proven).
 bool addChecked(int64_t a, int64_t b, int64_t* out) {
     if (a < 0 || b < 0) return false;
     if (a > INT64_MAX - b) return false;
@@ -124,7 +124,7 @@ RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout) {
     if (!layout->cfa_pattern) return kRawLayoutClassUnsupported;
     if (rw == 0 || rh == 0) return kRawLayoutClassUnsupported;
     if (rw > kRawMaxCfaRepeat || rh > kRawMaxCfaRepeat) {
-        return kRawLayoutClassUnsupported;  // spec section 3.3.3
+        return kRawLayoutClassUnsupported;  // CFA repeat ceiling
     }
     if (layout->cfa_pattern_count != static_cast<size_t>(rw) * rh) {
         return kRawLayoutClassUnsupported;
@@ -136,7 +136,7 @@ RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout) {
     }
 
     // kRawColorKeyFujiGreen is LibRaw's FOURTH-COLOUR slot, and what that fourth
-    // colour physically is depends on the tile size (round-5 finding S4):
+    // colour physically is depends on the tile size:
     //   - in a 6x6 X-Trans tile it is a second green, so counting it as green is
     //     correct and is what xtransColorIndex() above already does;
     //   - in a 2x2 it is Emerald. LibRaw sets cdesc "RGBE" for the Sony DSC-F828
@@ -174,7 +174,7 @@ RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout) {
 }
 
 int raw_layout_class_is_production(RawLayoutClass cls) {
-    // Phase 17: Bayer 2x2 and X-Trans 6x6. Phase 19 adds linear RGB (Foveon
+    // Bayer 2x2 and X-Trans 6x6, plus linear RGB (Foveon
     // X3F), which needs no demosaic and rides the shared Stage4 core after a
     // normalize-only pass. Every other class stays an explicit refusal.
     return (cls == kRawLayoutClassBayer2x2 ||
@@ -246,7 +246,7 @@ RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
         if (v.row_stride_bytes <= 0 || v.pixel_stride_bytes <= 0) {
             return failWith(reason_out, reason_cap, kRawErrMetadataInvalid,
                             "stride must be positive (negative stride is not "
-                            "accepted in Phase 17)");
+                            "accepted)");
         }
 
         int64_t rows_bytes = 0, cols_bytes = 0, pixels = 0;
@@ -269,8 +269,8 @@ RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
         // width, same non-negative multiplicands), so they cannot overflow
         // on their own. The bug was the *addition*: two products each close
         // to INT64_MAX can still overflow when summed, which was previously
-        // unguarded (UBSan-proven; parking-lot blocker, round-2-handoff.md).
-        // Every step here is explicitly checked, in spec section 9 priority
+        // unguarded (UBSan-proven).
+        // Every step here is explicitly checked, in the contract's priority
         // order (overflow before the metadata/coverage check below).
         int64_t rows_extent = 0, cols_extent = 0, needed = 0;
         if (!mulChecked(static_cast<int64_t>(v.height - 1), v.row_stride_bytes, &rows_extent) ||
@@ -365,7 +365,7 @@ RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
     if (!raw_layout_class_is_production(cls)) {
         char msg[128];
         std::snprintf(msg, sizeof(msg),
-                      "layout class '%s' has no production kernel in Phase 17",
+                      "layout class '%s' has no production kernel",
                       raw_layout_class_name(cls));
         return failWith(reason_out, reason_cap, kRawErrLayoutUnsupported, msg);
     }
@@ -392,7 +392,7 @@ RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
                             "linear RGB pixel_stride_bytes must be 6 "
                             "(3 interleaved U16 components)");
         }
-        // P19 A1 (r7 F1): the linear-RGB branch subtracts black exclusively
+        // The linear-RGB branch subtracts black exclusively
         // from component_black and treats the spatial tile as a 1x1 zero by
         // construction. Enforce that invariant instead of asserting it: a
         // cpp==3 file carrying a real spatial black tile (e.g. a

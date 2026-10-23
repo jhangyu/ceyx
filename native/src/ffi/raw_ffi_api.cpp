@@ -1,5 +1,5 @@
 // Generic RAW C ABI. Reuses the FROZEN DngResult layout, so Dart bindings need
-// no struct change (spec section 12.2). error_code carries a RawErrorCode,
+// no struct change. error_code carries a RawErrorCode,
 // whose values (<= -201) are disjoint from DngErrorCode.
 #include <algorithm>
 #include <cstdio>
@@ -9,39 +9,39 @@
 #include "ceyx_decode_into.h"        // kCeyxErrDstTooSmall (the shared code)
 #include "ceyx_output_format_size.h"
 #include "dng_pipeline.h"
-#include "dng_render_params.h"       // T12 Y5: the Stage-4 scratch accessors
+#include "dng_render_params.h"       // the Stage-4 scratch accessors
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
 
-// C2 zero-copy capability gate accessors (plan §4.1.4), defined by
-// impl-capability-opus in dng_metal_context.h/.cpp -- included for the
+// Zero-copy capability gate accessors, defined in
+// dng_metal_context.h/.cpp -- included for the
 // enabled/override half of ceyx_debug_zero_copy_capability_counters below.
 #include "dng_metal_context.h"
 
-// R4-T4 nit N1: the three C2 wrap/degradation counters (plan §4.5) are
+// The three zero-copy wrap/degradation counters are
 // already declared by the dng_metal_context.h include above -- this file
 // used to re-declare them here too, which is a silent-drift surface (any
 // future rename in dng_metal_context.h would not fail this translation unit
 // until link time). Removed; the include is the single declaration point.
-// Names and namespace remain FROZEN by plan §4.5.
+// Names and namespace remain FROZEN.
 
-// Same export decoration as src/dng_ffi_api.cpp, so this entry survives any
+// Same export decoration as src/ffi/dng_ffi_api.cpp, so this entry survives any
 // future visibility tightening on the dylib.
 #include "ceyx_ffi_export.h"
 
-// Round 2 Task 2.4 acceptance bullet: RawDecodeDiagnostics is explicitly NOT
-// modified by this task (fixed Dart-visible layout, spec section 12). This
+// RawDecodeDiagnostics is explicitly NOT
+// modified here (fixed Dart-visible layout). This
 // pins its pre-change size so a future accidental edit anywhere in this
 // header chain fails the build instead of silently reflowing the Dart FFI
-// struct. Measured via native/scripts/tmp/round2_sizeof_probe.cpp before
-// this assert was written (RC=0, see round2_syms.txt).
+// struct. Measured with a sizeof probe before
+// this assert was written.
 static_assert(sizeof(RawDecodeDiagnostics) == 64,
               "RawDecodeDiagnostics size changed -- this struct is Dart-visible "
-              "and frozen for Round 2 Task 2.4 (spec section 12)");
+              "and frozen");
 
 namespace {
 thread_local RawDecodeDiagnostics g_last_diagnostics{};
-// Round 2 Task 2.4. Mirrors g_last_diagnostics's lifecycle: reset to a
+// Mirrors g_last_diagnostics's lifecycle: reset to a
 // not-yet-decoded sentinel at translation-unit init, overwritten at the end
 // of every decode that records diagnostics. g_have_color_diagnostics is the
 // sentinel (rather than reusing RawDecodeDiagnostics::frontend the way
@@ -50,7 +50,7 @@ thread_local RawDecodeDiagnostics g_last_diagnostics{};
 thread_local RawColorDiagnostics g_last_color_diagnostics{};
 thread_local bool g_have_color_diagnostics = false;
 
-// C4 (plan §6.4/§6.7): mirrors g_last_color_diagnostics's lifecycle exactly,
+// Mirrors g_last_color_diagnostics's lifecycle exactly,
 // including the separate boolean sentinel -- struct_size is never zero on a
 // recorded decode, so it cannot double as "nothing recorded yet" either.
 thread_local RawTimingDiagnostics g_last_timing_diagnostics{};
@@ -76,7 +76,7 @@ CEYX_FFI_EXPORT int32_t raw_last_color_diagnostics(RawColorDiagnostics* out) {
 CEYX_FFI_EXPORT int32_t raw_last_timing_diagnostics(RawTimingDiagnostics* out) {
     if (!out) return -1;
     if (!g_have_timing_diagnostics) return -1;
-    // R4-T4 B2 fix (round-4 review): honour out->struct_size instead of a
+    // Honour out->struct_size instead of a
     // blind `*out = ...` -- a caller built against an older, smaller
     // RawTimingDiagnostics (e.g. before source_mosaic_copy_milliseconds was
     // appended) sets out->struct_size to ITS sizeof before calling; writing
@@ -86,7 +86,7 @@ CEYX_FFI_EXPORT int32_t raw_last_timing_diagnostics(RawTimingDiagnostics* out) {
     // the header comment actually true for this cross-boundary getter, and
     // it must be done at raw byte granularity (not struct assignment) since
     // the copied length can now be smaller than sizeof(RawTimingDiagnostics).
-    // Round-4 parking-lot P-5 follow-up: struct_size is a caller-supplied
+    // struct_size is a caller-supplied
     // INPUT (header comment above raw_last_timing_diagnostics), not merely
     // an output field. A caller that zero-initialises `out` and forgets to
     // set struct_size passes 0 here; without this guard that yields
@@ -105,7 +105,7 @@ CEYX_FFI_EXPORT int32_t raw_last_timing_diagnostics(RawTimingDiagnostics* out) {
     return 0;
 }
 
-// WP5: the SOLE writer of the thread-local diagnostics state below. It used
+// The SOLE writer of the thread-local diagnostics state below. It used
 // to share that duty with the allocating RAW C ABI entry, which is deleted --
 // so the decode-into path (ceyx_decode_into_ffi.cpp) is now the only producer,
 // which is the intended end state, not an accident. Not CEYX_FFI_EXPORT'd --
@@ -130,7 +130,7 @@ void raw_record_decode_into_diagnostics(
     }
 }
 
-// C4 (plan §6.4/§6.7): sole writer of the timing thread-local state, called
+// Sole writer of the timing thread-local state, called
 // unconditionally (success or failure) from the decode-INTO entry point
 // alongside raw_record_decode_into_diagnostics. Not CEYX_FFI_EXPORT'd --
 // internal, same-binary call only (see raw_ffi_api.h).
@@ -143,13 +143,13 @@ void raw_record_decode_timing_diagnostics(const RawTimingDiagnostics* timing) {
 }
 
 // ---------------------------------------------------------------------------
-// R3-T4 -- C2 zero-copy capability-gate probe (plan §4.5). Debug/probe
+// Zero-copy capability-gate probe. Debug/probe
 // surface only (see raw_ffi_api.h's contract comment): not Dart-visible,
 // nothing added to DngResult. State fields report the CURRENT gate state
 // (not a delta); the three counters are process-wide totals the gates read
 // as deltas across decodes, exactly like the arena/cache probes above.
 //
-// Null-pointer convention (execution contract "Rulings during execution"):
+// Null-pointer convention:
 // any out-pointer may be null and is then skipped; -1 only when all five
 // are null.
 // ---------------------------------------------------------------------------
@@ -190,7 +190,7 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_zero_copy_capability_counters(
 }
 
 // ---------------------------------------------------------------------------
-// mem8 v3 T12 (Y5) — the Stage-4 RGBA8 destination-scratch probe. A forward to
+// The Stage-4 RGBA8 destination-scratch probe. A forward to
 // the pipeline's accessors; the accounting itself lives at the sole writer.
 // ---------------------------------------------------------------------------
 CEYX_FFI_EXPORT int32_t ceyx_debug_stage4_rgba_scratch_counters(
@@ -206,8 +206,8 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_stage4_rgba_scratch_counters(
 }
 
 // ---------------------------------------------------------------------------
-// mem8 v3 T12 — the FROZEN contract's sizing function (raw_ffi_api.h, T12.0
-// clause 2b). A one-line forward on purpose: the arithmetic itself is inline in
+// The FROZEN contract's sizing function (raw_ffi_api.h,
+// output-format contract). A one-line forward on purpose: the arithmetic itself is inline in
 // ceyx_output_format_size.h so the pipeline's internal sizing (Stage-4's
 // destination views, the RGBA checkout in raw_gpu_pipeline.cpp) and this
 // exported entry cannot drift apart. Chroma extents come from the oracle's
@@ -221,7 +221,7 @@ CEYX_FFI_EXPORT int64_t ceyx_output_format_byte_count(int32_t output_format,
 }
 
 // ---------------------------------------------------------------------------
-// mem8 v3 T12 milestone 3 / SR-11 — THE yuv420 -> RGBA8 upconvert. Dart must
+// THE yuv420 -> RGBA8 upconvert. Dart must
 // never open-code one, which is the whole reason this is an export.
 //
 // Every coefficient and every rounding term comes from ceyx_yuv420_oracle.h,
@@ -235,7 +235,7 @@ CEYX_FFI_EXPORT int64_t ceyx_output_format_byte_count(int32_t output_format,
 // inverse. libjpeg's decoder offers a fancy triangular upsample too, but the
 // contract this implements is the 2x2 box average's counterpart -- a smarter
 // upsampler here would make a decode->upconvert round trip disagree with the
-// oracle by more than rounding, which is exactly the bound Y4/Y7 assert on.
+// oracle by more than rounding, which is exactly the bound the round-trip tests assert on.
 // ---------------------------------------------------------------------------
 CEYX_FFI_EXPORT int32_t ceyx_yuv420_to_rgba8(const uint8_t *src,
                                              size_t src_capacity, uint8_t *dst,

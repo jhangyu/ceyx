@@ -1,7 +1,7 @@
 /**
  * dng_mosaic_halide.h
  *
- * Phase 5.3 - Halide-based Demosaicing Header
+ * Halide-based Demosaicing Header
  *
  * Provides C interface for Halide-based demosaicing algorithms.
  */

@@ -1,11 +1,11 @@
 # halide_aot.cmake - AOT target strings and the AOT custom commands
 #
 # Extracted verbatim from native/CMakeLists.txt (pre-split lines 571-821)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# by the 2026-08-25 Ceyx restructure. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
 # =============================================================================
-# Phase 14: AOT output directory and target string
+# AOT output directory and target string
 # =============================================================================
 if(DNG_CROSS_BUILD)
     if(NOT DNG_PREBUILT_AOT_DIR)
@@ -17,7 +17,7 @@ else()
     file(MAKE_DIRECTORY ${HALIDE_OUTPUT_DIR})
 endif()
 
-# --- Phase 14: Platform-specific Halide AOT target strings ---
+# --- Platform-specific Halide AOT target strings ---
 if(DNG_AOT_TARGET_OVERRIDE)
     set(AOT_TARGET "${DNG_AOT_TARGET_OVERRIDE}")
 else()
@@ -176,7 +176,7 @@ add_custom_command(
 add_custom_target(dng_demosaic_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
 
-# P17 T9: generic-RAW fused normalize + Bayer demosaic AOT kernel.
+# Generic-RAW fused normalize + Bayer demosaic AOT kernel.
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.h
     COMMAND raw_bayer_demosaic_generator -g raw_bayer_demosaic -f raw_bayer_demosaic
@@ -188,7 +188,7 @@ add_custom_target(raw_bayer_demosaic_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT})
 
-# mem8 T20: fused Bayer demosaic + Stage-4 render AOT kernel. Uses
+# Fused Bayer demosaic + Stage-4 render AOT kernel. Uses
 # DNG_RENDER_STAGE4_AOT_TARGET (not AOT_TARGET) because the fused kernel
 # emits the final RGBA8 and must match Stage-4's strict_float form.
 add_custom_command(
@@ -202,7 +202,7 @@ add_custom_target(raw_bayer_fused_render_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT})
 
-# mem8 v3 T12.6: ARM A -- the yuv420 output variant of the fused kernel above.
+# The yuv420 output variant of the fused kernel above.
 # Emitted from the SAME generator binary via -g/-f, exactly like the Stage-4
 # yuv420 variants, so raw_bayer_fused_render itself stays byte-identical (its
 # hash is a pinned gate artifact). Unconditional and target-identical to its
@@ -270,7 +270,7 @@ add_custom_target(raw_linear_rgb_fused_render_yuv420_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
 
-# THE FUSED FAMILY, AS ONE NAME (mem8 v3 T12.6).
+# THE FUSED FAMILY, AS ONE NAME.
 #
 # runRenderStage4HalideAotFromDevice dispatches BOTH fused entries from the
 # same function, so anything that links one must link the other or it fails to
@@ -297,7 +297,7 @@ set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_linear_rgb_fused_render_aot_target
     raw_linear_rgb_fused_render_yuv420_aot_target)
 
-# P17 T11: generic-RAW fused normalize + X-Trans demosaic AOT kernel.
+# Generic-RAW fused normalize + X-Trans demosaic AOT kernel.
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic.h
     COMMAND raw_xtrans_demosaic_generator -g raw_xtrans_demosaic -f raw_xtrans_demosaic
@@ -309,7 +309,7 @@ add_custom_target(raw_xtrans_demosaic_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
 
-# P19 T7: generic-RAW linear-RGB normalize-only AOT kernel (no demosaic).
+# Generic-RAW linear-RGB normalize-only AOT kernel (no demosaic).
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize.h
     COMMAND raw_linear_rgb_normalize_generator -g raw_linear_rgb_normalize -f raw_linear_rgb_normalize
@@ -342,7 +342,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG
 # Sized decode (targetWidth): the box-filter-downscaling Stage4 variant that
 # averages the Stage3 source BEFORE the colour math. Emitted from the SAME
 # generator binary via -g/-f, so dng_render_stage4 itself stays byte-identical
-# (its output SHAs are pinned gate artifacts -- Gotcha #99). The post-average
+# (its output SHAs are pinned gate artifacts). The post-average
 # variant (dng_render_stage4_scaled) stays registered in DngRenderGenerator.cpp
 # for side-by-side measurement but is no longer emitted: nothing linked it.
 add_custom_command(
@@ -354,13 +354,13 @@ add_custom_command(
 add_custom_target(dng_render_scaled_preavg_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
 
-# T7 (2026-09-20): the yuv420 output variant of the pre-average SCALED kernel —
+# The yuv420 output variant of the pre-average SCALED kernel —
 # the missing cross of the geometry axis (above) with the format axis (below).
 # Halcyon requests yuv420 at max_dim=2800, so every RAW larger than that is a
 # scaled yuv420 request; without this archive the host had to refuse them all
 # (kRawErrKernelFailed / -208). Emitted from the SAME generator binary via
 # -g/-f, exactly like every variant around it, so dng_render_stage4 itself stays
-# byte-identical (its output SHAs are pinned gate artifacts — Gotcha #99).
+# byte-identical (its output SHAs are pinned gate artifacts).
 # Declared unconditionally, matching its RGBA8 sibling above; which family a
 # build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL at link time.
 add_custom_command(
@@ -372,10 +372,10 @@ add_custom_command(
 add_custom_target(dng_render_scaled_preavg_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
 
-# mem8 v3 T12: the yuv420 output variant of the non-split Stage-4 kernel
-# (arm B, Metal family). Emitted from the SAME generator binary via -g/-f,
+# The yuv420 output variant of the non-split Stage-4 kernel
+# (Metal family). Emitted from the SAME generator binary via -g/-f,
 # exactly like the scaled variants above, so dng_render_stage4 itself stays
-# byte-identical (its output SHAs are pinned gate artifacts — Gotcha #99).
+# byte-identical (its output SHAs are pinned gate artifacts).
 # Unconditional, matching dng_render_stage4 above: which of the two Stage-4
 # families a build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL, and the
 # format is decided by which entry the host calls — never by a kernel branch.
@@ -388,7 +388,7 @@ add_custom_command(
 add_custom_target(dng_render_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
 
-# Phase 14: Vulkan three-channel-split Stage4 generator (was Android-only; see
+# Vulkan three-channel-split Stage4 generator (was Android-only; see
 # the DNG_STAGE4_SPLIT_KERNEL note above).
 # Eliminates Tuple + dim(2) codegen that triggers Halide v21 SPIR-V R==G bug.
 if(DNG_STAGE4_SPLIT_KERNEL)
@@ -412,8 +412,8 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     add_custom_target(dng_render_android_probe_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
 
-    # mem8 v3 T12: the yuv420 output variant of the split Stage-4 kernel
-    # (arm B, Vulkan family). Same colour header and the SAME plane-write
+    # The yuv420 output variant of the split Stage-4 kernel
+    # (Vulkan family). Same colour header and the SAME plane-write
     # helper as the non-split variant above; the two differ only in where the
     # RGB comes from, which is the whole point of the shared helper.
     add_custom_command(
@@ -426,7 +426,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT})
 endif()
 
-# Phase 10 Sprint C1: MapPolynomial AOT (Stage 2 OpcodeList2 GPU).
+# MapPolynomial AOT (Stage 2 OpcodeList2 GPU).
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.h
     COMMAND dng_opcode_polynomial_generator -g dng_opcode_polynomial
@@ -463,7 +463,7 @@ endif()
 endif() # NOT DNG_CROSS_BUILD (AOT custom commands)
 
 # =============================================================================
-# T2 (2026-10-02 techdebt campaign): ONE declaration per AOT link family.
+# ONE declaration per AOT link family.
 #
 # Consumers: cmake/ffi.cmake (the shipped library's link list and
 # add_dependencies) and the statically linked test helpers in cmake/tests.cmake.

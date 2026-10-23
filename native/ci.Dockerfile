@@ -1,12 +1,12 @@
-# ceyx CI guard container -- Phase 1 of the four-phase CI migration.
+# ceyx CI guard container.
 #
 # WHAT THIS FILE IS FOR, precisely: it is the SINGLE SOURCE OF THE PINNED
 # IMAGE IDENTITY. `native/scripts/ci/guards.py` parses the `FROM` line below
 # and renders the `docker run` command string from it; nothing else in this
 # repo names an image. Change the digest here and both the local gate and
 # the CI step move together, because there is exactly one string and one
-# renderer producing it -- which is the property the Phase 1 contract asks
-# for. Two command strings that "agree by construction in the author's head"
+# renderer producing it -- which is the property the CI design requires.
+# Two command strings that "agree by construction in the author's head"
 # is the defect that requirement exists to remove.
 #
 # WHY A DIGEST AND NEVER A TAG: `python:3.11` is a MUTABLE POINTER. The
@@ -17,12 +17,10 @@
 # the bottom of this file and commit the diff -- deliberately a reviewed
 # edit, not an automatic resolution.
 #
-# WHY THIS IMAGE AND NOT `-slim`: probed, not assumed (evidence:
-# tmp/verify/impl-p1-docker/base-image-probe.txt and
-# base-image-probe-full.txt). `python:3.11-slim` has NO `git` binary, and
-# three of the guards shell out to git (`git ls-files` in
-# check_cmake_sources_tracked.py, and the ignore/tracked queries in
-# check_expected_additions.py and check_shell_prohibition.py), so on -slim
+# WHY THIS IMAGE AND NOT `-slim`: probed, not assumed. `python:3.11-slim`
+# has NO `git` binary, and two of the guards shell out to git (`git ls-files`
+# in check_cmake_sources_tracked.py, and the ignore/tracked queries in
+# check_expected_additions.py), so on -slim
 # they would fail for a reason that has nothing to do with the property they
 # guard -- a false red, which is as corrosive as a false green. The full
 # `python:3.11` image ships git 2.47.3. Using it as-is also means the gate

@@ -1,5 +1,5 @@
-// Phase 10 Sprint C3 — Stage 2 OpcodeList2 GPU bridge.
-// Phase 10 Sprint D-A — GPU pre-warm + persistent device-resident scratch.
+// Stage 2 OpcodeList2 GPU bridge, with GPU pre-warm and persistent
+// device-resident scratch.
 //
 // Intercepts dng_opcode_MapPolynomial (opcodeID = 8) in dng_opcode_list::Apply
 // and dispatches a Halide AOT kernel (dng_opcode_polynomial.a, GPU target).
@@ -43,12 +43,12 @@
 
 // M-6: dng_error_codes.h no longer needed here — DngOl2DispatchError removed,
 // dispatch failure now signaled via the per-decode OL2 error channel on
-// DecodeContext (plan Task 5, B1).
+// DecodeContext.
 #include <utility>
 
 #include "HalideBuffer.h"
 #include "HalideRuntime.h"
-// Mutex rework (plan Task 5): per-decode state container. DeviceHandoffState,
+// Per-decode state container. DeviceHandoffState,
 // WritebackTarget and the OL2 error channel all live on it now.
 #include "decode_context.h"
 #include "dng_halide_device.h"
@@ -134,8 +134,8 @@ bool ol2_prewarm_enabled() {
     return enabled;
 }
 
-// ol2_persistent_enabled: hardcoded true (Phase 10 Sprint E-F cleanup).
-// ol2_batched_enabled: hardcoded true (Phase 10 Sprint E-F cleanup).
+// ol2_persistent_enabled: hardcoded true.
+// ol2_batched_enabled: hardcoded true.
 
 // DNG_MAP_POLY_TIMING — DiagnosticConfig (observability only).
 // Kept as a call-site lazy cache to avoid touching hot path with a config
@@ -158,7 +158,7 @@ struct PolynomialTiming {
     double scatter_ms = 0.0;
     double handoff_publish_ms = 0.0;
     double dispatch_call_ms = 0.0;
-    // Phase 10 cold-path subdivision: precise timestamps so caller can split
+    // Cold-path subdivision: precise timestamps so caller can split
     // the dispatch_call window into pre_call_setup / kernel_func_entry /
     // buffer_setup / inner-stage gaps / kernel_func_exit / post_call_destructors.
     // Only meaningful when DNG_MAP_POLY_TIMING is enabled.
@@ -176,7 +176,7 @@ struct PolynomialTiming {
 std::atomic<bool> g_polynomial_first_seen{false};
 std::atomic<bool> g_polynomial3_first_seen{false};
 
-// Mutex rework (plan Task 5): the B1 error-channel globals (an
+// The error-channel globals (an
 // std::atomic<bool> plus a bare std::string whose own comment named
 // pipelineSingleFlightMutex as its protection) were deleted here. They are now
 // DecodeContext::ol2_dispatch_failed / ol2_dispatch_failure_msg, reached via
@@ -337,7 +337,7 @@ double prewarm_polynomial_kernel_once() {
     return prewarm_ms;
 }
 
-// A3 (plan Task 5): device-resident dst scratch, per decode.
+// Device-resident dst scratch, per decode.
 //
 // Was a process-global PersistentScratch pair (buffer + width/height + mutex).
 // It now lives on DecodeContext, so no mutex and no cross-decode resize can
@@ -561,7 +561,7 @@ bool run_polynomial3_kernel(dng_host &host,
     const size_t scratch_elems =
         static_cast<size_t>(width) * static_cast<size_t>(height) * 3;
 
-    // A2 (plan Task 5): poly3_scratch lives on the per-decode context, so no
+    // poly3_scratch lives on the per-decode context, so no
     // lock and no cross-decode resize can invalidate the pointer taken here.
     //
     // Null context = plain-dng_host caller (raw_render_params_builder.cpp's
@@ -817,17 +817,16 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
     const uint64_t key = (static_cast<uint64_t>(width) << 32) |
                          static_cast<uint64_t>(static_cast<uint32_t>(height));
 
-    // (Candidate A — P1) Pre-grow + page-touch the DeviceHandoffState scratch
+    // Pre-grow + page-touch the DeviceHandoffState scratch
     // vector so the first real run_polynomial3_kernel() call avoids the 144MB
     // page-fault zero-init that impl-instrument located as
-    // [MapPolynomialColdSubdivide] buffer_setup ≈ 249ms (see
-    // docs/logs/2026-05-27/Task_map_polynomial_coldpath_fix.md §2 Candidate A).
+    // [MapPolynomialColdSubdivide] buffer_setup ≈ 249ms.
     //
     // std::vector::resize default-inits to 0 for uint16_t, which already
     // commits and touches every page; the explicit std::memset(0) below makes
     // the intent durable against any future switch to uninitialised storage.
     //
-    // Plan Task 5: the scratch is per-decode now, so the pre-grow lands on
+    // The scratch is per-decode, so the pre-grow lands on
     // this decode's context. Plain-dng_host callers have none and simply skip
     // the pre-grow — run_polynomial3_kernel's local fallback still sizes
     // correctly, it just pays the page-fault cost this optimisation avoids.
@@ -841,13 +840,12 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
         std::memset(scratch.data(), 0, scratch.size() * sizeof(uint16_t));
     }
 
-    // Round 4 review M1: the early return below is AFTER the pre-grow, not
-    // before it. `warmed` is per-PROCESS, but plan Task 5 moved the resource it
-    // used to guard (poly3_scratch) to per-DECODE — so gating the pre-grow on
+    // The early return below is AFTER the pre-grow, not
+    // before it. `warmed` is per-PROCESS, but the resource it
+    // used to guard (poly3_scratch) moved to per-DECODE — so gating the pre-grow on
     // it meant only the first decode of a given (W,H) in the process got a
     // pre-grown scratch and every later decode re-paid the ~6-8ms 144MB
-    // zero-fill inside run_polynomial3_kernel (reproduced 3/3, see
-    // docs/logs/2026-09-03/round4-review.md). The gate now covers only what is
+    // zero-fill inside run_polynomial3_kernel (reproduced 3/3). The gate now covers only what is
     // genuinely once-per-process: the Metal PSO warm-up dispatch below.
     {
         std::lock_guard<std::mutex> lock(cache_mu);
@@ -856,7 +854,7 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
         }
     }
 
-    // W8/L-7: measured (docs/logs/2026-07-02/Task_w8_opcodelist2.md) that a
+    // Measured that a
     // fixed 256x256 identity dispatch warms the Metal pipeline state just as
     // effectively as dispatching at the actual image dimensions — the
     // generator schedule (DngOpcodePolynomial3Generator::schedule) has no
@@ -912,8 +910,8 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
     }
 }
 
-// M-6 / B1: public dispatch-failure query and clear functions. Per-decode as
-// of plan Task 5 — the flag they read and write lives on the caller's
+// Public dispatch-failure query and clear functions. Per-decode:
+// the flag they read and write lives on the caller's
 // DecodeContext. No context (plain dng_host) = nothing to clear and "no
 // failure recorded"; the set site makes that case loud (see N1 below).
 bool halide_stage2_ol2_dispatch_failed(dng_host &host) {

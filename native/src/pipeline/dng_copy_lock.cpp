@@ -1,14 +1,14 @@
 // dng_copy_lock.cpp — "Lock B": de-globalize Halide v21's device_copy_mutex.
-// R2-T2, parallel-decode campaign, 2026-09-05. See dng_copy_lock.h for the why.
+// See dng_copy_lock.h for the why.
 //
 // =============================================================================
-// MECHANISM (demonstrated by R2-T1, not hypothesised)
+// MECHANISM (demonstrated by an instrumented probe, not hypothesised)
 // =============================================================================
 // Halide declares halide_copy_to_host / halide_copy_to_device /
 // halide_buffer_copy WEAK. A strong definition compiled INTO
-// libdng_decoder_native.dylib displaces the archive's weak one: R2-T1's probe
+// libdng_decoder_native.dylib displaces the archive's weak one: the probe
 // flipped all three from "weak external" to "external" in `nm -m` and decoded
-// bit-identically (tmp/verify/r2t1-instrument-validation.txt §1). So NO
+// bit-identically. So NO
 // halide_runtime_fork/ copy and no llvm-objcopy --weaken are needed here.
 //
 // The three upstream bodies are preserved verbatim by calling the exported
@@ -39,18 +39,18 @@
 // =============================================================================
 // CONCURRENT-ENTRY SAFETY ANALYSIS — is each body safe on DISTINCT buffers?
 // (Halide v21.0.0 sources; device_interface.cpp / metal.cpp line numbers as
-//  audited in Halcyon/scripts/tmp/halide-audit/{device_interface,metal}_v21.cpp)
+//  audited against the Halide v21 device_interface.cpp and metal.cpp sources)
 // =============================================================================
 // 1. copy_to_host_already_locked (:30-54)
 //      Reads/writes ONLY buf's own fields (:31 device_dirty, :37 host_dirty,
 //      :50 set_device_dirty) and calls interface->impl->copy_to_host.
-//      -> halide_metal_copy_to_host (metal:813): MetalContextHolder (R1-T2's
-//         override, its own pool mutex, released before any Metal work),
+//      -> halide_metal_copy_to_host (metal:813): MetalContextHolder (the
+//         per-thread override in dng_metal_context.cpp, its own pool mutex, released before any Metal work),
 //         halide_metal_device_sync_internal(metal_context.queue, buffer) — a
 //         command buffer on THIS THREAD's queue, committed and waited on
 //         (metal:701-714) — then copy_memory() between this buffer's own host
 //         pointer and its own MTLBuffer contents. Every mutable object is either
-//         thread-local (the queue, post R1-T2) or buffer-local.
+//         thread-local (the queue, via the per-thread queue pool) or buffer-local.
 // 2. copy_to_device_already_locked (:154-205)
 //      Same shape; the one cross-buffer reach is halide_device_malloc (:176),
 //      which upstream already runs unlocked (see above). Metal's device_malloc
@@ -74,7 +74,7 @@
 //      above halide_buffer_copy). The omission is the ONE declared deviation
 //      from upstream, and the empty bodies above are why it is inert.
 // 5. debug_log_and_validate_buf (:87-126)
-//      An unexported internal, so it cannot be called from here. R2-T1's probe
+//      An unexported internal, so it cannot be called from here. The instrumented probe
 //      SKIPPED it; this TU instead REPLICATES it (validate_buf below) using the
 //      four exported error entry points it calls. The only thing not replicated
 //      is the debug() stream, which is compiled out unless the runtime is built
@@ -85,7 +85,7 @@
 //     stripe keyed on the buffer address serializes them exactly as before.
 //   * Nothing else was found. Allocation bookkeeping is malloc's and Metal's,
 //     and both are thread-safe; the dirty bits are per-buffer; the command queue
-//     is per-thread after R1-T2.
+//     is per-thread with the per-thread queue pool.
 //
 // KNOWN RESIDUAL, NOT FIXED HERE (declared, not hidden):
 //   a) halide_device_crop (:642), halide_device_slice (:672) and
@@ -112,8 +112,8 @@
 // std::mutex aborts.
 
 // CEYX_COPY_LOCK_DISABLED exists ONLY so an A/B control binary can be built from
-// this exact source tree with the change absent (the campaign's post-change bench
-// number is otherwise not comparable to R2-T1's, which was measured on a tree
+// this exact source tree with the change absent (the post-change bench
+// number is otherwise not comparable to the earlier probe's, which was measured on a tree
 // that still had LIBRAW_NOTHREADS). It is never defined by any CMake target;
 // the control build passes it in CMAKE_CXX_FLAGS on a private build dir. With it
 // defined this TU compiles to nothing and Halide's weak definitions win, i.e.

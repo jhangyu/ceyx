@@ -6,9 +6,8 @@ Redistributing those binaries carries the attribution obligations below.
 
 Full license texts live with each component; this file is an index, not a substitute.
 
-Completeness for LibRaw, RawSpeed, pugixml, zlib and libjpeg is confirmed by Phase 17
-Task 14 (see `docs/logs/2026-08-24/Task_P17_acceptance_report.md`) and is gated
-mechanically by `native/scripts/verify_raw_provenance.py`.
+Completeness for LibRaw, RawSpeed, pugixml, zlib and libjpeg is confirmed by the
+RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_provenance.py`.
 
 ## Adobe DNG SDK
 
@@ -35,8 +34,7 @@ mechanically by `native/scripts/verify_raw_provenance.py`.
 - Revision: `df226ea4178ccd74245f4f13c23adddfa01411c9`
 - License: dual-licensed LGPL-2.1 / CDDL-1.0; this project elects **LGPL-2.1**.
 - Linking: statically linked into `dng_decoder_native` (and the standalone
-  `libraw_smoke` CPU-only diagnostic binary) when
-  `-DDNG_ENABLE_GENERIC_RAW=ON` (default). LGPL-2.1 static linking requires
+  `libraw_smoke` CPU-only diagnostic binary) on every platform. LGPL-2.1 static linking requires
   making relinkable object files, or the complete corresponding source,
   available to recipients of the built library. The full LibRaw source at
   the pinned revision is retained (untracked, fetched by
@@ -119,11 +117,11 @@ mechanically by `native/scripts/verify_raw_provenance.py`.
   `native/third_party/libraw/LICENSE.LGPL` /
   `native/third_party/libraw/COPYRIGHT` for LibRaw's own
   bundling notice).
-- Build policy: dead code prior to Phase 19 W2 (compiled but entirely
+- Build policy: dead code before Foveon X3F support was enabled (compiled but entirely
   inside `#ifdef USE_X3FTOOLS`, never defined). `ENABLE_X3FTOOLS=ON` (set
   in `native/CMakeLists.txt`, see
   `native/third_party/libraw/PROVENANCE.md` "Foveon X3F
-  support (Phase 19 W2)") makes the LibRaw-cmake overlay define
+  support") makes the LibRaw-cmake overlay define
   `USE_X3FTOOLS`, so this code now ships live in `dng_decoder_native`.
   Permissive license; no source-offer obligation beyond what LibRaw's own
   entry already provides.

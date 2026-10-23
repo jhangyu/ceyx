@@ -1,11 +1,11 @@
 // dng_copy_lock.h — ceyx strong override of the Halide v21 device-copy entry
-// points (R2-T2, "Lock B", parallel-decode campaign 2026-09-05).
+// points ("Lock B").
 //
 // WHY: Halide v21 serializes halide_copy_to_host / halide_copy_to_device /
 // halide_buffer_copy behind ONE process-wide mutex (device_interface.cpp:28),
 // and on Metal that mutex is held across a GPU wait AND a bulk memcpy
 // (metal_v21.cpp:769 copy_to_device = copy_memory + commit/waitUntilCompleted;
-// :813 copy_to_host = commit/waitUntilCompleted + copy_memory). R2-T1 attributed
+// :813 copy_to_host = commit/waitUntilCompleted + copy_memory). An instrumented probe attributed
 // 79.00 ms/decode — 88.5 % of the post-Lock-A ARW residual — to waiting on it.
 //
 // WHAT THIS TU DOES: it provides STRONG definitions of the three entry points
@@ -16,7 +16,7 @@
 // analysis with upstream file:line evidence.
 //
 // Apple-only, behind the same guard as dng_metal_context.cpp: the safety
-// argument is specific to the Metal backend plus R1-T2's per-thread queue pool.
+// argument is specific to the Metal backend plus the per-thread queue pool.
 // On every other platform this TU compiles to nothing.
 
 #ifndef DNG_COPY_LOCK_H

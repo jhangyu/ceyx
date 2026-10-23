@@ -17,7 +17,7 @@
 // ---------------------------------------------------------------------------
 // PipelineConfig — single source of truth for runtime env switches.
 //
-// Categories (Phase 11 architecture cleanup, Round 1 P1):
+// Categories:
 //   1. RouteConfig:
 //        Production-relevant kill-switches and routing toggles. Default ON;
 //        flip OFF to take a fallback path. Read at decode entry.
@@ -66,7 +66,7 @@ struct PipelineConfig {
     bool fused_demosaic_warp = true;
     bool stage3_stage4_device_handoff = true;
     bool stage2_stage4_device_handoff = true;
-    // Phase 10 Sprint C3: enable Halide GPU dispatch for Stage 2 OpcodeList2
+    // Enable Halide GPU dispatch for Stage 2 OpcodeList2
     // MapPolynomial. dng_opcodelist2_halide.cpp consults
     // PipelineConfig::stage2Opcodelist2HalideEnabled() for the canonical value
     // (see source-of-truth: dng_pipeline_config.h comment there).
@@ -82,7 +82,7 @@ struct PipelineConfig {
   // Default area-task thread count used when DNG_AREA_THREADS is unset / <= 0.
   // Named constant so the production decode path and the test harness
   // (test_decode.cpp kOptimizedAreaThreads) cannot drift apart.
-  // Q3a (Round 2 perf diag): this is a fixed upper bound for the largest
+  // This is a fixed upper bound for the largest
   // supported device tier, not a target — ConcurrentDngHost::
   // PerformAreaTaskThreads() (concurrent_dng_host.h) clamps whatever value
   // resolves here (or via DNG_AREA_THREADS) down to
@@ -90,19 +90,19 @@ struct PipelineConfig {
   // cores never over-provision std::async workers per decode.
   static constexpr uint32_t kDefaultAreaThreads = 20;
 
-  // Mutex rework (plan Task 4): address space reserved per DecodeContext for
+  // Address space reserved per DecodeContext for
   // its bump arena (decode_context.h). RESERVED, not resident — pages arrive
   // on first touch (MAP_ANON / MEM_RESERVE|MEM_COMMIT), so an over-generous
   // reserve costs nothing at rest.
   //
-  // Arithmetic (recorded here because Task 6's slot count and the §6.3 memory
+  // Arithmetic (recorded here because the slot count and the memory
   // disclosure both consume it). Sizing frame = 12000 x 9000 = 108,000,000 px,
   // chosen to cover the largest still formats we intend to support (100 MP
   // medium format is 11656 x 8742) with margin:
   //   Stage-3 workspace  W*H*3 uint16 = 108e6 * 6 = 648,000,000 B
   //   Stage-4 RGBA strip W*H*4 uint8  = 108e6 * 4 = 432,000,000 B
   //   subtotal                                   = 1,080,000,000 B
-  //   + 64-byte alignment padding and Task 5 headroom
+  //   + 64-byte alignment padding and headroom
   //   round up to 1.5 GiB                        = 1,610,612,736 B
   // A decode whose frame exceeds this gets nullptr from arena.allocate() and
   // takes its existing allocation-failure path; the arena never grows, because
@@ -110,9 +110,8 @@ struct PipelineConfig {
   static constexpr size_t kDecodeArenaReserveBytes =
       static_cast<size_t>(1536) * 1024 * 1024;
 
-  // Mutex rework (plan Task 6, R7): non-arena state that a DecodeContext owns
-  // and that therefore multiplies with the slot count. Folded in from the
-  // Round 4 review item L1 (docs/logs/2026-09-03/round4-review.md, LOW):
+  // Non-arena state that a DecodeContext owns
+  // and that therefore multiplies with the slot count:
   //   stage2_device_dst    W*H uint16   Metal DEVICE memory = 48 MB @6000x4000
   //   handoff.poly3_scratch W*H*3 uint16 host, zero-filled  = 144 MB @6000x4000
   // Unlike the arena these are resident the moment they are sized, not reserved
@@ -120,9 +119,9 @@ struct PipelineConfig {
   static constexpr size_t kDecodePerSlotNonArenaBytes =
       static_cast<size_t>(192) * 1024 * 1024;
 
-  // --- Slot-count derivation (R4 item 1, rulings r-1 and r-6) --------------
+  // --- Slot-count derivation ------------------------------------------------
   //
-  // THE USER SETTING IS THE ONLY AUTHORITY. Ruling r-6 is explicit: no code
+  // THE USER SETTING IS THE ONLY AUTHORITY. The user ruling is explicit: no code
   // path may impose a memory- or CPU-derived limit on the configured decode
   // lane width. Everything in this section is therefore ADVISORY — a
   // RECOMMENDATION the host may display, never a clamp anything applies.
@@ -138,12 +137,10 @@ struct PipelineConfig {
   // old figure: the 1.5 GiB arena is RESERVED address space (MAP_ANON /
   // MEM_RESERVE), not resident memory, so charging it against a RAM budget
   // over-counted a slot's true residency by roughly 3x.
-  //
-  // Full write-up: docs/logs/2026-09-05/slot-memory-rederivation.md.
 
   // Allocation-sanity bound, NOT a parallelism policy and NOT a memory policy.
   // Its only job is to stop a typo'd or hostile request (10^9) from attempting
-  // 10^9 DecodeContext constructions. Ruling r-6 requires this to be >= the
+  // 10^9 DecodeContext constructions. The user ruling requires this to be >= the
   // host slider's maximum so it can never bite inside the range the user can
   // actually select: Halcyon's kMaxDecodeLaneWidth is 8, this is 16.
   static constexpr size_t kAbsoluteMaxDecodeSlots = 16;

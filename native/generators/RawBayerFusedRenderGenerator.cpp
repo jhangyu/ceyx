@@ -15,8 +15,7 @@
 // dng_render_stage4_expr.h and is called by both this generator and
 // DngRenderStage4, so a future colour-science fix cannot land in one and miss
 // the other. That extraction was proven inert: dng_render_stage4.a is
-// byte-identical across it (SHA-256 frozen before, compared after -- see
-// native/tests/tmp/t20-05c-extraction-prereg.txt). Likewise the demosaic taps
+// byte-identical across it (SHA-256 frozen before, compared after). Likewise the demosaic taps
 // come from build_demosaic_expr() in dng_halide_utils.h, the same helper the
 // two-stage kernel uses.
 // The only thing this file contributes is the SEAM and the SCHEDULE.
@@ -106,7 +105,7 @@ public:
 
     // --- render side, sliced verbatim from DngRenderGenerator.cpp ---
     Input<float> src_scale{"src_scale"};            // usually 1 / 65535
-    // Fused EXIF orientation (productionization plan §1.1, T7b affine form).
+    // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
     // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
@@ -247,7 +246,7 @@ public:
 };
 
 // =============================================================================
-// mem8 v3 T12.6 -- ARM A: the yuv420 OUTPUT VARIANT of the fused kernel.
+// The yuv420 OUTPUT VARIANT of the fused kernel.
 //
 // WHY A SECOND CLASS AND NOT A GeneratorParam: a Halide generator cannot switch
 // output ARITY on a GeneratorParam, and yuv420 is three outputs where RGBA8 is
@@ -274,7 +273,7 @@ public:
 //
 // TYPE RULES, both load-bearing and both paid for on device this campaign:
 //   (a) 304e3abd -- never birth a colour channel in an 8/16-bit type on the
-//       yuv420 path. The channel is born int32 in generate() (ARCH2-A), and
+//       yuv420 path. The channel is born int32 in generate(), and
 //       the ONLY narrow type on the path is the uint8 plane store itself,
 //       which is never an arithmetic operand.
 //
@@ -287,10 +286,9 @@ public:
 //       at the CONSUMER does not undo a birth that already happened at the
 //       PRODUCER. dng_render_stage4_expr.h ended in cast<uint8_t>(...), so the
 //       channel was in fact born uint8 and then widened, which is exactly the
-//       shape the rule forbids. The reasoning-only verification recorded as
-//       "C7 UNVERIFIED" in native/tests/tmp/t126/t126-baton.md reached the
+//       shape the rule forbids. A reasoning-only verification reached the
 //       wrong answer for this reason; the rule is now satisfied structurally.
-//   (b) T22/T20 -- a Func materialised at a GPU loop level becomes a Workgroup
+//   (b) a Func materialised at a GPU loop level becomes a Workgroup
 //       array and this driver miscompiles it below 32 bits, silently. NOTHING
 //       is staged here on the GPU path (schedule_yuv420_planes has no
 //       compute_at, and `normalized` -- which IS 32-bit by rule (b) already --
@@ -391,7 +389,7 @@ public:
         // THE SEAM, identical to the sibling's: the render reads the demosaic
         // directly, so no Stage-3 intermediate exists on this route either.
         //
-        // T12.6-fix: this calls the EXPR form of the colour body, NOT the
+        // This calls the EXPR form of the colour body, NOT the
         // Tuple-Func form its rgba8 sibling uses. That is the whole fix, and
         // it is a conformance change rather than a platform guard -- both
         // backends get this identical shape.
@@ -400,8 +398,7 @@ public:
         // per output pixel is miscompiled on this project's Vulkan driver.
         // This class shipped that shape for exactly one round and it was wrong
         // on device by up to 137 levels on 12-14% of every plane, while being
-        // byte-perfect on Metal -- see native/tests/tmp/t126/android-vk5.txt
-        // and the D2 note in ceyx_yuv420_write.h:69-84. The split Stage-4
+        // byte-perfect on Metal -- see the D2 note in ceyx_yuv420_write.h:69-84. The split Stage-4
         // family had already hit this and had already been fixed this way; the
         // fused kernel simply had to conform to the same rule.
         Expr enc_r, enc_g, enc_b;
@@ -423,8 +420,8 @@ public:
             look_has_table, look_has_encoding,
             enc_r, enc_g, enc_b);
 
-        // ARCH2-A: THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
-        // T12.6 root-cause fix and it is a PORT, not an invention -- the split
+        // THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
+        // root-cause fix and it is a PORT, not an invention -- the split
         // Stage-4 family already births int32 at
         // dng_render_stage4_split_expr.h:432-436, and its yuv420 arm is
         // byte-exact against the host-forward control on device while this one

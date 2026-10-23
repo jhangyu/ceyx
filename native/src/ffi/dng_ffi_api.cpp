@@ -12,12 +12,12 @@
 #include "dng_pipeline.h"
 // R4 item 1: kAbsoluteMaxDecodeSlots + the advisory recommendation helpers.
 #include "dng_pipeline_config.h"
-// R1-T1 (GPU copy-elimination C3): the render-parameter upload cache counters
+// The render-parameter upload cache counters
 // behind ceyx_debug_render_parameter_cache_counters below, and the declaration
 // of that probe itself.
 #include "raw_ffi_api.h"
 #include "render_parameter_upload_cache.h"
-// R2-T1 (GPU copy-elimination C1): the persistent device arena counters behind
+// The persistent device arena counters behind
 // ceyx_debug_persistent_device_arena_counters below.
 #include "raw_persistent_device_arena.h"
 // Memory-reclamation campaign M1: funnel step 3 (backend device-memory release).
@@ -30,16 +30,16 @@
 #include "heap_page_return.h"
 
 // ---------------------------------------------------------------------------
-// W7 (M-11): rgb_to_rgba_neon RETIRED. WP1 phase 3: pipeline.rgba_ptr is
+// rgb_to_rgba_neon is RETIRED. pipeline.rgba_ptr is
 // unconditionally set now, so the FFI layer takes the RGBA buffer as-is.
-// G2 (Round 2): BOTH platforms now write RGBA8
+// BOTH platforms now write RGBA8
 // in-kernel (alpha=255) — the Android planar→RGBA host repack is retired.
 // The ~96 MB RGBA buffer is pool-backed (checkout-style pool in
 // dng_pipeline.cpp) to avoid page-faults on warm decodes.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// R3-3: VkPipelineCache persistence bridge (Android/Vulkan only).
+// VkPipelineCache persistence bridge (Android/Vulkan only).
 // The implementation lives in the Halide Vulkan runtime fork
 // (native/halide_runtime_fork/, CMake option DNG_VK_PIPELINE_CACHE). The
 // symbols are referenced WEAK so this file still links when the fork is not
@@ -136,7 +136,7 @@ CEYX_FFI_EXPORT int32_t dng_decoder_pipeline_cache_status(void) {
   return -1;  // unsupported on this build
 }
 
-// WP5: the two allocating full-resolution decode entries and their shared body
+// The two allocating full-resolution decode entries and their shared body
 // are DELETED. They were this library's only routes that allocated RGBA output.
 // Callers use ceyx_decode_into_buffer (ceyx_decode_into.h), which writes into a
 // buffer the caller owns.
@@ -146,7 +146,7 @@ CEYX_FFI_EXPORT int32_t dng_decoder_warmup_for_size(int32_t width, int32_t heigh
     return -1;
   }
   const int32_t rc = dng_pipeline_warmup_for_size(width, height) ? 0 : -2;
-  // R3-3: warmup compiles all production pipelines — persist them so the
+  // Warmup compiles all production pipelines — persist them so the
   // NEXT launch skips compilation. Save failure never fails the warmup.
   dngAutoSaveVkPipelineCache();
   return rc;
@@ -204,7 +204,7 @@ CEYX_FFI_EXPORT void dng_free_buffer(uint8_t *buffer) {
 CEYX_FFI_EXPORT void dng_free_result(DngResult *result) {
   if (!result)
     return;
-  // WP5: frees ONLY the struct. It deliberately does NOT touch rgba_data.
+  // Frees ONLY the struct. It deliberately does NOT touch rgba_data.
   //
   // This is not an omission, it is the ownership rule. With every allocating
   // decode entry deleted, result->rgba_data is ALWAYS a pointer the CALLER
@@ -222,7 +222,7 @@ CEYX_FFI_EXPORT void dng_free_result(DngResult *result) {
   std::free(result);
 }
 
-// WP5: the standalone RGBA free entry and the native pool's checked-out gauge
+// The standalone RGBA free entry and the native pool's checked-out gauge
 // are DELETED with the pool they served. The process-wide "nothing leaked"
 // gauge they backed is now CeyxNativeBufferPool.debugTotalLiveAddresses on the
 // Dart side, which counts live addresses across every isolate -- strictly more
@@ -282,7 +282,7 @@ CEYX_FFI_EXPORT int64_t dng_decode_recommendation_class_pixels(int32_t index) {
 }
 
 // ---------------------------------------------------------------------------
-// R1-T1 — C3 render-parameter upload cache probe.
+// Render-parameter upload cache probe.
 //
 // Debug/probe surface only (see the contract comment in raw_ffi_api.h): not
 // Dart-visible, nothing added to DngResult. The counters are process-wide
@@ -303,15 +303,15 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_render_parameter_cache_counters(
 }
 
 // ---------------------------------------------------------------------------
-// R2-T1 — C1 persistent device arena probe.
+// Persistent device arena probe.
 //
 // Debug/probe surface only (see the contract comment in raw_ffi_api.h): not
-// Dart-visible, nothing added to DngResult. Process-wide totals; AC1 reads the
-// allocation-count delta, the growth count separately (a growth event must stay
-// visible instead of failing AC1), and the binding count as the guard against
+// Dart-visible, nothing added to DngResult. Process-wide totals; the first-decode
+// check reads the allocation-count delta, the growth count separately (a growth
+// event must stay visible instead of failing that check), and the binding count as the guard against
 // an allocation delta of 0 produced by an arena that never ran.
 //
-// Null-pointer convention (round-1 handoff): any out-pointer may be null and is
+// Null-pointer convention: any out-pointer may be null and is
 // then skipped; -1 only when all five are null.
 // ---------------------------------------------------------------------------
 
@@ -346,7 +346,7 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_persistent_device_arena_counters(
 }
 
 // ---------------------------------------------------------------------------
-// T1 (mem8 SR-1) — arena idle release.
+// Arena idle release.
 //
 // ceyx_native_idle_shrink is THE ONE NATIVE IDLE FUNNEL: every native
 // idle-release subsystem is reached through this single export rather than
@@ -382,7 +382,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor,
   const ceyx::RawArenaShrinkOutcome outcome =
       ceyx::raw_persistent_device_arena_shrink_to_lane_floor(clamped_floor);
 
-  // Step 2: DNG decode contexts (mem8 T3, SR-6), INSIDE this funnel rather
+  // Step 2: DNG decode contexts, INSIDE this funnel rather
   // than beside it — a second export for DNG idle release would be the
   // defect, not the feature.
   //
@@ -432,7 +432,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor,
 
   // Step 5 (Layer B): cold live pages to the OS, content preserved. LAST: it
   // moves what the steps above did not free. Outcome counted, never a constant.
-  // A debug-only env toggle skips it (spec §9.1 Windows gate collision): the
+  // A debug-only env toggle skips it: the
   // Layer-A residency cases need a funnel that does not empty the working set.
   // Skipped = no OS call, no outcome counter, "skipped_debug" in the line below.
   const bool cold_skipped = ceyx::cold_handoff_skipped_for_debug();
@@ -511,7 +511,7 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_idle_funnel_counters(
 }
 
 // ---------------------------------------------------------------------------
-// T3 — DNG slot residency probe. Debug/probe surface only: not Dart-visible,
+// DNG slot residency probe. Debug/probe surface only: not Dart-visible,
 // nothing added to DngResult.
 //
 // SCOPE HONESTY (SR-6, OQ-3): these numbers describe the MECHANISM. No DNG
@@ -560,7 +560,7 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_dng_slot_residency_counters(
 }
 
 // ---------------------------------------------------------------------------
-// T1 — arena idle-release probe. Debug/probe surface only (see the contract
+// Arena idle-release probe. Debug/probe surface only (see the contract
 // comment in raw_ffi_api.h): not Dart-visible, nothing added to DngResult.
 //
 // Null-pointer convention, as above: any out-pointer may be null and is then

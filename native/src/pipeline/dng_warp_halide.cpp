@@ -446,7 +446,7 @@ bool copyHalideOutputToHost(Buffer<uint16_t>& dst_buf) {
     return true;
 }
 
-// T4-A: zero-filled coord buffer for the warp ABI placeholder.
+// Zero-filled coord buffer for the warp ABI placeholder.
 //
 // Mutex rework (2026-09-03, B2): was a single shared, growable static buffer
 // (three file statics for pointer/size/allocation-origin, plus a mutex) whose
@@ -832,7 +832,7 @@ bool demosaic_warp_rectilinear_halide(const uint16_t* src_bayer,
 }
 
 #if defined(__ANDROID__)
-// W7-C T9 (Gotcha #62): lazy-zero scratch for warmup dummy buffers. mmap
+// Lazy-zero scratch for warmup dummy buffers. mmap
 // MAP_ANON gives zero-pages committed only on first touch (the Halide H2D
 // upload), avoiding std::vector(N,0)'s eager full-buffer memset. munmap (or
 // free for the calloc fallback) releases on scope exit.
@@ -900,7 +900,7 @@ void dng_demosaic_warp_prewarm_for_size(int width, int height) {
     const size_t bayerElems = static_cast<size_t>(width) * static_cast<size_t>(height);
     const size_t rgbElems = bayerElems * 3u;
 
-    // Gotcha #62: std::vector(N, 0) eager value-inits trivially-constructible
+    // std::vector(N, 0) eager value-inits trivially-constructible
     // elements (~bayer 49MB + dst 146MB here = ~1.9s of pure zero-fill memset
     // for the 6048x4024 case). The dummy content is irrelevant (output
     // discarded); the GPU only needs a readable buffer to H2D-upload. mmap
@@ -910,7 +910,7 @@ void dng_demosaic_warp_prewarm_for_size(int width, int height) {
     LazyZeroBuf dummy_bayer(bayerElems * sizeof(uint16_t));
     LazyZeroBuf dummy_dst(rgbElems * sizeof(uint16_t));
 
-    // Crash-attribution markers (T5b): let the on-device log pinpoint which
+    // Crash-attribution markers: let the on-device log pinpoint which
     // prewarm stage faulted if the GPU pipeline build throws.
     std::fprintf(stderr, "[Warmup] s3 begin %dx%d\n", width, height);
     std::fflush(stderr);
@@ -984,7 +984,7 @@ bool apply_warp_rectilinear_to_image(dng_host& host,
 }
 
 // ---------------------------------------------------------------------------
-// Phase 8.2.1 Path D — async dispatch/finish for Stage3 latency hiding.
+// Async dispatch/finish for Stage3 latency hiding.
 //
 // Splits the fused demosaic+WarpRectilinear AOT call so the caller can run
 // CPU-only work (e.g. dng_image allocation, Stage4 prep) while the Metal
@@ -1103,7 +1103,7 @@ bool demosaic_warp_rectilinear_halide_finish(DemosaicWarpHalideHandle* handle) {
 
 #if defined(__ANDROID__)
     // C0 diagnostic: split the readback into device_sync (GPU compute wait)
-    // vs copy_to_host (pure D2H transfer). NOTE (Gotcha #70): inserting an
+    // vs copy_to_host (pure D2H transfer). NOTE: inserting an
     // explicit device_sync here moves GPU compute time out of copy_to_host
     // and into sync_wait, so these numbers are a *diagnostic decomposition*,
     // not a production baseline. The fused kernel is a single Halide AOT entry

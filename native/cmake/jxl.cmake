@@ -29,7 +29,7 @@ if(CEYX_ENABLE_JXL)
     # Arch-suffixed dists first, then the historical unsuffixed path -- the
     # macOS CI builds arm64 natively and cross-compiles x86_64 on the SAME
     # runner (macos_build.yml:83-101), and a shared tree must not have one arch
-    # clobber the other (fetch_heif_deps.sh:38-48).
+    # clobber the other.
     set(JXL_DIST_HINTS "${THIRD_PARTY_DIR}/libjxl-dist")
     if(APPLE AND CMAKE_OSX_ARCHITECTURES)
         set(JXL_DIST_HINTS "")
@@ -38,7 +38,7 @@ if(CEYX_ENABLE_JXL)
         endforeach()
         list(APPEND JXL_DIST_HINTS "${THIRD_PARTY_DIR}/libjxl-dist")
     elseif(WIN32)
-        # Committed dist (Task 6), for the same reason as heif-dist-windows:
+        # Committed dist, for the same reason as heif-dist-windows:
         # no machine in this project can produce Windows binaries locally. It
         # is the ONLY hint -- letting the search fall through to a Mach-O dist
         # left behind by a developer would surface as a link error naming the

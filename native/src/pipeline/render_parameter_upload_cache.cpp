@@ -1,6 +1,5 @@
 // render_parameter_upload_cache.cpp — C3 implementation. See
-// native/include/render_parameter_upload_cache.h for the design and the plan
-// references (docs/logs/2026-09-11/plan-gpu-copy-elimination.md §5).
+// native/include/render_parameter_upload_cache.h for the design.
 //
 // PLATFORM SHAPE: the Metal body below is guarded by
 // `#if defined(__APPLE__)`, exactly as
@@ -219,11 +218,11 @@ void *RenderParameterUploadCache::ensure_buffer_uploaded(
 RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   // No Metal device means no cache; nullptr is a legal answer everywhere.
   //
-  // R2.5 item 2 (first-decode gap, same root cause as the arena's AC1 defect):
+  // First-decode gap (same root cause as the arena's null-device defect):
   // the device is created lazily inside the first kernel dispatch, i.e. LATER
   // in the decode than this gate. Gating on the plain accessor therefore
   // answered "no cache" on a lane's very FIRST decode, so that decode uploaded
-  // all twelve parameters uncached — invisible to AC5, which measures
+  // all twelve parameters uncached — invisible to the check that measures
   // post-warmup deltas, but one whole upload set per lane. ensure_created()
   // does what this decode was going to do moments later anyway.
   if (metal_shared_device_handle_ensure_created() == nullptr) return nullptr;

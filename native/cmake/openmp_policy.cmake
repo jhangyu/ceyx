@@ -3,7 +3,7 @@
 # WHY THIS FILE EXISTS (2026-09-12, CI run 34697591379, Windows leg red).
 # CEYX_ENABLE_DESKTOP_OPENMP is a PROJECT-WIDE POLICY, but it used to be
 # computed deep inside cmake/tests.cmake, nested in two unrelated guards
-# (`if(NOT DNG_HOST_GENERATORS_ONLY)` -> `if(DNG_ENABLE_GENERIC_RAW)`), and
+# (`if(NOT DNG_HOST_GENERATORS_ONLY)`), and
 # tests.cmake is included LAST by native/CMakeLists.txt. Its first CONSUMER,
 # the Windows OpenMP-runtime staging block in cmake/heif.cmake, is included
 # EARLIER. So at heif.cmake time the variable did not exist yet, CMake
@@ -12,7 +12,7 @@
 # missing runtime -- was silently skipped. The result was a green build whose
 # dng_decoder_native.dll imports libomp140.x86_64.dll while that DLL was
 # never staged or shipped: an artifact that cannot load on a user's machine.
-# The import-closure gate (WI-4) caught it, which is the gate working as
+# The import-closure gate caught it, which is the gate working as
 # designed; this file removes the cause.
 #
 # Two structural rules follow from that incident, and both are enforced
@@ -34,7 +34,7 @@
 # User ruling: OpenMP ON for desktop (macOS/Linux/Windows), OFF for mobile
 # (iOS/Android) per the P17 five-platform policy.
 #
-# OMP-CROSS-FIX (2026-09-01, moved here verbatim from cmake/tests.cmake):
+# Moved here verbatim from cmake/tests.cmake:
 # this used to also gate OFF on DNG_CROSS_BUILD, on the premise that
 # "cross-compiling" implies "cannot build/link OpenMP for the target arch".
 # That premise is false for this project's ONLY DNG_CROSS_BUILD=ON desktop leg
@@ -55,7 +55,7 @@
 # compiled out: RawSpeed3's FujiDecompressor `#pragma omp parallel` plus
 # LibRaw's remaining `#pragma omp parallel for` loops. NOTE: LibRaw's Fuji
 # strip decode (src/decoders/fuji_compressed.cpp) no longer depends on OpenMP
-# at all -- round-2 patch 09 (2026-08-28) replaced its OpenMP branch with an
+# at all -- LibRaw patch 09 replaced its OpenMP branch with an
 # unconditional std::thread pool on every platform, so the Fuji path stays
 # parallel even on mobile and any OpenMP-less toolchain.
 if(ANDROID OR IOS)

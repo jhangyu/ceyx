@@ -1,13 +1,12 @@
 #pragma once
 
-// Native EXIF orientation pass (native-rotation spec, Task 1, Design C).
+// Native EXIF orientation pass.
 //
-// CEYX_ORIENT_ORACLE_ONLY (productionization plan Task 9): as of Task 9 the
-// declarations below are TEST-ONLY. The implementation TU that used to back
+// CEYX_ORIENT_ORACLE_ONLY: the declarations below are TEST-ONLY. The implementation TU that used to back
 // them (`ceyx_orient.cpp`) moved to `native/tests/oracle/ceyx_orient_oracle.cpp`
 // and no longer ships in `libdng_decoder_native`/the production dylib — every
 // production decode route fuses orientation into the GPU Stage4 kernel
-// instead (spec D1). What survives here is the CPU reference oracle that
+// instead. What survives here is the CPU reference oracle that
 // gate tests (`test_ceyx_orient`, `test_stage4_oriented`) byte-compare the
 // fused GPU output against, plus the `CeyxOrientError` enum, which outlives
 // the function because -402/-403 remain live production error codes returned
@@ -19,8 +18,8 @@
 // Pure 8-case EXIF orientation transform over an RGBA8 buffer. This TU has
 // NO dependency on Halide, the DNG SDK, LibRaw, or any other ceyx header, so
 // it compiles and links in milliseconds standalone and is reusable as both
-// the CPU fallback path (ceyx_decode_into_buffer_oriented, Task 2, REMOVED in
-// Task 9) and the GPU-strided design's CPU reference oracle.
+// the former CPU fallback path (ceyx_decode_into_buffer_oriented, since
+// removed) and the GPU-strided design's CPU reference oracle.
 //
 // Semantics mirror Halcyon's lib/services/image_pipeline/exif_orientation.dart
 // table exactly: quarter-turns-clockwise are applied FIRST, then a horizontal
@@ -53,13 +52,13 @@ extern "C" {
 enum CeyxOrientError {
   kCeyxOrientErrBadArgs  = -401,
   kCeyxOrientErrOverlap  = -402,
-  // Productionization plan section 1.6 (Task 2). The GPU Stage4 kernel returned
+  // The GPU Stage4 kernel returned
   // non-zero, or copy_to_host() returned non-zero, on an oriented dispatch.
   // Outlives ceyx_orient_rgba: the enum stays after the CPU pass is deleted.
   kCeyxOrientErrKernel   = -403,
 };
 
-/// CEYX_ORIENT_ORACLE_ONLY — see the file header. Test-only after Task 9.
+/// CEYX_ORIENT_ORACLE_ONLY — see the file header. Test-only.
 ///
 /// Applies EXIF orientation 1..8 to an RGBA8 frame of width x height pixels.
 ///
@@ -84,9 +83,9 @@ CEYX_FFI_EXPORT int32_t ceyx_orient_rgba(const uint8_t *src, uint8_t *dst,
                                          int32_t *out_width,
                                          int32_t *out_height);
 
-/// CEYX_ORIENT_ORACLE_ONLY — see the file header. Test-only after Task 9.
+/// CEYX_ORIENT_ORACLE_ONLY — see the file header. Test-only.
 /// Production call sites use `ceyx_orientation_transposes_inline` below
-/// instead (it survives Task 9's deletion of the implementing TU).
+/// instead (it does not depend on the oracle TU).
 ///
 /// True (1) when exif_orientation swaps width and height (5, 6, 7, 8);
 /// false (0) for every other int, including values outside 1..8.
@@ -95,17 +94,17 @@ CEYX_FFI_EXPORT int32_t ceyx_orientation_transposes(int32_t exif_orientation);
 #ifdef __cplusplus
 } // extern "C"
 
-// R-1 consolidation (Round 2 parking-lot): header-only helper mirroring the
+// Header-only helper mirroring the
 // same 8-way EXIF transpose predicate as ceyx_orientation_transposes() above.
 // Deliberately NOT a call to that function: ceyx_orientation_transposes is
-// defined in ceyx_orient.cpp, which Phase 4 deletes; this header outlives it,
-// so pipeline call sites route through this inline instead of the doomed TU.
+// defined in the test-only oracle TU; pipeline call sites route through this
+// inline instead so production code never links that TU.
 // Behavior must stay identical to `o >= 5 && o <= 8`.
 static inline bool ceyx_orientation_transposes_inline(int32_t exif_orientation) {
   return exif_orientation >= 5 && exif_orientation <= 8;
 }
 
-// T7b: affine coefficients for the fused GPU Stage4 orientation permutation.
+// Affine coefficients for the fused GPU Stage4 orientation permutation.
 //
 // The Stage4 kernels no longer decide anything about orientation. They receive
 // six int32 scalars and evaluate only
@@ -119,13 +118,11 @@ static inline bool ceyx_orientation_transposes_inline(int32_t exif_orientation) 
 //
 // Why the decision moved here: two in-kernel formulations of the same
 // permutation mis-lowered on Adreno 750 / Vulkan while their CPU controls were
-// 8/8 correct -- F-T6-1 (8-way `select` equality chain; CSE collapse across
-// duplicate arm values) and F-T8-1 (branch-free flags; every orientation with
+// 8/8 correct -- an 8-way `select` equality chain (CSE collapse across
+// duplicate arm values) and branch-free flags (every orientation with
 // >= 1 flag set behaved as if more were set, consistent with
-// cast<int32_t>(bool) lowering to selects internally). See
-// docs/logs/2026-09-07/Task_t6_android_device_gate.md and
-// Task_t8_android_device_gate.md. Host arithmetic was never in doubt in either
-// gate, so the branch belongs here and the kernel keeps only multiply-add.
+// cast<int32_t>(bool) lowering to selects internally). Host arithmetic was
+// never in doubt in either case, so the branch belongs here and the kernel keeps only multiply-add.
 //
 // `out` receives {a_x, b_x, c_x, a_y, b_y, c_y} in that order -- the same order
 // the kernels declare the inputs, immediately after src_scale. uw/uh are the
@@ -134,8 +131,8 @@ static inline bool ceyx_orientation_transposes_inline(int32_t exif_orientation) 
 // ceyx_orient_rgba's "invalid -> 1".
 //
 // Header-only on purpose: like ceyx_orientation_transposes_inline above, this
-// must survive Phase 4's deletion of ceyx_orient.cpp, so it takes no link
-// dependency on that TU.
+// must not depend on the test-only oracle TU, so it takes no link
+// dependency on it.
 static inline void ceyx_orient_affine_coeffs(int32_t exif_orientation,
                                              int32_t uw, int32_t uh,
                                              int32_t out[6]) {

@@ -1,11 +1,10 @@
 # pipeline.cmake - dng_sdk and the dng_decoder_native source set
 #
-# Extracted verbatim from native/CMakeLists.txt (pre-split lines 271-397)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# Extracted verbatim from native/CMakeLists.txt. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
 # =============================================================================
-# Phase 14: dng_sdk, dng_decoder_native, and test targets are skipped when
+# dng_sdk, dng_decoder_native, and test targets are skipped when
 # building only host-side generators (Stage 1 of cross-compile).
 # =============================================================================
 if(NOT DNG_HOST_GENERATORS_ONLY)
@@ -16,7 +15,7 @@ file(GLOB_RECURSE DNG_SOURCES "${DNG_SDK_DIR}/*.cpp")
 list(REMOVE_ITEM DNG_SOURCES "${DNG_SDK_DIR}/dng_xmp_sdk.cpp" "${DNG_SDK_DIR}/dng_xmp.cpp")
 
 # Halide-accelerated bridge implementations (Stage3 demosaic, warp, Stage4 render).
-    # W6 H-3: bridge .cpp live in src/ (auto-discovered by glob for dng_decoder_native;
+    # Bridge .cpp live in src/ (auto-discovered by glob for dng_decoder_native;
     # explicitly listed for standalone test targets).
     # Production/test_decode call the AOT entry directly and fail fast if GPU is unsupported.
 
@@ -81,7 +80,7 @@ else()
 endif()
 
 # Native library
-# 2026-08-26 Ceyx restructure Round 2: pipeline sources live under src/pipeline/,
+# Pipeline sources live under src/pipeline/,
 # FFI sources under src/ffi/, generator sources moved entirely out of SRC_DIR to
 # native/generators/. GLOB_RECURSE already recurses into subdirectories, and every
 # EXCLUDE REGEX below is anchored with a ".*/" prefix (path-independent basename
@@ -91,28 +90,18 @@ endif()
 # added under src/ is invisible to every --skip-configure build until someone
 # happens to reconfigure — the arena TU was silently absent from a full build.
 file(GLOB_RECURSE NATIVE_SOURCES CONFIGURE_DEPENDS "${SRC_DIR}/*.cpp")
-# P17 R5 (F1): the CPU demosaic oracle is test-only. The kernel tests compile
+# The CPU demosaic oracle is test-only. The kernel tests compile
 # it themselves; keeping it in the dylib exported the reference symbols from
 # the production ABI.
 list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_demosaic_reference\\.cpp$")
-# P17 T6: src/libraw_frontend.cpp includes libraw/libraw.h, which is only on an
-# include path when DNG_ENABLE_GENERIC_RAW is ON (libraw_vendored, below).
-# The GLOB_RECURSE above would otherwise sweep it into dng_decoder_native in
-# OFF builds too and break them.
-if(NOT DNG_ENABLE_GENERIC_RAW)
-    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/libraw_(frontend|gpu_input_adapter)\\.cpp$")
-    # P17 T10: the generic RAW route and its C ABI call into the frontend TUs
-    # filtered out above, so they must drop out of OFF builds together.
-    list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_(gpu_pipeline|ffi_api)\\.cpp$")
-endif()
-# Phase 2 (HEIC): src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
+# src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
 # only on an include path when DNG_ENABLE_HEIF is ON (cmake/heif.cmake). The
 # GLOB_RECURSE above would otherwise sweep it into
 # dng_decoder_native in OFF builds too and break them.
 if(NOT DNG_ENABLE_HEIF)
     list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/heif_decode\\.cpp$")
 endif()
-# W6 H-3: bridge .cpp moved from dng_sdk_custom/source/ into src/;
+# Bridge .cpp moved from dng_sdk_custom/source/ into src/;
 # now auto-discovered by file(GLOB_RECURSE) above.
 
 add_library(dng_decoder_native SHARED ${NATIVE_SOURCES})
@@ -131,7 +120,7 @@ if(APPLE)
     # deps (libjpeg-turbo) point at absolute Homebrew paths that only exist on
     # this dev machine. Vendor them next to the built dylib and repoint load
     # commands at @rpath so the bundle is self-contained. (lcms2 no longer
-    # appears here: OQ-N4 option Z, WI-5, 2026-09-12 -- ENABLE_LCMS is forced
+    # appears here: ENABLE_LCMS is forced
     # OFF, so this dylib never links lcms2 on any platform.)
     add_custom_command(TARGET dng_decoder_native POST_BUILD
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/bundle_macos_dylib_deps.py
@@ -142,7 +131,7 @@ if(APPLE)
     # being inert. dng_copy_lock.cpp:240-253 declares one deviation from upstream
     # -- UseModule is not replicated -- and that deviation is safe ONLY while
     # halide_use_jit_module / halide_release_jit_module are empty AOT stubs.
-    # R4 item 6 proved they are (docs/logs/2026-09-05/r2-jit-closure.md); this
+    # An earlier review proved they are; this
     # makes that a standing fact instead of a point-in-time one. The check runs a
     # positive control on EVERY invocation and exits non-zero -- never 0 -- if it
     # finds no subject, an absent symbol, or a control that did not fire.

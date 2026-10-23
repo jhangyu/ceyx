@@ -6,7 +6,7 @@ file_summary: |
 
   The polynomial is a per-pixel 1-D function applied independently to a
   single plane of a uint16 image (typically R, G, or B in the demosaiced
-  Stage 2 buffer). For Phase 10 Sprint C this kernel is created to fold the
+  Stage 2 buffer). This kernel exists to fold the
   three sequential SDK MapPolynomial calls (one per plane, ~134ms total on
   24MP lossy DNG) into a single GPU dispatch.
 
@@ -97,7 +97,7 @@ public:
 
         // Horner polynomial expressed as a fully-unrolled chain of
         // `select` statements. For Stage 2 polynomials (which in the
-        // lossy DNG sample observed for Phase 10 Sprint C are all
+        // lossy DNG samples observed are all
         // degree 1, two-coefficient gain curves), the GPU will see a
         // constant `degree` per dispatch and the JIT/codegen folds the
         // select chain to a single multiply-add.

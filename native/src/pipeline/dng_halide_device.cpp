@@ -8,7 +8,7 @@
 // falls through to kUnsupported cannot decode at all.
 #if defined(__APPLE__)
 #include "HalideRuntimeMetal.h"
-#include "dng_metal_context.h"  // R1-T2: ceyx strong override of the weak Halide Metal context hooks
+#include "dng_metal_context.h"  // ceyx strong override of the weak Halide Metal context hooks
 #include "render_parameter_upload_cache.h"
 #elif defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
 #include "HalideRuntimeVulkan.h"
@@ -82,7 +82,7 @@ DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
         }
         // Halide v21.0.0's Metal runtime keeps no allocation pool:
         // halide_metal_device_free releases the MTLBuffer at once. Evidence:
-        // Halcyon docs/logs/memory-reclamation-campaign/f3-metal-device-pool.md.
+        // (Verified by inspecting the Halide v21 Metal runtime source.)
         // The Metal device memory ceyx itself keeps past a decode is the C3
         // parameter cache (released here) and the arena lanes (funnel step 1).
         ceyx::render_parameter_cache_release_all_lanes();

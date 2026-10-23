@@ -4,8 +4,8 @@
 // Stage-4 render arithmetic, shared by every generator that renders a
 // camera-space RGB triple to display-referred 8-bit.
 //
-// WHY THIS HEADER EXISTS (mem8 v3, T20 step C)
-// --------------------------------------------
+// WHY THIS HEADER EXISTS
+// ----------------------
 // The fused Bayer-demosaic+render kernel needs byte-for-byte the same colour
 // arithmetic as DngRenderStage4, differing in exactly one thing: where the
 // camera-space RGB triple comes from. In the two-stage pipeline it is read
@@ -18,18 +18,16 @@
 // other, and nothing in this tree would detect the divergence -- there is no
 // cross-generator equivalence test. So the arithmetic lives here once.
 //
-// HOW EQUIVALENCE WAS ESTABLISHED, AND HOW TO RE-ESTABLISH IT
-// ------------------------------------------------------------
-// This body was not retyped. It was sliced verbatim out of
-// DngRenderGenerator.cpp by native/tests/tmp/t20-05c-extract.py, which applies
-// exactly five substitutions (two source extents and three sample reads) and
-// asserts each one's match count.
+// PROVENANCE
+// ----------
+// This header is hand-maintained and is the source of the Stage-4 expression:
+// DngRenderGenerator.cpp includes it. The extractor that first sliced the body
+// out of that generator is retired. The slice applied exactly five
+// substitutions (two source extents and three sample reads).
 //
-// The proof that the move changed nothing is that the emitted AOT archive is
-// byte-identical: dng_render_stage4.a's SHA-256 was frozen BEFORE the
-// extraction and compared after. Anyone modifying this header should expect
-// that archive's SHA-256 to change and should be able to say why; if a change
-// here is meant to be behaviour-preserving, that SHA is the check.
+// A behaviour-preserving edit must leave the SHA-256 of the emitted
+// dng_render_stage4.a archive unchanged; that SHA is the check. A change that
+// moves it should be intentional, and the author should be able to say why.
 //
 // THE SEAM, and the only thing a caller varies
 // ---------------------------------------------
@@ -58,7 +56,7 @@ namespace ceyx {
 
 // Builds the display-referred R, G and B as THREE PLAIN uint8 Exprs.
 //
-// WHY THIS FORM EXISTS, AND WHY IT IS THE PRIMARY ONE (mem8 v3 T12.6-fix)
+// WHY THIS FORM EXISTS, AND WHY IT IS THE PRIMARY ONE
 // -----------------------------------------------------------------------
 // The Tuple-returning entry below (build_dng_render_stage4_rgb) was the only
 // form until 2026-09-20, and a caller that consumes its Tuple BY INDEX at
@@ -70,7 +68,7 @@ namespace ceyx {
 // The fused Bayer yuv420 kernel then walked into the identical trap: it called
 // the Tuple form and the plane write evaluated the channels at FIVE
 // coordinates per output pixel (one luma + four chroma). MEASURED on device,
-// two independent reproductions (native/tests/tmp/t126/android-vk5.txt):
+// two independent reproductions:
 // max|delta| up to 137 on 12-14% of every plane against the two-stage arm, and
 // against a host-computed forward control. Metal was byte-perfect throughout,
 // which is exactly why a host-only gate could not see it.
@@ -117,9 +115,7 @@ void build_dng_render_stage4_rgb8_exprs(
     Halide::Expr& out_encoded_b) {
     using namespace Halide;
 
-// ---- BEGIN verbatim slice of DngRenderGenerator.cpp:97-467 ----------------
-// Sliced by native/tests/tmp/t20-05c-extract.py. Do not hand-edit: re-run the
-// script instead, so the slice provenance stays true.
+// ---- BEGIN Stage-4 colour body (hand-maintained, see PROVENANCE above) -----
         // Fused EXIF orientation: permute the OUTPUT coordinate back to the
         // unoriented coordinate before any pixel math runs. Every arithmetic
         // expression below is untouched, so the fused result is a pure index
@@ -131,7 +127,7 @@ void build_dng_render_stage4_rgb8_exprs(
         //   4: (x, H-1-y)          8: (W-1-y, x)
         // Cases 5-8 transpose, so the caller sizes dst as (H, W).
         //
-        // AFFINE FORM (T7b). The kernel decides NOTHING about orientation. The
+        // AFFINE FORM. The kernel decides NOTHING about orientation. The
         // host computes six int32 coefficients with ceyx_orient_affine_coeffs()
         // (native/include/ceyx_orient.h) and the kernel evaluates one integer
         // multiply-add per axis. There is deliberately no select, no boolean,
@@ -140,11 +136,11 @@ void build_dng_render_stage4_rgb8_exprs(
         // the host, so no extent scalar reaches the kernel either.
         // Two earlier IN-KERNEL formulations mis-lowered on Adreno 750 / Vulkan
         // while their CPU controls were 8/8 correct on the same text:
-        //   F-T6-1 (Task_t6_android_device_gate.md) 8-way equality chain of
+        //   First formulation: 8-way equality chain of
         //     selects -- asked 4,5,6 it produced the image for 3, asked 8 it
         //     produced 7, byte-exactly. Suspected CSE collapse across select
         //     arms sharing a value expression.
-        //   F-T8-1 (Task_t8_android_device_gate.md) branch-free three-flag form
+        //   Second formulation: branch-free three-flag form
         //     -- 30/40 byte-compares mismatched; every orientation with at
         //     least one flag set behaved as if more flags were set, and only
         //     the all-clear and all-set cases survived. Consistent with the
@@ -488,7 +484,7 @@ void build_dng_render_stage4_rgb8_exprs(
             return clamp(g * 255.0f + 0.5f, 0.0f, 255.0f);
         };
 
-        // ARCH2-A PORT (2026-09-20, T12.6 root-cause fix). The three values
+        // Root-cause fix. The three values
         // leave as the CLAMPED FLOAT and each caller performs its OWN birth
         // cast. They are deliberately not born here, and that is the point.
         //
@@ -504,8 +500,8 @@ void build_dng_render_stage4_rgb8_exprs(
         // the yuv420 path, and this file was violating it while the fused
         // yuv420 class's own header claimed compliance.
         //
-        // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it as
-        // ARCH2-A: dng_render_stage4_split_expr.h:432-436 emits
+        // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it:
+        // dng_render_stage4_split_expr.h:432-436 emits
         // cast<int32_t>(encode8(...)) with this same value-identity argument,
         // and that family's yuv420 arm is byte-exact against the host-forward
         // control on device. The FUSED family never received the port. This
@@ -513,8 +509,7 @@ void build_dng_render_stage4_rgb8_exprs(
         // conformance fix across arms, NOT a platform guard -- both backends
         // emit the identical shape.
         //
-        // MEASURED, not argued (native/tests/tmp/t126/t128-08-y12-verdict.md,
-        // device vk7): the fused colour tree is CORRECT on Vulkan evaluated
+        // MEASURED, not argued (on a Vulkan device): the fused colour tree is CORRECT on Vulkan evaluated
         // once per pixel (Y12 M_rgb max_abs <= 1), and the plane arithmetic is
         // CORRECT on Vulkan when fed from a materialised buffer (Y12 M_B
         // diff_bytes = 0). Only the combination is wrong, and the uint8 birth
@@ -532,7 +527,7 @@ void build_dng_render_stage4_rgb8_exprs(
         out_encoded_r = encode8(f_r);
         out_encoded_g = encode8(f_g);
         out_encoded_b = encode8(f_b);
-// ---- END verbatim slice -----------------------------------------------------
+// ---- END Stage-4 colour body ------------------------------------------------
 }
 
 // Builds `rendered_rgb(x, y)` as a Tuple of three uint8_t.
