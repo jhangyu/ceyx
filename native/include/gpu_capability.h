@@ -36,6 +36,8 @@
 
 #include <cstdint>
 
+#include "ceyx_ffi_export.h"
+
 namespace ceyx {
 
 // Values are stable: they are reported through debug FFI and logs.
@@ -141,6 +143,19 @@ GpuCapabilityRecord gpu_capability_record();
 // field only; never re-selects the device and never prints a second line.
 void set_gpu_memory_model_override_for_testing(GpuMemoryModelOverride override_state);
 
+// Bytes this process may use on the device RIGHT NOW. Vulkan: heapBudget of the
+// largest device-local heap, re-queried (VK_EXT_memory_budget). Metal, and
+// Vulkan without that extension: the record's device_memory_budget_bytes.
+// 0 = unknown or no device.
+uint64_t gpu_device_memory_budget_bytes_now();
+
 }  // namespace ceyx
+
+// Bytes the process holds on the selected GPU device. Metal:
+// MTLDevice.currentAllocatedSize. Vulkan: sum of VK_EXT_memory_budget heapUsage
+// over the device-local heaps. Selects the device first when no decode has.
+// Returns 0 and writes *out, or -1 when no adapter can answer (no usable GPU,
+// or Vulkan without VK_EXT_memory_budget).
+extern "C" CEYX_FFI_EXPORT int32_t ceyx_debug_gpu_device_allocated_bytes(uint64_t *out);
 
 #endif  // CEYX_GPU_CAPABILITY_H

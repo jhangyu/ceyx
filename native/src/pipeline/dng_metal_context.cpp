@@ -383,6 +383,14 @@ void *metal_shared_device_handle_ensure_created() {
   return g_device;
 }
 
+bool metal_device_allocated_bytes(uint64_t *out) {
+  void *device = metal_shared_device_handle();  // retained for process lifetime
+  SEL selector = sel_registerName("currentAllocatedSize");
+  if (!object_responds_to_selector(device, selector)) return false;
+  *out = reinterpret_cast<MsgSendUnsignedLongLong>(objc_msgSend)(device, selector);
+  return true;
+}
+
 }  // namespace ceyx
 
 extern "C" const char *ceyx_metal_queue_pool_v1(void) {

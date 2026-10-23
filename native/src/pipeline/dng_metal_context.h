@@ -78,6 +78,11 @@ void *metal_shared_device_handle();
 // read only, and is released before the caller does any Metal work.
 void *metal_shared_device_handle_ensure_created();
 
+// Bytes of all resources the process device has allocated
+// (MTLDevice.currentAllocatedSize). False when the process has no device yet.
+// Apple-only definition, like the accessors above.
+bool metal_device_allocated_bytes(uint64_t *out);
+
 // Device selection and the capability probe live in this TU's device creation
 // (ensure_device_locked); the result is the process GPU capability record, read
 // through gpu_capability.h. No other translation unit queries the MTLDevice
