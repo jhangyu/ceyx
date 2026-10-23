@@ -1,27 +1,16 @@
 #include "dng_warp_halide.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <vector>
-#if defined(__ANDROID__)
-// W7-E prewarm per-size cache (Android-only body).
-#include <unordered_set>
-#endif
-#if defined(__ANDROID__)
-// C0 diagnostic timing (Stage3-Perf-C0) — Android-only, log-only.
-#include <chrono>
-#include <cstdio>
-#endif
 
 #include "HalideBuffer.h"
+#include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_warp.h"
+#include "dng_halide_device.h"
 #include "rectilinear_warp.h"
-#include <cstdlib>
-#include <cstring>
 
 #include <dng_host.h>
 #include <dng_lens_correction.h>
@@ -29,7 +18,6 @@
 #include <dng_pixel_buffer.h>
 #include <dng_rect.h>
 #include <dng_utils.h>
-#include "virtual_region.h"
 
 namespace {
 
@@ -40,78 +28,6 @@ using Halide::Runtime::Buffer;
 // bug; clamp to the RGGB default rather than feeding the kernel garbage.
 inline int normalizeCfaPhase(int v) {
     return (v == 1) ? 1 : 0;
-}
-
-float cubicWeight(float x) {
-    const float a = -0.75f;
-    x = std::fabs(x);
-    if (x >= 2.0f) {
-        return 0.0f;
-    }
-    if (x >= 1.0f) {
-        return (((a * x - 5.0f * a) * x + 8.0f * a) * x - 4.0f * a);
-    }
-    return (((a + 2.0f) * x - (a + 3.0f)) * x * x + 1.0f);
-}
-
-void normalize4(float* w) {
-    const float sum = w[0] + w[1] + w[2] + w[3];
-    if (sum == 0.0f) {
-        w[0] = 0.0f;
-        w[1] = 1.0f;
-        w[2] = 0.0f;
-        w[3] = 0.0f;
-        return;
-    }
-    for (int i = 0; i < 4; ++i) {
-        w[i] /= sum;
-    }
-}
-
-void computeBicubicWeights(float fract, float* weights) {
-    weights[0] = cubicWeight(-1.0f - fract);
-    weights[1] = cubicWeight(0.0f - fract);
-    weights[2] = cubicWeight(1.0f - fract);
-    weights[3] = cubicWeight(2.0f - fract);
-    normalize4(weights);
-}
-
-constexpr int kResampleSubsampleBits2D = 5;
-constexpr int kResampleSubsampleCount2D = 1 << kResampleSubsampleBits2D;
-
-inline int quantizeSubsampleIndex(double fract) {
-    int idx = static_cast<int>(std::floor(fract * static_cast<double>(kResampleSubsampleCount2D)));
-    if (idx < 0) {
-        idx = 0;
-    } else if (idx >= kResampleSubsampleCount2D) {
-        idx = kResampleSubsampleCount2D - 1;
-    }
-    return idx;
-}
-
-const float* bicubicWeightsForSubsample(int subsampleIndex) {
-    // Mutex rework (2026-09-03, B3): was `static float table[...]; static bool
-    // initialized;` with a non-atomic guard. Under a shared decode lock a
-    // second thread could observe initialized==true while `table` was still
-    // half-written and read garbage resample weights (wrong interpolation ->
-    // subtle, image-dependent detail/colour defect; also formally UB).
-    // A C++11 magic static is thread-safe by construction: exactly one thread
-    // runs the initialiser, every other blocks until it completes.
-    // This data is genuinely shared and read-only, so it stays shared; it does
-    // NOT move onto a per-decode context.
-    using Table = std::array<std::array<float, 4>, kResampleSubsampleCount2D>;
-    static const Table table = []() {
-        Table t{};
-        for (int i = 0; i < kResampleSubsampleCount2D; ++i) {
-            const float fract = static_cast<float>(i) /
-                                static_cast<float>(kResampleSubsampleCount2D);
-            computeBicubicWeights(fract, t[i].data());
-        }
-        return t;
-    }();
-
-    const int clamped = std::max(0, std::min(kResampleSubsampleCount2D - 1, subsampleIndex));
-    return table[clamped].data();
 }
 
 struct WarpRuntimeParams {
@@ -307,88 +223,6 @@ TileClippingGrid buildTileClippingGrid(int width,
     return grid;
 }
 
-void warpRectilinearCpu(const uint16_t* src,
-                        int width,
-                        int height,
-                        int planes,
-                        const WarpRectilinearParams& params,
-                        const TileClippingGrid& tile_grid,
-                        uint16_t* dst) {
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-
-    auto sample = [&](int x, int y, int c) -> float {
-        const int clamped_x = std::max(0, std::min(width - 1, x));
-        const int clamped_y = std::max(0, std::min(height - 1, y));
-        const size_t idx = (static_cast<size_t>(clamped_y) * width + clamped_x) * planes + c;
-        return static_cast<float>(src[idx]);
-    };
-
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            const int tile_x = std::min(x / tile_grid.tile_width, tile_grid.tiles_x - 1);
-            const int tile_y = std::min(y / tile_grid.tile_height, tile_grid.tiles_y - 1);
-            const int min_base_x = tile_grid.get(0, tile_x, tile_y);
-            const int max_base_x = tile_grid.get(1, tile_x, tile_y);
-            const int min_base_y = tile_grid.get(2, tile_x, tile_y);
-            const int max_base_y = tile_grid.get(3, tile_x, tile_y);
-
-            for (int c = 0; c < planes; ++c) {
-                const int plane = warpPlaneIndex(c, params);
-                double src_x = 0.0;
-                double src_y = 0.0;
-                getSrcPixelPosition(static_cast<double>(x),
-                                    static_cast<double>(y),
-                                    plane,
-                                    runtime,
-                                    params,
-                                    src_x,
-                                    src_y);
-
-                const double src_x_floor = std::floor(src_x);
-                const double src_y_floor = std::floor(src_y);
-
-                int base_x = static_cast<int>(src_x_floor) - 1;
-                int base_y = static_cast<int>(src_y_floor) - 1;
-                int frac_x_idx = quantizeSubsampleIndex(src_x - src_x_floor);
-                int frac_y_idx = quantizeSubsampleIndex(src_y - src_y_floor);
-
-                if (base_x < min_base_x) {
-                    base_x = min_base_x;
-                    frac_x_idx = 0;
-                } else if (base_x > max_base_x) {
-                    base_x = max_base_x;
-                    frac_x_idx = 0;
-                }
-
-                if (base_y < min_base_y) {
-                    base_y = min_base_y;
-                    frac_y_idx = 0;
-                } else if (base_y > max_base_y) {
-                    base_y = max_base_y;
-                    frac_y_idx = 0;
-                }
-
-                const float* weights_x = bicubicWeightsForSubsample(frac_x_idx);
-                const float* weights_y = bicubicWeightsForSubsample(frac_y_idx);
-
-                float total = 0.0f;
-                for (int ky = 0; ky < 4; ++ky) {
-                    const int sy = base_y + ky;
-                    float row = 0.0f;
-                    for (int kx = 0; kx < 4; ++kx) {
-                        row += weights_x[kx] * sample(base_x + kx, sy, c);
-                    }
-                    total += weights_y[ky] * row;
-                }
-
-                const uint16_t out = static_cast<uint16_t>(
-                    std::max(0.0f, std::min(65535.0f, total + 0.5f)));
-                dst[(static_cast<size_t>(y) * width + x) * planes + c] = out;
-            }
-        }
-    }
-}
-
 bool imageToInterleaved(dng_image* image,
                         std::vector<uint16_t>& data,
                         uint32_t& width,
@@ -439,132 +273,65 @@ bool writeInterleavedToImage(dng_image* image,
     return true;
 }
 
-bool copyHalideOutputToHost(Buffer<uint16_t>& dst_buf) {
-    if (dst_buf.copy_to_host() != 0) {
-        return false;
-    }
-    return true;
-}
+// The radial / tangential coefficients as the 2-D (coefficient, plane) buffers
+// both warp kernels declare.
+struct WarpCoefficientBuffers {
+    std::vector<float> rad_storage;
+    std::vector<float> tan_storage;
+    Buffer<float> rad_buf;
+    Buffer<float> tan_buf;
 
-// Zero-filled coord buffer for the warp ABI placeholder.
-//
-// Mutex rework (2026-09-03, B2): was a single shared, growable static buffer
-// (three file statics for pointer/size/allocation-origin, plus a mutex) whose
-// mutex covered the grow but NOT the returned pointer's lifetime -- a second
-// decode with a larger frame would unmap pages the first decode's warp kernel
-// was still
-// reading (SIGSEGV, or recycled pages delivering arbitrary warp coordinates).
-// Now allocated per decode and owned by a move-only RAII holder.
-//
-// Per-decode allocation is nearly free here: the ~290ms this buffer used to
-// avoid came from TOUCHING ~292MB, not from mapping it. MAP_ANON /
-// MEM_RESERVE|MEM_COMMIT hand back lazily-backed zero pages, and the kernel
-// never reads these inputs when precompute_coords=false, so the pages stay
-// uncommitted. Only the address space is per-decode, not resident memory.
-//
-// The calloc fallback and its origin tracking are preserved deliberately:
-// calloc'd memory must never reach the region release (see commit e05a9a4,
-// "fix(native): free getOrGrowZeroBuf by allocation origin"). The origin flag
-// moved from a file static into the holder, which is where it belonged.
-class ZeroCoordBuffer {
-public:
-    ZeroCoordBuffer() = default;
-    explicit ZeroCoordBuffer(size_t bytes) : region_(bytes) {
-        if (region_.ensure_committed(bytes)) return;
-        region_ = VirtualRegion{};
-        // calloc fallback (e05a9a4): owned by a free() deleter, so it can never
-        // reach the region release.
-        calloc_.reset(static_cast<int32_t*>(std::calloc(bytes / sizeof(int32_t), sizeof(int32_t))));
+    explicit WarpCoefficientBuffers(const WarpRectilinearParams& params) {
+        const int plane_count = static_cast<int>(std::max<uint32_t>(1, params.planes));
+        rad_storage.assign(static_cast<size_t>(4 * plane_count), 0.0f);
+        tan_storage.assign(static_cast<size_t>(2 * plane_count), 0.0f);
+        for (int plane = 0; plane < plane_count; ++plane) {
+            for (int i = 0; i < 4; ++i) {
+                rad_storage[static_cast<size_t>(plane * 4 + i)] = params.rad_params[plane][i];
+            }
+            for (int i = 0; i < 2; ++i) {
+                tan_storage[static_cast<size_t>(plane * 2 + i)] = params.tan_params[plane][i];
+            }
+        }
+        rad_buf = Buffer<float>(rad_storage.data(), 4, plane_count);
+        tan_buf = Buffer<float>(tan_storage.data(), 2, plane_count);
+        rad_buf.set_host_dirty();
+        tan_buf.set_host_dirty();
     }
-    const int32_t* data() const {
-        return region_.base() != nullptr ? reinterpret_cast<const int32_t*>(region_.base())
-                                         : calloc_.get();
-    }
-    explicit operator bool() const { return data() != nullptr; }
-
-private:
-    struct FreeDeleter {
-        void operator()(int32_t* p) const { std::free(p); }
-    };
-    VirtualRegion region_;
-    std::unique_ptr<int32_t, FreeDeleter> calloc_;
+    WarpCoefficientBuffers(const WarpCoefficientBuffers&) = delete;
+    WarpCoefficientBuffers& operator=(const WarpCoefficientBuffers&) = delete;
 };
-
-ZeroCoordBuffer acquireZeroCoordBuffer(int width, int height) {
-    const size_t needed_bytes = static_cast<size_t>(width) * height * 3u * sizeof(int32_t);
-    return ZeroCoordBuffer(needed_bytes);
-}
 
 bool runWarpHalideAot(const uint16_t* src_interleaved_rgb,
                       int width,
                       int height,
                       int planes,
-                      const WarpRuntimeParams& runtime,
                       const WarpRectilinearParams& params,
-                      const TileClippingGrid& tile_grid,
                       uint16_t* dst_interleaved_rgb) {
     if (!src_interleaved_rgb || !dst_interleaved_rgb || width <= 0 || height <= 0 || planes <= 0) {
         return false;
     }
 
-    // Fast path: RGB interleaved input/output (common Stage3 path).
+    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
+    const TileClippingGrid tile_grid = buildTileClippingGrid(width, height, planes, runtime, params);
+
     Buffer<uint16_t> src_buf =
         Buffer<uint16_t>::make_interleaved(const_cast<uint16_t*>(src_interleaved_rgb), width, height, planes);
     Buffer<uint16_t> dst_buf =
         Buffer<uint16_t>::make_interleaved(dst_interleaved_rgb, width, height, planes);
-
-    const int plane_count = static_cast<int>(std::max<uint32_t>(1, params.planes));
-    std::vector<float> rad_storage(static_cast<size_t>(4 * plane_count));
-    std::vector<float> tan_storage(static_cast<size_t>(2 * plane_count));
-
-    for (int plane = 0; plane < plane_count; ++plane) {
-        for (int i = 0; i < 4; ++i) {
-            rad_storage[static_cast<size_t>(plane * 4 + i)] = params.rad_params[plane][i];
-        }
-        for (int i = 0; i < 2; ++i) {
-            tan_storage[static_cast<size_t>(plane * 2 + i)] = params.tan_params[plane][i];
-        }
-    }
-
-    Buffer<float> rad_buf(rad_storage.data(), 4, plane_count);
-    Buffer<float> tan_buf(tan_storage.data(), 2, plane_count);
+    WarpCoefficientBuffers coefficients(params);
     Buffer<int32_t> tile_bounds_buf(const_cast<int32_t*>(tile_grid.bounds.data()),
                                     4,
                                     tile_grid.tiles_x,
                                     tile_grid.tiles_y);
 
-    // The rectilinear_warp ABI lists 4 coord buffers as Inputs (base_x/base_y/
-    // frac_x/frac_y), but the production kernel never reads them. Feed a
-    // per-decode lazy-zero placeholder for all four — no per-call
-    // zero-fill (~73 MB saved).
-    //
-    // LIFETIME (B2): the holder must outlive every buffer view built over it
-    // AND every dispatch that may copy_to_device from it. It is declared in
-    // this function's scope, which ends at the `return true;` below (the four
-    // views, the rectilinear_warp dispatch, and copyHalideOutputToHost all sit
-    // inside it) and the raw pointer never escapes that scope. This is exactly
-    // the discipline the old shared static got wrong.
-    ZeroCoordBuffer zero_buf = acquireZeroCoordBuffer(width, height);
-    if (!zero_buf) {
-        return false;
-    }
-    const int32_t* zero_ptr = zero_buf.data();
-    Buffer<int32_t> base_x_buf(const_cast<int32_t*>(zero_ptr), width, height, 3);
-    Buffer<int32_t> base_y_buf = base_x_buf;
-    Buffer<int32_t> frac_x_buf = base_x_buf;
-    Buffer<int32_t> frac_y_buf = base_x_buf;
-
-    // Be explicit for GPU backends: inputs are host-authored, output host is stale
-    // until we copy back after kernel execution.
     src_buf.set_host_dirty();
-    rad_buf.set_host_dirty();
-    tan_buf.set_host_dirty();
     tile_bounds_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
 
     const int result = rectilinear_warp(src_buf.raw_buffer(),
-                                        rad_buf.raw_buffer(),
-                                        tan_buf.raw_buffer(),
+                                        coefficients.rad_buf.raw_buffer(),
+                                        coefficients.tan_buf.raw_buffer(),
                                         tile_bounds_buf.raw_buffer(),
                                         static_cast<int32_t>(params.planes),
                                         static_cast<float>(runtime.center_x),
@@ -577,129 +344,26 @@ bool runWarpHalideAot(const uint16_t* src_interleaved_rgb,
                                         params.is_tan_nop_all ? 1 : 0,
                                         static_cast<int32_t>(tile_grid.tile_width),
                                         static_cast<int32_t>(tile_grid.tile_height),
-                                        base_x_buf.raw_buffer(),
-                                        base_y_buf.raw_buffer(),
-                                        frac_x_buf.raw_buffer(),
-                                        frac_y_buf.raw_buffer(),
                                         dst_buf.raw_buffer());
     if (result != 0) {
         return false;
     }
-    if (!copyHalideOutputToHost(dst_buf)) {
-        return false;
-    }
-
-    return true;
+    return dst_buf.copy_to_host() == 0;
 }
-
-bool runDemosaicWarpHalideAot(const uint16_t* src_bayer,
-                              int width,
-                              int height,
-                              const WarpRuntimeParams& runtime,
-                              const WarpRectilinearParams& params,
-                              const TileClippingGrid& tile_grid,
-                              uint16_t* dst_interleaved_rgb,
-                              int red_x,
-                              int red_y) {
-    if (!src_bayer || !dst_interleaved_rgb || width <= 0 || height <= 0) {
-        return false;
-    }
-
-    Buffer<uint16_t> src_buf(const_cast<uint16_t*>(src_bayer), width, height);
-    Buffer<uint16_t> dst_buf =
-        Buffer<uint16_t>::make_interleaved(dst_interleaved_rgb, width, height, 3);
-
-    const int plane_count = static_cast<int>(std::max<uint32_t>(1, params.planes));
-    std::vector<float> rad_storage(static_cast<size_t>(4 * plane_count));
-    std::vector<float> tan_storage(static_cast<size_t>(2 * plane_count));
-
-    for (int plane = 0; plane < plane_count; ++plane) {
-        for (int i = 0; i < 4; ++i) {
-            rad_storage[static_cast<size_t>(plane * 4 + i)] = params.rad_params[plane][i];
-        }
-        for (int i = 0; i < 2; ++i) {
-            tan_storage[static_cast<size_t>(plane * 2 + i)] = params.tan_params[plane][i];
-        }
-    }
-
-    Buffer<float> rad_buf(rad_storage.data(), 4, plane_count);
-    Buffer<float> tan_buf(tan_storage.data(), 2, plane_count);
-    Buffer<int32_t> tile_bounds_buf(const_cast<int32_t*>(tile_grid.bounds.data()),
-                                    4,
-                                    tile_grid.tiles_x,
-                                    tile_grid.tiles_y);
-
-    src_buf.set_host_dirty();
-    rad_buf.set_host_dirty();
-    tan_buf.set_host_dirty();
-    tile_bounds_buf.set_host_dirty();
-    dst_buf.set_host_dirty(false);
-
-    const int result = dng_demosaic_warp(src_buf.raw_buffer(),
-                                         rad_buf.raw_buffer(),
-                                         tan_buf.raw_buffer(),
-                                         tile_bounds_buf.raw_buffer(),
-                                         static_cast<int32_t>(params.planes),
-                                         static_cast<float>(runtime.center_x),
-                                         static_cast<float>(runtime.center_y),
-                                         static_cast<float>(runtime.norm_radius),
-                                         static_cast<float>(runtime.inv_norm_radius),
-                                         static_cast<float>(runtime.pixel_scale_v),
-                                         static_cast<float>(runtime.pixel_scale_v_inv),
-                                         params.is_rad_nop_all ? 1 : 0,
-                                         params.is_tan_nop_all ? 1 : 0,
-                                         static_cast<int32_t>(tile_grid.tile_width),
-                                         static_cast<int32_t>(tile_grid.tile_height),
-                                         normalizeCfaPhase(red_x),
-                                         normalizeCfaPhase(red_y),
-                                         dst_buf.raw_buffer());
-    if (result != 0) {
-        return false;
-    }
-    if (!copyHalideOutputToHost(dst_buf)) {
-        return false;
-    }
-
-    return true;
-}
-
-// Holds in-flight state for an async demosaic+warp dispatch.
-// Lives inside the anonymous namespace because it embeds TileClippingGrid.
-struct DemosaicWarpHalideAsyncImpl {
-    TileClippingGrid tile_grid;
-    std::vector<float> rad_storage;
-    std::vector<float> tan_storage;
-    Buffer<uint16_t> src_buf;
-    Buffer<uint16_t> dst_buf;
-    Buffer<float> rad_buf;
-    Buffer<float> tan_buf;
-    Buffer<int32_t> tile_bounds_buf;
-#if defined(__ANDROID__)
-    // C0 diagnostic (Stage3-Perf-C0): time spent in the async kernel submit
-    // (dng_demosaic_warp dispatch call). Captured in _dispatch, consumed in
-    // _finish where sync_wait/d2h are measured. Android-only, log-only — no
-    // effect on the numeric path; macOS path is byte-for-byte unchanged.
-    double c0_submit_ms = 0.0;
-#endif
-};
 
 }  // namespace
 
-// PIMPL handle: header-visible forward decl, body holds an anon-ns Impl*.
-struct DemosaicWarpHalideHandle {
-    void* impl = nullptr;
+// The Stage3 output lives only on the device: host == nullptr, allocated
+// here, freed when the handle is released (or earlier by the Stage4 runner,
+// which frees a consumed source; the Buffer then sees device == 0).
+struct DngStage3DeviceHandle {
+    WarpRectilinearParams warp_params;
+    std::unique_ptr<TileClippingGrid> tile_grid;
+    std::unique_ptr<WarpCoefficientBuffers> coefficients;
+    Buffer<uint16_t> src_buf;
+    Buffer<int32_t> tile_bounds_buf;
+    Buffer<uint16_t> dst_buf;
 };
-
-const char* warpRectilinearModeName(WarpRectilinearMode mode) {
-    switch (mode) {
-        case WarpRectilinearMode::SDK: return "sdk";
-        case WarpRectilinearMode::HALIDE_CPU: return "halide-cpu";
-        case WarpRectilinearMode::HALIDE_METAL: return "halide-metal";
-        case WarpRectilinearMode::HALIDE_GPU: return "HALIDE_GPU";
-        case WarpRectilinearMode::AUTO: return "auto";
-    }
-    return "unknown";
-}
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   double pixelAspectRatio,
@@ -744,213 +408,21 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
     return true;
 }
 
-bool warp_rectilinear_halide(const uint16_t* src_interleaved_rgb,
-                             int width,
-                             int height,
-                             int planes,
-                             const WarpRectilinearParams& params,
-                             WarpRectilinearMode mode,
-                             uint16_t* dst_interleaved_rgb) {
-    if (!src_interleaved_rgb || !dst_interleaved_rgb || width <= 0 || height <= 0 || planes <= 0) {
-        return false;
-    }
-
-    if (mode == WarpRectilinearMode::SDK) {
-        return false;
-    }
-
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-    const TileClippingGrid tile_grid = buildTileClippingGrid(width, height, planes, runtime, params);
-    if (mode == WarpRectilinearMode::HALIDE_CPU) {
-        warpRectilinearCpu(src_interleaved_rgb,
-                           width,
-                           height,
-                           planes,
-                           params,
-                           tile_grid,
-                           dst_interleaved_rgb);
-        return true;
-    }
-
-    if (mode == WarpRectilinearMode::HALIDE_METAL ||
-        mode == WarpRectilinearMode::HALIDE_GPU ||
-        mode == WarpRectilinearMode::AUTO) {
-        return runWarpHalideAot(src_interleaved_rgb,
-                                width,
-                                height,
-                                planes,
-                                runtime,
-                                params,
-                                tile_grid,
-                                dst_interleaved_rgb);
-    }
-
-    return false;
-}
-
-bool demosaic_warp_rectilinear_halide(const uint16_t* src_bayer,
-                                      int width,
-                                      int height,
-                                      const WarpRectilinearParams& params,
-                                      WarpRectilinearMode mode,
-                                      uint16_t* dst_interleaved_rgb,
-                                      int red_x,
-                                      int red_y) {
-    if (!src_bayer || !dst_interleaved_rgb || width <= 0 || height <= 0) {
-        return false;
-    }
-    if (mode == WarpRectilinearMode::SDK) {
-        return false;
-    }
-    if (mode == WarpRectilinearMode::HALIDE_CPU) {
-        return false;
-    }
-
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-    const TileClippingGrid tile_grid = buildTileClippingGrid(width, height, 3, runtime, params);
-    if (mode == WarpRectilinearMode::HALIDE_METAL ||
-        mode == WarpRectilinearMode::HALIDE_GPU ||
-        mode == WarpRectilinearMode::AUTO) {
-        if (runDemosaicWarpHalideAot(src_bayer,
-                                     width,
-                                     height,
-                                     runtime,
-                                     params,
-                                     tile_grid,
-                                     dst_interleaved_rgb,
-                                     red_x,
-                                     red_y)) {
-            return true;
-        }
-        if (mode == WarpRectilinearMode::HALIDE_METAL ||
-            mode == WarpRectilinearMode::HALIDE_GPU) {
-            return false;
-        }
-    }
-
-    return false;
-}
-
-#if defined(__ANDROID__)
-// Lazy-zero scratch for warmup dummy buffers. mmap
-// MAP_ANON gives zero-pages committed only on first touch (the Halide H2D
-// upload), avoiding std::vector(N,0)'s eager full-buffer memset. munmap (or
-// free for the calloc fallback) releases on scope exit.
-struct LazyZeroBuf {
-    void* ptr = nullptr;
-    size_t bytes = 0;
-    bool mmaped = false;
-    explicit LazyZeroBuf(size_t n) : bytes(n) {
-        ptr = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
-                     MAP_ANON | MAP_PRIVATE, -1, 0);
-        if (ptr == MAP_FAILED) {
-            ptr = std::calloc(1, bytes);  // OS-zeroed fallback
-            mmaped = false;
-        } else {
-            mmaped = true;
-        }
-    }
-    ~LazyZeroBuf() {
-        if (mmaped && ptr != nullptr) {
-            ::munmap(ptr, bytes);
-        } else if (ptr != nullptr) {
-            std::free(ptr);
-        }
-    }
-    LazyZeroBuf(const LazyZeroBuf&) = delete;
-    LazyZeroBuf& operator=(const LazyZeroBuf&) = delete;
-};
-#endif  // __ANDROID__
-
-void dng_demosaic_warp_prewarm_for_size(int width, int height) {
-#if defined(__ANDROID__)
-    // W7-E: build the fused demosaic+WarpRectilinear GPU pipeline at the actual
-    // image size during idle warmup so the first real Stage3 decode of this
-    // resolution does not pay the Vulkan pipeline-state creation + first large
-    // dispatch tax (cold S3 ~291ms vs warm dispatch ~167ms). Mirrors the
-    // halide_prewarm_polynomial3_for_size pattern: per-size cache + identity
-    // dispatch on zeroed dummy buffers, result discarded.
-    if (width <= 0 || height <= 0) {
-        return;
-    }
-
-    // Leaked on purpose: see pool_lock() in dng_metal_context.cpp (teardown-reachable).
-    static std::mutex &cache_mu = *new std::mutex();
-    static auto &warmed = *new std::unordered_set<uint64_t>();
-    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) |
-                         static_cast<uint64_t>(static_cast<uint32_t>(height));
-    {
-        std::lock_guard<std::mutex> lock(cache_mu);
-        if (warmed.count(key)) {
-            return;
-        }
-    }
-
-    // Identity warp params (no radial / tangential distortion). This drives the
-    // exact dng_demosaic_warp AOT entry the production async path dispatches, so
-    // the Vulkan pipeline cached here is the one the real decode reuses.
+WarpRectilinearParams identityWarpRectilinearParams() {
     WarpRectilinearParams params{};
     params.planes = 3;
     params.is_rad_nop_all = true;
     params.is_tan_nop_all = true;
     for (int plane = 0; plane < 3; ++plane) {
-        params.rad_params[plane][0] = 1.0f;  // r^0 coeff = 1 => identity radial
+        params.rad_params[plane][0] = 1.0f;
+        params.rad_params64[plane][0] = 1.0;
     }
-
-    const size_t bayerElems = static_cast<size_t>(width) * static_cast<size_t>(height);
-    const size_t rgbElems = bayerElems * 3u;
-
-    // std::vector(N, 0) eager value-inits trivially-constructible
-    // elements (~bayer 49MB + dst 146MB here = ~1.9s of pure zero-fill memset
-    // for the 6048x4024 case). The dummy content is irrelevant (output
-    // discarded); the GPU only needs a readable buffer to H2D-upload. mmap
-    // MAP_ANON hands back lazy zero-pages committed on first touch (during the
-    // Halide upload), so the eager memset disappears. calloc fallback keeps the
-    // OS-zero guarantee if mmap fails.
-    LazyZeroBuf dummy_bayer(bayerElems * sizeof(uint16_t));
-    LazyZeroBuf dummy_dst(rgbElems * sizeof(uint16_t));
-
-    // Crash-attribution markers: let the on-device log pinpoint which
-    // prewarm stage faulted if the GPU pipeline build throws.
-    std::fprintf(stderr, "[Warmup] s3 begin %dx%d\n", width, height);
-    std::fflush(stderr);
-    if (dummy_bayer.ptr != nullptr && dummy_dst.ptr != nullptr) {
-        (void)demosaic_warp_rectilinear_halide(static_cast<uint16_t*>(dummy_bayer.ptr),
-                                               width,
-                                               height,
-                                               params,
-                                               WarpRectilinearMode::AUTO,
-                                               static_cast<uint16_t*>(dummy_dst.ptr),
-                                               // Prewarm only builds the GPU
-                                               // pipeline state; the CFA phase
-                                               // does not affect codegen, so
-                                               // RGGB is fine here.
-                                               /*red_x=*/0, /*red_y=*/0);
-    }
-    std::fprintf(stderr, "[Warmup] s3 done\n");
-    std::fflush(stderr);
-
-    // Mark warmed regardless of result — even a failed dispatch means the GPU
-    // attempted pipeline creation; do not retry on every warmup call.
-    {
-        std::lock_guard<std::mutex> lock(cache_mu);
-        warmed.insert(key);
-    }
-#else
-    (void)width;
-    (void)height;
-#endif
+    return params;
 }
 
-bool apply_warp_rectilinear_to_image(dng_host& host,
-                                     dng_negative& negative,
+bool apply_warp_rectilinear_to_image(dng_negative& negative,
                                      const dng_opcode_WarpRectilinear& opcode,
-                                     AutoPtr<dng_image>& image,
-                                     WarpRectilinearMode mode) {
-    if (mode == WarpRectilinearMode::SDK) {
-        return false;
-    }
-
+                                     AutoPtr<dng_image>& image) {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t planes = 0;
@@ -967,187 +439,107 @@ bool apply_warp_rectilinear_to_image(dng_host& host,
     }
 
     std::vector<uint16_t> dst_data(src_data.size());
-    if (!warp_rectilinear_halide(src_data.data(),
-                                 static_cast<int>(width),
-                                 static_cast<int>(height),
-                                 static_cast<int>(planes),
-                                 params,
-                                 mode,
-                                 dst_data.data())) {
+    if (!runWarpHalideAot(src_data.data(),
+                          static_cast<int>(width),
+                          static_cast<int>(height),
+                          static_cast<int>(planes),
+                          params,
+                          dst_data.data())) {
         return false;
     }
 
-    if (!writeInterleavedToImage(image.Get(), dst_data, width, height, planes)) {
-        return false;
-    }
-    return true;
+    return writeInterleavedToImage(image.Get(), dst_data, width, height, planes);
 }
 
-// ---------------------------------------------------------------------------
-// Async dispatch/finish for Stage3 latency hiding.
-//
-// Splits the fused demosaic+WarpRectilinear AOT call so the caller can run
-// CPU-only work (e.g. dng_image allocation, Stage4 prep) while the Metal
-// kernel is in flight on the GPU. The handle owns all buffers / scratch the
-// kernel still references; caller-owned src/dst pointers must remain valid
-// until finish (or cancel) is called.
-// ---------------------------------------------------------------------------
-
-DemosaicWarpHalideHandle* demosaic_warp_rectilinear_halide_dispatch(
-    const uint16_t* src_bayer,
-    int width,
-    int height,
-    const WarpRectilinearParams& params,
-    WarpRectilinearMode mode,
-    uint16_t* dst_interleaved_rgb,
-    int red_x,
-    int red_y) {
-    if (!src_bayer || !dst_interleaved_rgb || width <= 0 || height <= 0) {
-        return nullptr;
-    }
-    if (mode == WarpRectilinearMode::SDK) {
-        return nullptr;
-    }
-    if (mode == WarpRectilinearMode::HALIDE_CPU) {
-        return nullptr;
-    }
-    if (mode != WarpRectilinearMode::HALIDE_METAL &&
-        mode != WarpRectilinearMode::HALIDE_GPU &&
-        mode != WarpRectilinearMode::AUTO) {
+DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
+                                                  int width,
+                                                  int height,
+                                                  const WarpRectilinearParams* warp,
+                                                  int red_x,
+                                                  int red_y) {
+    const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
+    if (!src_bayer || width <= 0 || height <= 0 || device_interface == nullptr) {
         return nullptr;
     }
 
-    auto impl = std::make_unique<DemosaicWarpHalideAsyncImpl>();
-
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-    impl->tile_grid =
-        buildTileClippingGrid(width, height, 3, runtime, params);
-
-    impl->src_buf =
-        Buffer<uint16_t>(const_cast<uint16_t*>(src_bayer), width, height);
-    impl->dst_buf = Buffer<uint16_t>::make_interleaved(
-        dst_interleaved_rgb, width, height, 3);
-
-    const int plane_count =
-        static_cast<int>(std::max<uint32_t>(1, params.planes));
-    impl->rad_storage.assign(static_cast<size_t>(4 * plane_count), 0.0f);
-    impl->tan_storage.assign(static_cast<size_t>(2 * plane_count), 0.0f);
-    for (int plane = 0; plane < plane_count; ++plane) {
-        for (int i = 0; i < 4; ++i) {
-            impl->rad_storage[static_cast<size_t>(plane * 4 + i)] =
-                params.rad_params[plane][i];
-        }
-        for (int i = 0; i < 2; ++i) {
-            impl->tan_storage[static_cast<size_t>(plane * 2 + i)] =
-                params.tan_params[plane][i];
-        }
+    auto handle = std::make_unique<DngStage3DeviceHandle>();
+    handle->src_buf = Buffer<uint16_t>(const_cast<uint16_t*>(src_bayer), width, height);
+    handle->src_buf.set_host_dirty();
+    // Interleaved RGB16 with no host allocation. A pipeline output with
+    // host == nullptr AND device == 0 is a bounds query, so the device side is
+    // allocated before the kernel runs.
+    handle->dst_buf = Buffer<uint16_t>::make_interleaved(nullptr, width, height, 3);
+    if (handle->dst_buf.device_malloc(device_interface) != 0) {
+        return nullptr;
     }
-    impl->rad_buf = Buffer<float>(impl->rad_storage.data(), 4, plane_count);
-    impl->tan_buf = Buffer<float>(impl->tan_storage.data(), 2, plane_count);
-    impl->tile_bounds_buf = Buffer<int32_t>(impl->tile_grid.bounds.data(),
-                                            4,
-                                            impl->tile_grid.tiles_x,
-                                            impl->tile_grid.tiles_y);
 
-    impl->src_buf.set_host_dirty();
-    impl->rad_buf.set_host_dirty();
-    impl->tan_buf.set_host_dirty();
-    impl->tile_bounds_buf.set_host_dirty();
-    impl->dst_buf.set_host_dirty(false);
-
-#if defined(__ANDROID__)
-    const auto c0_submit_t0 = std::chrono::steady_clock::now();
-#endif
-    const int result = dng_demosaic_warp(
-        impl->src_buf.raw_buffer(),
-        impl->rad_buf.raw_buffer(),
-        impl->tan_buf.raw_buffer(),
-        impl->tile_bounds_buf.raw_buffer(),
-        static_cast<int32_t>(params.planes),
-        static_cast<float>(runtime.center_x),
-        static_cast<float>(runtime.center_y),
-        static_cast<float>(runtime.norm_radius),
-        static_cast<float>(runtime.inv_norm_radius),
-        static_cast<float>(runtime.pixel_scale_v),
-        static_cast<float>(runtime.pixel_scale_v_inv),
-        params.is_rad_nop_all ? 1 : 0,
-        params.is_tan_nop_all ? 1 : 0,
-        static_cast<int32_t>(impl->tile_grid.tile_width),
-        static_cast<int32_t>(impl->tile_grid.tile_height),
-        normalizeCfaPhase(red_x),
-        normalizeCfaPhase(red_y),
-        impl->dst_buf.raw_buffer());
+    int result = 0;
+    if (warp == nullptr) {
+        result = dng_demosaic_bilinear(handle->src_buf.raw_buffer(),
+                                       normalizeCfaPhase(red_x),
+                                       normalizeCfaPhase(red_y),
+                                       handle->dst_buf.raw_buffer());
+    } else {
+        handle->warp_params = *warp;
+        const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
+        handle->tile_grid = std::make_unique<TileClippingGrid>(
+            buildTileClippingGrid(width, height, 3, runtime, *warp));
+        handle->coefficients = std::make_unique<WarpCoefficientBuffers>(handle->warp_params);
+        handle->tile_bounds_buf = Buffer<int32_t>(handle->tile_grid->bounds.data(),
+                                                  4,
+                                                  handle->tile_grid->tiles_x,
+                                                  handle->tile_grid->tiles_y);
+        handle->tile_bounds_buf.set_host_dirty();
+        result = dng_demosaic_warp(handle->src_buf.raw_buffer(),
+                                   handle->coefficients->rad_buf.raw_buffer(),
+                                   handle->coefficients->tan_buf.raw_buffer(),
+                                   handle->tile_bounds_buf.raw_buffer(),
+                                   static_cast<int32_t>(warp->planes),
+                                   static_cast<float>(runtime.center_x),
+                                   static_cast<float>(runtime.center_y),
+                                   static_cast<float>(runtime.norm_radius),
+                                   static_cast<float>(runtime.inv_norm_radius),
+                                   static_cast<float>(runtime.pixel_scale_v),
+                                   static_cast<float>(runtime.pixel_scale_v_inv),
+                                   warp->is_rad_nop_all ? 1 : 0,
+                                   warp->is_tan_nop_all ? 1 : 0,
+                                   static_cast<int32_t>(handle->tile_grid->tile_width),
+                                   static_cast<int32_t>(handle->tile_grid->tile_height),
+                                   normalizeCfaPhase(red_x),
+                                   normalizeCfaPhase(red_y),
+                                   handle->dst_buf.raw_buffer());
+    }
     if (result != 0) {
         return nullptr;
     }
-#if defined(__ANDROID__)
-    impl->c0_submit_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - c0_submit_t0).count();
-#endif
-
-    auto* handle = new DemosaicWarpHalideHandle();
-    handle->impl = impl.release();
-    return handle;
+    return handle.release();
 }
 
-bool demosaic_warp_rectilinear_halide_finish(DemosaicWarpHalideHandle* handle) {
-    if (!handle) {
+halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
+    return handle ? handle->dst_buf.raw_buffer() : nullptr;
+}
+
+bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
+                                    uint16_t* dst_interleaved_rgb,
+                                    int32_t row_step_elements) {
+    if (!handle || !dst_interleaved_rgb) {
         return false;
     }
-    std::unique_ptr<DemosaicWarpHalideAsyncImpl> impl(
-        static_cast<DemosaicWarpHalideAsyncImpl*>(handle->impl));
+    const int width = handle->dst_buf.width();
+    const int height = handle->dst_buf.height();
+    if (row_step_elements < width * 3) {
+        return false;
+    }
+    halide_dimension_t shape[3] = {
+        {0, width, 3, 0},
+        {0, height, row_step_elements, 0},
+        {0, 3, 1, 0},
+    };
+    Buffer<uint16_t> host_view(dst_interleaved_rgb, 3, shape);
+    return halide_buffer_copy(nullptr, handle->dst_buf.raw_buffer(), nullptr,
+                              host_view.raw_buffer()) == 0;
+}
+
+void dng_stage3_device_release(DngStage3DeviceHandle* handle) {
     delete handle;
-    if (!impl) {
-        return false;
-    }
-
-#if defined(__ANDROID__)
-    // C0 diagnostic: split the readback into device_sync (GPU compute wait)
-    // vs copy_to_host (pure D2H transfer). NOTE: inserting an
-    // explicit device_sync here moves GPU compute time out of copy_to_host
-    // and into sync_wait, so these numbers are a *diagnostic decomposition*,
-    // not a production baseline. The fused kernel is a single Halide AOT entry
-    // (dng_demosaic_warp), so demosaic-producer vs warp-consumer GPU dispatches
-    // cannot be timed separately at the bridge — sync_wait is the whole fused
-    // GPU compute. Log-only; numeric output is identical to copy_to_host alone.
-    const auto c0_sync_t0 = std::chrono::steady_clock::now();
-    impl->dst_buf.device_sync();
-    const auto c0_sync_t1 = std::chrono::steady_clock::now();
-    const bool c0_ok = copyHalideOutputToHost(impl->dst_buf);
-    const auto c0_sync_t2 = std::chrono::steady_clock::now();
-    const double c0_sync_wait_ms =
-        std::chrono::duration<double, std::milli>(c0_sync_t1 - c0_sync_t0).count();
-    const double c0_d2h_ms =
-        std::chrono::duration<double, std::milli>(c0_sync_t2 - c0_sync_t1).count();
-    std::fprintf(stderr,
-                 "[Stage3-Perf-C0] submit=%.2f sync_wait=%.2f d2h=%.2f\n",
-                 impl->c0_submit_ms, c0_sync_wait_ms, c0_d2h_ms);
-    std::fflush(stderr);
-    if (!c0_ok) {
-        return false;
-    }
-    return true;
-#else
-    if (!copyHalideOutputToHost(impl->dst_buf)) {
-        return false;
-    }
-    return true;
-#endif
-}
-
-void demosaic_warp_rectilinear_halide_cancel(DemosaicWarpHalideHandle* handle) {
-    if (!handle) {
-        return;
-    }
-    auto* impl = static_cast<DemosaicWarpHalideAsyncImpl*>(handle->impl);
-    delete impl;
-    delete handle;
-}
-
-halide_buffer_t* demosaic_warp_halide_get_device_buffer(DemosaicWarpHalideHandle* handle) {
-    if (!handle || !handle->impl) {
-        return nullptr;
-    }
-    auto* impl = static_cast<DemosaicWarpHalideAsyncImpl*>(handle->impl);
-    return impl->dst_buf.raw_buffer();
 }

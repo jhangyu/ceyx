@@ -207,17 +207,24 @@ def test_rule8_violation_fixture_fails(tmp_path):
 
 
 def test_rule9_clean_fixture_passes(tmp_path):
-    _write(tmp_path, "stage4.cpp",
-           "bool runRenderStage4HalideAot(int) { return true; }\n"
-           "bool runRenderStage4HalideAot(int, Device*) { return true; }\n")
+    _write(tmp_path, "stage4.h", "bool runRenderStage4HalideAotFromDevice(int);\n")
+    _write(tmp_path, "stage4.cpp", "bool runRenderStage4HalideAotFromDevice(int) { return true; }\n")
     ok, _ = gates.check_rule9([tmp_path])
     assert ok
 
 
-def test_rule9_violation_fixture_fails(tmp_path):
-    # Only one form present - needs >= 2.
+def test_rule9_host_runner_fails(tmp_path):
     _write(tmp_path, "stage4.cpp",
+           "bool runRenderStage4HalideAotFromDevice(int) { return true; }\n"
            "bool runRenderStage4HalideAot(int) { return true; }\n")
+    ok, lines = gates.check_rule9([tmp_path])
+    assert not ok
+    assert any("FAIL rule9" in line for line in lines)
+
+
+def test_rule9_second_device_runner_fails(tmp_path):
+    _write(tmp_path, "a.cpp", "bool runRenderStage4HalideAotFromDevice(int) { return true; }\n")
+    _write(tmp_path, "b.cpp", "bool runRenderStage4HalideAotFromDevice(long) { return true; }\n")
     ok, lines = gates.check_rule9([tmp_path])
     assert not ok
     assert any("FAIL rule9" in line for line in lines)
@@ -246,8 +253,7 @@ def test_run_all_gates_all_clean_zero_failures(tmp_path):
            "class LibRawFrontendContext {};\n"
            "class LibRawGpuInputAdapter {};\n"
            "warn(LIBRAW_WARN_RAWSPEED3_PROCESSED);\n"
-           "bool runRenderStage4HalideAot(int) { return true; }\n"
-           "bool runRenderStage4HalideAot(int, int) { return true; }\n")
+           "bool runRenderStage4HalideAotFromDevice(int) { return true; }\n")
     names = ["raw_pipeline_contract.h", "raw_contract_validate.h",
              "raw_gpu_pipeline.h", "dng_render_params.h"]
     _make_gpu_api_dir(tmp_path, {n: "struct Contract {};\n" for n in names})

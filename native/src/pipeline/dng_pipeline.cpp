@@ -4,6 +4,7 @@
 #include <cstring>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <atomic>
 #include <mutex>
@@ -11,17 +12,6 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-// W4 (2026-08-21, Windows port): <sys/mman.h>/<unistd.h> do not exist in the
-// MSVC/clang-cl environment. Their former user here, Stage3WorkspacePool, was
-// deleted by the mutex rework; the same lazy-commit semantics
-// (mmap / VirtualAlloc MEM_RESERVE|MEM_COMMIT) now live in DecodeArena in
-// decode_context.h, which carries its own platform include block.
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#include <unistd.h>
-#endif
 
 #include <dng_color_space.h>
 #include <dng_simple_image.h>
@@ -47,7 +37,6 @@
 #include "decode_context.h"
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
-#include "dng_mosaic_halide.h"
 #include "dng_opcodelist2_halide.h"
 #include "dng_render_halide.h"
 #include "dng_warp_halide.h"
@@ -132,44 +121,6 @@ AutoPtr<dng_image> allocStage3Image(dng_host &host, uint32_t width,
   return AutoPtr<dng_image>(
       host.Make_dng_image(dng_rect(size), planes, ttShort));
 }
-
-bool applyOpcodeList3(dng_host &host, dng_negative &negative,
-                      const dng_opcode_list &opcodeList3,
-                      const PipelineConfig &config,
-                      AutoPtr<dng_image> &image) {
-  for (uint32_t i = 0; i < opcodeList3.Count(); ++i) {
-    dng_opcode &opcode = const_cast<dng_opcode &>(opcodeList3.Entry(i));
-    if (!opcode.AboutToApply(host, negative))
-      continue;
-
-    bool applied = false;
-    if (opcode.OpcodeID() == dngOpcode_WarpRectilinear) {
-      const auto &warpOpcode =
-          static_cast<const dng_opcode_WarpRectilinear &>(opcode);
-      applied = apply_warp_rectilinear_to_image(host, negative, warpOpcode, image,
-                                                WarpRectilinearMode::HALIDE_GPU);
-      if (!applied) {
-        std::cerr << "[Pipeline] WarpRectilinear HALIDE_GPU failed; "
-                     "refusing CPU/SDK fallback\n";
-        return false;
-      }
-    }
-
-    if (!applied) {
-      opcode.Apply(host, negative, image);
-    }
-  }
-  return true;
-}
-
-// Mutex rework: the process-wide Stage-3 workspace pool class and
-// its singleton accessor were deleted here. That mmap pool handed the same
-// pointer to every
-// decode, so two concurrent decodes wrote the same Stage-3 workspace. The
-// replacement is the per-decode bump arena on DecodeContext (decode_context.h),
-// reached via dng_decode_context_for(host); it keeps the lazy-zero mmap
-// property the pool existed for (~262ms eager zero-fill avoided) while being
-// unshareable by construction. See prepareStage3WorkspacePtr below.
 
 // The checkout-style RGBA output pool that lived here is DELETED, along
 // with its acquire/release/checked_out_count accessors and the three C-linkage
@@ -283,20 +234,19 @@ size_t dng_decode_body_alias_events() {
   return v < 0 ? 0 : static_cast<size_t>(v);
 }
 
-// Stage-3 workspace exclusivity registry.
+// Stage-3 exclusivity registry.
 //
-// Two decodes must never hold the same Stage-3 workspace at the same time. The
+// Two decodes must never hold the same Stage-3 at the same time. The
 // concurrent pixel-compare gate cannot see that violation unless the two
 // decodes happen to hold DIFFERENT data and the race window is actually hit —
 // on 2026-09-03 neither was true and a fully shared workspace produced
 // byte-identical output. This detects
 // the aliasing directly, so it is independent of corpus, timing and delay.
 //
-// Ownership, not just presence, is what is recorded: ONE decode legitimately
-// acquires the same workspace pointer more than once (runHalideStage3And4Fused
-// falling back into runHalideStage3ForBayer reuses ctx->stage3_workspace by
-// design, dng_pipeline.cpp:696). Those nested acquisitions are refcounted
-// against the same owner and are not alias events. Only a second, DIFFERENT
+// The key is the decode's Stage-3 device handle (dng_warp_halide.h), which
+// owns that decode's Stage-3 device allocation for the handle's whole life.
+// Ownership, not just presence, is recorded: a second acquisition by the SAME
+// owner is refcounted and is not an alias event. Only a second, DIFFERENT
 // owner is.
 class Stage3WorkspaceRegistry {
  public:
@@ -353,8 +303,8 @@ Stage3WorkspaceRegistry &stage3WorkspaceRegistry() {
   return r;
 }
 
-// RAII scope covering the whole live range of one decode's Stage-3 workspace:
-// constructed as soon as the pointer is handed out, destroyed when the last
+// RAII scope covering the whole live range of one decode's Stage-3:
+// constructed as soon as the handle is dispatched, destroyed when the last
 // consumer of those pixels has finished.
 class ScopedStage3Workspace {
  public:
@@ -650,87 +600,6 @@ class ScopedStage2DeviceHandoff {
   dng_host &host_;
 };
 
-// Returns a raw pointer to Stage3 workspace.
-// If the caller supplied a PRE-SIZED vector (harness path), use it directly.
-// Otherwise, with a DecodeContext (FFI path), bump-allocate from the per-decode
-// arena — no release path; the arena is reclaimed wholesale at decode end.
-// Otherwise, with any caller vector (plain-host path), resize and use it.
-// A null ctx AND no caller workspace yields nullptr, and the caller takes its
-// existing allocation-failure path.
-//
-// PRIORITY ORDER, and the two opposite ways it has been got wrong (both found
-// on 2026-09-03):
-//   1. a caller vector that is ALREADY the right size  -> use it as-is
-//   2. otherwise, a DecodeContext                      -> per-decode arena
-//   3. otherwise, a caller vector of any size          -> resize and use it
-//
-// (a) An EMPTY caller vector is NOT a request to use that vector. decodeStages
-//     declares a local empty `stage3Workspace` (:1382) and passes it on the
-//     Bayer path precisely so this function hands back lazy arena memory; the
-//     comment there — "do NOT eagerly resize ... eliminates the ~262ms
-//     zero-fill" — is the entire point. Making an empty vector authoritative
-//     bypasses the arena, which was observed directly as the slot census's
-//     arena_high_water_bytes dropping from 146022912 to 0, and reinstates the
-//     per-decode zero-fill the arena exists to avoid.
-// (b) But an empty caller vector with NO DecodeContext must still work. A
-//     plain `dng_host` caller has no arena, and the original code let that
-//     case fall through every branch and return nullptr, which broke
-//     dng_pipeline_run_stage3 for its own documented usage.
-// Branch 3 serves (b) without breaking (a): it is reached only when ctx is
-// null, i.e. exactly the plain-host case.
-uint16_t *prepareStage3WorkspacePtr(std::vector<uint16_t> *callerWorkspace,
-                                    size_t elements,
-                                    DngPipelineStage3Timing *timing,
-                                    DecodeContext *ctx) {
-  const auto resizeStart = Clock::now();
-  uint16_t *ptr = nullptr;
-  if (callerWorkspace && callerWorkspace->size() == elements) {
-    ptr = callerWorkspace->data();
-  } else if (ctx) {
-    // One Stage-3 workspace
-    // per decode, not one per call. runHalideStage3And4Fused and
-    // runHalideStage3ForBayer BOTH reach here within a single decode
-    // whenever the fused path falls back, and the bump arena has no free() —
-    // so the un-cached version charged two full W*H*3 uint16 workspaces
-    // against a reserve sized for one (1.73 GB vs the 1.5 GiB reserve at the
-    // 12000x9000 design frame => allocate() == nullptr, i.e. a decode failure
-    // the old process-wide pool did not have). Sizing the reserve for two was
-    // the alternative and was rejected: it doubles the per-slot figure that
-    // the slot count divides against, and on Windows that doubling is charged
-    // against the system commit limit for a path that runs at
-    // most once per decode.
-    //
-    // Reuse is safe because the second caller only runs after the first has
-    // finished or abandoned its Halide handle — see the note on
-    // DecodeContext::stage3_workspace (decode_context.h).
-    if (ctx->stage3_workspace != nullptr &&
-        ctx->stage3_workspace_elements >= elements) {
-      ptr = ctx->stage3_workspace;
-    } else {
-      ptr = static_cast<uint16_t *>(
-          ctx->arena.allocate(elements * sizeof(uint16_t)));
-      if (ptr) {
-        ctx->stage3_workspace = ptr;
-        ctx->stage3_workspace_elements = elements;
-      }
-    }
-  } else if (callerWorkspace) {
-    // Plain-host fallback (b): no DecodeContext, so no arena. Resize the
-    // caller's vector — it owns the memory for the duration of its own decode,
-    // so this is still unshareable by construction. `resize()` handles every
-    // size including 0; do NOT gate this on !empty(), which is the bug that
-    // made dng_pipeline_run_stage3 fail for plain-host callers.
-    callerWorkspace->resize(elements);
-    ptr = callerWorkspace->data();
-  }
-  const auto resizeEnd = Clock::now();
-  if (timing) {
-    timing->workspace_acquire_ms =
-        std::chrono::duration<double, std::milli>(resizeEnd - resizeStart).count();
-  }
-  return ptr;
-}
-
 // Zero-copy Stage2 borrow for contiguous dng_simple_image.
 // Bayer Stage2 images produced by Adobe DNG SDK are row-major contiguous uint16,
 // so we can borrow the pointer directly and skip the 48MB memcpy (84ms).
@@ -762,11 +631,9 @@ bool borrowStage2Bayer16(dng_image *stage2,
   return true;
 }
 
-// Consolidates the Stage2 borrow + fallback-copy + extract timing
-// block that previously lived verbatim in both runHalideStage3ForBayer and
-// runHalideStage3And4Fused. Pure refactor; behaviour preserved bit-exact:
-// on success stage2Ptr points either into the borrowed simple_image buffer or
-// into stage2FallbackData.data() (caller-owned vector kept alive by reference).
+// Stage2 as one contiguous uint16 plane: borrowed when the SDK image already
+// has that layout, otherwise copied into `stage2FallbackData` (caller-owned,
+// must outlive the Stage3 dispatch that reads it).
 bool extractStage2Bayer16(dng_image *stage2,
                           uint16_t *&stage2Ptr,
                           std::vector<uint16_t> &stage2FallbackData,
@@ -795,405 +662,147 @@ bool extractStage2Bayer16(dng_image *stage2,
   return true;
 }
 
-// Pointer-based overloads — accept raw uint16_t* instead of std::vector.
-AutoPtr<dng_image> makeImageFromInterleaved16Ptr(dng_host &host, uint32_t width,
-                                                 uint32_t height, uint32_t planes,
-                                                 const uint16_t *data) {
-  dng_point size(static_cast<int32>(height), static_cast<int32>(width));
-  AutoPtr<dng_image> image(host.Make_dng_image(dng_rect(size), planes, ttShort));
-  dng_pixel_buffer buffer;
-  buffer.fArea = image->Bounds();
-  buffer.fPlane = 0;
-  buffer.fPlanes = planes;
-  buffer.fPixelType = ttShort;
-  buffer.fPixelSize = sizeof(uint16_t);
-  buffer.fData = const_cast<uint16_t *>(data);
-  buffer.fRowStep = static_cast<int32>(width * planes);
-  buffer.fColStep = static_cast<int32>(planes);
-  buffer.fPlaneStep = 1;
-  image->Put(buffer);
-  return AutoPtr<dng_image>(image.Release());
-}
+// Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
+// OpcodeList3 is fused into the demosaic kernel; any other OpcodeList3 is left
+// for runStage3HostStep. Owns the device allocation and the Stage2 copy the
+// kernel reads.
+struct BayerStage3OnDevice {
+  DngStage3DeviceHandle *handle = nullptr;
+  std::vector<uint16_t> stage2_copy;
+  // True when OpcodeList3 still has opcodes to apply on the host image.
+  bool opcodes_on_host = false;
+  // Registered for the handle's whole life; released BEFORE the handle so a
+  // later decode can never see a stale entry for a freed allocation.
+  std::unique_ptr<ScopedStage3Workspace> exclusivity_scope;
 
-void putStage3DataPtr(dng_image &image, const uint16_t *data,
-                      uint32_t width, uint32_t height, uint32_t planes) {
-  (void)height;
-  dng_pixel_buffer buffer;
-  buffer.fArea = image.Bounds();
-  buffer.fPlane = 0;
-  buffer.fPlanes = planes;
-  buffer.fPixelType = ttShort;
-  buffer.fPixelSize = sizeof(uint16_t);
-  buffer.fData = const_cast<uint16_t *>(data);
-  buffer.fRowStep = static_cast<int32>(width * planes);
-  buffer.fColStep = static_cast<int32>(planes);
-  buffer.fPlaneStep = 1;
-  image.Put(buffer);
-}
+  BayerStage3OnDevice() = default;
+  BayerStage3OnDevice(const BayerStage3OnDevice &) = delete;
+  BayerStage3OnDevice &operator=(const BayerStage3OnDevice &) = delete;
+  ~BayerStage3OnDevice() {
+    exclusivity_scope.reset();
+    dng_stage3_device_release(handle);
+  }
+};
 
-bool runHalideStage3ForBayer(dng_host &host,
-                             dng_negative &negative,
-                             const PipelineConfig &config,
-                             DngPipelineStage3Timing *timing,
-                             std::vector<uint16_t> *stage3Workspace) {
-  const auto totalStart = Clock::now();
+bool dispatchBayerStage3(dng_host &host,
+                         dng_negative &negative,
+                         const PipelineConfig &config,
+                         DngPipelineStage3Timing *timing,
+                         BayerStage3OnDevice &stage3) {
+  if (!requireGpuBackend("Stage3")) {
+    return false;
+  }
   dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t planes = 0;
-
-  // Zero-copy borrow with copy fallback,
-  // consolidated into extractStage2Bayer16.
   uint16_t *stage2Ptr = nullptr;
-  std::vector<uint16_t> stage2Data;
-  if (!extractStage2Bayer16(stage2, stage2Ptr, stage2Data, width, height,
-                            planes, timing)) {
+  if (!extractStage2Bayer16(stage2, stage2Ptr, stage3.stage2_copy, width,
+                            height, planes, timing)) {
     return false;
   }
-
-  const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
-  // Use pool-backed ptr instead of vector resize.
-  const size_t stage3ElementCount = static_cast<size_t>(width) * height * 3;
-  uint16_t *stage3Ptr = prepareStage3WorkspacePtr(stage3Workspace, stage3ElementCount, timing,
-                                                  dng_decode_context_for(host));
-  if (!stage3Ptr) return false;
-  // The workspace is live from here until the last read of its
-  // pixels below. A second decode registering the same pointer inside this
-  // scope is an alias event, whether or not it changes a single output byte.
-  ScopedStage3Workspace stage3WorkspaceScope(
-      stage3Ptr, stage3WorkspaceOwner(host));
 
   int cfaRedX = 0;
   int cfaRedY = 0;
   resolveCfaPhase(negative, cfaRedX, cfaRedY);
 
-  bool fused = false;
-  AutoPtr<dng_image> stage3;
-  bool stage3Allocated = false;
-
-  if (config.route.fused_demosaic_warp &&
-      opcodeList3.Count() == 1 &&
+  const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
+  WarpRectilinearParams warpParams;
+  bool fuseWarp = false;
+  if (config.route.fused_demosaic_warp && opcodeList3.Count() == 1 &&
       opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
     const auto setupStart = Clock::now();
-    const auto &warpOpcode =
-        static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0));
-    WarpRectilinearParams params;
-    if (extractWarpRectilinearParams(warpOpcode, negative.PixelAspectRatio(),
-                                     params)) {
-      const auto setupEnd = Clock::now();
-      if (timing) {
-        timing->fast_warp_setup_ms =
-            std::chrono::duration<double, std::milli>(setupEnd - setupStart).count();
-      }
-
-      // Path D — async dispatch the fused GPU kernel, then run
-      // CPU-only Make_dng_image while the GPU is in flight, then sync+copy.
-      const auto fusedStart = Clock::now();
-      DemosaicWarpHalideHandle *handle =
-          demosaic_warp_rectilinear_halide_dispatch(
-              stage2Ptr, static_cast<int>(width),
-              static_cast<int>(height), params,
-              WarpRectilinearMode::HALIDE_GPU, stage3Ptr,
-              cfaRedX, cfaRedY);
-
-      if (handle) {
-        // Latency hiding: allocate the dng_image container while the GPU
-        // kernel runs. Make_dng_image is a CPU-side malloc that does not
-        // depend on Stage3 pixel data.
-        const auto makeStart = Clock::now();
-        stage3.Reset(
-            allocStage3Image(host, width, height, 3).Release());
-        const auto makeEnd = Clock::now();
-        if (timing) {
-          timing->make_image_ms =
-              std::chrono::duration<double, std::milli>(makeEnd - makeStart)
-                  .count();
-        }
-        stage3Allocated = true;
-
-        fused = demosaic_warp_rectilinear_halide_finish(handle);
-        if (!fused) {
-          // finish destroys the handle on both success and failure; nothing
-          // to clean up here. Drop the prematurely-allocated stage3 so the
-          // non-fused fallback below can re-build it normally.
-          stage3.Reset();
-          stage3Allocated = false;
-        }
-      }
-      const auto fusedEnd = Clock::now();
-      if (timing) {
-        timing->fused_demosaic_warp_ms =
-            std::chrono::duration<double, std::milli>(fusedEnd - fusedStart).count();
-#if defined(__ANDROID__)
-        // W0: Stage3 timing for test_decode_android host path (non-FFI).
-        // L-11: gated behind DNG_PIPELINE_VERBOSE env flag.
-        if (pipelineVerbose()) {
-          fprintf(stderr,
-              "[Stage3-Perf] (host-path) fused_demosaic_warp=%.1f ms"
-              " make_image=%.1f ms\n",
-              timing->fused_demosaic_warp_ms,
-              timing->make_image_ms);
-        }
-#endif
-      }
+    fuseWarp = extractWarpRectilinearParams(
+        static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)),
+        negative.PixelAspectRatio(), warpParams);
+    if (timing) {
+      timing->fast_warp_setup_ms =
+          std::chrono::duration<double, std::milli>(Clock::now() - setupStart)
+              .count();
     }
   }
+  stage3.opcodes_on_host = !fuseWarp && opcodeList3.Count() != 0;
 
-  if (!fused) {
-    const auto demosaicStart = Clock::now();
-    // Separate GPU path: the AOT call fails hard, with no CPU fallback.
-    if (!demosaic_bilinear_halide_aot(stage2Ptr, static_cast<int>(width),
-                                      static_cast<int>(height), stage3Ptr,
-                                      cfaRedX, cfaRedY)) {
-      std::cerr << "[Pipeline] Stage3 demosaic Halide AOT failed; "
-                   "refusing CPU fallback\n";
-      return false;
-    }
-    const auto demosaicEnd = Clock::now();
-    if (timing) {
-      timing->demosaic_ms =
-          std::chrono::duration<double, std::milli>(demosaicEnd - demosaicStart).count();
-    }
-  }
-
-  // The Stage-3 workspace is now fully written and is
-  // about to be read. THIS is the window in which a second decode's write
-  // corrupts this decode's pixels. Until now dngRaceDelay() had exactly one
-  // call site (the Stage-2 OL2 window at :1399), so DNG_RACE_DELAY_US widened a
-  // window that had nothing to do with Stage-3 — which is part of why the
-  // 2026-09-03 shared-workspace arm could not go red.
-  dngRaceDelay();
-  if (fused && stage3Allocated) {
-    // Stage3 image was pre-allocated during latency hiding; copy pixels in.
-    const auto putStart = Clock::now();
-    putStage3DataPtr(*stage3.Get(), stage3Ptr, width, height, 3);
-    const auto putEnd = Clock::now();
-    if (timing) {
-      timing->make_image_ms +=
-          std::chrono::duration<double, std::milli>(putEnd - putStart).count();
-    }
-  } else {
-    const auto makeStart = Clock::now();
-    stage3.Reset(
-        makeImageFromInterleaved16Ptr(host, width, height, 3, stage3Ptr)
-            .Release());
-    const auto makeEnd = Clock::now();
-    if (timing) {
-      timing->make_image_ms =
-          std::chrono::duration<double, std::milli>(makeEnd - makeStart).count();
-    }
-  }
-  if (!fused) {
-    const auto opcodeStart = Clock::now();
-    if (!applyOpcodeList3(host, negative, opcodeList3, config, stage3))
-      return false;
-    const auto opcodeEnd = Clock::now();
-    if (timing) {
-      timing->apply_opcode3_ms =
-          std::chrono::duration<double, std::milli>(opcodeEnd - opcodeStart).count();
-    }
-  }
-  const auto putStart = Clock::now();
-  negative.SetStage3Image(stage3);
-  const auto putEnd = Clock::now();
+  const auto dispatchStart = Clock::now();
+  stage3.handle = dng_stage3_device_dispatch(
+      stage2Ptr, static_cast<int>(width), static_cast<int>(height),
+      fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY);
   if (timing) {
-    timing->inject_put_ms =
-        std::chrono::duration<double, std::milli>(putEnd - putStart).count();
-    timing->total_ms =
-        std::chrono::duration<double, std::milli>(putEnd - totalStart).count();
+    const double ms = std::chrono::duration<double, std::milli>(
+                          Clock::now() - dispatchStart)
+                          .count();
+    (fuseWarp ? timing->fused_demosaic_warp_ms : timing->demosaic_ms) = ms;
+  }
+  if (!stage3.handle) {
+    std::cerr << "[Pipeline] Stage3 device dispatch failed\n";
+    return false;
+  }
+  stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
+      stage3.handle, stage3WorkspaceOwner(host));
+  return true;
+}
+
+bool applyOpcodeList3(dng_host &host, dng_negative &negative,
+                      AutoPtr<dng_image> &image) {
+  const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
+  for (uint32_t i = 0; i < opcodeList3.Count(); ++i) {
+    dng_opcode &opcode = const_cast<dng_opcode &>(opcodeList3.Entry(i));
+    if (!opcode.AboutToApply(host, negative))
+      continue;
+    if (opcode.OpcodeID() == dngOpcode_WarpRectilinear) {
+      if (!apply_warp_rectilinear_to_image(
+              negative,
+              static_cast<const dng_opcode_WarpRectilinear &>(opcode), image)) {
+        std::cerr << "[Pipeline] WarpRectilinear GPU kernel failed\n";
+        return false;
+      }
+      continue;
+    }
+    // CPU-only opcode: its inherent host step.
+    opcode.Apply(host, negative, image);
   }
   return true;
 }
 
-// Forward declaration needed because runHalideStage3And4Fused is defined before
-// runStage4ToRgb but may call it in its fallback path.
-// stage4_out_ptr/stage4_out_size — internal names; the
-// buffer always holds RGBA8 now (RGB8 output no longer exists).
-// exif_orientation is an explicit
-// trailing argument threaded from decodeToRgbSizedImpl through decodeStages
-// to every Stage4 call site, default 1 (identity) for the unoriented callers.
-bool runStage4ToRgb(dng_host &host, dng_negative &negative,
-                    const PipelineConfig &config,
-                    uint32_t inputWidth, uint32_t inputHeight,
-                    int32_t maxDim,
-                    uint8_t *&stage4_out_ptr, size_t &stage4_out_size,
-                    uint32_t &outW, uint32_t &outH,
-                    int32_t exif_orientation,
-                    // The CeyxOutputFormat, threaded exactly the way
-                    // exif_orientation is. Stated here as well as at the
-                    // definition below, because this declaration is what the
-                    // fused path's fallback call binds against.
-                    int32_t output_format);
+// The OpcodeList3 host step: one device-to-host copy of Stage3 into the SDK
+// image, then the opcodes the device route did not consume, then the image
+// becomes the negative's Stage3.
+bool runStage3HostStep(dng_host &host, dng_negative &negative,
+                       BayerStage3OnDevice &stage3,
+                       DngPipelineStage3Timing *timing) {
+  halide_buffer_t *device = dng_stage3_device_buffer(stage3.handle);
+  const uint32_t width = static_cast<uint32_t>(device->dim[0].extent);
+  const uint32_t height = static_cast<uint32_t>(device->dim[1].extent);
 
-// Stage3→Stage4 GPU device handoff.
-// Dispatches Stage3 (async), does Stage4 CPU prep while GPU runs, then calls
-// Stage4 directly from the device buffer (no Stage3 copy_to_host).
-// Returns true when BOTH Stage3 and Stage4 completed (via device path or
-// finish()+Stage4 fallback).  Returns false only when pre-conditions are not
-// met and no work was started — caller should run the normal Stage3+Stage4.
-bool runHalideStage3And4Fused(dng_host &host,
-                               dng_negative &negative,
-                               const PipelineConfig &config,
-                               uint32_t inputWidth,
-                               uint32_t inputHeight,
-                               int32_t maxDim,
-                               DngPipelineStage3Timing *timing,
-                               std::vector<uint16_t> *stage3Workspace,
-                               uint8_t *&stage4_out_ptr,
-                               size_t &stage4_out_size,
-                               uint32_t &outW,
-                               uint32_t &outH,
-                               int32_t exif_orientation,
-                               int32_t output_format) {
-  if (!config.route.fused_demosaic_warp || !config.route.stage3_stage4_device_handoff)
-    return false;
-
-  const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
-  if (opcodeList3.Count() != 1 ||
-      opcodeList3.Entry(0).OpcodeID() != dngOpcode_WarpRectilinear)
-    return false;
-
-  dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
-  uint32_t width = 0, height = 0, planes = 0;
-
-  // See extractStage2Bayer16.
-  uint16_t *stage2Ptr = nullptr;
-  std::vector<uint16_t> stage2Data;
-  if (!extractStage2Bayer16(stage2, stage2Ptr, stage2Data, width, height,
-                            planes, timing)) {
+  const auto makeStart = Clock::now();
+  AutoPtr<dng_image> image(allocStage3Image(host, width, height, 3).Release());
+  auto *simple = dynamic_cast<dng_simple_image *>(image.Get());
+  if (!simple) return false;
+  dng_pixel_buffer pixels;
+  simple->GetPixelBuffer(pixels);
+  if (pixels.fPixelType != ttShort || pixels.fColStep != 3 ||
+      pixels.fPlaneStep != 1 || !pixels.fData) {
     return false;
   }
-
-  const auto &warpOpcode =
-      static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0));
-  WarpRectilinearParams warpParams;
-  if (!extractWarpRectilinearParams(warpOpcode, negative.PixelAspectRatio(),
-                                    warpParams))
+  const auto copyStart = Clock::now();
+  dngRaceDelay();
+  if (!dng_stage3_device_copy_to_host(stage3.handle,
+                                      static_cast<uint16_t *>(pixels.fData),
+                                      pixels.fRowStep)) {
+    std::cerr << "[Pipeline] Stage3 device-to-host copy failed\n";
     return false;
-
-  // Use pool-backed ptr instead of vector resize.
-  const size_t stage3ElementCount = static_cast<size_t>(width) * height * 3;
-  uint16_t *stage3Ptr = prepareStage3WorkspacePtr(stage3Workspace, stage3ElementCount, timing,
-                                                  dng_decode_context_for(host));
-  if (!stage3Ptr) return false;
-  // Same exclusivity scope as the Bayer host route. On the
-  // shipped device-handoff path these pixels are never read back — the poison
-  // probe proved that — but the workspace is still HANDED OUT here, and a
-  // registry that only watched the read would miss a sharing defect on the
-  // path production actually takes.
-  ScopedStage3Workspace stage3WorkspaceScope(
-      stage3Ptr, stage3WorkspaceOwner(host));
-
-  int cfaRedX = 0;
-  int cfaRedY = 0;
-  resolveCfaPhase(negative, cfaRedX, cfaRedY);
-
-  const auto fusedStart = Clock::now();
-
-  DemosaicWarpHalideHandle *handle = demosaic_warp_rectilinear_halide_dispatch(
-      stage2Ptr, static_cast<int>(width), static_cast<int>(height),
-      warpParams, WarpRectilinearMode::HALIDE_GPU, stage3Ptr,
-      cfaRedX, cfaRedY);
-  if (!handle)
-    return false;
-
-  // CPU work while GPU runs Stage3 (latency hiding):
-  // 1. Setup Stage4 renderer. R2 sized decode: moved ahead of the output-buffer
-  //    acquire because the buffer is now sized by OUTPUT extent, which is not
-  //    known until the renderer's MaximumSize is set. Both are cheap CPU work
-  //    inside the same latency-hiding window, so the ordering swap costs
-  //    nothing.
-  dng_render renderer(host, negative);
-  renderer.SetMaximumSize(stage4MaximumSize(inputWidth, inputHeight, maxDim));
-  renderer.SetFinalPixelType(ttByte);
-  renderer.SetFinalSpace(dng_space_sRGB::Get());
-
-  // 2. Pre-alloc Stage4 output buffer (no page fault on warm calls). W7-B: on
-  //    the Android fused path this is an RGBA8 checkout buffer; otherwise RGB8.
-  //    Sized by output extent: on the full-resolution path that equals the
-  //    input extent (unchanged); on the sized path it is the reason the RGBA
-  //    allocation shrinks with maxDim.
-  uint32_t plannedW = inputWidth;
-  uint32_t plannedH = inputHeight;
-  dng_render_stage4_output_size(negative, renderer, plannedW, plannedH);
-  if (!acquireStage4OutputBuffer(config, plannedW, plannedH, stage4_out_ptr,
-                                 stage4_out_size, output_format))
-    return false;
-
-  // 3. Stage3 stub: deferred to success/fallback paths (M-7).
-  //    No downstream consumer reads stage3Stub pixels on the device handoff
-  //    success path; a minimal 1×1 stub saves ~146MB vs the full-size alloc.
-  //    The fallback path allocates full-size when it needs real pixel data.
-
-  // Try Stage4 from device buffer.  Stage3 GPU may still be running; the GPU
-  // serial command queue (Metal/Vulkan) guarantees Stage4 won't read until Stage3 finishes.
-  halide_buffer_t *deviceBuf = demosaic_warp_halide_get_device_buffer(handle);
-  const float srcScale = 1.0f / 65535.0f;
-  bool stage4Ok = false;
-  if (deviceBuf) {
-    stage4Ok = render_stage4_halide_from_device_buffer(
-        host, negative, renderer, deviceBuf, srcScale, config,
-        stage4_out_ptr, stage4_out_size, outW, outH, exif_orientation,
-        output_format);
   }
-
-  const auto fusedEnd = Clock::now();
+  const auto opcodeStart = Clock::now();
+  if (stage3.opcodes_on_host && !applyOpcodeList3(host, negative, image)) {
+    return false;
+  }
+  const auto opcodeEnd = Clock::now();
+  negative.SetStage3Image(image);
   if (timing) {
-    timing->fused_demosaic_warp_ms =
-        std::chrono::duration<double, std::milli>(fusedEnd - fusedStart).count();
-#if defined(__ANDROID__)
-    // W0: Stage3 timing for FFI device-handoff path (fused Stage3+4).
-    // L-11: gated behind DNG_PIPELINE_VERBOSE env flag.
-    if (pipelineVerbose()) {
-      fprintf(stderr,
-          "[Stage3-Perf] (fused-FFI) fused_demosaic_warp=%.1f ms"
-          " extract_stage2=%.1f ms\n",
-          timing->fused_demosaic_warp_ms,
-          timing->extract_stage2_ms);
-    }
-#endif
-  }
-
-  if (stage4Ok) {
-    // M-7: minimal 1×1 stub — no downstream consumer reads pixels on the
-    // device handoff success path. SetStage3Image only needs a valid image
-    // for SDK bookkeeping integrity.
-    AutoPtr<dng_image> stage3Stub;
-    stage3Stub.Reset(allocStage3Image(host, 1, 1, 3).Release());
-    negative.SetStage3Image(stage3Stub);
-    demosaic_warp_rectilinear_halide_cancel(handle);
-    if (timing) {
-      timing->total_ms = timing->extract_stage2_ms + timing->fused_demosaic_warp_ms;
-    }
-    return true;
-  }
-
-  // Stage4 device handoff failed (e.g. resample needed or params error).
-  // Finish Stage3, build a Stage3 image, then run the normal GPU Stage4 path.
-  std::cerr << "[Pipeline] 8.2.2 device handoff Stage4 failed; "
-               "using finish()+Stage4 host-copy path\n";
-  // M-7: full-size alloc for fallback — the Stage3 data needs to be injected
-  // into the negative for the normal Stage4 render path.
-  AutoPtr<dng_image> stage3Stub;
-  stage3Stub.Reset(allocStage3Image(host, width, height, 3).Release());
-  bool fused = demosaic_warp_rectilinear_halide_finish(handle);
-  if (fused && stage3Stub.Get()) {
-    putStage3DataPtr(*stage3Stub.Get(), stage3Ptr, width, height, 3);
-  } else if (!fused) {
-    stage3Stub.Reset(
-        makeImageFromInterleaved16Ptr(host, width, height, 3, stage3Ptr).Release());
-  }
-  if (!stage3Stub.Get())
-    return false;
-  negative.SetStage3Image(stage3Stub);
-
-  if (!runStage4ToRgb(host, negative, config, inputWidth, inputHeight, maxDim,
-                      stage4_out_ptr, stage4_out_size, outW, outH,
-                      exif_orientation, output_format))
-    return false;
-
-  if (timing) {
-    timing->total_ms = timing->extract_stage2_ms + timing->fused_demosaic_warp_ms;
+    using Ms = std::chrono::duration<double, std::milli>;
+    timing->make_image_ms = Ms(copyStart - makeStart).count();
+    timing->inject_put_ms = Ms(opcodeStart - copyStart).count();
+    timing->apply_opcode3_ms = Ms(opcodeEnd - opcodeStart).count();
   }
   return true;
 }
@@ -1211,126 +820,31 @@ bool runSdkStage3(dng_host &host,
   return true;
 }
 
-// M-2: internal Stage3 orchestration with explicit PipelineConfig, avoiding
-// a redundant PipelineConfig::loadFromEnv() when the caller (decodeStages)
-// already holds a config. The public dng_pipeline_run_stage3 delegates
-// here after loading config for backward-compatible external callers.
+// Host Stage3 image into the negative: the device Stage3 plus the host step for
+// a Bayer negative, the SDK build otherwise. Used by decodeStages' host routes
+// and by dng_pipeline_run_stage3.
 bool runStage3WithConfig(dng_host &host,
                          dng_negative &negative,
                          bool use_halide_bayer,
                          const PipelineConfig &config,
-                         DngPipelineStage3Timing *timing,
-                         std::vector<uint16_t> *stage3_workspace) {
+                         DngPipelineStage3Timing *timing) {
   if (timing) {
     *timing = DngPipelineStage3Timing{};
   }
-  if (use_halide_bayer) {
-    if (!requireGpuBackend("Stage3")) {
-      return false;
-    }
-    if (runHalideStage3ForBayer(host, negative, config, timing, stage3_workspace)) {
-      return true;
-    }
-    std::cerr << "[Pipeline] Halide Stage3 failed; refusing SDK CPU fallback\n";
+  if (!use_halide_bayer) {
+    return runSdkStage3(host, negative, timing);
+  }
+  const auto start = Clock::now();
+  BayerStage3OnDevice stage3;
+  if (!dispatchBayerStage3(host, negative, config, timing, stage3) ||
+      !runStage3HostStep(host, negative, stage3, timing)) {
     return false;
   }
-  return runSdkStage3(host, negative, timing);
-}
-
-bool runStage4ToRgb(dng_host &host, dng_negative &negative,
-                    const PipelineConfig &config,
-                    uint32_t inputWidth, uint32_t inputHeight,
-                    int32_t maxDim,
-                    uint8_t *&stage4_out_ptr, size_t &stage4_out_size,
-                    uint32_t &outW, uint32_t &outH,
-                    int32_t exif_orientation,
-                    int32_t output_format) {
-  dng_render renderer(host, negative);
-  renderer.SetMaximumSize(stage4MaximumSize(inputWidth, inputHeight, maxDim));
-  renderer.SetFinalPixelType(ttByte);
-  renderer.SetFinalSpace(dng_space_sRGB::Get());
-
-  // Acquire the caller-supplied output buffer (RGBA8, width*height*4 bytes;
-  // no pool, no RGB8 format -- see acquireStage4OutputBuffer). Reuses an
-  // already-set stage4_out_ptr when re-entered from the device-handoff fallback.
-  // R2 sized decode: sized by OUTPUT extent (equals input on the full-res path).
-  uint32_t plannedW = inputWidth;
-  uint32_t plannedH = inputHeight;
-  dng_render_stage4_output_size(negative, renderer, plannedW, plannedH);
-  if (!acquireStage4OutputBuffer(config, plannedW, plannedH, stage4_out_ptr,
-                                 stage4_out_size, output_format))
-    return false;
-
-  bool ok = render_stage4_halide(host, negative, renderer,
-                                 RenderHalideMode::HALIDE_GPU,
-                                 config,
-                                 stage4_out_ptr, stage4_out_size, outW, outH,
-                                 exif_orientation, output_format);
-  if (ok)
-    return true;
-
-  std::cerr << "[Pipeline] Stage4 Halide GPU failed; refusing SDK CPU fallback\n";
-  return false;
-}
-
-bool runLossyStage2Stage4DeviceHandoff(dng_host &host,
-                                        dng_negative &negative,
-                                        const PipelineConfig &config,
-                                        uint32_t inputWidth,
-                                        uint32_t inputHeight,
-                                        uint8_t *&stage4_out_ptr,
-                                        size_t &stage4_out_size,
-                                        uint32_t &outW,
-                                        uint32_t &outH,
-                                        bool &restoreFailed,
-                                        int32_t exif_orientation,
-                                        int32_t output_format) {
-  restoreFailed = false;
-  if (!config.route.stage2_stage4_device_handoff)
-    return false;
-
-  Stage2Opcode2DeviceHandoff handoff;
-  if (!halide_stage2_ol2_get_device_handoff(host, handoff))
-    return false;
-  auto restoreHostStage2 = [&host, &restoreFailed]() {
-    if (!halide_stage2_ol2_device_handoff_copy_to_host(host)) {
-      restoreFailed = true;
-    }
-    halide_stage2_ol2_clear_device_handoff(host);
-    return false;
-  };
-  if (negative.OpcodeList3().Count() != 0)
-    return restoreHostStage2();
-  if (!handoff.device_buffer || handoff.width == 0 || handoff.height == 0 ||
-      handoff.planes < 3 || handoff.pixel_range == 0)
-    return restoreHostStage2();
-
-  // Acquire the caller-supplied output buffer before calling render to avoid
-  // page fault. Always RGBA8 (width*height*4 bytes); no pool, no RGB8 format.
-  if (!acquireStage4OutputBuffer(config, inputWidth, inputHeight, stage4_out_ptr,
-                                 stage4_out_size, output_format))
-    return restoreHostStage2();
-
-  // R2 sized decode: this is the non-Bayer (lossy) route, which has no Stage3
-  // image and no scaled kernel, so it always renders full resolution. decodeStages
-  // zeroes the effective maxDim before reaching here and logs the fallback, so
-  // there is deliberately no maxDim to thread into this SetMaximumSize.
-  dng_render renderer(host, negative);
-  renderer.SetMaximumSize(std::max(inputWidth, inputHeight));
-  renderer.SetFinalPixelType(ttByte);
-  renderer.SetFinalSpace(dng_space_sRGB::Get());
-
-  const float srcScale = 1.0f / static_cast<float>(handoff.pixel_range);
-  const bool ok = render_stage4_halide_from_device_buffer(
-      host, negative, renderer, handoff.device_buffer, srcScale, config,
-      stage4_out_ptr, stage4_out_size, outW, outH, exif_orientation,
-      output_format);
-  if (ok) {
-    halide_stage2_ol2_clear_device_handoff(host);
-    return true;
+  if (timing) {
+    timing->total_ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   }
-
-  return restoreHostStage2();
+  return true;
 }
 
 struct ParsedDngMetadata {
@@ -1367,6 +881,17 @@ bool parseDngFile(ConcurrentDngHost &host,
   return true;
 }
 
+// Every DNG reaches Stage4 through the device runner. Routes, all complete:
+//   Bayer, OpcodeList3 empty or a sole WarpRectilinear: Stage3 on the device,
+//     Stage4 straight from that device buffer.
+//   Bayer, any other OpcodeList3: Stage3 on the device, one copy into the host
+//     image, the OpcodeList3 host step, one upload, Stage4.
+//   Non-Bayer, OpcodeList3 empty: Stage2 MapPolynomial result stays on the
+//     device and Stage4 reads it.
+//   Non-Bayer otherwise (or no device-resident Stage2): SDK Stage3 on the host,
+//     one upload, Stage4.
+// Test selectors: the env route switches (DNG_FUSED_DEMOSAIC_WARP, DNG_STAGE3_STAGE4_DEVICE_HANDOFF, DNG_STAGE2_STAGE4_DEVICE_HANDOFF) only force the host step for an input the device
+// route could serve. A failure on any route is a decode error.
 bool decodeStages(ConcurrentDngHost &host,
                   const PipelineConfig &config,
                   dng_negative &negative,
@@ -1400,15 +925,12 @@ bool decodeStages(ConcurrentDngHost &host,
         host, static_cast<int>(inputWidth), static_cast<int>(inputHeight));
   }
 
-  // W0: Stage1/2 boundary timing for per-stage Android ledger.
-  // decodeStart was set just before ReadStage1Image in parseDngFile.
-  const auto stage1End = Clock::now();
-  const double stage1_ms =
-      std::chrono::duration<double, std::milli>(stage1End - decodeStart).count();
-
   {
+    // Stage2 stays on the device only when Stage4 can read it directly, i.e.
+    // there is no OpcodeList3 to apply on the host image.
     const bool enableStage2DeviceHandoff =
-        !isBayer && config.route.stage2_stage4_device_handoff;
+        !isBayer && config.route.stage2_stage4_device_handoff &&
+        negative.OpcodeList3().Count() == 0;
     ScopedStage2DeviceHandoff guard(host, enableStage2DeviceHandoff);
     // M-6: clear any stale dispatch-failure flag before entering BuildStage2.
     halide_stage2_ol2_clear_dispatch_failure(host);
@@ -1423,82 +945,74 @@ bool decodeStages(ConcurrentDngHost &host,
     }
   }
 
-  const auto stage2End = Clock::now();
-  const double stage2_ms =
-      std::chrono::duration<double, std::milli>(stage2End - stage1End).count();
-#if defined(__ANDROID__)
-  // L-11: gated behind DNG_PIPELINE_VERBOSE env flag.
-  if (pipelineVerbose()) {
-    fprintf(stderr,
-        "[Stage12-Perf] stage1=%.1f ms stage2=%.1f ms\n",
-        stage1_ms, stage2_ms);
-  }
-#endif
-
-  // Do NOT eagerly resize stage3Workspace here.
-  // FFI path gets lazy mmap arena memory via prepareStage3WorkspacePtr; this
-  // eliminates the ~262ms zero-fill that was inside decodeStart-decodeEnd.
-  // test_decode harness passes its own pre-sized vector so is unaffected.
-  std::vector<uint16_t> stage3Workspace;
-  DngPipelineStage3Timing stage3Timing;
-
-  // No output-buffer guard. result.rgba_ptr is the CALLER's buffer on
-  // every path, so the caller keeps ownership on every exit -- success, failure
-  // and exception alike -- and this function must not free or release it.
-  // The guard that used to sit here existed only to return a pool-owned buffer;
-  // with no pool there is nothing to return.
-
-  // Try fused Stage3+4 device handoff when applicable.
-  bool allDone = false;
-  if (isBayer) {
-    allDone = runHalideStage3And4Fused(
-        host, negative, config, inputWidth, inputHeight, effectiveMaxDim,
-        &stage3Timing, &stage3Workspace,
-        result.rgba_ptr, result.rgba_size, result.width, result.height,
-        exif_orientation, output_format);
-  } else {
-    bool restoreFailed = false;
-    allDone = runLossyStage2Stage4DeviceHandoff(
-        host, negative, config, inputWidth, inputHeight,
-        result.rgba_ptr, result.rgba_size, result.width, result.height,
-        restoreFailed, exif_orientation, output_format);
-    if (restoreFailed) {
-      result.error_code = kDngErrStage2HandoffRestoreFailed;
-      return false;
-    }
-  }
-
-  const auto decodeEnd = Clock::now();
-  result.decode_ms =
-      std::chrono::duration<double, std::milli>(decodeEnd - decodeStart).count();
-
-  if (allDone) {
-    result.process_ms = 0;
-    result.error_code = kDngSuccess;
-    return true;
-  }
-
-  // Normal Stage3 + Stage4 path (fused not applicable or dispatch failed).
-  // M-2: use runStage3WithConfig to avoid redundant PipelineConfig::loadFromEnv().
-  bool stage3Ok =
-      runStage3WithConfig(host, negative, isBayer, config, &stage3Timing,
-                          isBayer ? &stage3Workspace : nullptr);
-  if (!stage3Ok) {
-    result.error_code = kDngErrStage3Failed;
-    return false;
-  }
-
-  const auto processStart = Clock::now();
-  if (!runStage4ToRgb(host, negative, config, inputWidth, inputHeight,
-                      effectiveMaxDim, result.rgba_ptr, result.rgba_size,
-                      result.width, result.height, exif_orientation,
-                      output_format)) {
+  // Stage4 renderer and output buffer, shared by every route. The buffer is
+  // sized by OUTPUT extent (equal to the input extent at full resolution).
+  dng_render renderer(host, negative);
+  renderer.SetMaximumSize(
+      stage4MaximumSize(inputWidth, inputHeight, effectiveMaxDim));
+  renderer.SetFinalPixelType(ttByte);
+  renderer.SetFinalSpace(dng_space_sRGB::Get());
+  uint32_t plannedW = inputWidth;
+  uint32_t plannedH = inputHeight;
+  dng_render_stage4_output_size(negative, renderer, plannedW, plannedH);
+  if (!acquireStage4OutputBuffer(config, plannedW, plannedH, result.rgba_ptr,
+                                 result.rgba_size, output_format)) {
     result.error_code = kDngErrStage4Failed;
     return false;
   }
-  const auto processEnd = Clock::now();
-  result.process_ms =
-      std::chrono::duration<double, std::milli>(processEnd - processStart).count();
+
+  DngPipelineStage3Timing stage3Timing;
+  bool stage4Ok = false;
+  if (isBayer) {
+    BayerStage3OnDevice stage3;
+    if (!dispatchBayerStage3(host, negative, config, &stage3Timing, stage3)) {
+      result.error_code = kDngErrStage3Failed;
+      return false;
+    }
+    if (stage3.opcodes_on_host || !config.route.stage3_stage4_device_handoff) {
+      if (!runStage3HostStep(host, negative, stage3, &stage3Timing)) {
+        result.error_code = kDngErrStage3Failed;
+        return false;
+      }
+      stage4Ok = render_stage4_halide_from_stage3_image(
+          host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
+          result.width, result.height, exif_orientation, output_format);
+    } else {
+      // The Stage3 device buffer is complete from here on; this is the window
+      // in which a second decode writing it would corrupt this decode.
+      dngRaceDelay();
+      stage4Ok = render_stage4_halide_from_device_buffer(
+          host, negative, renderer, dng_stage3_device_buffer(stage3.handle),
+          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          result.width, result.height, exif_orientation, output_format);
+    }
+  } else {
+    Stage2Opcode2DeviceHandoff handoff;
+    if (halide_stage2_ol2_get_device_handoff(host, handoff)) {
+      stage4Ok = handoff.planes >= 3 && handoff.pixel_range != 0 &&
+                 render_stage4_halide_from_device_buffer(
+                     host, negative, renderer, handoff.device_buffer,
+                     1.0f / static_cast<float>(handoff.pixel_range), config,
+                     result.rgba_ptr, result.rgba_size, result.width,
+                     result.height, exif_orientation, output_format);
+      halide_stage2_ol2_clear_device_handoff(host);
+    } else {
+      runSdkStage3(host, negative, &stage3Timing);
+      stage4Ok = render_stage4_halide_from_stage3_image(
+          host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
+          result.width, result.height, exif_orientation, output_format);
+    }
+  }
+
+  result.decode_ms = std::chrono::duration<double, std::milli>(
+                         Clock::now() - decodeStart)
+                         .count();
+  result.process_ms = 0;
+  if (!stage4Ok) {
+    std::cerr << "[Pipeline] Stage4 failed\n";
+    result.error_code = kDngErrStage4Failed;
+    return false;
+  }
   result.error_code = kDngSuccess;
   return true;
 }
@@ -1561,6 +1075,35 @@ static std::atomic<int> &pendingDecodeCount() {
 extern "C" int dng_vk_pipeline_cache_prepare(void);
 #endif
 
+// One Stage3 + Stage4 prewarm dispatch pair at (width, height): the fused
+// Stage3 kernel with an identity warp on a zero mosaic, then the Stage4 kernel
+// from that device buffer into a scratch destination whose pages the readback
+// also warms. Per-size cached; the result is discarded. Caller holds the
+// exclusive warmup lock.
+static void prewarmStage3And4ForSize(int32_t width, int32_t height) {
+  if (width <= 0 || height <= 0) return;
+  // Leaked on purpose: see pool_lock() in dng_metal_context.cpp (teardown-reachable).
+  static std::mutex &cacheMutex = *new std::mutex();
+  static auto &warmed = *new std::set<std::pair<int32_t, int32_t>>();
+  {
+    std::lock_guard<std::mutex> lock(cacheMutex);
+    if (!warmed.insert({width, height}).second) return;
+  }
+  const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+  // calloc: the zero pages arrive lazily on first touch (the upload).
+  std::unique_ptr<uint16_t, decltype(&std::free)> mosaic(
+      static_cast<uint16_t *>(std::calloc(pixels, sizeof(uint16_t))), &std::free);
+  std::unique_ptr<uint8_t[]> scratch(new (std::nothrow) uint8_t[pixels * 4]);
+  if (!mosaic || !scratch) return;
+  const WarpRectilinearParams identity = identityWarpRectilinearParams();
+  DngStage3DeviceHandle *stage3 = dng_stage3_device_dispatch(
+      mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0);
+  if (stage3 == nullptr) return;
+  dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width,
+                                     height, scratch.get(), pixels * 4);
+  dng_stage3_device_release(stage3);
+}
+
 bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // L-4: warmup lock split — each sub-step acquires and releases
   // pipelineSingleFlightMutex independently so a pending decode can
@@ -1619,91 +1162,46 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   }
 #endif
 
-  // Step 3: Stage3 fused demosaic+WarpRectilinear GPU pipeline prewarm.
+  // Step 3: Stage3 (fused demosaic + WarpRectilinear) and Stage4 GPU pipeline
+  // prewarm at the actual size, so the first decode of that resolution skips
+  // the pipeline-creation and first-large-dispatch cold tax (measured on
+  // Vulkan: Stage3 ~291 -> ~167 ms, Stage4 ~440 -> ~192 ms). Same body on every
+  // backend.
   // Do NOT prewarm polynomial3 here. polynomial3 is the Stage2
-  // lossy MapPolynomial pipeline; the lossless Bayer main path (S3 fused + S4
-  // render) never dispatches it, so building it during the startup warmup is
-  // ~300ms of pure waste plus a ~3x144MB eager memset. Lossy
-  // decodes self-prewarm lazily at decodeStages() (`if (!isBayer)` guard,
-  // per-size cached), so the only effect of skipping here is that the very
-  // first lossy decode of a size pays the build instead of the idle warmup —
-  // an acceptable trade for the common (lossless) path.
-  // W7-E: prime the Stage3 fused demosaic+WarpRectilinear GPU pipeline at the
-  // actual size so the first Bayer decode skips the Vulkan pipeline-creation
-  // cold tax (no-op on non-Android; per-size cached inside).
+  // lossy MapPolynomial pipeline; the lossless Bayer main path never
+  // dispatches it, so building it during the startup warmup is ~300ms of pure
+  // waste. Lossy decodes self-prewarm lazily at decodeStages() (`if (!isBayer)`
+  // guard, per-size cached).
   {
     std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
-    dng_demosaic_warp_prewarm_for_size(width, height);
+    prewarmStage3And4ForSize(width, height);
   }
 
   if (pendingDecodeCount().load(std::memory_order_acquire) > 0) return true;
 
-  // G3 Step 3b: Stage3 prewarm at common sensor-padded dimensions.
+  // Step 3b: the same at common sensor-padded dimensions.
   // Lossless DNGs have a raw sensor area larger than the DefaultCropSize
   // (e.g., Sony RX100: sensor 6048×4024, crop 6000×4000 — 24px border per
   // side). The startup warmup receives crop dimensions from the Dart side, but
-  // Stage3 dispatches at the full sensor resolution. If the Vulkan pipeline
-  // was only built at crop dimensions, the first lossless decode pays a
-  // residual cold tax from buffer-allocation at the larger size.
-  // Prewarm at (crop_w + 48, crop_h + 24) covers the most common sensor
-  // margin pattern. Per-size cached: no-op if (crop_w+48 == crop_w etc.) or if
-  // the exact size was already warmed.
-  {
-    const int32_t sensorW = width + 48;
-    const int32_t sensorH = height + 24;
-    if (sensorW != width || sensorH != height) {
-      std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
-      dng_demosaic_warp_prewarm_for_size(sensorW, sensorH);
-    }
-  }
-
-  if (pendingDecodeCount().load(std::memory_order_acquire) > 0) return true;
-
-  // Step 4: Stage4 render GPU pipeline prewarm (~440ms cold).
-  // W7-E: prime the Stage4 render GPU pipeline at the actual size (matrix S4
-  // cold ~440ms vs warm ~192ms). No-op on non-Android; per-size cached inside.
-  // G3: give the prewarm a real destination so its D2H warms host pages —
-  // eliminates ~63ms first-decode copy_host cold penalty (SM8650 measurement:
-  // 80.5→17.0ms). This used to borrow a buffer from the RGBA output pool.
-  // With the pool deleted it uses a LOCAL scratch that is freed immediately.
-  // This is prewarm scratch, not decode output: it never escapes this scope and
-  // is never handed to a caller, so it does not reintroduce library-owned
-  // full-resolution output. Decision: KEEP. This scratch is
-  // a different mechanism than the pre-commit step
-  // (the deleted step-2 pool page pre-commit, replaced by
-  // CeyxNativeBufferPool.warmUpFor on the Dart side). dng_render_stage4_prewarm_for_size has a 2-arg (GPU-only) and a
-  // 4-arg (+ D2H into dst) overload; without a destination here the code
-  // falls back to the 2-arg form and silently loses the measured D2H
-  // page-warm saving above. It never touches any pool in either direction, so
-  // I1 is not implicated.
+  // Stage3 dispatches at the full sensor resolution. Prewarm at
+  // (crop_w + 48, crop_h + 24) covers the most common sensor margin pattern.
   {
     std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
-    const size_t rgbaByteCount =
-        static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
-    std::unique_ptr<uint8_t[]> scratch(
-        new (std::nothrow) uint8_t[rgbaByteCount]);
-    if (scratch) {
-      dng_render_stage4_prewarm_for_size(width, height, scratch.get(),
-                                         rgbaByteCount);
-    } else {
-      dng_render_stage4_prewarm_for_size(width, height);
-    }
+    prewarmStage3And4ForSize(width + 48, height + 24);
   }
 
   return true;
 }
 
-// M-2: public API preserved for external callers (test_decode.cpp etc.).
-// Loads PipelineConfig from env and delegates to the anonymous-namespace
-// runStage3WithConfig helper.
+// Public entry for harnesses (test_decode.cpp, test_sized_decode.cpp): the
+// negative's host Stage3 image, built the way decodeStages' host routes build
+// it. Loads PipelineConfig from env.
 bool dng_pipeline_run_stage3(dng_host &host,
-                                dng_negative &negative,
-                                bool use_halide_bayer,
-                                DngPipelineStage3Timing *timing,
-                                std::vector<uint16_t> *stage3_workspace) {
+                             dng_negative &negative,
+                             bool use_halide_bayer,
+                             DngPipelineStage3Timing *timing) {
   const PipelineConfig config = PipelineConfig::loadFromEnv();
-  return runStage3WithConfig(host, negative, use_halide_bayer, config,
-                             timing, stage3_workspace);
+  return runStage3WithConfig(host, negative, use_halide_bayer, config, timing);
 }
 
 // Metadata-only output-extent probe.

@@ -8,14 +8,12 @@
 # cases:
 #   Lossless / SDK:      baseline mode，全 SDK Stage3+Stage4，作為 reference（存 .raw）
 #   Lossless / Halide:   Halide bilinear/fused Stage3 + Halide Metal render
-#   Lossless / Halide Metal (standalone fallback):
+#   Lossless / Halide Metal (OpcodeList3 host step):
 #                        同一 fixture + cmd，env 加 DNG_FUSED_DEMOSAIC_WARP=0，
-#                        強制 dng_pipeline.cpp 走 !fused 分支（standalone
-#                        demosaic_bilinear_halide_aot + rectilinear_warp 兩顆
-#                        AOT kernel）。D-A (2026-07-05) 新增，補上此分支從未
-#                        被 matrix 覆蓋到的缺口；PSNR 門檻沿用 "Lossless /
-#                        Halide" 前綴比對（同一組 kernel 數學，僅排程不同，
-#                        實測輸出與 fused 路徑 byte-identical）。
+#                        Stage3 走 bilinear device demosaic + OpcodeList3 host
+#                        step（standalone rectilinear_warp kernel）——production
+#                        對非「單一 WarpRectilinear」OpcodeList3 走的路徑。PSNR
+#                        門檻沿用 "Lossless / Halide" 前綴比對。
 #   Lossy    / SDK:      baseline mode，全 SDK Stage3+Stage4，作為 reference（存 .raw）
 #   Lossy    / Halide:   SDK YCbCr Stage3（passthrough）+ Halide Metal render
 #
@@ -212,17 +210,6 @@ class AggResult:
     def stage3_probe_avg(self, key: str) -> Optional[float]:
         return mean_optional([r.stage3_probe.get(key) for r in self.runs])
 
-    def stage3_workspace_acquire_avg(self) -> Optional[float]:
-        # W2-02 rename: the Stage3 probe key was renamed resize -> acquire
-        # (production field DngPipelineStage3Timing::workspace_acquire_ms).
-        # Accept the canonical new key, the emitted short key, and the legacy
-        # key for migration robustness.
-        def pick(probe: dict[str, float]) -> Optional[float]:
-            for key in ("workspaceAcquire", "acquire", "resize"):
-                if key in probe:
-                    return probe[key]
-            return None
-        return mean_optional([pick(r.stage3_probe) for r in self.runs])
 
     def stage3_probe_runs_str(self, key: str) -> str:
         vals = [r.stage3_probe.get(key) for r in self.runs if key in r.stage3_probe]
@@ -786,8 +773,8 @@ def _build_android_cases(
     cases = [
         (
             "Lossless / Halide GPU (Android)",
-            [lossless_remote, "baseline", "halide-gpu", "cpu"],
-            [lossless_remote, "test", "halide-gpu", "halide-gpu"],
+            [lossless_remote, "baseline"],
+            [lossless_remote, "test", "halide-gpu"],
             dict(baseline_env),
             dict(test_env),
         ),
@@ -797,7 +784,7 @@ def _build_android_cases(
             (
                 "Lossy / Halide GPU (Android)",
                 [lossy_remote, "baseline", "auto", "cpu"],
-                [lossy_remote, "test", "auto", "halide-gpu"],
+                [lossy_remote, "test", "halide-gpu"],
                 dict(baseline_env),
                 dict(test_env),
             )
@@ -2015,15 +2002,13 @@ def _build_markdown(
         if has_stage3_probe:
             L.append("## Stage3 Probe Breakdown (ms)")
             L.append("")
-            L.append("_`prealloc` is intentionally outside Stage3 timing; `extractStage3` / `sdkExtract` are validation-only raw-buffer materialization costs._")
+            L.append("_`extractStage3` / `sdkExtract` are validation-only raw-buffer materialization costs._")
             L.append("")
-            L.append("| Case | prealloc | workspace acquire | makeImage | demosaic | fused | applyOpcode3 | put | extractStage3 | sdkBuild | sdkExtract | unaccounted | production | validation extract | total |")
-            L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+            L.append("| Case | makeImage | demosaic | fused | applyOpcode3 | put | extractStage3 | sdkBuild | sdkExtract | unaccounted | production | validation extract | total |")
+            L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
             for r in results:
                 L.append(
                     f"| {r.case_name} "
-                    f"| {_fmt_ms(r.stage3_probe_avg('prealloc'))} "
-                    f"| {_fmt_ms(r.stage3_workspace_acquire_avg())} "
                     f"| {_fmt_ms(r.stage3_probe_avg('makeImage'))} "
                     f"| {_fmt_ms(r.stage3_probe_avg('demosaic'))} "
                     f"| {_fmt_ms(r.stage3_probe_avg('fused'))} "
@@ -2046,12 +2031,11 @@ def _build_markdown(
         if has_android_stage3_probe:
             L.append("## Android Stage3 Probe Breakdown (ms)")
             L.append("")
-            L.append("| Case | workspace acquire | demosaic | fused | applyOpcode3 | total |")
-            L.append("|---|---|---|---|---|---|")
+            L.append("| Case | demosaic | fused | applyOpcode3 | total |")
+            L.append("|---|---|---|---|---|")
             for r in android_results:
                 L.append(
                     f"| {r.case_name} "
-                    f"| {_fmt_ms(r.stage3_workspace_acquire_avg())} "
                     f"| {_fmt_ms(r.stage3_probe_avg('demosaic'))} "
                     f"| {_fmt_ms(r.stage3_probe_avg('fused'))} "
                     f"| {_fmt_ms(r.stage3_probe_avg('applyOpcode3'))} "
@@ -2737,16 +2721,13 @@ def _build_cases(
     sdk_env = {**extra_env, **timing_env}
     halide_env_lossless = {**extra_env, **timing_env}
     halide_env_lossy = {**extra_env, **timing_env}
-    # D-A (2026-07-05): standalone-kernel fallback coverage. DNG_FUSED_DEMOSAIC_WARP=0
-    # forces dng_pipeline.cpp's Stage3 host path to skip the fused
-    # demosaic+WarpRectilinear dispatch and fall through to the two standalone
-    # AOT kernels (demosaic_bilinear_halide_aot + rectilinear_warp via
-    # applyOpcodeList3) -- a real production branch taken for any DNG shape
-    # whose OpcodeList3 isn't exactly one WarpRectilinear opcode, previously
-    # untested (see docs/logs/2026-07-05/Task_r4_c1_generator_verdict.md §1).
-    # Same cmd as "Lossless / Halide Metal": the fixture already satisfies the
-    # fused precondition, so only the env flip changes which kernels run.
-    halide_env_lossless_standalone_fallback = {
+    # OpcodeList3 host-step coverage. DNG_FUSED_DEMOSAIC_WARP=0 makes Stage3
+    # skip the fused demosaic+WarpRectilinear kernel: the bilinear device
+    # demosaic runs, then the OpcodeList3 host step applies the warp through
+    # the standalone rectilinear_warp kernel -- the production route for any
+    # DNG whose OpcodeList3 is not exactly one WarpRectilinear. Same cmd as
+    # "Lossless / Halide Metal": only the env flip changes which kernels run.
+    halide_env_lossless_opcode_host_step = {
         **extra_env, **timing_env, "DNG_FUSED_DEMOSAIC_WARP": "0",
     }
 
@@ -2758,13 +2739,13 @@ def _build_cases(
         ),
         (
             "Lossless / Halide Metal",
-            [test_decode, lossless, "test", "halide-metal", "halide-metal"],
+            [test_decode, lossless, "test", "halide-metal"],
             halide_env_lossless,
         ),
         (
-            "Lossless / Halide Metal (standalone fallback)",
-            [test_decode, lossless, "test", "halide-metal", "halide-metal"],
-            halide_env_lossless_standalone_fallback,
+            "Lossless / Halide Metal (OpcodeList3 host step)",
+            [test_decode, lossless, "test", "halide-metal"],
+            halide_env_lossless_opcode_host_step,
         ),
         (
             "Lossy / SDK",
@@ -2773,7 +2754,7 @@ def _build_cases(
         ),
         (
             "Lossy / Halide Metal",
-            [test_decode, lossy, "test", "auto", "halide-metal"],
+            [test_decode, lossy, "test", "halide-metal"],
             halide_env_lossy,
         ),
     ]

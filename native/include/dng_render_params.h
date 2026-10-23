@@ -136,43 +136,6 @@ void dngRenderStage4ResetFailureReason();
 // value may belong to an earlier call on this thread.
 Stage4FailureReason dngRenderStage4LastFailureReason();
 
-// THE shared Stage4 core. Plain buffers + RenderParams, no decoder state.
-// Signature transcribed from the render path in dng_render_halide.cpp.
-//
-// The fuse-mode parameter (and the RGB8 strip path it gated) does not exist:
-// every caller passes the fused arm, and RGB8 output no longer exists.
-bool runRenderStage4HalideAot(const uint16_t* src,
-                              int src_w,
-                              int src_h,
-                              int src_p,
-                              int src_row_step,
-                              int src_col_step,
-                              int src_plane_step,
-                              float src_scale,
-                              int dst_w,
-                              int dst_h,
-                              const RenderParams& params,
-                              uint8_t* dst,
-                              DecodeContext* ctx = nullptr,
-                              // EXIF 1..8; anything else is treated as 1. dst_w/dst_h
-                              // stay the UNORIENTED extent; this runner is the ONLY
-                              // place that converts them to the oriented extent.
-                              int32_t exif_orientation = 1,
-                              // A CeyxOutputFormat value
-                              // (raw_ffi_api.h) -- 0 = rgba8 (today's behaviour
-                              // and the default, so every existing caller is
-                              // bit-identical), 1 = planar yuv420. Identical
-                              // meaning, identical plane layout and the same
-                              // FORMAT-not-PLATFORM branch rule as the
-                              // from-device runner below. This is the
-                              // HOST-SOURCE entry, which is the one the DNG
-                              // route reaches; it takes the format so the DNG
-                              // route is served by the SAME colour body as the
-                              // generic-RAW route rather than by a second
-                              // implementation (user no-divergence ruling,
-                              // which retired the earlier DNG-route carve-out).
-                              int32_t output_format = 0);
-
 // Fusion, for every 2-D CFA mosaic: the extra
 // inputs a FUSED demosaic+render kernel needs beyond the Stage-4 render
 // parameters. Present => a fused entry is dispatched and `stage3_device_buf`
@@ -211,8 +174,8 @@ struct FusedLinearRgbSource {
     int32_t src_row_stride_elements = 0;   // decoder pitch in U16 ELEMENTS
 };
 
-// Device-handoff form. Signature transcribed from dng_render_halide.cpp:1182-1192
-// (note the crop_l/crop_t/src_w/src_h parameters the plan placeholder omitted).
+// THE shared Stage4 core, the only Stage4 runner: every route (DNG and RAW)
+// hands it a device-resident (or host-backed, uploaded) source.
 bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         float src_scale,
                                         int crop_l,
@@ -224,7 +187,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         const RenderParams& params,
                                         uint8_t* dst,
                                         DecodeContext* ctx = nullptr,
-                                        // See runRenderStage4HalideAot above.
+                                        // EXIF 1..8; anything else is treated as 1.
                                         int32_t exif_orientation = 1,
                                         // Caller-selected per-lane device arena.
                                         // nullptr keeps every existing caller

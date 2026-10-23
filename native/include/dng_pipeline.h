@@ -201,10 +201,8 @@ size_t dng_decode_body_alias_events();
 //        workspace it was handed already registered to a DIFFERENT live decode.
 //        Must be 0. This detects the ALIASING ITSELF, so unlike a pixel compare
 //        it does not depend on the two decodes holding different data, on the
-//        race window being hit, or on the delay knob. Nested acquisitions
-//        within one decode (the fused path and the Bayer path both call
-//        prepareStage3WorkspacePtr for one decode) are refcounted by owner and
-//        are NOT alias events.
+//        race window being hit, or on the delay knob. The registry key is
+//        the decode's Stage-3 device handle (dng_warp_halide.h).
 //   dng_stage3_workspace_registrations() — how many decodes reached the Stage-3
 //        workspace at all. A gate that asserts alias_events == 0 while this is
 //        0 has asserted nothing; the gate must FAIL on zero rather than read an
@@ -216,7 +214,6 @@ size_t dng_stage3_workspace_registrations();
 struct DngPipelineStage3Timing {
   double extract_stage2_ms = 0.0;
   double make_image_ms = 0.0;
-  double workspace_acquire_ms = 0.0;
   double demosaic_ms = 0.0;
   double fused_demosaic_warp_ms = 0.0;
   double fast_warp_setup_ms = 0.0;
@@ -304,8 +301,10 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height);
 // removed after the migration — it stays as a permanent debugging instrument.
 void dngRaceDelay();
 
+// The negative's host Stage3 image, built the way the decode's OpcodeList3
+// host step builds it (Bayer: Stage3 on the device, one copy into the host
+// image, the remaining OpcodeList3; otherwise the SDK build). For harnesses.
 bool dng_pipeline_run_stage3(dng_host &host,
-                                dng_negative &negative,
-                                bool use_halide_bayer,
-                                DngPipelineStage3Timing *timing,
-                                std::vector<uint16_t> *stage3_workspace = nullptr);
+                             dng_negative &negative,
+                             bool use_halide_bayer,
+                             DngPipelineStage3Timing *timing);

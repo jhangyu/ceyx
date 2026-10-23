@@ -48,8 +48,8 @@
 
 #include "HalideBuffer.h"
 #include "HalideRuntime.h"
-// Per-decode state container. DeviceHandoffState,
-// WritebackTarget and the OL2 error channel all live on it now.
+// Per-decode state container. DeviceHandoffState and the OL2 error channel
+// live on it.
 #include "decode_context.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_polynomial.h"
@@ -184,8 +184,8 @@ std::atomic<bool> g_polynomial3_first_seen{false};
 // decode's clear land between another decode's set and check, returning
 // SUCCESS with MapPolynomial never applied.
 //
-// WritebackTarget and DeviceHandoffState moved to decode_context.h (A2) and
-// the singleton accessor device_handoff_state() is gone with them.
+// DeviceHandoffState moved to decode_context.h (A2) and the singleton
+// accessor device_handoff_state() is gone with it.
 
 // B1 set site, shared by both dispatch entry points.
 //
@@ -217,17 +217,14 @@ bool device_handoff_requested(dng_host &host) {
     return ctx ? ctx->handoff_enabled : false;
 }
 
-// Publish the device-resident dst buffer together with the writeback target so
-// that copy_to_host() can scatter results back into the SDK image.
-// scratch_ptr must point to interleaved RGB memory already owned by
-// ctx.handoff.poly3_scratch.
+// Publish the device-resident dst buffer. Stage4 reads it directly; nothing
+// copies it back into the SDK image.
 void publish_device_handoff(DecodeContext &ctx,
                             Halide::Runtime::Buffer<uint16_t> &&buffer,
                             uint32_t width,
                             uint32_t height,
                             uint32_t planes,
-                            uint32_t pixel_range,
-                            const WritebackTarget &target) {
+                            uint32_t pixel_range) {
     DeviceHandoffState &state = ctx.handoff;
     state.buffer = std::make_unique<Halide::Runtime::Buffer<uint16_t>>(
         std::move(buffer));
@@ -235,8 +232,6 @@ void publish_device_handoff(DecodeContext &ctx,
     state.height = height;
     state.planes = planes;
     state.pixel_range = pixel_range;
-    state.writeback = target;
-    state.host_copied = false;
     state.valid = true;
 }
 
@@ -681,21 +676,18 @@ bool run_polynomial3_kernel(dng_host &host,
     }
 
     if (defer_copy_to_host) {
-        // Leave GPU result device-resident.  Publish dst_buf together with the
-        // writeback target so the eventual copy_to_host() call can scatter
-        // results back into the SDK image.  scratch_ptr remains valid because
-        // poly3_scratch is owned by this decode's DeviceHandoffState (on the
-        // context) and is never freed until
-        // halide_stage2_ol2_clear_device_handoff() is called or the decode ends.
-        // ctx is non-null here: the defer path is unreachable without one.
-        const WritebackTarget target{base, col_step, row_step, plane_step};
+        // Leave GPU result device-resident for Stage4. scratch_ptr (the
+        // buffer's host side) remains valid because poly3_scratch is owned by
+        // this decode's DeviceHandoffState (on the context) and is never freed
+        // until halide_stage2_ol2_clear_device_handoff() is called or the
+        // decode ends. ctx is non-null here: the defer path is unreachable
+        // without one.
         const auto handoff_start = std::chrono::high_resolution_clock::now();
         publish_device_handoff(*ctx, std::move(dst_buf),
                                static_cast<uint32_t>(width),
                                static_cast<uint32_t>(height),
                                3,
-                               pixel_range_u32,
-                               target);
+                               pixel_range_u32);
         const auto handoff_end = std::chrono::high_resolution_clock::now();
         if (timing) {
             timing->handoff_publish_ms =
@@ -938,12 +930,10 @@ void halide_stage2_ol2_clear_device_handoff(dng_host &host) {
     DeviceHandoffState &state = ctx->handoff;
     state.buffer.reset();
     state.valid = false;
-    state.host_copied = false;
     state.width = 0;
     state.height = 0;
     state.planes = 0;
     state.pixel_range = 0;
-    state.writeback.reset();
     // Note: poly3_scratch vector is intentionally NOT cleared here — its
     // allocation is reused across frames (grow-on-demand, never shrinks).
 }
@@ -966,49 +956,6 @@ bool halide_stage2_ol2_get_device_handoff(dng_host &host,
     out.planes = state.planes;
     out.pixel_range = state.pixel_range;
     return out.device_buffer != nullptr;
-}
-
-bool halide_stage2_ol2_device_handoff_copy_to_host(dng_host &host) {
-    DecodeContext *ctx = dng_decode_context_for(host);
-    if (!ctx) return true;
-    DeviceHandoffState &state = ctx->handoff;
-    if (!state.valid || !state.buffer || state.host_copied) {
-        return true;
-    }
-    // Pull GPU results into the scratch buffer (dst_buf's host pointer).
-    const auto copy_start = std::chrono::high_resolution_clock::now();
-    const int rc = state.buffer->copy_to_host();
-    const auto copy_end = std::chrono::high_resolution_clock::now();
-    if (rc != 0) {
-        std::fprintf(stderr,
-                     "[OpcodeList2Halide] device_handoff copy_to_host rc=%d\n",
-                     rc);
-        return false;
-    }
-    double scatter_ms = 0.0;
-    // If the caller recorded a writeback target, scatter scratch → dng_image.
-    if (state.writeback.has_target()) {
-        const uint16_t *scratch = state.poly3_scratch.data();
-        const auto scatter_start = std::chrono::high_resolution_clock::now();
-        scatter_poly3_to_image(scratch,
-                               state.writeback.base,
-                               static_cast<int32_t>(state.width),
-                               static_cast<int32_t>(state.height),
-                               state.writeback.col_step,
-                               state.writeback.row_step,
-                               state.writeback.plane_step);
-        const auto scatter_end = std::chrono::high_resolution_clock::now();
-        scatter_ms = dng_timing::elapsed_ms(scatter_start, scatter_end);
-    }
-    if (map_poly_timing_enabled()) {
-        const double copy_ms = dng_timing::elapsed_ms(copy_start, copy_end);
-        std::fprintf(stderr,
-                     "[MapPolynomialHandoffTiming] copy_to_host=%.3f "
-                     "scatter=%.3f total=%.3f\n",
-                     copy_ms, scatter_ms, copy_ms + scatter_ms);
-    }
-    state.host_copied = true;
-    return true;
 }
 
 uint32_t halide_try_dispatch_opcode2_batch(dng_host &host,
@@ -1094,7 +1041,13 @@ uint32_t halide_try_dispatch_opcode2_batch(dng_host &host,
 
     const int32_t width = static_cast<int32_t>(first_overlap->W());
     const int32_t height = static_cast<int32_t>(first_overlap->H());
-    const bool defer_copy_to_host = device_handoff_requested(host);
+    // The result may stay on the device only when it IS the whole Stage2:
+    // these three are the last opcodes of the list and cover the full image.
+    // Anything else needs the host image updated now, because later opcodes
+    // and the host routes read it.
+    const bool defer_copy_to_host = device_handoff_requested(host) &&
+                                    start_index + 3 == list.Count() &&
+                                    *first_overlap == image.Bounds();
     PolynomialTiming detail;
     const auto dispatch_start = std::chrono::high_resolution_clock::now();
     const bool ok = run_polynomial3_kernel(host,

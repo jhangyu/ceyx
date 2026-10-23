@@ -20,16 +20,8 @@
 // is defined in exactly one place -- cmake/halide_aot.cmake, from
 // AOT_TARGET MATCHES "vulkan" -- the same CMake variable that selects the
 // linked Stage4 archives (cmake/ffi.cmake). Do not re-derive it here.
-// Guards that are about the *kernel variant* (buffer shapes, RGBA scratch, D2H,
-// call sites) key off this macro; guards that are genuinely platform-specific
-// (arm_neon.h, mmap, Android-only prewarm) stay on __ANDROID__.
-
-#if defined(__ANDROID__)
-// W7-E S4 prewarm per-size cache + crash-attribution markers (Android-only).
-// mmap MAP_ANON lazy-zero dummy buffers.
-#include <sys/mman.h>
-#include <unordered_set>
-#endif
+// Guards that are about the *kernel variant* (buffer shapes, call sites) key
+// off this macro.
 
 #include "HalideBuffer.h"
 #include "ceyx_orient.h"
@@ -92,10 +84,7 @@
 // cmake/ffi.cmake. Same geometry, same colour body, different destination.
 #include "dng_render_stage4_scaled_preavg_yuv420.h"
 #endif
-#if defined(__ANDROID__)
-#include <arm_neon.h>
-#endif
-#include "dng_resample.h"
+#include "dng_halide_device.h"
 #include "render_parameter_upload_cache.h"
 #if defined(__APPLE__)
 // Plan §5.3 (C3): wrap cached MTLBuffers onto the twelve Stage4 param
@@ -161,10 +150,8 @@ namespace {
 
 #endif
 
-// W6-2 / TD-20: shared output size computation used by all four
-// render_stage4_halide overloads.  Mirrors the MaximumSize / AspectRatio
-// clamp logic that was previously duplicated verbatim at four call sites.
-// Pure refactor — must remain bit-exact.
+// Shared output size computation (MaximumSize / AspectRatio clamp) used by
+// the Stage4 entries and the pipeline's output sizing.
 dng_point computeOutputSize(const dng_negative& negative,
                             const dng_render& renderer) {
     dng_point dst_size;
@@ -591,10 +578,8 @@ void copyHueSatMap(const dng_hue_sat_map& map,
 }
 
 }  // namespace
-// Extract-only: buildRenderParams, runRenderStage4HalideAot and
-// runRenderStage4HalideAotFromDevice are one contiguous block moved out of the
+// buildRenderParams and runRenderStage4HalideAotFromDevice sit outside the
 // anonymous namespace so the LibRaw frontend can reach THE shared Stage4 core.
-// Bodies unchanged. The namespace reopens after the last of the three.
 
 bool buildRenderParams(dng_host& host,
                        dng_negative& negative,
@@ -983,498 +968,6 @@ struct CallerDestinationMetalBufferBinding {
 };
 #endif  // __APPLE__
 
-bool runRenderStage4HalideAot(const uint16_t* src,
-                              int src_w,
-                              int src_h,
-                              int src_p,
-                              int src_row_step,
-                              int src_col_step,
-                              int src_plane_step,
-                              float src_scale,
-                              int dst_w,
-                              int dst_h,
-                              const RenderParams& params,
-                              uint8_t* dst,
-                              DecodeContext* ctx,
-                              int32_t exif_orientation,
-                              int32_t output_format) {
-    // Plan section 1.6: reset before any validation or early return, so a
-    // direct caller of this runner sees kNone rather than a reason inherited
-    // from an earlier call on this thread.
-    //
-    // DEFENCE IN DEPTH ONLY — not the contract (fix cycle 2, blocker B-2).
-    // A consumer reading the reason after a WHOLE PIPELINE cannot rely on this:
-    // failures upstream of Stage4 return without ever entering a runner, so
-    // nothing here executes and a stale reason would survive. Such readers must
-    // call dngRenderStage4ResetFailureReason() themselves.
-    g_stage4_failure_reason = Stage4FailureReason::kNone;
-
-    if (!src || !dst || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0 || src_p < 3) {
-        return false;
-    }
-
-    // The output-format decision, made ONCE here and read by
-    // the destination, dispatch and copy-back blocks below. Deliberately the
-    // VERBATIM shape of runRenderStage4HalideAotFromDevice's decision (this
-    // file, the from-device runner): same axis, same refusals, same wording,
-    // so the two entries cannot drift into two different notions of "format".
-    //
-    // THE AXIS THIS BRANCHES ON IS FORMAT, NOT PLATFORM: everything it gates is
-    // gated identically on Metal and on Vulkan, and there is no OS test and no
-    // backend test anywhere in it. An unrecognised format is refused outright
-    // rather than silently decoded as rgba8 — a caller that asked for 1.5 B/px
-    // and received 4 B/px would overrun its own destination. That refusal is
-    // the same correctness obligation the earlier DNG-route carve-out discharged by
-    // refusing the whole route; serving the route means honouring it HERE, at
-    // the one place that knows the destination's real shape.
-    const bool yuv420_output = (output_format == 1);  // kCeyxOutputFormatYuv420
-    if (output_format != 0 && !yuv420_output) {
-        return false;
-    }
-
-    // Productionization plan section 1.3. dst_w/dst_h are the UNORIENTED output
-    // extent as computed by dng_render_stage4_output_size; the kernel writes into
-    // an oriented dst, so exactly one place converts and no call site can disagree.
-    const bool orient_transposes =
-        ceyx_orientation_transposes_inline(exif_orientation);
-    const int out_w_oriented = orient_transposes ? dst_h : dst_w;
-    const int out_h_oriented = orient_transposes ? dst_w : dst_h;
-
-    // Orientation stops HERE. The kernels take six affine coefficients
-    // {a_x,b_x,c_x,a_y,b_y,c_y} and evaluate ux = a_x*x + b_x*y + c_x,
-    // uy = a_y*x + b_y*y + c_y — no branch of any kind survives into the GPU
-    // code, because two in-kernel formulations mis-lowered on Adreno 750
-    // (a select chain and boolean flags) while their CPU controls were
-    // 8/8 correct. The unoriented extents fold into c_x/c_y, so dst_w/dst_h are
-    // not passed separately any more.
-    int32_t orient_coeffs[6];
-    ceyx_orient_affine_coeffs(exif_orientation, dst_w, dst_h, orient_coeffs);
-
-    // G-8: the GPU entry refuses src==dst and any overlap for EVERY orientation,
-    // stricter than the CPU pass (which allowed in-place for 1..4). The kernel
-    // reads permuted source coordinates, so an in-place run reads bytes it has
-    // already overwritten. The source span is computed from the ROW STRIDE (not
-    // src_w*src_p), because the SDK hands us padded tile rows; using the smaller
-    // dense span would under-report the footprint and let an overlap through.
-    {
-        const uint8_t* s = reinterpret_cast<const uint8_t*>(src);
-        const size_t dense_elems =
-            static_cast<size_t>(src_w) * src_h * src_p;
-        const size_t strided_elems =
-            static_cast<size_t>(src_row_step > 0 ? src_row_step : src_w * src_p) *
-            static_cast<size_t>(src_h);
-        const size_t src_bytes =
-            (dense_elems > strided_elems ? dense_elems : strided_elems) * sizeof(uint16_t);
-        // The destination extent this check reasons about is FORMAT-
-        // dependent, exactly as in the from-device runner. Keeping the *4 here
-        // would over-state the yuv420 destination by 2.67x and refuse decodes
-        // whose buffers do not actually overlap.
-        const int64_t dst_bytes_signed = ceyx::output_format_byte_count(
-            output_format, out_w_oriented, out_h_oriented);
-        if (dst_bytes_signed < 0) return false;
-        const size_t dst_bytes = static_cast<size_t>(dst_bytes_signed);
-        if (s < dst + dst_bytes && dst < s + src_bytes) {
-            fprintf(stderr, "[Stage4] refusing overlapping src/dst (orientation %d)\n",
-                    exif_orientation);
-            // Plan section 1.6: publish WHY. The bool return alone cannot tell
-            // an overlap refusal apart from a kernel failure, and the FFI layer
-            // needs that to report -402 rather than -403.
-            g_stage4_failure_reason = Stage4FailureReason::kOverlap;
-            return false;
-        }
-    }
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // Split-kernel (Vulkan) builds write the caller's RGBA buffer directly, not the arena.
-    (void)ctx;
-#endif
-
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // W2: zero-copy wrap the SDK interleaved RGB buffer as one flat 1D plane and
-    // let the GPU gather src_rgb(base + c) directly. The
-    // former host repack_src (interleaved->3 dense planar) is eliminated — the
-    // bytes uploaded are identical, only the host CPU repack is removed.
-    // Q2: these timepoints only feed the verbose-gated [Stage4-Perf] print
-    // below; skip the clock reads entirely when not verbose.
-    const bool verbose_timing = pipelineVerbose();
-    auto t0 = verbose_timing ? std::chrono::high_resolution_clock::now()
-                             : std::chrono::high_resolution_clock::time_point{};
-    // src_row_step is the interleaved row stride in u16 elements (= pixels*3
-    // incl. any SDK tile padding). Per-pixel row stride therefore = /3.
-    const int src_row_stride_px = src_row_step / 3;
-    const int flat_len = src_row_step * src_h;  // elements in the flat plane
-    Buffer<uint16_t> src_rgb_buf(const_cast<uint16_t*>(src), flat_len);
-    auto t1 = verbose_timing ? std::chrono::high_resolution_clock::now()
-                             : std::chrono::high_resolution_clock::time_point{};  // repack_src now ~0
-#else
-    if (pipelineVerbose()) {
-        fprintf(stderr, "[Stage4-Diag] non-split-kernel interleaved path ACTIVE (runRenderStage4HalideAot)\n");
-    }
-    halide_dimension_t src_shape[3] = {
-        {0, src_w, src_col_step, 0},
-        {0, src_h, src_row_step, 0},
-        {0, src_p, src_plane_step, 0},
-    };
-    Buffer<uint16_t> src_buf(const_cast<uint16_t*>(src), 3, src_shape);
-#endif
-    Buffer<float> exp_buf(const_cast<float*>(params.exp_ramp.data()),
-                          static_cast<int>(params.exp_ramp.size()));
-    Buffer<float> tone_buf(const_cast<float*>(params.tone_curve.data()),
-                           static_cast<int>(params.tone_curve.size()));
-    Buffer<float> gamma_buf(const_cast<float*>(params.encode_gamma.data()),
-                            static_cast<int>(params.encode_gamma.size()));
-    Buffer<float> cw_buf(const_cast<float*>(params.camera_white), 3);
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    Buffer<float> c2r_buf(const_cast<float*>(params.camera_to_rgb), 9);
-    Buffer<float> r2f_buf(const_cast<float*>(params.rgb_to_final), 9);
-    Buffer<float> hs_table_buf(const_cast<float*>(params.huesat_table.data()),
-                               static_cast<int>(params.huesat_table.size()));
-    Buffer<float> look_table_buf(const_cast<float*>(params.look_table.data()),
-                                 static_cast<int>(params.look_table.size()));
-#else
-    Buffer<float> c2r_buf(const_cast<float*>(params.camera_to_rgb), 3, 3);
-    Buffer<float> r2f_buf(const_cast<float*>(params.rgb_to_final), 3, 3);
-    Buffer<float> hs_table_buf(const_cast<float*>(params.huesat_table.data()),
-                               static_cast<int>(params.huesat_table.size() / 3), 3);
-    Buffer<float> look_table_buf(const_cast<float*>(params.look_table.data()),
-                                 static_cast<int>(params.look_table.size() / 3), 3);
-#endif
-    Buffer<float> hs_encode_buf(const_cast<float*>(params.huesat_encode.data()),
-                                static_cast<int>(params.huesat_encode.size()));
-    Buffer<float> hs_decode_buf(const_cast<float*>(params.huesat_decode.data()),
-                                static_cast<int>(params.huesat_decode.size()));
-    Buffer<float> look_encode_buf(const_cast<float*>(params.look_encode.data()),
-                                  static_cast<int>(params.look_encode.size()));
-    Buffer<float> look_decode_buf(const_cast<float*>(params.look_decode.data()),
-                                  static_cast<int>(params.look_decode.size()));
-    // ======================================================================
-    // THE yuv420 destination: three host views over the ONE
-    // contiguous caller allocation, built here for BOTH #if arms below, so
-    // there is a single implementation of the plane geometry rather than one
-    // per backend family. This block is the from-device runner's verbatim; the
-    // layout contract it spells is raw_ffi_api.h's:
-    //   Y  at base,                     w x h
-    //   Cb at base + w*h,               ceil(w/2) x ceil(h/2)
-    //   Cr at base + w*h + cw*ch,       ceil(w/2) x ceil(h/2)
-    // Every plane is TIGHTLY PACKED: Buffer(ptr, w, h) gives dim(0).stride == 1
-    // and dim(1).stride == w, which is what the generator's dim(0).set_stride(1)
-    // asserts on the kernel side. ceil, not w/2 — chroma_extent is the oracle's
-    // (ceyx_yuv420_oracle.h) and the odd-dimension case is exactly where a
-    // naive halving diverges.
-    const int chroma_w_oriented = ceyx::yuv420::chroma_extent(out_w_oriented);
-    const int chroma_h_oriented = ceyx::yuv420::chroma_extent(out_h_oriented);
-    Buffer<uint8_t> y_plane_buf;
-    Buffer<uint8_t> cb_plane_buf;
-    Buffer<uint8_t> cr_plane_buf;
-    if (yuv420_output) {
-        const size_t luma_bytes =
-            static_cast<size_t>(out_w_oriented) * out_h_oriented;
-        const size_t chroma_bytes =
-            static_cast<size_t>(chroma_w_oriented) * chroma_h_oriented;
-        y_plane_buf = Buffer<uint8_t>(dst, out_w_oriented, out_h_oriented);
-        cb_plane_buf = Buffer<uint8_t>(dst + luma_bytes, chroma_w_oriented,
-                                       chroma_h_oriented);
-        cr_plane_buf = Buffer<uint8_t>(dst + luma_bytes + chroma_bytes,
-                                       chroma_w_oriented, chroma_h_oriented);
-    }
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // G2: the kernel writes interleaved RGBA8 directly (macOS layout; Probe-A
-    // verified). The caller's buffer is already RGBA8 (W*H*4) — the D2H lands
-    // there with zero host repack.
-    //
-    // Constructed ONLY on the rgba8 path. Left default-constructed under
-    // yuv420 deliberately — a descriptor claiming w*h*4 bytes over a buffer the
-    // caller sized at w*h*1.5 would be a live mis-description even if nothing
-    // dereferenced it.
-    (void)ctx;
-    uint8_t* dst_rgba = dst;
-    Buffer<uint8_t> dst_rgba_buf;
-    if (!yuv420_output) {
-        dst_rgba_buf = Buffer<uint8_t>::make_interleaved(
-            dst_rgba, out_w_oriented, out_h_oriented, 4);
-    }
-#else
-    // W7 (M-11): macOS generator outputs RGBA8 (4 channels, alpha=255 in-kernel).
-    // The caller's buffer is already RGBA8 (W*H*4) — write directly.
-    // Same rgba8-only construction as the split arm above.
-    (void)ctx;
-    uint8_t* dst_rgba = dst;
-    Buffer<uint8_t> dst_buf;
-    if (!yuv420_output) {
-        dst_buf = Buffer<uint8_t>::make_interleaved(dst_rgba, out_w_oriented,
-                                                    out_h_oriented, 4);
-    }
-#endif
-
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    src_rgb_buf.set_host_dirty();
-#else
-    src_buf.set_host_dirty();
-#endif
-    // Plan §5.3 (C3): deliberately left unconditional here. This is the
-    // host-source entry (runRenderStage4HalideAot) — not on the generic RAW
-    // route, which only reaches runRenderStage4HalideAotFromDevice below.
-    // The param-cache wrap is applied there only; see that function for the
-    // mechanism if this entry ever needs it too.
-    exp_buf.set_host_dirty();
-    tone_buf.set_host_dirty();
-    gamma_buf.set_host_dirty();
-    cw_buf.set_host_dirty();
-    c2r_buf.set_host_dirty();
-    r2f_buf.set_host_dirty();
-    hs_table_buf.set_host_dirty();
-    hs_encode_buf.set_host_dirty();
-    hs_decode_buf.set_host_dirty();
-    look_table_buf.set_host_dirty();
-    look_encode_buf.set_host_dirty();
-    look_decode_buf.set_host_dirty();
-    // The destination is three planes under yuv420 and one interleaved
-    // buffer otherwise; each is marked not-host-dirty for the same reason (the
-    // kernel is about to overwrite it, so uploading its current contents would
-    // be pure waste).
-    if (yuv420_output) {
-        y_plane_buf.set_host_dirty(false);
-        cb_plane_buf.set_host_dirty(false);
-        cr_plane_buf.set_host_dirty(false);
-    } else {
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-        dst_rgba_buf.set_host_dirty(false);
-#else
-        dst_buf.set_host_dirty(false);
-#endif
-    }
-
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    const int32_t huesat_entry_count = static_cast<int32_t>(params.huesat_table.size() / 3);
-    const int32_t look_entry_count = static_cast<int32_t>(params.look_table.size() / 3);
-    // G2: dst_width scalar retired — the RGBA dst buffer extents carry the
-    // output geometry.
-    // The yuv420 dispatch arm of the SPLIT family on the HOST-SOURCE
-    // entry. Selected by FORMAT and by nothing else — the identical selector
-    // the from-device runner uses, which is what keeps this parity rather than
-    // a platform (or route) fork. The argument list is dng_render_stage4_split's
-    // verbatim; only the destination differs (three plane buffers instead of one
-    // interleaved RGBA8 buffer), because both kernels are generated from the
-    // same colour body (dng_render_stage4_split_expr.h).
-    const int result =
-        yuv420_output
-        ? dng_render_stage4_split_yuv420(
-              src_rgb_buf.raw_buffer(),
-              src_w,
-              src_h,
-              src_row_stride_px,
-              /*crop_l=*/0,
-              /*crop_t=*/0,
-              src_scale,
-              orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
-              orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
-              exp_buf.raw_buffer(),
-              tone_buf.raw_buffer(),
-              gamma_buf.raw_buffer(),
-              cw_buf.raw_buffer(),
-              c2r_buf.raw_buffer(),
-              r2f_buf.raw_buffer(),
-              hs_table_buf.raw_buffer(),
-              hs_encode_buf.raw_buffer(),
-              hs_decode_buf.raw_buffer(),
-              huesat_entry_count,
-              params.huesat_hue_div,
-              params.huesat_sat_div,
-              params.huesat_val_div,
-              params.huesat_has_table,
-              params.huesat_has_encoding,
-              look_table_buf.raw_buffer(),
-              look_encode_buf.raw_buffer(),
-              look_decode_buf.raw_buffer(),
-              look_entry_count,
-              params.look_hue_div,
-              params.look_sat_div,
-              params.look_val_div,
-              params.look_has_table,
-              params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
-        : dng_render_stage4_split(
-        src_rgb_buf.raw_buffer(),
-        src_w,
-        src_h,
-        src_row_stride_px,
-        /*crop_l=*/0,
-        /*crop_t=*/0,
-        src_scale,
-        // The six affine coefficients sit immediately after src_scale in
-        // every Stage4 kernel family. No orientation value reaches the kernel.
-        orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
-        orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
-        exp_buf.raw_buffer(),
-        tone_buf.raw_buffer(),
-        gamma_buf.raw_buffer(),
-        cw_buf.raw_buffer(),
-        c2r_buf.raw_buffer(),
-        r2f_buf.raw_buffer(),
-        hs_table_buf.raw_buffer(),
-        hs_encode_buf.raw_buffer(),
-        hs_decode_buf.raw_buffer(),
-        huesat_entry_count,
-        params.huesat_hue_div,
-        params.huesat_sat_div,
-        params.huesat_val_div,
-        params.huesat_has_table,
-        params.huesat_has_encoding,
-        look_table_buf.raw_buffer(),
-        look_encode_buf.raw_buffer(),
-        look_decode_buf.raw_buffer(),
-        look_entry_count,
-        params.look_hue_div,
-        params.look_sat_div,
-        params.look_val_div,
-        params.look_has_table,
-        params.look_has_encoding,
-        dst_rgba_buf.raw_buffer());
-    auto t2 = verbose_timing ? std::chrono::high_resolution_clock::now()
-                             : std::chrono::high_resolution_clock::time_point{};
-#else
-    // The yuv420 dispatch arm of the NON-SPLIT family, mirroring the
-    // split arm above. Selected by FORMAT and by nothing else. The argument
-    // list is dng_render_stage4's verbatim; only the destination differs,
-    // because both kernels come from the same colour body
-    // (dng_render_stage4_expr.h).
-    const int result =
-        yuv420_output
-        ? dng_render_stage4_yuv420(src_buf.raw_buffer(),
-                                   src_scale,
-                                   orient_coeffs[0], orient_coeffs[1],
-                                   orient_coeffs[2], orient_coeffs[3],
-                                   orient_coeffs[4], orient_coeffs[5],
-                                   exp_buf.raw_buffer(),
-                                   tone_buf.raw_buffer(),
-                                   gamma_buf.raw_buffer(),
-                                   cw_buf.raw_buffer(),
-                                   c2r_buf.raw_buffer(),
-                                   r2f_buf.raw_buffer(),
-                                   hs_table_buf.raw_buffer(),
-                                   hs_encode_buf.raw_buffer(),
-                                   hs_decode_buf.raw_buffer(),
-                                   params.huesat_hue_div,
-                                   params.huesat_sat_div,
-                                   params.huesat_val_div,
-                                   params.huesat_has_table,
-                                   params.huesat_has_encoding,
-                                   look_table_buf.raw_buffer(),
-                                   look_encode_buf.raw_buffer(),
-                                   look_decode_buf.raw_buffer(),
-                                   params.look_hue_div,
-                                   params.look_sat_div,
-                                   params.look_val_div,
-                                   params.look_has_table,
-                                   params.look_has_encoding,
-                                   y_plane_buf.raw_buffer(),
-                                   cb_plane_buf.raw_buffer(),
-                                   cr_plane_buf.raw_buffer())
-        : dng_render_stage4(src_buf.raw_buffer(),
-                                         src_scale,
-                                         // Six affine coefficients
-                                         // immediately after src_scale.
-                                         orient_coeffs[0], orient_coeffs[1],
-                                         orient_coeffs[2], orient_coeffs[3],
-                                         orient_coeffs[4], orient_coeffs[5],
-                                         exp_buf.raw_buffer(),
-                                         tone_buf.raw_buffer(),
-                                         gamma_buf.raw_buffer(),
-                                         cw_buf.raw_buffer(),
-                                         c2r_buf.raw_buffer(),
-                                         r2f_buf.raw_buffer(),
-                                         hs_table_buf.raw_buffer(),
-                                         hs_encode_buf.raw_buffer(),
-                                         hs_decode_buf.raw_buffer(),
-                                         params.huesat_hue_div,
-                                         params.huesat_sat_div,
-                                         params.huesat_val_div,
-                                         params.huesat_has_table,
-                                         params.huesat_has_encoding,
-                                         look_table_buf.raw_buffer(),
-                                         look_encode_buf.raw_buffer(),
-                                         look_decode_buf.raw_buffer(),
-                                         params.look_hue_div,
-                                         params.look_sat_div,
-                                         params.look_val_div,
-                                         params.look_has_table,
-                                         params.look_has_encoding,
-                                         dst_buf.raw_buffer());
-#endif
-    if (pipelineVerbose()) {
-        fprintf(stderr, "[Stage4-Diag] kernel result=%d (runRenderStage4HalideAot)\n", result);
-    }
-    if (result != 0) {
-        // Plan section 1.6: the FFI layer reads this to report -403.
-        g_stage4_failure_reason = Stage4FailureReason::kKernel;
-        return false;
-    }
-
-    // Under yuv420 the destination is three plane buffers, so the D2H is
-    // three copies rather than one. Shared by both #if arms below for the same
-    // reason the plane construction is: one implementation of the geometry.
-    const auto copy_yuv420_planes_to_host = [&]() -> bool {
-        const int plane_rc[3] = {y_plane_buf.copy_to_host(),
-                                 cb_plane_buf.copy_to_host(),
-                                 cr_plane_buf.copy_to_host()};
-        for (int i = 0; i < 3; ++i) {
-            if (plane_rc[i] != 0) {
-                fprintf(stderr,
-                        "[Stage4] yuv420 plane %d copy_to_host failed rc=%d\n",
-                        i, plane_rc[i]);
-                // Same class as a kernel failure — the FFI layer reports -403.
-                g_stage4_failure_reason = Stage4FailureReason::kKernel;
-                return false;
-            }
-        }
-        return true;
-    };
-
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // G2: one D2H copy of the interleaved RGBA output. On the fused path this
-    // lands directly in the caller's RGBA buffer — no host repack at all.
-    // G-7: capture and check copy_to_host()'s return code.
-    if (yuv420_output) {
-        if (!copy_yuv420_planes_to_host()) return false;
-    } else {
-        const int cth = dst_rgba_buf.copy_to_host();
-        if (cth != 0) {
-            fprintf(stderr, "[Stage4] copy_to_host failed rc=%d\n", cth);
-            // Plan section 1.6: same class as a kernel failure — the FFI layer
-            // reads this to report -403.
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-    }
-    auto t3 = verbose_timing ? std::chrono::high_resolution_clock::now()
-                             : std::chrono::high_resolution_clock::time_point{};
-    if (verbose_timing) {
-        fprintf(stderr, "[Stage4-Perf] repack_src=%.1f ms dispatch=%.1f ms copy_host=%.1f ms total=%.1f ms\n",
-            std::chrono::duration<double, std::milli>(t1 - t0).count(),
-            std::chrono::duration<double, std::milli>(t2 - t1).count(),
-            std::chrono::duration<double, std::milli>(t3 - t2).count(),
-            std::chrono::duration<double, std::milli>(t3 - t0).count());
-    }
-#else
-    // G-7: capture and check copy_to_host()'s return code.
-    if (yuv420_output) {
-        if (!copy_yuv420_planes_to_host()) return false;
-    } else {
-        const int cth = dst_buf.copy_to_host();
-        if (cth != 0) {
-            fprintf(stderr, "[Stage4] copy_to_host failed rc=%d\n", cth);
-            // Plan section 1.6: same class as a kernel failure — the FFI layer
-            // reads this to report -403.
-            g_stage4_failure_reason = Stage4FailureReason::kKernel;
-            return false;
-        }
-    }
-#endif
-
-    return true;
-}
-
 // Stage3->Stage4 device handoff.
 // Android/Vulkan uses a host-side planar repack before Stage4. Other targets
 // keep the original device buffer handoff path.
@@ -1591,16 +1084,16 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // backend, selected by FORMAT and by the presence of fused_mosaic_source
     // and by nothing else.
 
-    // Productionization plan section 1.3 — identical derivation to
-    // runRenderStage4HalideAot. dst_w/dst_h stay UNORIENTED; the kernel writes
-    // an oriented dst and this is the only place the conversion happens.
+    // Productionization plan section 1.3. dst_w/dst_h stay UNORIENTED; the
+    // kernel writes an oriented dst and this is the only place the conversion
+    // happens.
     const bool orient_transposes =
         ceyx_orientation_transposes_inline(exif_orientation);
     const int out_w_oriented = orient_transposes ? dst_h : dst_w;
     const int out_h_oriented = orient_transposes ? dst_w : dst_h;
 
-    // Identical derivation to runRenderStage4HalideAot — orientation stops
-    // here and only the six affine coefficients reach the kernel.
+    // Orientation stops here and only the six affine coefficients reach the
+    // kernel; no branch of any kind survives into the GPU code.
     int32_t orient_coeffs[6];
     ceyx_orient_affine_coeffs(exif_orientation, dst_w, dst_h, orient_coeffs);
 
@@ -1611,10 +1104,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // S-2 (review): on a DEVICE-RESIDENT source the host pointer is null and
     // this check is UNREACHABLE BY CONSTRUCTION — and that is correct, not a
     // hole: with no host mirror there is no host memory for dst to alias, so
-    // there is nothing to refuse. The consequence for verification is that a
-    // G-8 red-state / overlap proof CANNOT be staged through this entry on the
-    // device-handoff path; it must target runRenderStage4HalideAot, whose
-    // source is always caller host memory and whose check therefore always runs.
+    // there is nothing to refuse. A G-8 overlap proof therefore passes a
+    // host-backed source (the OpcodeList3 host step's shape).
     if (stage3_device_buf->host != nullptr) {
         const uint8_t* s = stage3_device_buf->host;
         const size_t src_bytes = stage3_device_buf->size_in_bytes();
@@ -1654,8 +1145,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // archive of the build's own Stage-4 family, in both formats:
     // dng_render_stage4_scaled_preavg(_yuv420) on the non-split family,
     // dng_render_stage4_split_scaled(_yuv420) on the split (Vulkan) family.
-    // Both pairs use the same box-filter definition (dng_halide_utils.h), so
-    // a sized decode never falls back to the host-source Stage-4 path.
+    // Both pairs use the same box-filter definition (dng_halide_utils.h).
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // Q2: these timepoints only feed the verbose-gated [Stage4-Perf] print
@@ -2024,14 +1514,11 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // decode. REAL gating condition (R1 review should-fix #1, lead ruling
     // 2026-09-11): `render_parameter_cache_for_current_lane()` returns
     // non-null whenever a Metal device exists — there is no "no lane
-    // context" fallback branch. The DNG route (runRenderStage4HalideAot,
-    // above) does not reach this function at all, but the DNG route DOES
-    // share the SAME underlying cache instance when it later calls
-    // runRenderStage4HalideAotFromDevice-style paths on the same thread as
-    // a RAW decode; this is by design, not an oversight — the cache is
-    // keyed per-lane, not per-route, and the alternating DNG/RAW same-thread
-    // interleaving invalidates stale entries content-correctly (proven by
-    // the matrix DNG SHA256 gates staying green across interleaved runs).
+    // context" fallback branch. The DNG and RAW routes share the SAME
+    // underlying cache instance on one thread; this is by design — the cache
+    // is keyed per-lane, not per-route, and alternating DNG/RAW same-thread
+    // decodes invalidate stale entries content-correctly (proven by the
+    // matrix DNG SHA256 gates staying green across interleaved runs).
     // On non-Metal targets (or if the cache lookup itself fails for any
     // reason) `param_cache` is null and every buffer below reports "not
     // wrapped", falling through to today's unconditional set_host_dirty().
@@ -3071,12 +2558,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     }
     // G1: src device allocation fully consumed — free it through the ORIGINAL
     // struct so the owner's halide_buffer_t sees device==0 and its Buffer
-    // destructor (lossless: impl->dst_buf via halide_cancel; lossy:
-    // DeviceHandoffState::buffer via clear_device_handoff) does not
-    // double-free a stale handle. On every failure return above we
-    // deliberately do NOT free: the lossless fallback
-    // (demosaic_warp_rectilinear_halide_finish) and the lossy restore
-    // (halide_stage2_ol2_device_handoff_copy_to_host) still need the data.
+    // destructor (Bayer: the Stage3 device handle; lossy:
+    // DeviceHandoffState::buffer via clear_device_handoff; host step: the
+    // uploaded source) does not double-free a stale handle. On a failure
+    // return above the owner frees it.
     // I-D: a wrapped/arena-owned buffer must be detached, never device-freed —
     // halide_device_free on an arena-wrapped handle would free the arena's
     // MTLBuffer out from under the lane. R2 review S2: the global
@@ -3147,175 +2632,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     return true;
 }
 
-namespace {  // reopen the file-local namespace after the extracted core.
-
-// The vector-taking overload this pool-backed one used to fall
-// back from is deleted (it was the RGB8 legacy path). This is now the only
-// runHalideFullOrSdkFallback. No resize, no page-fault cost.  SDK
-// fallback path (renderer.Render()) is not available here since we cannot
-// safely write into an arbitrary pointer whose capacity may not match the
-// resized output; return false in that case.
-bool runHalideFullOrSdkFallback(dng_host& host,
-                                dng_negative& negative,
-                                dng_image* stage3,
-                                const dng_render& renderer,
-                                const PipelineConfig& config,
-                                uint8_t* out_rgb_ptr,
-                                size_t out_rgb_size,
-                                uint32_t& out_w,
-                                uint32_t& out_h,
-                                int32_t exif_orientation,
-                                int32_t output_format) {
-    const dng_point dst_size = computeOutputSize(negative, renderer);
-    out_w = static_cast<uint32_t>(dst_size.h);
-    out_h = static_cast<uint32_t>(dst_size.v);
-
-    // Pool path: no resize, no page fault. W7-B: fused path outputs RGBA8.
-    // Plan section 1.3: the needed byte count is invariant under transposition
-    // (w*h*C), so the capacity check below is correct for every orientation and
-    // is deliberately made against the UNORIENTED extent.
-    //
-    // The floor is the FORMAT's byte count, from the one sizing oracle
-    // (ceyx_output_format_size.h) the FFI capacity refusal and the plane
-    // descriptor also use — w*h*4 for rgba8 exactly as before. Both formulas
-    // are symmetric in w and h, so the invariance-under-transposition note
-    // above still holds. A negative answer means an unknown format; refuse
-    // rather than fall through to a kernel that would write the wrong shape.
-    const int64_t needed_signed = ceyx::output_format_byte_count(
-        output_format, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h));
-    if (needed_signed < 0) {
-        return false;
-    }
-    const size_t needed_out_size = static_cast<size_t>(needed_signed);
-    if (out_rgb_size < needed_out_size || !out_rgb_ptr) {
-        return false;
-    }
-
-    dng_rect src_area = negative.DefaultCropArea();
-
-    dng_image* source_image = stage3;
-    dng_rect source_area = src_area;
-    AutoPtr<dng_image> resized_stage3;
-    const bool need_resample = src_area.Size() != dst_size;
-    if (need_resample) {
-        resized_stage3.Reset(host.Make_dng_image(dst_size, stage3->Planes(), stage3->PixelType()));
-        if (!resized_stage3.Get()) {
-            return false;
-        }
-        ResampleImage(host,
-                      *stage3,
-                      *resized_stage3.Get(),
-                      src_area,
-                      resized_stage3->Bounds(),
-                      dng_resample_bicubic::Get());
-        source_image = resized_stage3.Get();
-        source_area = resized_stage3->Bounds();
-    }
-
-    uint32_t src_w = source_area.W();
-    uint32_t src_h = source_area.H();
-    uint32_t src_p = source_image->Planes();
-    std::vector<uint16_t> stage3_data16;
-    RenderParams params;
-    if (!buildRenderParams(host, negative, renderer, config, params)) {
-        return false;
-    }
-
-    const bool can_use_u16_stage3 = source_image->PixelType() == ttShort &&
-                                    source_image->PixelRange() != 0;
-    if (can_use_u16_stage3) {
-        const uint16_t* stage3_u16_ptr = nullptr;
-        std::unique_ptr<dng_const_tile_buffer> stage3_borrowed_tile;
-        int32_t stage3_row_step   = static_cast<int32_t>(src_w * src_p);
-        int32_t stage3_col_step   = static_cast<int32_t>(src_p);
-        int32_t stage3_plane_step = 1;
-        if (borrowStage3Interleaved16(source_image,
-                                      source_area,
-                                      stage3_borrowed_tile,
-                                      stage3_u16_ptr,
-                                      src_w,
-                                      src_h,
-                                      src_p,
-                                      stage3_row_step,
-                                      stage3_col_step,
-                                      stage3_plane_step)) {
-            // Borrowed path.
-        } else {
-            extractStage3Interleaved16(source_image, source_area, stage3_data16, src_w, src_h, src_p);
-            stage3_u16_ptr = stage3_data16.data();
-        }
-        const float src_scale = 1.0f / static_cast<float>(source_image->PixelRange());
-        const bool render_ok = runRenderStage4HalideAot(stage3_u16_ptr,
-                                                         static_cast<int>(src_w),
-                                                         static_cast<int>(src_h),
-                                                         static_cast<int>(src_p),
-                                                         stage3_row_step,
-                                                         stage3_col_step,
-                                                         stage3_plane_step,
-                                                         src_scale,
-                                                         static_cast<int>(out_w),
-                                                         static_cast<int>(out_h),
-                                                         params,
-                                                         out_rgb_ptr,
-                                                         dng_decode_context_for(host),
-                                                         exif_orientation,
-                                                         output_format);
-        if (render_ok) {
-            // Plan section 1.3: report the ORIENTED extent. The runner shaped the
-            // dst as (H, W) for 5..8; every caller above reads out_w/out_h.
-            if (ceyx_orientation_transposes_inline(exif_orientation)) {
-                std::swap(out_w, out_h);
-            }
-            return true;
-        }
-    }
-
-    // The SDK CPU fallback below cannot orient. An oriented request that reaches
-    // it would silently return unoriented pixels with an oriented extent, so
-    // refuse instead. This one deliberately leaves the reason at kNone: no
-    // kernel ran and nothing overlapped, so it is an ordinary render failure and
-    // the FFI layer must keep its existing generic error rather than claiming
-    // -402 or -403 (plan section 1.6).
-    if (exif_orientation != 1) {
-        return false;
-    }
-
-    // The SDK CPU fallback below writes interleaved RGB8; RGB8
-    // output no longer exists (the caller's buffer is always RGBA8 now), so
-    // this path is permanently refused rather than emitting RGB-in-RGBA. The
-    // GPU render is mandatory; callers already refuse SDK CPU fallback.
-    return false;
-
-    // SDK fallback with pool pointer: use fData directly.
-    AutoPtr<dng_image> final_image(const_cast<dng_render&>(renderer).Render());
-    if (!final_image.Get()) {
-        return false;
-    }
-    const uint32_t fw = static_cast<uint32_t>(final_image->Width());
-    const uint32_t fh = static_cast<uint32_t>(final_image->Height());
-    const size_t fallback_size = static_cast<size_t>(fw) * fh * 3;
-    if (fallback_size > out_rgb_size) {
-        // Pool buffer too small for fallback size — should not happen in practice.
-        return false;
-    }
-    out_w = fw;
-    out_h = fh;
-    dng_pixel_buffer buffer;
-    buffer.fArea = final_image->Bounds();
-    buffer.fPlane = 0;
-    buffer.fPlanes = 3;
-    buffer.fPixelType = ttByte;
-    buffer.fPixelSize = 1;
-    buffer.fData = out_rgb_ptr;
-    buffer.fRowStep = static_cast<int32>(out_w * 3);
-    buffer.fColStep = 3;
-    buffer.fPlaneStep = 1;
-    final_image->Get(buffer);
-    return true;
-}
-
-}  // namespace
-
 // R2 sized decode: public accessor so dng_pipeline.cpp can size the Stage4
 // output buffer by OUTPUT extent before the render runs. Same computation the
 // render path itself uses — deliberately not duplicated there. Defined outside
@@ -3329,85 +2645,21 @@ void dng_render_stage4_output_size(const dng_negative& negative,
     out_h = static_cast<uint32_t>(dst_size.v);
 }
 
-const char* renderHalideModeName(RenderHalideMode mode) {
-    switch (mode) {
-        case RenderHalideMode::SDK: return "sdk";
-        case RenderHalideMode::HALIDE_METAL: return "halide-metal";
-        case RenderHalideMode::HALIDE_GPU: return "HALIDE_GPU";
-        case RenderHalideMode::AUTO: return "auto";
-    }
-    return "unknown";
-}
-
-#if defined(__ANDROID__)
-namespace {
-// Lazy-zero scratch for warmup dummy buffers. mmap MAP_ANON
-// hands back zero-pages committed only on first touch (the Halide H2D upload),
-// avoiding std::vector(N,0)'s eager full-buffer memset (~2s for the ~410MB of
-// S4 dummy src+dst at 6048x4024). munmap (or free for the calloc fallback)
-// releases on scope exit.
-struct LazyZeroBuf {
-    void* ptr = nullptr;
-    size_t bytes = 0;
-    bool mmaped = false;
-    explicit LazyZeroBuf(size_t n) : bytes(n) {
-        ptr = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE,
-                     MAP_ANON | MAP_PRIVATE, -1, 0);
-        if (ptr == MAP_FAILED) {
-            ptr = std::calloc(1, bytes);  // OS-zeroed fallback
-            mmaped = false;
-        } else {
-            mmaped = true;
-        }
-    }
-    ~LazyZeroBuf() {
-        if (mmaped && ptr != nullptr) {
-            ::munmap(ptr, bytes);
-        } else if (ptr != nullptr) {
-            std::free(ptr);
-        }
-    }
-    LazyZeroBuf(const LazyZeroBuf&) = delete;
-    LazyZeroBuf& operator=(const LazyZeroBuf&) = delete;
-};
-}  // namespace
-#endif  // __ANDROID__
-
-// G3: shared Stage4 prewarm body — called by both the (width, height) and the
-// (width, height, dst_rgba_ptr, dst_rgba_size) overloads. When dst_rgba_ptr
-// is non-null and large enough, the kernel writes there instead of a dummy
-// buffer, warming the GPU DMA path to the exact host pages production's
-// copy_to_host targets.
-static void prewarm_stage4_impl(int width, int height,
-                                uint8_t* dst_rgba_ptr, size_t dst_rgba_size) {
-#if defined(__ANDROID__)
-    // W7-E: build the Stage4 render GPU pipeline at the actual image size so the
-    // first real decode skips the Vulkan pipeline-creation + first large
-    // dispatch cold tax (matrix S4 ~440ms vs warm ~192ms). Mirrors the S3
-    // prewarm: per-size cache + one identity-params dispatch on zeroed dummy
-    // buffers, result discarded. Drives the same dng_render_stage4_split AOT
-    // entry production uses (host-src vs device-src do not change the compiled
-    // kernel / pipeline state).
-    if (width <= 0 || height <= 0) {
+// Stage4 prewarm at one size: one identity-parameter dispatch of the same
+// from-device runner production uses, so the GPU pipeline state for that size
+// is built before the first real decode. Same body on every backend.
+void dng_render_stage4_prewarm_for_size(halide_buffer_t* stage3_device_buf,
+                                        int width, int height,
+                                        uint8_t* dst_rgba_ptr,
+                                        size_t dst_rgba_size) {
+    if (stage3_device_buf == nullptr || width <= 0 || height <= 0 ||
+        dst_rgba_ptr == nullptr ||
+        dst_rgba_size < static_cast<size_t>(width) * static_cast<size_t>(height) * 4u) {
         return;
     }
-    // Leaked on purpose: see pool_lock() in dng_metal_context.cpp (teardown-reachable).
-    static std::mutex &cache_mu = *new std::mutex();
-    static auto &warmed = *new std::unordered_set<uint64_t>();
-    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) |
-                         static_cast<uint64_t>(static_cast<uint32_t>(height));
-    {
-        std::lock_guard<std::mutex> lock(cache_mu);
-        if (warmed.count(key)) {
-            return;
-        }
-    }
-
-    // Identity RenderParams via the exact toIdentity*/ensureSafeHueSatMap path
-    // buildRenderParams uses for the linear/no-profile case (shape
-    // sanitization). The AOT kernel only reads the float members + dims/flags;
-    // the SDK-object scaffolding is unused. Values are irrelevant (output
-    // discarded) — only buffer shapes drive the Vulkan pipeline specialization.
+    // Identity RenderParams through the same toIdentity*/ensureSafeHueSatMap
+    // path buildRenderParams uses for the no-profile case. Values are
+    // irrelevant (the output is discarded); only the buffer shapes matter.
     RenderParams params;
     toIdentityCurve(params.exp_ramp);
     toIdentityCurve(params.tone_curve);
@@ -3431,167 +2683,10 @@ static void prewarm_stage4_impl(int width, int height,
     ensureSafeHueSatMap(params.look_table, params.look_hue_div,
                         params.look_sat_div, params.look_val_div,
                         params.look_has_table);
-
-    // Dense interleaved RGB16 dummy src + RGBA8 dst at actual size.
-    // G2: the kernel renders interleaved RGBA8 directly, so the prewarm
-    // writes the buffer without any legacy alpha-strip pass (same AOT entry +
-    // pipeline specialization production uses).
-    // G3: when a pool RGBA buffer is provided and large enough, the kernel
-    // writes there instead of a dummy. This warms the GPU DMA → host-page
-    // mapping so copy_to_host during production doesn't pay a first-touch
-    // staging penalty (~63ms cold on SM8650).
-    const size_t srcElems =
-        static_cast<size_t>(width) * static_cast<size_t>(height) * 3u;
-    const size_t dstBytes =
-        static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
-    LazyZeroBuf dummy_src(srcElems * sizeof(uint16_t));
-
-    uint8_t* dst_ptr = nullptr;
-    std::optional<LazyZeroBuf> dummy_dst_holder;
-    if (dst_rgba_ptr != nullptr && dst_rgba_size >= dstBytes) {
-        dst_ptr = dst_rgba_ptr;
-    } else {
-        dummy_dst_holder.emplace(dstBytes);
-        dst_ptr = static_cast<uint8_t*>(dummy_dst_holder->ptr);
-    }
-
-    std::fprintf(stderr, "[Warmup] s4 begin %dx%d pool_dst=%d\n",
-                 width, height, (dst_rgba_ptr != nullptr && dst_rgba_size >= dstBytes) ? 1 : 0);
-    std::fflush(stderr);
-    if (dummy_src.ptr != nullptr && dst_ptr != nullptr) {
-        (void)runRenderStage4HalideAot(static_cast<uint16_t*>(dummy_src.ptr),
-                                       width, height, /*src_p=*/3,
-                                       /*src_row_step=*/width * 3,
-                                       /*src_col_step=*/3,
-                                       /*src_plane_step=*/1,
-                                       /*src_scale=*/1.0f / 65535.0f,
-                                       /*dst_w=*/width, /*dst_h=*/height,
-                                       params, dst_ptr,
-                                       /*ctx=*/nullptr,
-                                       // Reconciliation 2/3 caveat (b): the
-                                       // prewarm drives the same kernel and must
-                                       // pass orientation explicitly. On Metal an
-                                       // omission is a compile error, but the
-                                       // split path's argument list differs, so
-                                       // it is stated here rather than left to
-                                       // the compiler.
-                                       /*orientation=*/1);
-    }
-    std::fprintf(stderr, "[Warmup] s4 done\n");
-    std::fflush(stderr);
-
-    {
-        std::lock_guard<std::mutex> lock(cache_mu);
-        warmed.insert(key);
-    }
-#else
-    (void)width;
-    (void)height;
-    (void)dst_rgba_ptr;
-    (void)dst_rgba_size;
-#endif
-}
-
-void dng_render_stage4_prewarm_for_size(int width, int height) {
-    prewarm_stage4_impl(width, height, nullptr, 0);
-}
-
-void dng_render_stage4_prewarm_for_size(int width, int height,
-                                         uint8_t* dst_rgba_ptr,
-                                         size_t dst_rgba_size) {
-    prewarm_stage4_impl(width, height, dst_rgba_ptr, dst_rgba_size);
-}
-
-// ---------------------------------------------------------------------------
-// Pool-backed overloads
-// These wrap the vector overloads using a non-owning std::vector that points
-// at caller-allocated (mmap pool) memory.  The vector's allocator is bypassed
-// by constructing it from an existing pointer; instead we build a minimal
-// wrapper that satisfies the internal API without re-allocating.
-//
-// Implementation note: we cannot construct a std::vector from a raw pointer
-// without ownership.  The cleanest zero-copy path is to delegate to the
-// internal helpers directly.  For render_stage4_halide we call
-// runHalideFullOrSdkFallback via a local vector that we swap-in after the
-// render call.  But that still page-faults on resize.
-//
-// Instead, we use a thin shim std::vector that wraps the pool pointer:
-// since std::vector does not support non-owning pointers, we reuse the
-// existing vector overloads by passing a vector whose .data() already points
-// to the pool memory AND whose .size() already equals the needed bytes.
-// We achieve this by assigning into a local vector<uint8_t> that is
-// move-constructed from the pool-sized data, then after the call we confirm
-// the pointer has not changed (render path only ever writes, never reallocates
-// when size is correct).
-//
-// Actually the simplest correct approach: build a local std::vector backed by
-// a custom allocator.  That's too complex.  The real simplest approach:
-// replicate the render body but pass out_rgb_ptr directly.  We factor out the
-// core logic via an internal ptr-based helper defined in the same TU, which
-// the vector overloads already call indirectly.  We add ptr-based internal
-// variants of runHalideFullOrSdkFallback and the device-handoff path.
-//
-// For this sprint we use the straightforward solution: allocate a
-// std::vector<uint8_t> that is already pre-sized to exactly the pool buffer
-// size, call the existing overload, then verify data() has not moved (it
-// won't as long as size == needed on entry).  The vector resize inside the
-// callee is a no-op (size already correct), so there is zero page-fault cost.
-// ---------------------------------------------------------------------------
-
-bool render_stage4_halide(dng_host& host,
-                          dng_negative& negative,
-                          const dng_render& renderer,
-                          RenderHalideMode mode,
-                          const PipelineConfig& config,
-                          uint8_t* out_rgb_ptr,
-                          size_t out_rgb_size,
-                          uint32_t& out_w,
-                          uint32_t& out_h,
-                          int32_t exif_orientation,
-                          int32_t output_format) {
-    if (mode == RenderHalideMode::SDK) {
-        return false;
-    }
-
-    dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
-    if (!stage3 || stage3->Planes() < 3) {
-        return false;
-    }
-
-    // Wrap the pool pointer in a non-owning vector alias.
-    // We build a std::vector by aliasing the pool memory: since the pool
-    // buffer is already exactly out_rgb_size bytes, the resize() inside
-    // runHalideFullOrSdkFallback is a no-op (no realloc, no page fault).
-    // We use the assign-from-pointer trick: default-construct, then
-    // swap with a vector that owns a copy — but that still copies.
-    //
-    // Correct zero-copy path: use a std::vector whose internal buffer IS the
-    // pool pointer.  This requires calling runHalideFullOrSdkFallback with a
-    // vector whose .data() == out_rgb_ptr.  We achieve this by calling the
-    // existing vector overload with a vector pre-sized to out_rgb_size that
-    // wraps the pool memory via placement:
-    //   1. Construct a vector of size out_rgb_size (may page-fault on first
-    //      call — but on the first FFI call the pool has already been
-    //      committed by the caller before passing here, so this is a no-op
-    //      resize).
-    //   2. memcpy of 72 MB defeats the purpose.
-    //
-    // The ONLY zero-copy approach without changing the internal helper
-    // signature is to use a custom allocator or to duplicate the helper.
-    // We duplicate the minimal part: re-use the existing implementation path
-    // by routing through runHalideFullOrSdkFallback directly.
-    // Since it lives in the same TU (anonymous namespace) we call it here.
-    return runHalideFullOrSdkFallback(host,
-                                      negative,
-                                      stage3,
-                                      renderer,
-                                      config,
-                                      out_rgb_ptr,
-                                      out_rgb_size,
-                                      out_w,
-                                      out_h,
-                                      exif_orientation,
-                                      output_format);
+    (void)runRenderStage4HalideAotFromDevice(stage3_device_buf, 1.0f / 65535.0f,
+                                             /*crop_l=*/0, /*crop_t=*/0,
+                                             width, height, width, height,
+                                             params, dst_rgba_ptr);
 }
 
 bool render_stage4_halide_from_device_buffer(dng_host& host,
@@ -3615,14 +2710,12 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
     out_w = static_cast<uint32_t>(dst_size.h);
     out_h = static_cast<uint32_t>(dst_size.v);
 
-    // R2 sized decode: see the vector overload above — size mismatch dispatches
-    // the scaled kernel instead of bailing out.
+    // R2 sized decode: a size mismatch dispatches the scaled kernel.
     const dng_rect src_area = negative.DefaultCropArea();
 
-    // Pool path: buffer is already committed — no resize, no page fault.
-    // W7-B: fused path outputs RGBA8.
-    // Format-sized floor, from the same oracle as every other capacity
-    // decision on this route — see runHalideFullOrSdkFallback above.
+    // The FORMAT's byte count, from the one sizing oracle every capacity
+    // decision on this route uses (ceyx_output_format_size.h). Symmetric in w
+    // and h, so the check holds for every orientation.
     const int64_t needed_signed = ceyx::output_format_byte_count(
         output_format, static_cast<int32_t>(out_w), static_cast<int32_t>(out_h));
     if (needed_signed < 0) {
@@ -3657,4 +2750,59 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         std::swap(out_w, out_h);
     }
     return ok;
+}
+
+bool render_stage4_halide_from_stage3_image(dng_host& host,
+                                            dng_negative& negative,
+                                            const dng_render& renderer,
+                                            const PipelineConfig& config,
+                                            uint8_t* out_rgb_ptr,
+                                            size_t out_rgb_size,
+                                            uint32_t& out_w,
+                                            uint32_t& out_h,
+                                            int32_t exif_orientation,
+                                            int32_t output_format) {
+    dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
+    const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
+    if (!stage3 || stage3->Planes() < 3 || stage3->PixelType() != ttShort ||
+        stage3->PixelRange() == 0 || device_interface == nullptr) {
+        return false;
+    }
+
+    // The whole Stage3 image, so DefaultCropArea offsets stay valid. A
+    // single-tile host image is borrowed in place; anything else is gathered
+    // into one interleaved copy.
+    const dng_rect bounds = stage3->Bounds();
+    std::unique_ptr<dng_const_tile_buffer> borrowed_tile;
+    const uint16_t* pixels = nullptr;
+    uint32_t width = 0, height = 0, planes = 0;
+    int32_t row_step = 0, col_step = 0, plane_step = 0;
+    std::vector<uint16_t> gathered;
+    if (!borrowStage3Interleaved16(stage3, bounds, borrowed_tile, pixels, width, height,
+                                   planes, row_step, col_step, plane_step) ||
+        col_step != static_cast<int32_t>(planes) || plane_step != 1) {
+        borrowed_tile.reset();
+        extractStage3Interleaved16(stage3, bounds, gathered, width, height, planes);
+        pixels = gathered.data();
+        row_step = static_cast<int32_t>(width * planes);
+        col_step = static_cast<int32_t>(planes);
+    }
+
+    // The one host-to-device upload of the host step. The source keeps its
+    // host mirror, so the runner's overlap check still sees it.
+    halide_dimension_t shape[3] = {
+        {0, static_cast<int32_t>(width), col_step, 0},
+        {0, static_cast<int32_t>(height), row_step, 0},
+        {0, static_cast<int32_t>(planes), 1, 0},
+    };
+    Buffer<uint16_t> source(const_cast<uint16_t*>(pixels), 3, shape);
+    source.set_host_dirty();
+    if (source.copy_to_device(device_interface) != 0) {
+        fprintf(stderr, "[Stage4] Stage3 upload failed\n");
+        return false;
+    }
+    return render_stage4_halide_from_device_buffer(
+        host, negative, renderer, source.raw_buffer(),
+        1.0f / static_cast<float>(stage3->PixelRange()), config,
+        out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format);
 }
