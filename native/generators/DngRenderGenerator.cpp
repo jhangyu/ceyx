@@ -1088,8 +1088,7 @@ public:
 // becomes a Workgroup array, and this driver miscompiles that array below
 // 32 bits — silently. The colour body is inlined, which costs ~2x evaluation
 // (once for luma, once more per contributing chroma pixel) and is the price of
-// the shape; check_gpu_producer_width.py is the mechanical check that no
-// producer sneaks in.
+// the shape; no producer may be staged here.
 // =============================================================================
 class DngRenderStage4Yuv420 : public Halide::Generator<DngRenderStage4Yuv420> {
 public:
@@ -1692,7 +1691,7 @@ private:
 // box_avg IS INLINE and must stay inline, like the pre-average class's. A Func
 // materialised at a GPU loop level becomes a Workgroup array, which this driver
 // miscompiles below 32 bits — the reason no yuv420 class on either family has a
-// staged producer (check_gpu_producer_width.py is the mechanical check). Inline
+// staged producer. Inline
 // costs re-evaluation of the cell once per luma sample plus once per
 // contributing chroma sample; the cell is small on the sizes this path serves
 // (a 6024->2800 request averages ~2x2 taps).

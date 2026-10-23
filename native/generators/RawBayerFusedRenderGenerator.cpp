@@ -59,11 +59,8 @@
 // storage class, and the Adreno Vulkan driver miscompiles that array when its
 // element type is narrower than 32 bits -- SILENTLY, with a zero return code
 // (measured; see DngRenderGenerator.cpp's note on the split kernel). So every
-// producer this schedule stages is >= 32 bits wide, and that is enforced
-// mechanically by native/tests/check_gpu_producer_width.py reading the lowered
-// statement, not by this comment. That check enumerates whatever the statement
-// actually stages, so it constrains producers added in future, not just the
-// ones present today.
+// producer this schedule stages is >= 32 bits wide, and any producer added in
+// future must keep that width.
 // In particular `rendered_rgb` is a Tuple of three uint8_t, so it could never
 // be staged here as-is even if the bounds problem above were solved.
 #include "Halide.h"
@@ -292,8 +289,7 @@ public:
 //       array and this driver miscompiles it below 32 bits, silently. NOTHING
 //       is staged here on the GPU path (schedule_yuv420_planes has no
 //       compute_at, and `normalized` -- which IS 32-bit by rule (b) already --
-//       is only staged on the CPU path). check_gpu_producer_width.py is the
-//       mechanical enforcement, not this comment.
+//       is only staged on the CPU path).
 // =============================================================================
 class RawBayerFusedRenderYuv420
     : public Halide::Generator<RawBayerFusedRenderYuv420> {

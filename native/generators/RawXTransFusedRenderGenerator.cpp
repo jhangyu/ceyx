@@ -10,7 +10,7 @@
 //   * no platform guard: the only target test is has_gpu_feature();
 //   * nothing is staged on the GPU (runtime orientation affine => dynamic
 //     staged extent => refused on Vulkan < 1.3; Adreno sub-32-bit Workgroup
-//     defect). check_gpu_producer_width.py enforces this on the lowered stmt.
+//     defect).
 // The mosaic is passed WHOLE and the crop travels as scalars: cropping would
 // shift the 6x6 phase and the repeat-6 boundary wrap.
 #include "Halide.h"

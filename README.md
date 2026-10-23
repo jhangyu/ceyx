@@ -6,7 +6,7 @@ broad range of proprietary RAW containers through LibRaw/RawSpeed3, runs demosai
 correction and colour rendering as ahead-of-time compiled GPU kernels, and hands the
 result to Dart without a memory copy.
 
-![Ceyx demo app after decoding a DNG](docs/images/demo_decoded_dng.png)
+![Ceyx demo app after decoding a DNG](assets/images/demo_decoded_dng.png)
 
 *The bundled Flutter demo app (`app/`) decoding a 6000×4000 lossless DNG. The status bar
 reports 291 ms for a cold first decode on an Apple M3 Ultra running macOS 15.6.1
@@ -823,7 +823,7 @@ python3 native/scripts/verify_raw_provenance.py
 
 `plugin/` is a private, unpublished package. The prebuilt binaries it ships are builds of
 the sources under `native/`, and the third-party components linked into them are indexed
-in `docs/legal/THIRD_PARTY_LICENSES.md`.
+in `LICENSES/THIRD_PARTY_LICENSES.md`.
 
 | Component | License | Notes |
 |---|---|---|
@@ -847,5 +847,5 @@ Exact pinned revisions and applied patch hashes are recorded in
 `native/third_party/libraw/PROVENANCE.md` and gated by `verify_raw_provenance.py`.
 
 > The table above is an index, not a substitute for the full license texts it points to.
-> See `docs/legal/THIRD_PARTY_LICENSES.md` and the per-component `LICENSE` files under
+> See `LICENSES/THIRD_PARTY_LICENSES.md` and the per-component `LICENSE` files under
 > `native/third_party/`.

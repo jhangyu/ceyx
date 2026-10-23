@@ -23,18 +23,8 @@
 //    uint32_t at the `normalized` definition below -- see its own comment, and
 //    do not narrow it back.
 //
-// 2. There IS an enforcer now, and it is mechanical:
-//    native/tests/check_gpu_producer_width.py reads the LOWERED STATEMENT
-//    (-e stmt) of an AOT target, finds every GPU dispatch, extracts the
-//    shared-memory argument (which Halide emits as element_count *
-//    element_width_bytes) and fails on any staged producer narrower than 32
-//    bits. It keys on that argument rather than on the kernel source because
-//    that is the only form textually identical on BOTH backend families: the
-//    Metal arm embeds readable Metal C++, the Vulkan arm embeds SPIR-V where
-//    the type is an opaque id. It enumerates whatever the statement actually
-//    stages, with no symbol allowlist, so producers added in future are
-//    covered without editing it. It has been observed FAILING on an injected
-//    uint32->uint16 narrowing on both backends.
+// 2. Every staged producer must be at least 32 bits wide; review any new
+//    compute_at against this rule.
 //
 // WHAT THE RULE DOES NOT FORBID, as of the fused kernel: fusing this demosaic into
 // the Stage-4 render so no Stage-3 frame is ever allocated. That is
