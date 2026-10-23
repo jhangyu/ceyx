@@ -104,13 +104,6 @@ SEEDS = {
     "halide": Path("native/third_party/halide"),
     "samples": Path("image_samples"),
 }
-# The plugin's dylib-fixture suites load the SHIPPED macOS dylib
-# (plugin/test/support/native_fixtures.dart shippedDylibPath), which `*.dylib`
-# in .gitignore keeps out of every clone. Seed verified on macOS host at 6b35c47f (2026-10-04, docs/logs/2026-10-04/ceyx-prepush-6b35c47f-090909.log).
-# It also loads the @rpath companions (@loader_path), i.e. the whole vendored directory the podspec ships
-# (`vendored_libraries = 'Libraries/*'`), so the whole directory is seeded.
-MACOS_LIBRARIES = Path("plugin/macos/Libraries")
-HOST_SEEDS = {MACOS_ARM64: {"macos-dylib": MACOS_LIBRARIES}}
 # Built libjxl dists, seeded only when the working tree holds one (its `.pins`
 # stamp exists). The `Fetch vendored libjxl distribution` step still runs and
 # fetch_libjxl.py's stamp (tag, commit, arch, submodules, sha256 of the script
@@ -1437,7 +1430,6 @@ _SEED_HINTS = {
     "halide": "python3 native/scripts/build_deps.py fetch halide",
     "samples": "owner-supplied fixtures",
     "heif-baseline": "the shell-built macOS HEIF dist (see native/third_party/heif-dist/PROVENANCE.md)",
-    "macos-dylib": "build or stage the shipped macOS dylib and its companions in plugin/macos/Libraries",
 }
 
 
@@ -1548,10 +1540,7 @@ def run_outer(args) -> int:
     results.append(("bootstrap-clone", "PASS" if rc == 0 else "FAIL", rc))
     if rc != 0:
         return summarize(results, host, head)
-    if "macos-dylib" not in HOST_SEEDS.get(host, {}):
-        emit(f"PREPUSH_SEED_STATUS(macos-dylib): not seeded on host={host} (macOS hosts only); "
-             "that path is not exercised on this host")
-    for name, rel in {**SEEDS, **HOST_SEEDS.get(host, {})}.items():
+    for name, rel in SEEDS.items():
         rc = seed_tree(name, REPO_ROOT / rel, clone / rel)
         if name == "halide" and rc == 0:
             rc = halide_version_ok(clone / rel)

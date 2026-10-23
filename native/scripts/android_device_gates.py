@@ -17,6 +17,10 @@ Cases:
   idle-memory  native/tests/run_gpu_gates.py idle-memory judging; device memory
                in use = the process's total in `dumpsys gpu --gpumem` (Android
                GPU memory accounting; the Mali driver lacks VK_EXT_memory_budget).
+  transfer-bytes
+               native/tests/run_gpu_gates.py transfer-bytes judging and its
+               expectation table; natural and forced children are the driver's
+               transfer mode on the device. Judges both modes itself (mode=both).
   throughput   native/tests/run_parallel_bench.py measurement and judging,
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
   kernels, stage4-oriented, stage4-yuv420
@@ -74,7 +78,8 @@ DEVICE_TESTS = {
     "stage4-oriented": ("test_stage4_oriented_android", ("image_samples/lossless_dng_sample.dng", "--repeat", "1")),
     "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
 }
-CASES = ("matrix", "bit-exact", "idle-memory", "throughput", *DEVICE_TESTS)
+CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
+BOTH_MODE_CASES = ("bit-exact", "transfer-bytes")  # the gate runs and compares both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
            "test_device_handoff_android", "probe_concurrent_raw_android",
            "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
@@ -163,7 +168,8 @@ def make_device_child(device, sink):
         out_dir = ROOT / device.build_dir / ("output_forced" if forced else "output_natural")
         forced = forced or device.forced
         device.shell(f"rm -rf {shlex.quote(device.remote(out_dir))} ; mkdir -p {shlex.quote(device.remote(out_dir))}")
-        argv = [binary, "hash", out_dir, *corpus] if mode == "hash" else [binary, "memory", args.repeats, *corpus]
+        argv = {"hash": [binary, "hash", out_dir, *corpus], "transfer": [binary, "transfer", *corpus]}.get(
+            mode, [binary, "memory", args.repeats, *corpus])
         proc = device.shell(device.launch_command(argv, forced=forced), check=False)
         device.wait_exit(binary)
         sink.append(proc.stdout + proc.stderr)
@@ -181,6 +187,10 @@ def make_device_child(device, sink):
                     digest = device.shell(f"sha256sum {shlex.quote(entry['output'])}").stdout.split()[0]
                 files[str(local)] = {"rc": entry["rc"], "sha256": digest}
             payload["files"] = files
+        elif payload is not None and mode == "transfer":
+            # Keys back to local paths, as run_gpu_gates.judge_transfer looks them up.
+            payload["files"] = {str(local): payload["files"][remote_key]
+                                for local, remote_key in zip(corpus, payload["files"])}
         device.shell(f"rm -rf {shlex.quote(device.remote(out_dir))}", check=False)
         return proc.returncode, payload, proc.stderr
     return run_child
@@ -205,6 +215,16 @@ def case_idle_memory(device, args, log):
     rc = run_gpu_gates.gate_idle_memory(gpu_gate_namespace(args))
     log.write("\n".join(sink))
     return rc, "\n".join(sink)
+
+
+def case_transfer_bytes(device, args, log):
+    sink = []
+    run_gpu_gates.run_child = make_device_child(device, sink)
+    namespace = gpu_gate_namespace(args)
+    namespace.corpus = list(run_gpu_gates.TRANSFER_ROUTES.values())
+    rc = run_gpu_gates.gate_transfer_bytes(namespace)
+    log.write("\n".join(sink))
+    return rc
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +443,7 @@ def main(argv=None, announce=print):
     results = []
     try:
         for case in args.cases:
-            modes = ["both"] if case == "bit-exact" else ["default"] if case in DEVICE_TESTS else args.modes
+            modes = ["both"] if case in BOTH_MODE_CASES else ["default"] if case in DEVICE_TESTS else args.modes
             for mode in modes:
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
@@ -431,6 +451,8 @@ def main(argv=None, announce=print):
                 with open(log_path, "w") as log:
                     if case == "bit-exact":
                         rc, text = case_bit_exact(device, args, log), None
+                    elif case == "transfer-bytes":
+                        rc, text = case_transfer_bytes(device, args, log), None
                     elif case in DEVICE_TESTS:
                         rc, text = case_device_test(device, case, log), None
                     elif case == "idle-memory":
