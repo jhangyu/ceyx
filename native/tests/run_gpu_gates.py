@@ -8,7 +8,9 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                 byte differs.
                 Pre-registered judging rules:
                   1. the forced child must print a stderr line containing
-                     "ev=capability" and "memory_model=discrete", otherwise the
+                     "ev=capability", "override=discrete" and
+                     "unified_memory=0" (the capability record's effective
+                     memory model), otherwise the
                      gate fails with "override not honoured" (the variable is
                      ignored by a build that does not implement it);
                   2. every file must decode (rc 0) in both children;
@@ -160,10 +162,11 @@ def gate_bit_exact(args):
     if rc_n != 0 or natural is None or rc_f != 0 or forced is None:
         print(f"GATE bit-exact FAIL: worker crashed (natural rc={rc_n} forced rc={rc_f})\n{err_f[-2000:]}")
         return 1
-    honoured = any("ev=capability" in l and "memory_model=discrete" in l for l in err_f.splitlines())
+    honoured = any("ev=capability" in l and "|override=discrete" in l and "|unified_memory=0|" in l
+                   for l in err_f.splitlines())
     if not honoured:
         print(f"GATE bit-exact FAIL: override not honoured - {ENV_NAME}=discrete run printed no "
-              f"'ev=capability ... memory_model=discrete' line, so both runs took the same path")
+              f"'ev=capability ... unified_memory=0 ... override=discrete' line, so both runs took the same path")
         return 1
     bad = 0
     for f, a in natural["files"].items():
