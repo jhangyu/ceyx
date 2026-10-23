@@ -17,9 +17,10 @@
 //   * Cache I/O failure on ANY path must never fail a decode — every failure
 //     degrades to the upstream VK_NULL_HANDLE behavior, silently (verbose log
 //     only when DNG_PIPELINE_VERBOSE=1).
-//   * Runtime switch: feature is inert unless a cache path is provided via
-//     dng_vk_pipeline_cache_set_path() (FFI) or DNG_VK_PIPELINE_CACHE_PATH
-//     env var; DNG_VK_PIPELINE_CACHE=0 force-disables regardless of path.
+//   * Runtime switch: the VkPipelineCache is on by default. It persists to the
+//     file set via dng_vk_pipeline_cache_set_path() (FFI) or the
+//     DNG_VK_PIPELINE_CACHE_PATH env var; with neither it lives in memory
+//     only. DNG_VK_PIPELINE_CACHE=0 turns it off entirely.
 // =============================================================================
 
 namespace Halide {
@@ -94,12 +95,18 @@ WEAK uint64_t dng_vkpc_fnv1a64(const uint8_t *data, uint64_t n) {
     return h;
 }
 
-// Resolve the effective cache path. Returns nullptr when disabled.
+// DNG_VK_PIPELINE_CACHE=0 turns the cache off entirely (no cache object).
+WEAK bool dng_vkpc_disabled() {
+    const char *kill = getenv("DNG_VK_PIPELINE_CACHE");
+    return kill != nullptr && kill[0] == '0' && kill[1] == '\0';
+}
+
+// Resolve the effective cache file path. Returns nullptr when disabled or when
+// no path is set (the cache then lives in memory only).
 // Must be called under dng_vkpc_lock.
 WEAK const char *dng_vkpc_effective_path() {
-    const char *kill = getenv("DNG_VK_PIPELINE_CACHE");
-    if (kill != nullptr && kill[0] == '0' && kill[1] == '\0') {
-        return nullptr;  // force-disabled
+    if (dng_vkpc_disabled()) {
+        return nullptr;
     }
     if (dng_vkpc_path[0] == '\0') {
         const char *env_path = getenv("DNG_VK_PIPELINE_CACHE_PATH");
@@ -178,10 +185,11 @@ WEAK VkPipelineCache dng_vkpc_acquire(void *user_context, VulkanMemoryAllocator 
         return VK_NULL_HANDLE;
     }
     ScopedSpinLock lock(&dng_vkpc_lock);
-    const char *path = dng_vkpc_effective_path();
-    if (path == nullptr) {
+    if (dng_vkpc_disabled()) {
         return VK_NULL_HANDLE;
     }
+    // nullptr: no file path set, the cache object lives in memory only.
+    const char *path = dng_vkpc_effective_path();
     VkDevice device = allocator->current_device();
     if (device == VK_NULL_HANDLE) {
         return VK_NULL_HANDLE;
@@ -214,7 +222,7 @@ WEAK VkPipelineCache dng_vkpc_acquire(void *user_context, VulkanMemoryAllocator 
     dng_vkpc_header_valid = true;
 
     uint64_t payload_size = 0;
-    uint8_t *payload = dng_vkpc_read_file(user_context, path, dng_vkpc_header, &payload_size);
+    uint8_t *payload = path != nullptr ? dng_vkpc_read_file(user_context, path, dng_vkpc_header, &payload_size) : nullptr;
 
     VkPipelineCacheCreateInfo create_info;
     memset(&create_info, 0, sizeof(create_info));
@@ -248,7 +256,7 @@ WEAK VkPipelineCache dng_vkpc_acquire(void *user_context, VulkanMemoryAllocator 
         if (dng_vkpc_file_was_loaded) {
             DNG_VKPC_LOG(user_context) << "load HIT: " << path << " payload=" << (uint64_t)payload_size << " bytes\n";
         } else {
-            DNG_VKPC_LOG(user_context) << "created empty pipeline cache (path=" << path << ")\n";
+            DNG_VKPC_LOG(user_context) << "created empty pipeline cache (path=" << (path != nullptr ? path : "none, memory only") << ")\n";
         }
     }
     return dng_vkpc_handle;

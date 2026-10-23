@@ -39,6 +39,7 @@ enum class DngDeviceReleaseResult : int32_t {
 DngDeviceReleaseResult dng_halide_release_unused_device_memory();
 
 // Destroys this process's GPU device context (ceyx_native_release_gpu, the
-// contract is in raw_ffi_api.h). Same call on every backend; a no-op that
+// contract is in raw_ffi_api.h), after releasing the arena lanes and the
+// parameter cache that live on it. Same call on every backend; a no-op that
 // creates nothing when no context exists.
 void dng_halide_release_device();

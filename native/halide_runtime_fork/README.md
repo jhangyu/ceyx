@@ -47,7 +47,10 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    right after the first context creation. Exit handlers run in reverse order of
    registration, so the release runs before the driver's statics are destroyed,
    and an earlier-registered host handler (`atexit(ceyx_native_release_gpu)`)
-   then finds no context and makes no driver call. Explicit release
+   then finds no context and makes no driver call. ceyx's own objects on the
+   device (arena lanes, parameter cache) are released first on both paths:
+   by `dng_halide_release_device` and by an exit handler registered right
+   after device selection, so it runs before this one. Explicit release
    (`ceyx_native_release_gpu` -> `halide_device_release`) is unchanged.
 
 ## Provenance & layout
@@ -84,10 +87,11 @@ compiles the fork with the target toolchain.
 
 ## Switches
 
-- **Runtime**: pipeline-cache persistence is inert unless a cache path is set
-  via FFI `dng_decoder_set_pipeline_cache_path()` / `dng_vk_pipeline_cache_set_path()`
-  or env `DNG_VK_PIPELINE_CACHE_PATH`. Env `DNG_VK_PIPELINE_CACHE=0`
-  force-disables. Verbose evidence lines (`[VkPCache] ...`) require
+- **Runtime**: the pipeline cache is on by default. It persists to the file
+  set via FFI `dng_decoder_set_pipeline_cache_path()` / `dng_vk_pipeline_cache_set_path()`
+  (the plugin passes its application cache directory at load) or env
+  `DNG_VK_PIPELINE_CACHE_PATH`; with neither it lives in memory only.
+  Env `DNG_VK_PIPELINE_CACHE=0` turns it off. Verbose evidence lines (`[VkPCache] ...`) require
   `DNG_PIPELINE_VERBOSE=1`.
 - **Prewarm skip (user-approved)**: on a validated cross-launch cache HIT
   (status bit 4), `dng_pipeline_warmup_for_size` skips the full-size S3/S4

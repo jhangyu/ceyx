@@ -65,8 +65,10 @@
 // dng_metal_context.cpp's pool_lock()/bindings()/queues() already are: running
 // arena destructors at static-destruction time would issue GPU release calls
 // with no defined ordering against Halide's own device release, which
-// arrives from atexit or ceyx_native_release_gpu. The OS reclaims the device
-// and its buffers at process exit.
+// arrives from atexit or ceyx_native_release_gpu. Instead the lanes are
+// released explicitly before that device release on both paths
+// (dng_halide_release_device and the exit handler registered at device
+// selection, dng_halide_device.cpp).
 //
 // NULLPTR IS ALWAYS LEGAL: raw_persistent_device_arena_for_current_lane()
 // returns nullptr when no GPU device exists, when the lane ceiling is exceeded
