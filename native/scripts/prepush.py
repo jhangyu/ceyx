@@ -902,6 +902,10 @@ def _undefined(symbols: str) -> str:
 
 
 _GENERATED = r"^\d+ errors? generated\.$"
+_SETENV_UNDECLARED = (r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier "
+                      r"'(un)?setenv'")
+_DECODE_TESTS_OBJ_FAILED = (r"FAILED: \[code=\d+\] CMakeFiles/ceyx_decode_tests\.dir/tests/"
+                            r"test_raw_(end_to_end|hardening)\.cpp\.obj")
 _DLL_INTERNALS = ("links dng_decoder_native and calls non-FFI internals; a Windows DLL exports only "
                   "FFI_EXPORT symbols (macOS/Linux shared libs export all), so lld-link reports them undefined")
 
@@ -925,11 +929,8 @@ HOST_UNSUPPORTED: dict = {
             "native/tests/test_raw_end_to_end.cpp and test_raw_hardening.cpp call setenv/unsetenv (not in the MSVC "
             "CRT); the same binary's test_libraw_adapter and test_raw_sized_decode cases call non-FFI internals a "
             "Windows DLL does not export (link stage, reached once the compile errors are gone)",
-            must=(r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier '(un)?setenv'",),
-            allowed=(r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier "
-                     r"'(un)?setenv'", _GENERATED,
-                     r"FAILED: \[code=\d+\] CMakeFiles/ceyx_decode_tests\.dir/tests/test_raw_(end_to_end|hardening)"
-                     r"\.cpp\.obj")),
+            must=(_SETENV_UNDECLARED,),
+            allowed=(_SETENV_UNDECLARED, _GENERATED, _DECODE_TESTS_OBJ_FAILED)),
         "target:test_raw_render_params": _link_entry(
             "test_raw_render_params",
             "dng_render_params_for_test|halide_stage2_ol2_dispatch_failed|halide_try_dispatch_opcode2"
