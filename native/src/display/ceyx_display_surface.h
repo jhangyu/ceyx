@@ -101,7 +101,8 @@ CEYX_FFI_EXPORT void ceyx_display_surface_release(void *surface);
 CEYX_FFI_EXPORT int32_t ceyx_display_surface_engine_handle(
     void *surface, CeyxDisplayEngineHandle *handle_out);
 // Writes eight horizontal colour bands (red, green, blue, white, black, cyan,
-// magenta, yellow from top to bottom) entirely with GPU copy commands, then
+// magenta, yellow from top to bottom): uploads them into a Halide device buffer
+// and writes it with the same one-copy device-buffer write a decode uses, then
 // leaves the surface acquired: the caller presents it. Used to prove the
 // display path end to end.
 CEYX_FFI_EXPORT int32_t ceyx_display_surface_fill_test_pattern(void *surface);

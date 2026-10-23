@@ -1,7 +1,7 @@
 # ceyx
 
-Packaging-only Flutter FFI plugin. It ships **no Dart API**; it exists so that a
-host app's build system bundles the prebuilt `dng_decoder_native` library.
+Flutter FFI plugin that bundles the prebuilt `dng_decoder_native` library into
+the host app and exports its Dart API (`package:ceyx/ceyx.dart`).
 
 Why it is a separate package: `ceyx_example` is a Flutter *app* project (its
 `android/` is an app Gradle root with `include(":app")`, its `macos/` is a
@@ -16,6 +16,29 @@ whole transitive package graph, so host apps get the bundling automatically.
 | macOS | CocoaPods `vendored_libraries` | `macos/Libraries/libdng_decoder_native.dylib` → `<App>.app/Contents/Frameworks/` |
 | Android | Gradle `jniLibs` | `android/src/main/jniLibs/arm64-v8a/libdng_decoder_native.so` → APK `lib/arm64-v8a/` |
 | Windows | CMake `<pkg>_bundled_libraries` (`windows/CMakeLists.txt`) | `windows/Libraries/{dng_decoder_native,heif,libde265}.dll` → next to `<App>.exe` |
+
+## Display surface
+
+`CeyxDisplaySurface` is a native-owned GPU image registered as a Flutter
+`Texture` (channel `ceyx/display_surface`). Native code writes it on the decode
+GPU device and the engine samples it in place; no pixel passes through the
+Dart heap. Each platform uses its own texture-sharing API: macOS IOSurface
+(32BGRA), Windows D3D11 shared handle, Linux Vulkan memory imported into the
+engine's OpenGL context, Android `AHardwareBuffer` (minSdk 29).
+
+```dart
+final surface = await CeyxDisplaySurface.create(width, height);
+surface.fillTestPattern();   // or a native decode that writes the surface
+await surface.present();
+// ... CeyxDisplaySurfaceView(surface: surface) ...
+await surface.dispose();
+```
+
+Native producers write a frame with
+`ceyx::display_surface_write_from_device_buffer` (`native/src/display/display_surface_backend.h`):
+one GPU copy from an interleaved RGBA8 Halide device buffer of the surface
+size, in the surface's pixel order. After `present` the frame belongs to the
+engine; the next write must cover the whole frame.
 
 ## Known limitations
 
