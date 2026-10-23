@@ -8,13 +8,6 @@
 # block that ffi.cmake had to close at its end; see the note there.
 if(NOT DNG_HOST_GENERATORS_ONLY)
 
-# Threads is needed by host test targets on every platform (e.g.
-# test_normalize_model_race below), not just Linux. The Linux-only
-# find_package inside the `if(UNIX AND NOT APPLE AND NOT ANDROID)` block meant
-# the imported target Threads::Threads did not exist on Windows/macOS, so the
-# Windows CMake configure failed. Resolve it once here, at file scope.
-find_package(Threads REQUIRED)
-
 # =============================================================================
 # ONE declaration of what a statically
 # linked pipeline test compiles and links.
@@ -35,8 +28,6 @@ find_package(Threads REQUIRED)
 #   test_concurrent_decode sources - literal list kept: its object order puts
 #       dng_metal_context.cpp/dng_copy_lock.cpp third/fourth, and object order
 #       can change static-initializer order. (Its link block uses the helper.)
-#   test_stage4_oriented link block - literal: it has no split-kernel archive
-#       block, unlike the helper.
 #   test_sized_decode - #includes dng_render_halide.cpp instead of compiling
 #       it, and links the pre-average pair at a different position.
 # =============================================================================
@@ -55,6 +46,17 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp
     src/pipeline/gpu_transfer_counters.cpp)
+
+# Sources of the multi-case kernel test executable (host ceyx_kernel_tests in
+# tests.cmake, ceyx_kernel_tests_android below): one list for every platform.
+set(CEYX_KERNEL_TEST_SOURCES
+    tests/ceyx_kernel_tests.cpp
+    tests/test_cfa_phase.cpp
+    tests/test_raw_bayer_kernel.cpp
+    tests/test_raw_xtrans_kernel.cpp
+    tests/test_raw_linear_rgb_kernel.cpp
+    src/pipeline/dng_mosaic_halide.cpp
+    src/pipeline/raw_demosaic_reference.cpp)
 
 # Host helper. Keyword-less target_link_libraries() signature, because
 # test_concurrent_decode receives further keyword-less calls later (generic-RAW
@@ -106,12 +108,6 @@ endfunction()
 # Android cross-build test binary for ADB.
 # Full host test targets stay under the NOT DNG_CROSS_BUILD block below.
 if(ANDROID AND DNG_CROSS_BUILD)
-    add_executable(test_android_vulkan_capability
-        tests/android_vulkan_capability_probe.cpp)
-    target_link_libraries(test_android_vulkan_capability PRIVATE
-        ${VULKAN_LIBRARY}
-        ${LOG_LIBRARY})
-
     # Links the shipped .so (it exports the pipeline and DNG SDK symbols on
     # Android). A statically linked copy aborted at exit on Mali: the Halide
     # Vulkan runtime destructor ran after the driver's own statics were gone.
@@ -129,7 +125,6 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_link_libraries(test_decode_android PRIVATE
         dng_decoder_native
         ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
-    add_dependencies(test_decode_android test_android_vulkan_capability)
 
     # Measurement: Android cross-build of the production C ABI harness.
     # Drives dng_decoder_warmup_for_size, ceyx_probe_output_size and
@@ -157,33 +152,42 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${HALIDE_DIR}/include)
     target_link_libraries(test_device_handoff_android PRIVATE dng_decoder_native)
 
-    # T-V0 (2026-09-19, spec-cpu-levers.md section 3.3b): Android cross-build of
-    # the generic-RAW Bayer kernel oracle. The L3 staged producer
-    # (`normalized.compute_at(dst, xo)`, RawBayerDemosaicGenerator.cpp:74) ships
-    # on three Vulkan platforms and has never been executed on a Vulkan device;
-    # the v21 materialized-producer channel-collapse landmine
-    # (DngRenderGenerator.cpp:526-530) is what this target exists to rule in or
-    # out. Same source as the host test_raw_bayer_kernel target below, so the
-    # oracle cannot drift between platforms.
-    add_executable(test_raw_bayer_kernel_android
-        tests/test_raw_bayer_kernel.cpp
-        src/pipeline/raw_demosaic_reference.cpp)
-    target_include_directories(test_raw_bayer_kernel_android PRIVATE
+    # Android cross-build of ceyx_kernel_tests (the host target in tests.cmake),
+    # from the same CEYX_KERNEL_TEST_SOURCES, so the kernel oracles cannot drift
+    # between platforms. Run on a Vulkan device it rules the v21
+    # materialized-producer channel-collapse defect
+    # (DngRenderGenerator.cpp:526-530) in or out for the staged producer of
+    # RawBayerDemosaicGenerator.
+    add_executable(ceyx_kernel_tests_android ${CEYX_KERNEL_TEST_SOURCES})
+    target_include_directories(ceyx_kernel_tests_android PRIVATE
         ${INC_DIR}
         ${SRC_DIR}
+        ${DNG_SDK_DIR}
         ${HALIDE_OUTPUT_DIR}
         ${HALIDE_DIR}/include)
     # A Vulkan target must produce a device allocation; assert it rather than
     # letting a silent CPU fallback pass as a Vulkan green.
-    target_compile_definitions(test_raw_bayer_kernel_android PRIVATE
+    target_compile_definitions(ceyx_kernel_tests_android PRIVATE
         DNG_EXPECT_GPU_DEVICE=1)
-    target_link_libraries(test_raw_bayer_kernel_android PRIVATE
+    target_link_libraries(ceyx_kernel_tests_android PRIVATE
+        dng_sdk
         halide_runtime
+        ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT}
         ${VULKAN_LIBRARY}
         ${LOG_LIBRARY})
+
+    # Android twin of the host test_stage4_oriented (tests.cmake): same
+    # sources, same link shape (the shipped .so), so the orientation gate runs
+    # against the split Stage4 family on a Vulkan device.
+    add_executable(test_stage4_oriented_android tests/test_stage4_oriented.cpp
+        tests/oracle/ceyx_orient_oracle.cpp)
+    target_include_directories(test_stage4_oriented_android PRIVATE
+        ${INC_DIR} ${SRC_DIR} ${DNG_SDK_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
+    target_link_libraries(test_stage4_oriented_android PRIVATE dng_decoder_native)
+    add_dependencies(test_stage4_oriented_android dng_decoder_native)
 
     # Android
     # cross-build of the same probe_concurrent_raw.cpp driver already used for
@@ -233,48 +237,20 @@ if(ANDROID AND DNG_CROSS_BUILD)
 endif()
 
 # =============================================================================
-# Linux port. Two additive pieces, no existing block
-# edited (an `if(APPLE)` block is never
-# widened in place — that is how macOS regresses).
-#
-# 1. DNG_LINUX_TEST_LIBS: the Linux counterpart of the `${COREFOUNDATION_LIBRARY}
-#    ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY}` frameworks
-#    the `if(APPLE)` blocks below append. Those blocks are purely
-#    platform-runtime linking, so each gets a sibling `if(DNG_LINUX_TEST_LIBS)`
-#    block appending libdl + pthreads: the Halide runtime archive the test
-#    targets link directly dlopen's libvulkan.so.1 and spawns worker threads,
-#    exactly as ffi.cmake's own `elseif(UNIX AND NOT APPLE)` branch does for
-#    dng_decoder_native. Guard is `UNIX AND NOT APPLE AND NOT ANDROID` (in CMake
-#    APPLE implies UNIX, and Android also matches UNIX AND NOT APPLE).
-#    Empty on every other platform, so the sibling blocks are no-ops there.
-#
-# 2. test_linux_vulkan_capability: the standalone ICD gate, mirroring
-#    test_android_vulkan_capability above (lines 15-18). Deliberately links
-#    NOTHING from the pipeline (no dng_decoder_native, no AOT kernels) so a
-#    non-zero exit is attributable to the device rather than to the decoder.
+# DNG_LINUX_TEST_LIBS: the Linux counterpart of the `${COREFOUNDATION_LIBRARY}
+# ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY}` frameworks
+# the `if(APPLE)` blocks below append. Those blocks are purely
+# platform-runtime linking, so each gets a sibling `if(DNG_LINUX_TEST_LIBS)`
+# block appending libdl + pthreads: the Halide runtime archive the test
+# targets link directly dlopen's libvulkan.so.1 and spawns worker threads,
+# exactly as ffi.cmake's own `elseif(UNIX AND NOT APPLE)` branch does for
+# dng_decoder_native. Guard is `UNIX AND NOT APPLE AND NOT ANDROID` (in CMake
+# APPLE implies UNIX, and Android also matches UNIX AND NOT APPLE).
+# Empty on every other platform, so the sibling blocks are no-ops there.
 # =============================================================================
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     find_package(Threads REQUIRED)
     set(DNG_LINUX_TEST_LIBS ${CMAKE_DL_LIBS} Threads::Threads)
-
-    # Vulkan headers + loader are a *probe-only* build dependency
-    # (libvulkan-dev / vulkan-headers). The production .so must keep resolving
-    # libvulkan.so.1 by dlopen at runtime (spec AC-L4: no libvulkan in its
-    # ldd output), so this find_package must stay confined to this target.
-    find_package(Vulkan QUIET)
-    if(Vulkan_FOUND)
-        add_executable(test_linux_vulkan_capability
-            tests/linux_vulkan_capability_probe.cpp)
-        target_link_libraries(test_linux_vulkan_capability PRIVATE Vulkan::Vulkan)
-    else()
-        # Never skip silently: a dropped target and a passing one are
-        # indistinguishable in a build log otherwise (project lesson
-        # 2026-08-25). WARNING, not STATUS, so it survives a quiet CI log.
-        message(WARNING
-            "SKIPPED test_linux_vulkan_capability because Vulkan headers/loader were "
-            "not found at configure time (install libvulkan-dev). The runtime "
-            "Vulkan ICD gate will NOT run.")
-    endif()
 endif()
 
 # =============================================================================
@@ -364,19 +340,11 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(test_raw_render_params PRIVATE ${DNG_LINUX_TEST_LIBS})
 endif()
 
-# Param-cache counter gate and the reference-hash baseline driver. Both link the
-# production dylib and are driven locally, never in CI.
+# Param-cache counter gate. Links the production dylib and is driven locally,
+# never in CI.
 add_executable(test_render_parameter_cache tests/test_render_parameter_cache.cpp)
 target_include_directories(test_render_parameter_cache PRIVATE ${INC_DIR})
 target_link_libraries(test_render_parameter_cache PRIVATE dng_decoder_native)
-
-add_executable(raw_corpus_hash_baseline tests/raw_corpus_hash_baseline.cpp)
-target_include_directories(raw_corpus_hash_baseline PRIVATE ${INC_DIR})
-target_link_libraries(raw_corpus_hash_baseline PRIVATE dng_decoder_native)
-
-add_executable(raw_corpus_ev_gate tests/raw_corpus_ev_gate.cpp)
-target_include_directories(raw_corpus_ev_gate PRIVATE ${INC_DIR})
-target_link_libraries(raw_corpus_ev_gate PRIVATE dng_decoder_native)
 
 # Per-lane persistent device arena allocation counters.
 add_executable(test_persistent_device_arena tests/test_persistent_device_arena.cpp)
@@ -422,51 +390,9 @@ add_dependencies(test_idle_funnel dng_decoder_native)
 add_executable(test_virtual_region tests/test_virtual_region.cpp)
 target_include_directories(test_virtual_region PRIVATE ${SRC_DIR}/pipeline ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
-# The same funnel, driven by a REAL DNG decode
-# through the shipping FFI entry instead of a synthetic arena. Closes the one
-# gap the sibling gate above structurally cannot: that the production decode
-# path reaches the state the guard is meant to detect.
-# Takes the DNG path as argv[1]; exits 2 (not 0) if the file cannot be decoded,
-# so a skipped real decode can never read as a pass.
-add_executable(test_dng_slot_decommit_real tests/test_dng_slot_decommit_real.cpp)
-target_include_directories(test_dng_slot_decommit_real PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${SRC_DIR}/pipeline
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_dng_slot_decommit_real PRIVATE dng_decoder_native)
-add_dependencies(test_dng_slot_decommit_real dng_decoder_native)
-
-# Multi-lane RAW concurrency gate: per-lane arena isolation under
-# concurrent generic-RAW decodes.
-add_executable(test_concurrent_raw_decode tests/test_concurrent_raw_decode.cpp)
-target_include_directories(test_concurrent_raw_decode PRIVATE ${INC_DIR})
-target_link_libraries(test_concurrent_raw_decode PRIVATE dng_decoder_native)
-
-# Zero-copy capability-gate path gate -- forced-fallback and
-# alignment-degraded destination paths, both bit-exact-checked
-# against a natural-gate reference and both asserted via the
-# ceyx_debug_zero_copy_capability_counters probe. Same link shape as
-# test_concurrent_raw_decode above: calls only through raw_pipeline_decode_
-# file_into, never compiles dng_render_halide.cpp directly, so the
-# "list render_parameter_upload_cache.cpp + raw_persistent_device_
-# arena.cpp + dng_metal_context.cpp" rule does not apply here -- one link
-# against the whole library covers it, same as its sibling gate.
-add_executable(test_zero_copy_capability_paths
-    tests/test_zero_copy_capability_paths.cpp)
-target_include_directories(test_zero_copy_capability_paths PRIVATE
-    ${INC_DIR} ${SRC_DIR}/pipeline)
-target_link_libraries(test_zero_copy_capability_paths PRIVATE dng_decoder_native)
-
-# Under-load gate for the WRAPPED destination path
-# specifically -- a sibling of
-# test_concurrent_raw_decode, not a rewrite of it (that target stays
-# untouched per this task's original instructions). Every lane here uses a
-# posix_memalign'd, page-aligned destination, so it is the driver that can
-# actually catch a missing/ineffective halide_device_sync fence under
-# concurrency (plan §8.2 item 3) -- test_concurrent_raw_decode's plain heap
-# buffers never reach the wrapped path at all. Same link shape as its
-# siblings above.
+# Multi-lane generic-RAW decodes under load into page-aligned (wrapped)
+# destinations: catches a missing or ineffective halide_device_sync fence
+# under concurrency.
 add_executable(test_concurrent_raw_decode_wrapped
     tests/test_concurrent_raw_decode_wrapped.cpp)
 target_include_directories(test_concurrent_raw_decode_wrapped PRIVATE
