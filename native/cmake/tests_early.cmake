@@ -53,7 +53,8 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     # handle from dng_metal_context.cpp (production context).
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
-    src/pipeline/dng_metal_context.cpp)
+    src/pipeline/dng_metal_context.cpp
+    src/pipeline/gpu_transfer_counters.cpp)
 
 # Host helper. Keyword-less target_link_libraries() signature, because
 # test_concurrent_decode receives further keyword-less calls later (generic-RAW

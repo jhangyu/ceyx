@@ -208,6 +208,12 @@ source     = "native/src/ffi/dng_ffi_api.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
+name       = "dng_decode_effective_slots_for_pixels"
+platforms  = "all"
+source     = "native/src/ffi/dng_ffi_api.cpp"
+dart_sites = ["plugin/lib/src/dng_bindings.dart"]
+
+[[symbol]]
 name       = "dng_decode_recommendation_class_pixels"
 platforms  = "all"
 source     = "native/src/ffi/dng_ffi_api.cpp"
