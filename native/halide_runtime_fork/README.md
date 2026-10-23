@@ -24,7 +24,15 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    `halide_vulkan_acquire_context`; it must cover `buf->size_in_bytes()`).
 3. **VkPipelineCache persistence across launches** (`dng_vk_pipeline_cache_persist.h`),
    inert unless a cache path is set (see Switches).
-4. Two upstream bug fixes met on the way: `vk_destroy_context` destroyed the
+4. **Device pick by index**: `halide_vulkan_set_device_index(int32_t)` selects
+   the physical device by `vkEnumeratePhysicalDevices` index (no fallback; -1
+   = stock type-string selection). **External-memory device extensions**
+   (`VK_KHR_external_memory`, `_fd`, `_win32`,
+   `VK_ANDROID_external_memory_android_hardware_buffer`,
+   `VK_EXT_queue_family_foreign`) are in the optional list, so display
+   surfaces can live on Halide's `VkDevice`; unsupported names are skipped.
+   Both in `vulkan_extensions.h` (patched copy).
+5. Two upstream bug fixes met on the way: `vk_destroy_context` destroyed the
    allocator before the debug messenger that reads it (use-after-free at
    device release), and `vk_setup_compute_pipeline` ignored its output
    parameter.
@@ -37,6 +45,7 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
 | `vulkan.cpp` | Patched copy of `upstream/vulkan.cpp`. |
 | `vulkan_context.h` | Patched copy of `upstream/vulkan_context.h` (lanes, multi-queue device, submit helper). |
 | `vulkan_memory.h` | Patched copy of `upstream/vulkan_memory.h` (allocator mutex, refcounted block mapping, external regions). |
+| `vulkan_extensions.h` | Patched copy of `upstream/vulkan_extensions.h` (device index entry, external-memory extensions). |
 | `vulkan_internal.h` | Patched copy of `upstream/vulkan_internal.h` (declarations only). |
 | `vulkan_resources.h` | Patched copy of `upstream/vulkan_resources.h` (per-lane kernel state, pipeline cache use). |
 | `dng_vk_pipeline_cache_persist.h` | **New file** — pipeline-cache persistence logic. |

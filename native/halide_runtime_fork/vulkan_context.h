@@ -26,6 +26,8 @@
 //      directory's vulkan_internal.h wins the include guard (see vulkan.cpp).
 //   6. vk_destroy_context destroys the debug messenger before the memory
 //      allocator whose callbacks it reads (upstream order is a use-after-free).
+//   7. vk_select_device_for_context honours halide_vulkan_set_device_index
+//      (vulkan_extensions.h): that exact device, or no context.
 // =============================================================================
 
 #include "printer.h"
@@ -425,6 +427,36 @@ int vk_select_device_for_context(void *user_context,
     result = vkEnumeratePhysicalDevices(*instance, &device_count, avail_devices);
     if ((result != VK_SUCCESS) && (result != VK_INCOMPLETE)) {
         debug(user_context) << "Vulkan: vkEnumeratePhysicalDevices failed with return code: " << vk_get_error_name(result) << "\n";
+        return halide_error_code_device_interface_no_device;
+    }
+
+    // [CEYX-FORK] Explicit device index (halide_vulkan_set_device_index): take
+    // exactly that device, or fail; never fall back to another device (note 7).
+    int32_t device_index = halide_vulkan_get_device_index();
+    if (device_index >= 0) {
+        if ((uint32_t)device_index >= device_count) {
+            error(user_context) << "Vulkan: Requested device index " << device_index << " but only " << device_count << " devices exist!\n";
+            return halide_error_code_device_interface_no_device;
+        }
+        VkPhysicalDevice indexed_device = avail_devices[device_index];
+        uint32_t family_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(indexed_device, &family_count, nullptr);
+        BlockStorage::Config family_storage_config;
+        family_storage_config.entry_size = sizeof(VkQueueFamilyProperties);
+        BlockStorage family_storage(user_context, family_storage_config);
+        family_storage.resize(user_context, family_count);
+        VkQueueFamilyProperties *families = (VkQueueFamilyProperties *)(family_storage.data());
+        if (families != nullptr) {
+            vkGetPhysicalDeviceQueueFamilyProperties(indexed_device, &family_count, families);
+            for (uint32_t j = 0; j < family_count; j++) {
+                if ((families[j].queueCount > 0) && (families[j].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+                    *queue_family_index = j;
+                    *physical_device = indexed_device;
+                    return halide_error_code_success;
+                }
+            }
+        }
+        error(user_context) << "Vulkan: Requested device index " << device_index << " has no compute queue!\n";
         return halide_error_code_device_interface_no_device;
     }
 
