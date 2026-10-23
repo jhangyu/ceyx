@@ -1,13 +1,13 @@
-// render_parameter_upload_cache.h — C3 of the GPU copy-elimination campaign
-// (plan docs/logs/2026-09-11/plan-gpu-copy-elimination.md §5, R1-T1).
+// render_parameter_upload_cache.h — per-lane cache of Stage4 render parameter
+// buffers.
 //
 // WHY: Stage4 builds twelve tiny parameter buffers per decode
-// (dng_render_halide.cpp:1470-1499) and marks every one host-dirty
-// (:1516-1527). Each host-dirty buffer costs one device allocation plus one
+// (in dng_render_halide.cpp) and marks every one host-dirty.
+// Each host-dirty buffer costs one device allocation plus one
 // synchronous host->device transfer on the thread's sticky Metal queue — the
-// "~12 tiny param uploads per image, each a commit+wait" the campaign exists to
+// "~12 tiny param uploads per image, each a commit+wait" this cache exists to
 // remove. Ten of the twelve are byte-identical across every decode of the same
-// camera (plan §5.1), so they only ever need to be uploaded once per lane.
+// camera, so they only ever need to be uploaded once per lane.
 //
 // MECHANISM: one cache per decode lane, holding for each of the twelve buffers
 // the retained host copy of the last uploaded bytes, the cached MTLBuffer and
@@ -15,7 +15,7 @@
 // answers with the MTLBuffer to wrap, having copied the bytes into it only when
 // they actually changed.
 //
-// KEY IS CONTENT, NOT INTENT (plan §5.1): the comparison is a 64-bit FNV-1a
+// KEY IS CONTENT, NOT INTENT: the comparison is a 64-bit FNV-1a
 // digest used purely as a fast reject, followed by a memcmp against the
 // retained host copy. Deriving the key from the built bytes rather than from
 // caller intent (camera model, settings struct) means a builder change, a
@@ -23,8 +23,8 @@
 // intent-derived key would serve stale uploads and produce wrong colours with
 // no failing test.
 //
-// LANE SCOPE (plan §5.2, §8.2 hazard 1): the cache is per lane, keyed on the
-// lane identifier C1's arena publishes
+// LANE SCOPE: the cache is per lane, keyed on the
+// lane identifier the arena publishes
 // (raw_persistent_device_arena_current_lane_identifier(), which on Apple is
 // value-identical to the reinterpret_cast<uintptr_t>(pthread_self()) that
 // dng_metal_context.cpp uses for the sticky queue key; see that function's own
@@ -44,7 +44,7 @@
 // committed Metal command buffer retains every resource it references until it
 // completes, so the release below only drops OUR reference and never frees
 // bytes the GPU is still reading. Cost is bounded: misses are rare by design
-// (ten of the twelve buffers are byte-identical across decodes, plan §5.1) and
+// (ten of the twelve buffers are byte-identical across decodes) and
 // each parameter buffer is tiny.
 //
 // NULLPTR IS ALWAYS LEGAL: render_parameter_cache_for_current_lane() returns
@@ -63,15 +63,14 @@
 
 namespace ceyx {
 
-// Lane identity. C1 has landed, so this is now an alias of the arena's
+// Lane identity. This is an alias of the arena's
 // RawDecodeLaneIdentifier and the accessor below simply forwards to
-// raw_persistent_device_arena_current_lane_identifier() (plan §5.5 mechanical
-// swap): one derivation, one definition, no chance of divergence.
+// raw_persistent_device_arena_current_lane_identifier(): one derivation, one definition, no chance of divergence.
 using RenderParameterLaneIdentifier = RawDecodeLaneIdentifier;
 
 RenderParameterLaneIdentifier render_parameter_cache_current_lane_identifier();
 
-// The twelve Stage4 parameter buffers of plan §5.0's table, in that table's
+// The twelve Stage4 parameter buffers, in a fixed
 // order. The index a caller passes to ensure_buffer_uploaded() is the buffer's
 // identity: it must be stable across decodes, because it is what makes "the
 // previous bytes of THIS buffer" well defined.
@@ -113,7 +112,7 @@ class RenderParameterUploadCache {
   // Increments render_parameter_uploads_performed() on a miss and
   // render_parameter_cache_hits() on a hit. Both counters are process-wide on
   // purpose: a "zero uploads" reading produced by code that never ran is
-  // distinguishable from one produced by twelve cache hits (plan §5.2).
+  // distinguishable from one produced by twelve cache hits.
   void *ensure_buffer_uploaded(RenderParameterBufferIdentity buffer_identity,
                                const void *host_bytes, size_t byte_length);
 
@@ -153,7 +152,7 @@ class RenderParameterUploadCache {
 // hazard the write-once rule exists to avoid.
 RenderParameterUploadCache *render_parameter_cache_for_current_lane();
 
-// Counters, named exactly as plan §5.2 fixes them. AC5 reads the first; the
+// Counters. The gate reads the first; the
 // second exists so "0 uploads" cannot be produced by instrumentation that never
 // executed.
 uint64_t render_parameter_uploads_performed();

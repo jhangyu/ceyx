@@ -6,9 +6,8 @@ Redistributing those binaries carries the attribution obligations below.
 
 Full license texts live with each component; this file is an index, not a substitute.
 
-Completeness for LibRaw, RawSpeed, pugixml, zlib and libjpeg is confirmed by Phase 17
-Task 14 (see `docs/logs/2026-08-24/Task_P17_acceptance_report.md`) and is gated
-mechanically by `native/scripts/verify_raw_provenance.py`.
+Completeness for LibRaw, RawSpeed, pugixml, zlib and libjpeg is confirmed by the
+RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_provenance.py`.
 
 ## Adobe DNG SDK
 

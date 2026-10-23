@@ -1,6 +1,5 @@
 // raw_auto_exposure.h - histogram-based automatic exposure gain estimator.
 //
-// Plan: docs/logs/2026-09-03/raw_color_implementation_plan.md, Round 1 Task 1.2.
 // Pure math over a caller-supplied buffer view: no LibRaw, Halide, or DNG SDK
 // header may be pulled in here, and none is -- this unit is testable on a
 // synthetic buffer with no raw file. The scan mode (full vs strided) is the

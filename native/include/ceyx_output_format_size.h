@@ -1,6 +1,6 @@
 #pragma once
 
-// mem8 v3 T12 — THE destination sizing arithmetic for CeyxOutputFormat.
+// THE destination sizing arithmetic for CeyxOutputFormat.
 //
 // raw_ffi_api.h declares `ceyx_output_format_byte_count` as the contract's
 // sizing function and states that a consumer which open-codes the arithmetic
@@ -13,7 +13,7 @@
 // from both the FFI surface and the pipeline internals, with no new
 // translation unit to add to every target.
 //
-// raw_ffi_api.h is FROZEN by T12.0 and is deliberately NOT edited to hold
+// The raw_ffi_api.h contract block is FROZEN and is deliberately NOT edited to hold
 // this; this header is additive and nothing in the frozen block changes.
 //
 // The chroma extent comes from ceyx::yuv420::chroma_extent (the oracle), not

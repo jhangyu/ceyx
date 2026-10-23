@@ -21,33 +21,33 @@ extern "C" {
 /* Version of this plain-C surface. Bumped whenever a type, field or acceptance
  * rule here changes; pinned by tests/test_raw_contract_abi.cpp so a silent
  * change cannot pass review.
- *   1 - Phase 17 (implicit): Bayer 2x2 and X-Trans 6x6 only.
- *   2 - Phase 19: linear RGB accepted as a production layout; RawGpuInput
+ *   1 - Initial (implicit): Bayer 2x2 and X-Trans 6x6 only.
+ *   2 - Linear RGB accepted as a production layout; RawGpuInput
  *       gains component_black[4].
- *   3 - Round 1 Task 1.3: RawDevelopParams gains auto_exposure_mode and
+ *   3 - RawDevelopParams gains auto_exposure_mode and
  *       auto_exposure_ev (appended at the end, no existing offset moves).
- *   4 - Round 2 Task 2.3: RawDevelopParams gains shadows (appended at the
+ *   4 - RawDevelopParams gains shadows (appended at the
  *       end, no existing offset moves). Default-member-initialised to 5.0f
  *       (the DNG SDK renderer's Shadows() default) so every existing
- *       aggregate-init call site (`RawDevelopParams{}`) keeps the pre-Task-2.3
+ *       aggregate-init call site (`RawDevelopParams{}`) keeps the version-3
  *       black-lift value without editing those call sites; a raw memset(0)
  *       still yields 0.0f (removes the black lift), same as any other field
  *       here.
- *   5 - GPU orient productionization plan Task 3: RawDevelopParams gains
+ *   5 - RawDevelopParams gains
  *       exif_orientation (appended at the end, no existing offset moves).
  *       EXIF tag values 1..8; any other value (including 0 from memset/
  *       malloc+zero) is treated as 1 (identity), matching ceyx_orient_rgba's
  *       contract. No new FFI entry: ceyx::decodeIntoPhase3 already constructs a
  *       RawDevelopParams develop{} locally and simply sets this field before
  *       calling raw_pipeline_decode_file_into, whose signature is unchanged.
- *   6 - GPU orient productionization plan Task 12: RawGpuInput loses the
+ *   6 - RawGpuInput loses the
  *       `orientation` field (the second, redundant orientation source; the
- *       plan's single source of truth is RawDevelopParams::exif_orientation
+ *       single source of truth is RawDevelopParams::exif_orientation
  *       added in version 5 above). Deleted alongside it: the LibRaw adapter
  *       assignment and its flip-to-EXIF-orientation conversion helper that
  *       populated this field, and the validator's range check + diagnostic
  *       print that read it. Mid-struct removal with no reserved slot, per
- *       the plan's ABI ruling: RawGpuInput crosses no compatibility boundary
+ *       the ABI ruling: RawGpuInput crosses no compatibility boundary
  *       (not Dart-mirrored, not serialized; produced and consumed within
  *       this native library in the same build). */
 #define kRawContractVersion 6
@@ -139,7 +139,7 @@ typedef enum RawErrorCode {
      * Vulkan/Android/Linux). Matches the DNG path's documented rejection
      * (AC-D1); macOS/Metal never returns this. */
     kRawErrSizedUnsupported = -212,
-    /* WP10: raw_decode_into_buffer was handed a caller buffer that is null,
+    /* raw_decode_into_buffer was handed a caller buffer that is null,
      * zero-length, or smaller than width*height*4 for the extent the decode
      * will actually produce. Returned with width/height FILLED IN and
      * rgba_data NULL, so a stale size prediction is a cheap, self-healing miss
@@ -247,7 +247,7 @@ typedef struct RawDevelopParams {
     RawOutputColorSpace output_space;
     uint32_t max_output_long_edge; /* 0 = full resolution */
 
-    /* Round 1 Task 1.3, contract version 3. Appended at the end on purpose:
+    /* Contract version 3. Appended at the end on purpose:
      * no existing field's offset changes.
      *
      * auto_exposure_mode is the one field of this struct the adapter reads as
@@ -264,7 +264,7 @@ typedef struct RawDevelopParams {
     int32_t auto_exposure_mode;   /* RawAutoExposureMode, default kRawAutoExposureOn */
     float   auto_exposure_ev;     /* adapter-computed; caller-supplied value is ignored */
 
-    /* Round 2 Task 2.3, contract version 4. Appended at the end on purpose: no
+    /* Contract version 4. Appended at the end on purpose: no
      * existing field's offset changes.
      *
      * Shadows black-lift strength, matching the DNG SDK renderer's
@@ -278,7 +278,7 @@ typedef struct RawDevelopParams {
      * memset(0)/malloc+zero callers get 0.0f (no black lift) instead. */
     float shadows = 5.0f;
 
-    /* GPU orient productionization plan Task 3, contract version 5. Appended
+    /* Contract version 5. Appended
      * at the end on purpose: no existing field's offset changes.
      *
      * EXIF orientation 1..8 for the fused GPU orientation store-stage
@@ -289,7 +289,7 @@ typedef struct RawDevelopParams {
      * also yields 0, which the kernel's select-chain treats as identity. */
     int32_t exif_orientation = 1;
 
-    /* R3-T4, GPU copy-elimination campaign (plan §4.3), contract version 6.
+    /* Contract version 6.
      * Appended at the end on purpose: no existing field's offset changes.
      *
      * Set by ceyx::decodeIntoPrepare (ceyx_decode_into_ffi.cpp) from the
@@ -299,10 +299,9 @@ typedef struct RawDevelopParams {
      * multiple. This is a PROBE result forwarded as input, not an output:
      * the pipeline reads it to decide whether the unified-wrapped
      * (true zero-copy) destination path is even attemptable for this call,
-     * versus the unified-degraded fallback (arena dst + one final memcpy,
-     * plan §4.3 "Degradation path"). It carries no correctness meaning by
+     * versus the unified-degraded fallback (arena dst + one final memcpy). It carries no correctness meaning by
      * itself -- an unaligned destination is a PERFORMANCE outcome, never a
-     * refusal (plan §4.3 "It is a probe, never a refusal").
+     * refusal (it is a probe, never a refusal).
      *
      * Default-member-initialised to false, which is always SAFE (it is
      * exactly the unified-degraded / fallback behaviour every pre-C2 call
@@ -311,7 +310,7 @@ typedef struct RawDevelopParams {
      * existed. */
     bool caller_destination_is_page_aligned = false;
 
-    /* mem8 v3 T12, contract version 7. Appended at the end on purpose: no
+    /* Contract version 7. Appended at the end on purpose: no
      * existing field's offset changes.
      *
      * A CeyxOutputFormat value (raw_ffi_api.h): 0 = kCeyxOutputFormatRgba8,

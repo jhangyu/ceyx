@@ -1,6 +1,6 @@
 #pragma once
 
-// Format-agnostic reusable-buffer decode entries (WP10, AMENDMENT 3).
+// Format-agnostic reusable-buffer decode entries.
 //
 // ONE entry pair covers every route. The caller does not know, and does not
 // need to know, whether a path is a DNG or a generic RAW: ceyx_probe_output_size
@@ -46,7 +46,7 @@ int32_t ceyx_probe_output_size(const char *file_path, int32_t max_dim,
 /// Format-agnostic decode into a CALLER-OWNED buffer.
 /// OWNERSHIP: dst is never freed and never retained by the library.
 /// On success result->rgba_data == dst (pointer identity is the contract).
-/// WP5: the caller no longer needs to clear result->rgba_data before
+/// The caller no longer needs to clear result->rgba_data before
 /// dng_free_result() -- that call frees ONLY the struct now. Clearing it first
 /// remains harmless.
 /// dst NULL / capacity 0 / capacity < w*h*4 -> kCeyxErrDstTooSmall with
@@ -76,15 +76,15 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
                                             size_t dst_capacity,
                                             int32_t exif_orientation);
 
-/// WP5 (user ruling R3): the AC-2.6 scratch-failure test hook
+/// The scratch-failure test hook
 /// (ceyx_debug_force_scratch_failure) is now INERT. There is no scratch
 /// checkout and no degradation arm left for it to force a failure against;
 /// its flag has zero readers. The symbol is still exported for ABI stability
 /// only -- calling it is a no-op.
 
-/// R4 (gpu-copy-elimination campaign, Round 4): a page-aligned allocator pair
+/// A page-aligned allocator pair
 /// for the Dart-side pooled RGBA buffers. `package:ffi`'s `malloc` has no
-/// aligned form, and the C2 zero-copy wrap
+/// aligned form, and the zero-copy wrap
 /// (`ceyx::decodeIntoPrepare`'s `out_destination_is_page_aligned` probe, this
 /// TU's .cpp) only ever answers true for a destination whose pointer AND
 /// capacity are BOTH multiples of the same page-size constant the arena uses

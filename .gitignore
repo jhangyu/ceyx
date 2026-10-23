@@ -215,7 +215,7 @@ plugin/test/tmp/
 # Untracked dylib snapshots used as symbol-absent test fixtures (Phase 18 Task 1)
 /tmp/
 
-# RAW corpus: binaries untracked, manifest/README tracked (Phase 17 Task 4)
+# RAW corpus: binaries untracked, manifest/README tracked
 image_samples/raw_corpus/*
 !image_samples/raw_corpus/README.md
 

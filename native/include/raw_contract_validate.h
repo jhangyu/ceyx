@@ -29,7 +29,7 @@ typedef enum RawLayoutClass {
 /* Pure function of the descriptor. Never consults vendor or backend. */
 RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout);
 
-/* 1 only for Bayer 2x2 and X-Trans 6x6 in Phase 17. */
+/* 1 only for Bayer 2x2 and X-Trans 6x6. */
 int raw_layout_class_is_production(RawLayoutClass cls);
 
 const char* raw_layout_class_name(RawLayoutClass cls);

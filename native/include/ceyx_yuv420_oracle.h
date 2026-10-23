@@ -1,10 +1,10 @@
 #pragma once
 
 // ============================================================================
-// mem8 v3 T12/T13 — THE yuv420 conversion oracle, in ONE place (SR-11, R-K).
+// THE yuv420 conversion oracle, in ONE place.
 //
 // The plan's §3 obligation is "ONE oracle, BOTH backends": the Metal arm, the
-// Vulkan arm and T13's host converter are three implementations of a single
+// Vulkan arm and the host converter are three implementations of a single
 // definition, and there is no cross-implementation equivalence test in this
 // tree that would catch a silent drift between three hand-copied coefficient
 // sets. So the constants live here exactly once and every implementation
@@ -82,7 +82,7 @@ inline constexpr int32_t kLumaRounding = kOneHalf;
 inline constexpr int32_t kChromaRounding = kCbCrOffset + kOneHalf - 1;
 
 // Scalar forms. The kernels build the identical expressions in Halide from the
-// same constants; these are what T13's host converter and the tests' oracle use.
+// same constants; these are what the host converter and the tests' oracle use.
 inline uint8_t luma_from_rgb(int32_t r, int32_t g, int32_t b) {
     return static_cast<uint8_t>(
         (kRToY * r + kGToY * g + kBToY * b + kLumaRounding) >> kScaleBits);
@@ -115,7 +115,7 @@ inline uint8_t box_average_2x2(int32_t top_left, int32_t top_right,
 }
 
 // ---------------------------------------------------------------------------
-// THE INVERSE (T12 milestone 3 / T13): YCbCr -> RGB, for ceyx_yuv420_to_rgba8.
+// THE INVERSE: YCbCr -> RGB, for ceyx_yuv420_to_rgba8.
 //
 // It lives beside the forward direction for the reason the file header gives:
 // one definition, every implementation derives from it. A separately written
@@ -176,9 +176,9 @@ inline void rgb_from_ycbcr(int32_t y, int32_t cb, int32_t cr, uint8_t *out_r,
     *out_b = clamp_to_sample(y + b_term);
 }
 
-// Plane geometry, from the T12.0 frozen contract (raw_ffi_api.h). Expressed
+// Plane geometry, from the frozen contract (raw_ffi_api.h). Expressed
 // once so nobody re-derives ceil(w/2) with an integer division that silently
-// truncates -- the odd-dimension case Y3/Y9 exist to catch.
+// truncates -- the odd-dimension case the tests exist to catch.
 inline constexpr int32_t chroma_extent(int32_t luma_extent) {
     return (luma_extent + 1) / 2;
 }

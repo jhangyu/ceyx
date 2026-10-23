@@ -52,7 +52,7 @@ uint32_t raw_bayer_channel_index_at_plane(uint32_t filters,
                                           uint32_t plane_row,
                                           uint32_t plane_col);
 
-// PRECONDITION CHECK for the 2x2 Bayer branch (round-5 finding S3).
+// PRECONDITION CHECK for the 2x2 Bayer branch.
 //
 // The dcraw bit index used by raw_bayer_channel_index_at_plane addresses an
 // 8-ROW by 2-column table (bit position (((row << 1) & 14) + (col & 1)) << 1,
@@ -96,8 +96,7 @@ RawErrorCode raw_bayer_filters_check_2x2(uint32_t filters, char* reason_out,
 // (third_party/libraw/src/utils/utils_libraw.cpp:468-549), which is what folds
 // color.black into cblack[0..3], is reachable only from subtract_black.cpp:20,
 // dcraw_process.cpp:85 and raw2image.cpp:428 - none of which the frontend calls.
-// Dropping the middle term produces a per-channel colour cast (round-4 finding
-// F-R4-02).
+// Dropping the middle term produces a per-channel colour cast.
 //
 // Declared here rather than kept static because no corpus file has a nonzero
 // cblack[0..3], so a synthetic unit test is the only coverage available (same
@@ -139,8 +138,7 @@ RawErrorCode raw_black_pattern_from_libraw(uint32_t black_scalar,
                                            RawBlackLevelPattern* out,
                                            char* reason_out, size_t reason_cap);
 
-// P19: per-COMPONENT black for a non-CFA (linear RGB) layout (round-5 review
-// finding F-R5-01 - this is the seam that makes the arithmetic reachable from
+// Per-COMPONENT black for a non-CFA (linear RGB) layout (this is the seam that makes the arithmetic reachable from
 // a test without a real .x3f sample). The spatial tile built alongside this
 // call must use a ZERO scalar and no channel term (raw_black_pattern_from_libraw
 // called with channel_index == nullptr, cfa_w == cfa_h == 0), so the whole
@@ -153,7 +151,7 @@ void raw_component_black_from_libraw(uint32_t black_scalar,
 // Row-major 3x3 inverse. Returns false (leaving out9 untouched) when any input
 // is non-finite or the matrix is not invertible. Used to turn LibRaw's
 // camera-from-XYZ cam_xyz into the camera-to-PCS direction the contract field
-// names and Task 8 consumes - see docs/logs/2026-08-25/r5-camera-to-pcs-ruling.md.
+// names.
 bool raw_invert_3x3(const float in9[9], float out9[9]);
 
 class LibRawGpuInputAdapter {

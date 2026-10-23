@@ -75,7 +75,7 @@ struct LibRawRawView {
     // adapter reads this instead of inferring component count from `colors`,
     // which describes the sensor, not the buffer.
     uint32_t components_per_pixel = 1;
-    // Round 2 Task 2.4 (vendor-curve double-apply investigation). 1 when
+    // Vendor-curve double-apply probe. 1 when
     // imgdata.color.curve is non-identity at the point this view is built
     // (immediately after unpack(), before any LibRaw postprocessing call --
     // this project never invokes LibRaw's CPU render path in production,
@@ -86,8 +86,7 @@ struct LibRawRawView {
     // load_raw; RAF and X3F do not touch it there). So a 0 here for RAF/X3F is
     // NOT evidence against a vendor-curve effect -- it only rules out THIS
     // specific mechanism (utils_libraw.cpp:341's is_curve_linear() pattern)
-    // for whichever decoder actually ran. See
-    // native/scripts/tmp/round2_vendor_curve.md for the measured verdict.
+    // for whichever decoder actually ran.
     uint32_t vendor_curve_applied = 0;
 };
 
@@ -103,7 +102,7 @@ bool raw_frontend_vendor_curve_applied(const uint16_t* curve, size_t count);
 #define kRawMaxRawMemoryMb 4096
 
 // Acceptance gate for "the U16 mosaic pixels really live in rawdata.raw_image"
-// (round-3 review finding F2). Mirrors LibRaw's own allocation predicate in
+// Mirrors LibRaw's own allocation predicate in
 // third_party/libraw/src/decoders/unpack.cpp:382. Declared here (not a static
 // helper) because no in-repo corpus file exercises the sRAW / legacy alias
 // case, so the truth table is what the test can actually cover.
@@ -160,7 +159,7 @@ class LibRawFrontendContext {
     // Steps 1-6 of the normative sequence in spec section 6.2.
     RawErrorCode open_and_unpack(const char* file_path);
 
-    // WP10: steps 1-2 of that same normative sequence ONLY — the raw-decode
+    // Steps 1-2 of that same normative sequence ONLY — the raw-decode
     // options and open_file, plus the metadata open_file fills into
     // imgdata.sizes. unpack() is NOT called, so raw_view() stays invalid,
     // is_open() stays false, and NOTHING is borrowed: no lifetime rule applies

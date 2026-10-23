@@ -10,14 +10,14 @@ class dng_host;
 class dng_negative;
 
 struct DngPipelineResult {
-  // W7-B (P15): fused interleaved RGBA8 output (alpha=255). WP1 phase 3: this
-  // is now the only Stage4 output field — RGB8 output no longer exists.
-  // WP5: the buffer is ALWAYS the caller's. The library neither allocates nor
+  // Fused interleaved RGBA8 output (alpha=255). This
+  // is the only Stage4 output field — RGB8 output no longer exists.
+  // The buffer is ALWAYS the caller's. The library neither allocates nor
   // frees it, on any path.
   uint8_t* rgba_ptr = nullptr;
   size_t   rgba_size = 0;
-  // WP10: when true, rgba_ptr points at a CALLER-OWNED buffer, which must never
-  // be freed by the library. WP5: with the output pool deleted there is no
+  // When true, rgba_ptr points at a CALLER-OWNED buffer, which must never
+  // be freed by the library. With the output pool gone there is no
   // other kind of buffer, so on every surviving decode route this is true; the
   // flag is retained because it is what the caller-binding step sets, and
   // because `rgba_ptr == dst` remains the caller's proof rather than its
@@ -38,12 +38,12 @@ struct DngPipelineResult {
   int32_t error_code = 0;
 };
 
-// WP5: the process-scoped, checkout-style RGBA output pool and its three
+// The process-scoped, checkout-style RGBA output pool and its three
 // accessors are DELETED. Distinct per-decode buffers -- the property the pool
 // existed to provide -- are now guaranteed by the caller supplying its own
 // destination for every decode.
 
-// Mutex rework (plan Task 6, spec R7/R8). Admission control accessors.
+// Admission control accessors.
 //
 // dng_decode_slot_count()      — the configured N (constant after first use).
 // dng_decode_in_flight_count() — decodes holding a slot right now. Read per
@@ -92,11 +92,11 @@ size_t dng_decode_physical_slot_count();
 // construct the entire pool as a side effect of a bookkeeping question.
 size_t dng_decode_slot_count_relaxed();
 
-// --- mem8 T3 (SR-6): DNG-route idle decommit -----------------------------
+// --- DNG-route idle decommit -----------------------------
 //
 // SCOPE HONESTY, binding on anything that reports these numbers: the saving
 // here is STRUCTURAL and CONDITIONAL. No DNG corpus exists on the development
-// host (OQ-3) and DNG-vs-RAW additivity is UNTESTED. These entries are covered
+// host and DNG-vs-RAW additivity is UNTESTED. These entries are covered
 // by mechanism-level gates driving the arena synthetically, not by a measured
 // decode. Do not quote a DNG saving from them.
 
@@ -114,11 +114,11 @@ CEYX_FFI_EXPORT bool dng_decode_slot_pool_exists();
 // Instrumentation only: the RAW published slot count, 0 meaning "never
 // published", with no default fallback and no side effect. This is the frozen
 // spec's REJECTED predicate, exposed so the guard swap can be asserted
-// mechanically instead of argued — D8 constructs the pool through a
+// mechanically instead of argued — a test constructs the pool through a
 // non-publishing path and pins this to 0 while the accessor above reads true.
 CEYX_FFI_EXPORT size_t dng_decode_published_slot_count_raw();
 
-// mem8 T3-real. DEBUG/TEST INSTRUMENTATION ONLY: each decode arena's mapped
+// DEBUG/TEST INSTRUMENTATION ONLY: each decode arena's mapped
 // range, so a test can ask the kernel how many of EXACTLY those pages are
 // host-resident. Read-only, side-effect free, and — like
 // dng_decode_slot_pool_exists() above — it CANNOT CONSTRUCT THE POOL: on a
@@ -131,8 +131,7 @@ CEYX_FFI_EXPORT size_t dng_decode_published_slot_count_raw();
 // most dangerously "any region >= 1 GiB", which is UNFALSIFIABLE because the
 // kernel splits a reservation at the touched/untouched boundary, leaving the
 // untouched tail as the only large region and reading zero whether the arena
-// is empty or full. Only the arena knows its own range. Evidence:
-// native/tests/tmp/t3real-90-signoff-facts.txt.
+// is empty or full. Only the arena knows its own range.
 //
 // `out` may be nullptr to query the count. Writes at most `cap` entries and
 // returns the TOTAL context count, so truncation is detectable by comparing the
@@ -173,7 +172,7 @@ CEYX_FFI_EXPORT size_t dng_decode_committed_context_bytes();
 size_t dng_decode_decommit_call_count();
 size_t dng_decode_contexts_decommitted_count();
 
-// Round 5 review F2: the same bound observed from OUTSIDE the pool's
+// The same bound observed from OUTSIDE the pool's
 // bookkeeping. dng_decode_max_in_flight_observed() reads a counter the pool
 // maintains against its own free list, so it cannot exceed the slot count by
 // construction — asserting on it is unfalsifiable. These two are maintained by
@@ -185,13 +184,13 @@ size_t dng_decode_contexts_decommitted_count();
 size_t dng_decode_body_max_in_flight();
 size_t dng_decode_body_alias_events();
 
-// Round 7 task #2: Stage-3 workspace exclusivity, and the coverage counter that
+// Stage-3 workspace exclusivity, and the coverage counter that
 // makes its absence loud.
 //
-// WHY THIS EXISTS RATHER THAN A PIXEL COMPARE. On 2026-09-03 the concurrent
-// pixel-compare gate (G3) was run against a deliberately SHARED process-wide
+// WHY THIS EXISTS RATHER THAN A PIXEL COMPARE. An earlier concurrent
+// pixel-compare gate was run against a deliberately SHARED process-wide
 // Stage-3 workspace and came back byte-identical, i.e. green on a defect it was
-// built to catch. Root cause (docs/logs/2026-09-04/r7g3-root-cause.md): only
+// built to catch. Root cause: only
 // Bayer files reach the Stage-3 workspace at all — decodeStages branches on
 // isBayer — and the corpus held exactly ONE Bayer file, so every decode that
 // could touch the shared workspace was decoding the SAME image and wrote
@@ -210,7 +209,7 @@ size_t dng_decode_body_alias_events();
 //        workspace at all. A gate that asserts alias_events == 0 while this is
 //        0 has asserted nothing; the gate must FAIL on zero rather than read an
 //        unexercised route as a clean pass. That silent pass is the defect that
-//        produced the 2026-09-03 green.
+//        produced that false green.
 size_t dng_stage3_workspace_alias_events();
 size_t dng_stage3_workspace_registrations();
 
@@ -242,13 +241,13 @@ bool dng_pipeline_decode_to_rgb_sized(const char *file_path,
                                          int32_t max_dim,
                                          DngPipelineResult &result);
 
-// WP10 (A3.2): as dng_pipeline_decode_to_rgb_sized, but the RGBA output is
+// As dng_pipeline_decode_to_rgb_sized, but the RGBA output is
 // written into the CALLER's buffer. Binds dst AFTER the internal result reset,
 // which is precisely why it is a parameter and not a pre-set field on `result`:
 // the reset would wipe a pre-set pointer and the decode would quietly fall back
 // to the pool while the caller believed it owned the buffer.
 //
-// Ownership: dst is never freed by the library, on ANY exit path. WP5: this
+// Ownership: dst is never freed by the library, on ANY exit path. This
 // used to be enforced by constructing the checkout guard inactive; the guard
 // and the pool it returned buffers to are both deleted, so there is no longer
 // any code path that could free dst.
@@ -256,20 +255,19 @@ bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
                                      DngPipelineResult &result);
 
-// Productionization plan §1.4 (Task 3, AMENDED by reconciliation 2/3): the
-// oriented sibling of dng_pipeline_decode_to_rgb_into. exif_orientation is an
+// The oriented sibling of dng_pipeline_decode_to_rgb_into. exif_orientation is an
 // EXPLICIT PARAMETER, not a PipelineConfig field — PipelineConfig is
 // env-loaded route/settings state (loadFromEnv()), and per-call data placed
 // there invites a future caller to assume it is stable and cache it.
 // exif_orientation: EXIF tag values 1..8; any other value is treated as 1
 // (identity), matching ceyx_orient_rgba's contract. dng_pipeline_decode_to_rgb_into
 // forwards here with exif_orientation = 1, so the two entries share one body
-// and can never drift (§1.4, Step 3.2).
+// and can never drift.
 bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max_dim,
                                               uint8_t *dst, size_t dst_capacity,
                                               int32_t exif_orientation,
                                               DngPipelineResult &result,
-                                              // mem8 v3 T12.7: a CeyxOutputFormat
+                                              // A CeyxOutputFormat
                                               // value (raw_ffi_api.h). 0 = rgba8,
                                               // the default, so every existing
                                               // caller is bit-identical; 1 =
@@ -281,15 +279,15 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
                                               // at the frozen offsets, and
                                               // dst_capacity is checked against
                                               // that same figure. This is what
-                                              // retires T12.5's DNG-route
+                                              // retires the former DNG-route
                                               // refusal (user no-divergence
-                                              // ruling 2026-09-20): the route
+                                              // ruling): the route
                                               // is SERVED by the same Stage-4
                                               // colour body as the generic-RAW
                                               // route, not carved out of it.
                                               int32_t output_format = 0);
 
-// WP10: metadata-only output-extent probe. Same sizing rules as
+// Metadata-only output-extent probe. Same sizing rules as
 // dng_pipeline_decode_to_rgb_sized (the same stage4MaximumSize() +
 // dng_render_stage4_output_size() pair, and the same non-Bayer downgrade of
 // max_dim), without decoding: no ReadStage1Image, no Stage3, no Stage4, no

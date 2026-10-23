@@ -33,7 +33,7 @@ int dng_extract_preview_jpeg(const char *filePath, uint8_t **outBuffer,
 /// Free a buffer allocated by dng_extract_preview_jpeg.
 void dng_free_buffer(uint8_t *buffer);
 
-/// WP5: the allocating decode entries that used to be declared here are
+/// The allocating decode entries that used to be declared here are
 /// DELETED. Decoding goes through ceyx_decode_into_buffer (ceyx_decode_into.h),
 /// which writes into a CALLER-OWNED buffer; the library allocates no
 /// full-resolution RGBA output on any path. max_dim carries over unchanged.
@@ -44,17 +44,17 @@ void dng_free_buffer(uint8_t *buffer);
 int32_t dng_decoder_warmup_for_size(int32_t width, int32_t height);
 
 /// Free a DngResult previously returned by a decode entry.
-/// WP5: this frees ONLY the struct. It does NOT free rgba_data, because
+/// This frees ONLY the struct. It does NOT free rgba_data, because
 /// rgba_data always points at the buffer the CALLER supplied to the decode --
 /// the library never owns it. Callers therefore do NOT need to clear
 /// result->rgba_data first; doing so is harmless but no longer required.
 void dng_free_result(DngResult *result);
 
-/// WP5: the standalone RGBA free entry and the native pool's checked-out gauge
+/// The standalone RGBA free entry and the native pool's checked-out gauge
 /// are DELETED with the RGBA output pool they served. The process-wide
 /// "nothing leaked" gauge is now CeyxNativeBufferPool.debugTotalLiveAddresses
 /// on the Dart side, which counts live addresses across every isolate
-/// (user ruling OQ-4).
+/// (user ruling).
 
 /// R4 item 1 (rulings r-1, r-5, r-6). Sets the number of concurrent full-frame
 /// decode slots. The HOST'S USER SETTING IS THE SINGLE SOURCE OF TRUTH, and
@@ -87,7 +87,6 @@ int32_t dng_decode_configured_slots(void);
 ///
 /// Pass 0 for the default 61 MP sizing frame. The host displays three classes;
 /// the pixel counts are exported below so it need not hardcode them.
-/// Derivation: docs/logs/2026-09-05/slot-memory-rederivation.md.
 int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels);
 
 /// The three resolution classes the settings UI displays, in pixels.
@@ -96,10 +95,10 @@ int32_t dng_decode_recommended_slots_for_pixels(int64_t pixels);
 int64_t dng_decode_recommendation_class_pixels(int32_t index);
 
 /// Total physical RAM in bytes, or 0 when it cannot be read. The ONE source
-/// for host apps (memory-reclamation campaign M4.3, fork A2).
+/// for host apps.
 int64_t ceyx_physical_memory_bytes(void);
 
-/// R3-3: Set the VkPipelineCache persistence file path (Android/Vulkan only).
+/// Set the VkPipelineCache persistence file path (Android/Vulkan only).
 /// Call BEFORE the first warmup/decode with a writable per-app path (e.g.
 /// <cacheDir>/dng_vk_pipeline.cache). Pass NULL or "" to disable.
 /// No-op (returns -1) on platforms/builds without the Halide Vulkan runtime
@@ -108,7 +107,7 @@ int64_t ceyx_physical_memory_bytes(void);
 /// Returns 0 when the setting was applied.
 int32_t dng_decoder_set_pipeline_cache_path(const char *path);
 
-/// R3-3: Observability for cache-hit evidence. Bitmask:
+/// Observability for cache-hit evidence. Bitmask:
 ///   1 = feature enabled (path set, not disabled by env)
 ///   2 = VkPipelineCache object exists this session
 ///   4 = cache file was loaded & validated at startup (cross-launch HIT)
