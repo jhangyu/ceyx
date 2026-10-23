@@ -64,14 +64,4 @@ void main() {
     // The pointer route ships ownership onward, so the caller releases.
     expect(CeyxNativeBufferPool.shared.tryReleaseByAddress(address), isTrue);
   }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
-
-  test('decodeOnWorker() copies out and leaves nothing checked out', () async {
-    final service = DngDecoderService(libraryPath: shippedDylibPath)..initialize();
-    final image = await service.decodeOnWorker(losslessDngSamplePath);
-    expect(image.width, greaterThan(0));
-    // The transferable route copies into Dart-owned bytes on the worker
-    // isolate and returns its pool buffer there, so this isolate's pool holds
-    // nothing.
-    expect(CeyxNativeBufferPool.shared.debugCheckedOut, 0);
-  }, skip: missingFixtureReason(dylib: shippedDylibPath, sample: losslessDngSamplePath));
 }

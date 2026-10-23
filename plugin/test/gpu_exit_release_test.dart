@@ -101,10 +101,6 @@ void main() {
       throwsA(isA<CeyxPoolUnavailableException>()),
     );
     await expectLater(
-      DngDecoderService().decodeOnWorker('x.raf'),
-      throwsA(isA<CeyxShutdownException>()),
-    );
-    await expectLater(
       DngDecoderService().getPreviewJpegOnWorker('x.raf'),
       throwsA(isA<CeyxShutdownException>()),
     );
@@ -117,11 +113,11 @@ void main() {
       throwsA(isA<CeyxShutdownException>()),
     );
     await expectLater(
-      CeyxEncodeService().encodeJpegNative(
-        Uint8List(4),
+      CeyxEncodeService().encodeNative(
+        rgbaAddress: 1,
+        format: CeyxImageFormat.jpeg,
         width: 1,
         height: 1,
-        quality: 90,
       ),
       throwsA(isA<CeyxShutdownException>()),
     );

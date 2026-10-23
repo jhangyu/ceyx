@@ -69,6 +69,12 @@ class _DngHomePageState extends State<DngHomePage> {
     }
   }
 
+  @override
+  void dispose() {
+    _image?.releaseToPool();
+    super.dispose();
+  }
+
   /// Startup warmup with VkPipelineCache persistence. Called on every
   /// platform; the native side answers -1 ("unsupported") where there is no
   /// Vulkan pipeline cache. The cache path MUST be set before warmup so the
@@ -120,6 +126,8 @@ class _DngHomePageState extends State<DngHomePage> {
     final path = result.files.single.path;
     if (path == null) return;
 
+    // The previous frame's pool slot goes back before the next decode starts.
+    _image?.releaseToPool();
     setState(() {
       _decoding = true;
       _error = null;
@@ -154,8 +162,13 @@ class _DngHomePageState extends State<DngHomePage> {
       // Use Future.microtask or Future.delayed to allow the UI to render the preview first
       await Future.delayed(const Duration(milliseconds: 16));
 
-      final image = await _decoder.decodeOnWorker(path);
-      if (!mounted) return;
+      // Pool worker decode: the pixels land in a native pool slot and only an
+      // address crosses the isolate boundary (no Dart-heap copy).
+      final image = await CeyxDecodePool.shared.decode(path);
+      if (!mounted) {
+        image.releaseToPool();
+        return;
+      }
       setState(() {
         _image = image;
         _decodeMs = image.decodeMs;

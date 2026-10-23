@@ -21,12 +21,8 @@ modules:
   - name: "Exceptions"
     description: "解碼錯誤定義"
     lines: "56-65"
-  - name: "Worker Transfer"
-    description: "worker isolate 回傳 Dart-owned RGBA bytes 的容器"
-    lines: "67-91"
   - name: "DngDecoderService"
-    description: "Native 方法調用，處理 Dart 端 ByteBuffer 複製與記憶體釋放；包含 getPreviewJpegOnWorker（preview isolate 化）"
-    lines: "93-377"
+    description: "Native 方法調用，解碼結果為 pool slot 的外部視圖（不進 Dart heap）；包含 getPreviewJpegOnWorker（preview isolate 化）"
 ---
 */
 
@@ -47,18 +43,15 @@ class DngImage implements Finalizable {
   /// Halide pipeline processing time in milliseconds
   final double processMs;
 
-  /// Address of the native RGBA buffer [rgbaData] views, or 0 when the bytes
-  /// are Dart-heap-owned (the legacy TransferableTypedData arm). Non-zero
-  /// ONLY on the pointer-transfer path
-  /// ([CeyxDecodePool]'s `_materialize`). The buffer's lifetime is still
-  /// [rgbaData]'s lifetime (NativeFinalizer); an address holder MUST keep
-  /// [rgbaData] reachable for as long as it uses the address.
+  /// Address of the native RGBA buffer [rgbaData] views. The pixels never live
+  /// in the Dart heap: [rgbaData] is an external view over this address. The
+  /// buffer belongs to `CeyxNativeBufferPool`; an address holder MUST call
+  /// [releaseToPool] only after its last use of the address or the view.
   final int nativeAddress;
 
   /// How this frame's native buffer goes back to `CeyxNativeBufferPool`.
-  /// Set by the pool path that allocated it; null for every Dart-heap-backed
-  /// decode and for every buffer whose sole owner is a `NativeFinalizer`, where
-  /// null means "nothing to release", never "leak".
+  /// Set by the pool path that checked the buffer out. Null means no pool
+  /// owns the bytes (test-injected frames), so there is nothing to release.
   final void Function()? onReleaseToPool;
 
   bool _releasedToPool = false;
@@ -214,44 +207,16 @@ class CeyxOrientationContractException implements Exception {
       'transpose extents for a transposing orientation request';
 }
 
-class _DecodeWorkerResult {
-  final TransferableTypedData rgbaData;
-  final int width;
-  final int height;
-  final double decodeMs;
-  final double processMs;
-
-  _DecodeWorkerResult({
-    required this.rgbaData,
-    required this.width,
-    required this.height,
-    required this.decodeMs,
-    required this.processMs,
-  });
-
-  DngImage toImage() {
-    return DngImage(
-      rgbaData: rgbaData.materialize().asUint8List(),
-      width: width,
-      height: height,
-      decodeMs: decodeMs,
-      processMs: processMs,
-    );
-  }
-}
-
 /// High-level DNG decoding service.
 ///
 /// Uses dart:ffi to call native C++ code (DNG SDK + Halide pipeline).
-/// Memory is managed by transferring the native RGBA buffer to a Dart
-/// NativeFinalizer, while the surrounding result struct is freed immediately.
+/// Every decoded frame lives in a `CeyxNativeBufferPool` slot; the Dart side
+/// only holds an external view plus the explicit [DngImage.releaseToPool]
+/// entry. The surrounding result struct is freed immediately.
 class DngDecoderService {
   late final DngNativeBindings _bindings;
-  // Service-owned finalizer, lazily created on the first _decodeZeroCopy call.
-  // The service-owned `NativeFinalizer` that used to free a
-  // dylib-allocated RGBA buffer is GONE. No decode route allocates through the
-  // dylib any more, so that class of buffer does not exist; reclaim is the
-  // pool's, via DngImage.releaseToPool() with `_poolSafetyNet` as the backstop
+  // No NativeFinalizer owns pixels: reclaim is the pool's, via
+  // DngImage.releaseToPool() with the pool's view safety net as the backstop
   // (and `debugFinalizerReleases`, asserted zero, as its defect gauge).
   bool _initialized = false;
 
@@ -357,83 +322,20 @@ class DngDecoderService {
     return _bindings.dngDecoderPipelineCacheStatus();
   }
 
-  /// Decode on a worker isolate so the UI isolate can keep painting preview
-  /// and progress state while native full RAW processing runs.
-  ///
-  /// The worker intentionally does not send the zero-copy external RGBA view
-  /// across isolate boundaries. It copies the native buffer into Dart-owned
-  /// bytes, transfers those bytes with [TransferableTypedData], then frees the
-  /// native result inside the worker isolate.
-  ///
-  /// [maxDim] is a REQUEST for a decode whose longest output edge is
-  /// approximately [maxDim] pixels — it is silently ignored (falling back to
-  /// today's full-resolution entry point) whenever the loaded native library
-  /// cannot size a decode, or when [maxDim] is
-  /// null. Callers must read the returned [DngImage.width]/[DngImage.height]
-  /// rather than assuming the request was honored.
-  /// On the generic RAW route, `maxDim` is forwarded to the native `max_dim`
-  /// parameter but is currently IGNORED by the native RAW route (no
-  /// downsampling is applied there yet — measured: requesting 800 on a
-  /// 6246x4170 RAF still returns full resolution). Callers must read the
-  /// returned [DngImage.width]/[DngImage.height] rather than assuming the
-  /// request was honored, exactly as for the DNG route above.
-  Future<DngImage> decodeOnWorker(String filePath, {int? maxDim}) async {
-    CeyxGpuShutdown.guardWork('decodeOnWorker');
-    // Hoist to a local before the closure: referencing `_libraryPath`
-    // directly inside Isolate.run's closure captures `this` (the whole
-    // DngDecoderService, including its DynamicLibrary/NativeFinalizer once
-    // initialized), which Isolate.run cannot send — it throws ArgumentError
-    // for any service that has already been initialize()d.
-    final libraryPath = _libraryPath;
-    final result = await Isolate.run(
-      () => _decodeFileToTransferable(filePath, libraryPath, maxDim),
-    );
-    return result.toImage();
-  }
-
-  /// Pool worker entry: decode [filePath] and return the transfer payload
-  /// `[TransferableTypedData rgba, int width, int height, double decodeMs,
-  /// double processMs]`.
-  ///
-  /// Same body as the [decodeOnWorker] worker half, minus the `Isolate.run` —
-  /// a persistent pool worker is ALREADY on a worker isolate and has ALREADY
-  /// loaded the dylib, so it calls this directly. Kept as a list rather than a
-  /// private result class so the pool's wire protocol stays inspectable.
-  ///
-  /// Must only be called on a worker isolate.
-  List<Object?> decodeForTransfer(String filePath, {int? maxDim}) {
-    CeyxGpuShutdown.guardWork('decodeForTransfer');
-    final result = _decodeToTransferable(filePath, maxDim: maxDim);
-    return <Object?>[
-      result.rgbaData,
-      result.width,
-      result.height,
-      result.decodeMs,
-      result.processMs,
-    ];
-  }
-
   /// Pool worker entry: decode [filePath] and hand the NATIVE RGBA buffer to
   /// the pool by ADDRESS, returning
   /// `[int rgbaAddress, int width, int height, double decodeMs,
-  /// double processMs]` — five sendable primitives, no 97MB copy.
+  /// double processMs]` — five sendable primitives, no pixel copy.
   ///
-  /// Difference from [decodeForTransfer]: that path copies the native buffer
-  /// into Dart-owned bytes and ships a [TransferableTypedData] (the copy at
-  /// `_finishTransferable`), which lands on the receiving isolate as a fresh
-  /// ~97MB Dart-heap object. This path ships ownership instead: the buffer is
-  /// NOT copied, NOT freed here, and NO finalizer is attached in the worker
-  /// (worker-path callers never use [_rgbaFinalizer], see the comments at
-  /// :126/:148). `DngResult.rgbaData` is cleared before the route's `finally`
-  /// runs so `dng_free_result` frees only the struct — the same anti
-  /// double-free move as the zero-copy path (`_finishZeroCopy`).
+  /// The buffer is NOT copied, NOT freed here, and NO finalizer is attached in
+  /// the worker. `DngResult.rgbaData` is cleared before the route's `finally`
+  /// runs so `dng_free_result` frees only the struct.
   ///
   /// OWNERSHIP: from the moment this returns, the buffer is owned by NOBODY
-  /// until the pool wraps it with a `NativeFinalizer`
-  /// (`CeyxDecodePool._materialize`) or explicitly frees it (the pool's
-  /// soft-cancel discard arm). If the message never reaches the pool (worker
-  /// death, pool shutdown with queued results) exactly ONE buffer leaks; that
-  /// bounded-leak inventory is documented on [CeyxDecodePool].
+  /// until the pool wraps it (`CeyxDecodePool._materialize`) or returns it
+  /// (the pool's soft-cancel discard arm). If the message never reaches the
+  /// pool (worker death, pool shutdown with queued results) the slot stays
+  /// checked out; that bounded-leak inventory is documented on [CeyxDecodePool].
   ///
   /// Must only be called on a worker isolate.
   List<Object?> decodeForPointerTransfer(String filePath, {int? maxDim}) {
@@ -879,19 +781,16 @@ class DngDecoderService {
   ///
   /// The returned [DngImage] exposes `rgbaData` as a zero-copy [Uint8List]
   /// view backed directly by the native RGBA buffer — no memcpy
-  /// happens on the success path. Ownership of that native allocation is
-  /// transferred to a service-owned [NativeFinalizer]: when the [DngImage]
-  /// (and therefore the Dart wrapper of the typed list) is garbage collected,
-  /// the pool's finalizer is invoked automatically on the native pointer.
+  /// happens on the success path. The native allocation is a pool slot: call
+  /// [DngImage.releaseToPool] at end of consumption (a pool safety-net
+  /// finalizer returns the slot if the caller forgets).
   /// The surrounding [DngResult] struct is always freed in `finally` via
   /// `dng_free_result`; on success its `rgbaData` field has been cleared so
   /// the struct teardown does not double-free the buffer.
   ///
   /// ⚠️ Do NOT capture the returned [DngImage] across isolate boundaries.
-  /// The zero-copy `rgbaData` view is backed by a native pointer managed by
-  /// this service's [NativeFinalizer]; sending it to another isolate transfers
-  /// neither the finalizer nor the native ownership, risking use-after-free.
-  /// Use [decodeOnWorker] instead when the result must cross isolate boundaries.
+  /// The slot belongs to this isolate's pool. Use [CeyxDecodePool.decode]
+  /// when the decode must run off this isolate.
   ///
   /// Throws [DngDecodeException] on failure.
   DngImage decode(String filePath) {
@@ -916,33 +815,12 @@ class DngDecoderService {
       "Unsupported file extension '${decodeExtensionOf(filePath)}' for "
       '$filePath; supported: ${kSupportedDecodeExtensions.join(', ')}';
 
-  static _DecodeWorkerResult _decodeFileToTransferable(
-    String filePath,
-    String? libraryPath,
-    int? maxDim,
-  ) {
-    final service = DngDecoderService(libraryPath: libraryPath)..initialize();
-    return service._decodeToTransferable(filePath, maxDim: maxDim);
-  }
-
   /// This isolate's pool. A Dart `static final` initialises once PER
   /// ISOLATE, so an in-isolate decode gets its own free list while the native
   /// addresses stay process-global — which is exactly the ownership model wanted:
   /// every live address belongs to the pool of the isolate
   /// that acquired it.
   CeyxNativeBufferPool get _buffers => CeyxNativeBufferPool.shared;
-
-  /// Safety net for a service-decoded frame, mirroring the decode pool's
-  /// (`decode_pool.dart`). A pooled buffer is meant to come back through
-  /// `DngImage.releaseToPool()`; this catches the callers that forget, and its
-  /// reclaim is counted separately so a test can assert it never fired.
-  /// Keyed on (buffer, the checkout it was armed for) rather than a bare
-  /// address: the pool reuses buffer instances, so after a release-and-reacquire
-  /// an address alone cannot tell "still mine" from "someone else's now".
-  static final Finalizer<(CeyxNativeBuffer, int)> _poolSafetyNet =
-      Finalizer<(CeyxNativeBuffer, int)>(((CeyxNativeBuffer, int) armed) {
-        CeyxNativeBufferPool.shared.releaseFromFinalizer(armed.$1, armed.$2);
-      });
 
   /// Probes the output extent and checks out a buffer for it, SYNCHRONOUSLY.
   ///
@@ -993,8 +871,8 @@ class DngDecoderService {
   /// stays an error rather than looping.
   ///
   /// Returns the wire AND the buffer that backs it, because the caller decides
-  /// the buffer's fate: the zero-copy arm hands ownership to the DngImage, the
-  /// transferable arm copies out and returns it immediately.
+  /// the buffer's fate: the sync arm hands ownership to the DngImage, the
+  /// pointer-transfer arm ships the address onward.
   ({List<Object?> wire, CeyxNativeBuffer buffer}) _decodeIntoPooledBuffer(
     String filePath,
     int? maxDim, {
@@ -1068,26 +946,16 @@ class DngDecoderService {
     final address = wire[0] as int;
     final width = wire[1] as int;
     final height = wire[2] as int;
-    final bytes = Pointer<Uint8>.fromAddress(
-      address,
-    ).asTypedList(width * height * 4);
-    _poolSafetyNet.attach(bytes, (buffer, buffer.checkoutGeneration),
-        detach: bytes);
+    assert(address == buffer.address);
+    final view = _buffers.viewOf(buffer, width * height * 4);
     return DngImage(
-      rgbaData: bytes,
+      rgbaData: view.bytes,
       width: width,
       height: height,
       decodeMs: wire[3] as double,
       processMs: wire[4] as double,
       nativeAddress: address,
-      onReleaseToPool: () {
-        // Round-1 review F1: DISARM before returning the buffer. Without this
-        // the net stays armed on a buffer the pool may hand to someone else,
-        // and a later collection of `bytes` reclaims it under its new owner.
-        _poolSafetyNet.detach(bytes);
-        CeyxNativeBufferPool.noteSafetyNetDetach();
-        _buffers.release(buffer);
-      },
+      onReleaseToPool: view.release,
     );
   }
 
@@ -1134,78 +1002,10 @@ class DngDecoderService {
     }
   }
 
-  _DecodeWorkerResult _decodeToTransferable(
-    String filePath, {
-    int? maxDim,
-  }) {
-    if (!_initialized) {
-      initialize();
-    }
-    switch (decodeRouteForPath(filePath)) {
-      case DecodeRoute.dng:
-        return _decodeDngToTransferable(filePath, maxDim);
-      case DecodeRoute.raw:
-        return _decodeRawToTransferable(filePath, maxDim);
-      case DecodeRoute.unsupported:
-        throw DngDecodeException(
-          DngErrorCode.parseFailed,
-          _unsupportedMessage(filePath),
-        );
-    }
-  }
-
-  /// Probe -> pool acquire -> decode-into -> COPY into Dart-owned bytes,
-  /// then return the pool buffer. The copy is the point of this route (the
-  /// bytes must cross an isolate boundary), so the native buffer's job ends
-  /// with the call and the slot goes straight back — in a `finally`, so a
-  /// throw cannot strand it.
-  _DecodeWorkerResult _decodeDngToTransferable(
-    String filePath,
-    int? maxDim, {
-    bool isRaw = false,
-  }) {
-    final decoded = _decodeIntoPooledBuffer(filePath, maxDim, isRaw: isRaw);
-    try {
-      return _transferableFromPooledWire(decoded.wire);
-    } finally {
-      _buffers.release(decoded.buffer);
-    }
-  }
-
-  /// RAW twin of [_decodeDngToTransferable]; see [_decodeRawZeroCopy] for why
-  /// the bodies are identical.
-  _DecodeWorkerResult _decodeRawToTransferable(String filePath, int? maxDim) {
-    return _decodeDngToTransferable(filePath, maxDim, isRaw: true);
-  }
-
-  /// Copies a pool-owned decode result into Dart-owned bytes.
-  /// [TransferableTypedData] cannot carry a native-backed typed list across
-  /// isolate boundaries safely, so the copy here is load-bearing, not waste.
-  _DecodeWorkerResult _transferableFromPooledWire(List<Object?> wire) {
-    final address = wire[0] as int;
-    final width = wire[1] as int;
-    final height = wire[2] as int;
-    final rgbaCopy = Uint8List.fromList(
-      Pointer<Uint8>.fromAddress(address).asTypedList(width * height * 4),
-    );
-    return _DecodeWorkerResult(
-      rgbaData: TransferableTypedData.fromList([rgbaCopy]),
-      width: width,
-      height: height,
-      decodeMs: wire[3] as double,
-      processMs: wire[4] as double,
-    );
-  }
-
   // --- pointer-transfer route --------------------------------------
-  // Deliberately parallel to _decodeDngToTransferable / _decodeRawToTransferable
-  // rather than a shared generic: those two are the A/B control for this one
-  // (`decodeOnWorker` still uses them byte-for-byte) and must not change shape.
-  // Only the finish step differs.
 
   /// Probe -> pool acquire -> decode-into, shipping the ADDRESS onward.
-  /// Unlike the transferable arms this must NOT release: ownership travels with
-  /// the payload, exactly as it did when the dylib allocated it. The receiver
+  /// This must NOT release: ownership travels with the payload. The receiver
   /// owns the reclaim — for an address acquired on this isolate that means
   /// `CeyxNativeBufferPool.shared.tryReleaseByAddress`, and for one shipped to
   /// another isolate, that isolate's adoption (see `decode_pool.dart`). On a
@@ -1223,9 +1023,8 @@ class DngDecoderService {
     return _decodeDngToPointer(filePath, maxDim, isRaw: true);
   }
 
-  /// Success/failure handling for the pointer-transfer route. Same validation
-  /// ladder as [_finishTransferable]; the only difference is the finish step,
-  /// which hands the raw address over instead of copying the bytes.
+  /// Success/failure handling for the pointer-transfer route: validates the
+  /// native result and hands the raw address over.
   List<Object?> _finishPointerTransfer(
     Pointer<DngResult> resultPointer, {
     required bool isRaw,

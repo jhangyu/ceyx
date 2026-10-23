@@ -17,11 +17,10 @@ import 'native_buffer_pool.dart';
 
 /// What a pool job asks a worker to do.
 ///
-/// Exactly two types, by design: `decode` replaces
-/// [DngDecoderService.decodeOnWorker]'s per-call `Isolate.run`, `probe`
-/// replaces [DngDecoderService.getPreviewJpegOnWorker]'s. Both used to pay a
-/// spawn plus a fresh `DynamicLibrary` open per operation; on a pool worker the
-/// dylib is opened once per worker for the process lifetime.
+/// `decode` and `probe` replace a per-call `Isolate.run` (a spawn plus a fresh
+/// `DynamicLibrary` open per operation); on a pool worker the dylib is opened
+/// once per worker for the process lifetime. `probe` replaces
+/// [DngDecoderService.getPreviewJpegOnWorker]'s.
 enum CeyxPoolJobType {
   /// Extract the embedded preview JPEG (returns `Uint8List?`).
   probe,
@@ -246,14 +245,15 @@ typedef CeyxPoolWorkerEntry = void Function(List<Object?> bootstrap);
 /// and the pool's handling of that message, NO Dart object owns the buffer.
 /// The pool then takes ownership on exactly one of two mutually exclusive
 /// branches of [_completeJob]:
-/// * fresh generation → [_materialize] wraps it with
-///   `asTypedList(length, finalizer: <the pool's free entry>)`; the buffer's lifetime
-///   becomes the typed list's lifetime and the engine frees it on GC;
-/// * stale generation (soft cancel) → the address is freed EXPLICITLY and no
-///   finalizer is ever attached.
+/// * fresh generation → [_materialize] wraps it with `asTypedList(length)` as
+///   an external view, arms the pool safety net (a Dart `Finalizer` that only
+///   RETURNS the slot, never frees) and exposes `DngImage.releaseToPool` as the
+///   explicit release;
+/// * stale generation (soft cancel) → the slot is returned EXPLICITLY and no
+///   safety net is ever attached.
 /// Because the discard arm never materialises and the materialise arm never
-/// frees, a double free is impossible by construction rather than by
-/// bookkeeping.
+/// returns on its own, a double return is impossible by construction rather
+/// than by bookkeeping.
 ///
 /// BOUNDED NATIVE LEAKS (documented on purpose; there is deliberately no
 /// reaper — a reaper would need a registry of in-flight addresses, which is
@@ -1025,8 +1025,9 @@ class CeyxDecodePool {
     nativeBufferPool.release(slot);
   }
 
-  /// Convenience wrapper: full decode, throwing on discard so the result type
-  /// matches [DngDecoderService.decodeOnWorker] exactly.
+  /// Convenience wrapper: full decode, throwing on discard so the caller gets
+  /// a [DngImage] or an exception, never an outcome wrapper. The frame is a
+  /// pool-slot view; call [DngImage.releaseToPool] when done with it.
   Future<DngImage> decode(
     String path, {
     int? maxDim,
@@ -1822,13 +1823,13 @@ class CeyxDecodePool {
         // index 5, behind the same widening guard idiom; a payload from an older worker (or
         // 5-element) defaults to identity.
         final appliedOrientation = payload.length > 5 ? payload[5] as int : 1;
-        final rgbaData = _wrapNativeRgba(
+        final view = _wrapNativeRgba(
           address,
           ceyxOutputFormatByteCount(format, width, height),
           type,
         );
         return DngImage(
-          rgbaData: rgbaData,
+          rgbaData: view.bytes,
           width: width,
           height: height,
           decodeMs: payload[3] as double,
@@ -1837,7 +1838,7 @@ class CeyxDecodePool {
           // Explicit release entry. Null when no pool owns this address,
           // so `releaseToPool()` stays a safe no-op on every non-pooled route
           // rather than pretending to reclaim something.
-          onReleaseToPool: _releaseToPoolCallbackFor(address, rgbaData),
+          onReleaseToPool: view.release,
           appliedOrientation: appliedOrientation,
         );
       case CeyxPoolJobType.encode:
@@ -1871,84 +1872,51 @@ class CeyxDecodePool {
     return bytes;
   }
 
-  /// Zero-copy view over the worker's native RGBA buffer, taking ownership via
-  /// a `NativeFinalizer` bound to the pool's native free entry. Attached exactly
-  /// once, by the only code path that ever touches this address.
+  /// Zero-copy view over the worker's native RGBA buffer. The pool safety net
+  /// (return-only `Finalizer`) is armed exactly once, by the only code path
+  /// that ever touches this address.
   ///
   /// The `pool.materialize` event is retained here (FROZEN format) so the perf
   /// recapture can still attribute payload landings; under pointer transfer it
   /// measures the wrap, which is sub-µs by construction — that near-zero value
   /// IS the evidence the copy is gone.
-  Uint8List _wrapNativeRgba(int address, int length, CeyxPoolJobType type) {
+  ({Uint8List bytes, void Function()? release}) _wrapNativeRgba(
+    int address,
+    int length,
+    CeyxPoolJobType type,
+  ) {
     if (!materializeTimingEnabled()) {
       return _viewNativeRgba(address, length);
     }
     final sw = Stopwatch()..start();
-    final bytes = _viewNativeRgba(address, length);
+    final view = _viewNativeRgba(address, length);
     sw.stop();
     logger(
       'pool.materialize|dur_us=${sw.elapsedMicroseconds}'
-      '|bytes=${bytes.length}|type=${type.name}',
+      '|bytes=${view.bytes.length}|type=${type.name}',
     );
-    return bytes;
+    return view;
   }
 
-  /// the explicit end-of-consumption entry for a pool-owned frame, or null
-  /// when no pool owns it.
-  ///
-  /// This DISARMS the safety net before returning the
-  /// buffer. Leaving it armed on a buffer the pool may hand to someone else is
-  /// how a later collection of [bytes] reclaims it under its new owner.
-  void Function()? _releaseToPoolCallbackFor(int address, Uint8List bytes) {
-    // Captured rather than re-read inside the closure: a test may substitute a
-    // different pool between materialisation and release, and the buffer must
-    // go back to the pool it came from.
-    final bufferPool = nativeBufferPool;
-    final buffer = bufferPool.bufferFor(address);
-    if (buffer == null) return null;
-    return () {
-      _poolSafetyNet.detach(bytes);
-      CeyxNativeBufferPool.noteSafetyNetDetach();
-      bufferPool.release(buffer);
-    };
-  }
-
-  /// Safety net. A pooled buffer is meant to come back through
-  /// `DngImage.releaseToPool()`; this Dart [Finalizer] catches the paths that
-  /// forget, and its reclaim is counted separately
-  /// (`CeyxNativeBufferPool.debugFinalizerReleases`) precisely so a test can
-  /// assert it never fired. It is attached ONLY for pool-owned addresses — a
-  /// dylib-owned buffer keeps its existing `NativeFinalizer`, which frees, and
-  /// no address is ever owned by both.
-  /// Keyed on (buffer, the checkout it was armed for), not a bare address: the
-  /// pool reuses buffer instances, so after a release-and-reacquire an address
-  /// alone cannot tell "still mine" from "someone else's now".
-  static final Finalizer<(CeyxNativeBuffer, int)> _poolSafetyNet =
-      Finalizer<(CeyxNativeBuffer, int)>(((CeyxNativeBuffer, int) armed) {
-        CeyxDecodePool.nativeBufferPool.releaseFromFinalizer(
-          armed.$1,
-          armed.$2,
-        );
-      });
-
-  Uint8List _viewNativeRgba(int address, int length) {
-    final addressPointer = Pointer<Uint8>.fromAddress(address);
+  /// External view of a pool-owned frame plus its explicit end-of-consumption
+  /// entry, or a release of null when no pool owns the address. The pool's view
+  /// safety net (see [CeyxNativeBufferPool.viewOf]) is armed for THIS checkout
+  /// only, and `release` disarms it before returning the slot.
+  ({Uint8List bytes, void Function()? release}) _viewNativeRgba(
+    int address,
+    int length,
+  ) {
     final owned = nativeBufferPool.bufferFor(address);
     if (owned != null) {
-      // Pool-owned: NO NativeFinalizer (freeing it would take the buffer away
-      // from the pool). The safety net returns it instead, and it is armed for
-      // THIS checkout only.
-      final bytes = addressPointer.asTypedList(length);
-      _poolSafetyNet.attach(bytes, (
-        owned,
-        owned.checkoutGeneration,
-      ), detach: bytes);
-      return bytes;
+      return nativeBufferPool.viewOf(owned, length);
     }
     if (debugNativeFree != null) {
-      // Test seam: no dylib is loaded, so no finalizer may be attached. The
-      // test owns the fake allocation and frees it through the seam.
-      return addressPointer.asTypedList(length);
+      // Test seam: no dylib is loaded and no pool owns the address. The test
+      // owns the fake allocation and frees it through the seam.
+      return (
+        bytes: Pointer<Uint8>.fromAddress(address).asTypedList(length),
+        release: null,
+      );
     }
     // reaching here means an address the pool does not own arrived
     // at the wrap site. Every arrival path adopts before wrapping (a slot
@@ -2233,9 +2201,9 @@ class _PoolWorker {
 /// dimensions ([DngDecoderService.decodeIntoPointer]); the worker
 /// neither copies nor frees the RGBA buffer, and the pool takes ownership on
 /// arrival — by holding the slot it pre-acquired, or by adopting the address
-/// the worker had to allocate itself (see `_decodeSelfAllocated`). See the ownership section on [CeyxDecodePool] for the two arms and
-/// the bounded-leak inventory. `DngDecoderService.decodeOnWorker` (the
-/// `Isolate.run` A/B control) still uses the copy path unchanged.
+/// the worker had to allocate itself (see `_decodeSelfAllocated`). See the
+/// ownership section on [CeyxDecodePool] for the two arms and the bounded-leak
+/// inventory.
 void ceyxDecodeWorkerMain(List<Object?> bootstrap) {
   final poolPort = bootstrap[0] as SendPort;
   final libraryPath = bootstrap[1] as String?;

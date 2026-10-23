@@ -1,23 +1,31 @@
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'still_bindings.dart';
 import 'gpu_shutdown.dart';
+import 'native_buffer_pool.dart';
+import 'still_bindings.dart';
 import 'still_error_codes.dart';
 import 'still_worker.dart';
 
-/// A decoded still image (HEIC/AVIF/WebP/JXL/JPEG): RGBA8 interleaved,
-/// Dart-owned.
+/// A decoded still image (HEIC/AVIF/WebP/JXL/JPEG): RGBA8 interleaved, held in
+/// native memory owned by `CeyxNativeBufferPool`. [rgba] is an external view;
+/// the pixels are never in the Dart heap. Call [releaseToPool] at end of
+/// consumption, after which [rgba] MUST NOT be read.
 class CeyxStillImage {
   CeyxStillImage({
     required this.rgba,
+    required this.nativeAddress,
     required this.width,
     required this.height,
     required this.orientation,
-  });
+    required void Function() onReleaseToPool,
+  }) : _onReleaseToPool = onReleaseToPool;
 
   /// RGBA8 interleaved, length == width * height * 4.
   final Uint8List rgba;
+
+  /// Address of the first byte of [rgba].
+  final int nativeAddress;
   final int width;
   final int height;
 
@@ -25,6 +33,16 @@ class CeyxStillImage {
   /// decoder applies container transforms during decode, so these pixels are
   /// display-ready.
   final int orientation;
+
+  final void Function() _onReleaseToPool;
+  bool _released = false;
+
+  /// Returns the native buffer to the pool. Idempotent.
+  void releaseToPool() {
+    if (_released) return;
+    _released = true;
+    _onReleaseToPool();
+  }
 }
 
 /// Extent + orientation of a still image's primary item, read from metadata
@@ -35,9 +53,9 @@ typedef CeyxStillProbe = ({int width, int height, int orientation});
 ///
 /// Shape deliberately mirrors [DngDecoderService]: the same dylib search
 /// order (it reuses `DngNativeBindings`' loader), the same worker-isolate
-/// discipline (native bytes are copied into Dart-owned memory inside the
-/// worker, and only [TransferableTypedData] crosses the isolate boundary --
-/// no native pointer ever does).
+/// discipline (the worker moves pixels into a native buffer and only its
+/// address crosses the isolate boundary; the receiver adopts it into the
+/// native buffer pool).
 /// Those shared mechanics live in still_worker.dart; this
 /// class keeps its own contract -- null on every failure.
 class CeyxStillDecoderService {
@@ -105,8 +123,15 @@ class CeyxStillDecoderService {
         () => _decodeInIsolate(path, formatHint, libraryPath, requested),
       );
       if (pixels == null) return null;
+      final pool = CeyxNativeBufferPool.shared;
+      final view = pool.viewOf(
+        pool.adoptUnpooled(pixels.address, pixels.length),
+        pixels.length,
+      );
       return CeyxStillImage(
-        rgba: pixels.rgba.materialize().asUint8List(),
+        rgba: view.bytes,
+        nativeAddress: pixels.address,
+        onReleaseToPool: view.release,
         width: pixels.width,
         height: pixels.height,
         orientation: pixels.orientation,

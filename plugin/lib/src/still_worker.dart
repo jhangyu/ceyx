@@ -6,8 +6,6 @@
 // line for line live here (dylib/bindings loading, the metadata probe, the
 // native decode + copy + release sequence).
 import 'dart:ffi';
-import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
@@ -90,16 +88,22 @@ sealed class StillDecodeOutcome {
   const StillDecodeOutcome();
 }
 
-/// Dart-owned RGBA8 pixels, ready to cross the isolate boundary.
+/// RGBA8 pixels in a worker-allocated native buffer (package:ffi `malloc`),
+/// crossing the isolate boundary as an address only. The receiver MUST adopt
+/// the address into its `CeyxNativeBufferPool` (`adoptUnpooled`), whose
+/// release frees it with the matching allocator. The pixels never touch the
+/// Dart heap.
 final class StillDecodePixels extends StillDecodeOutcome {
   const StillDecodePixels({
-    required this.rgba,
+    required this.address,
+    required this.length,
     required this.width,
     required this.height,
     required this.orientation,
   });
 
-  final TransferableTypedData rgba;
+  final int address;
+  final int length;
   final int width;
   final int height;
   final int orientation;
@@ -128,8 +132,8 @@ final class StillDecodeLengthMismatch extends StillDecodeOutcome {
   final int expectedLength;
 }
 
-/// Runs one native decode into a caller-owned result struct and copies the
-/// pixels into Dart-owned memory.
+/// Runs one native decode into a caller-owned result struct and moves the
+/// pixels into a worker-allocated native buffer (see [StillDecodePixels]).
 ///
 /// Checks run in the order both services always used: native return code,
 /// then a null/empty buffer, then length == width * height * 4. Release order
@@ -162,11 +166,17 @@ StillDecodeOutcome decodeStillImage(
         expectedLength: expected,
       );
     }
-    // Copy into Dart-owned bytes: TransferableTypedData cannot carry a
-    // native-backed typed list across an isolate boundary safely.
-    final copy = Uint8List.fromList(result.rgba.asTypedList(result.rgbaLen));
+    // Native-to-native move into a buffer the receiver adopts: the native
+    // release below frees the codec's own buffer, so the pixels must leave it.
+    // ponytail: one native memcpy until the still codecs decode straight into
+    // a pool slot (needs a native decode-into entry for stills).
+    final owned = malloc<Uint8>(result.rgbaLen);
+    owned
+        .asTypedList(result.rgbaLen)
+        .setAll(0, result.rgba.asTypedList(result.rgbaLen));
     return StillDecodePixels(
-      rgba: TransferableTypedData.fromList([copy]),
+      address: owned.address,
+      length: result.rgbaLen,
       width: result.width,
       height: result.height,
       orientation: result.orientation,

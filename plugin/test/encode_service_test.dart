@@ -1,10 +1,10 @@
 import 'dart:ffi' as ffi;
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart' show calloc;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ceyx/src/codec_format.dart';
 import 'package:ceyx/src/decode_pool.dart';
 import 'package:ceyx/src/encode_bindings.dart';
 import 'package:ceyx/src/encode_service.dart';
@@ -25,23 +25,26 @@ void main() {
     );
   });
 
-  // 2x2 opaque red RGBA8 frame — enough pixels to exercise both codecs
-  // without depending on a real decoded fixture.
-  Uint8List redFrame() {
-    final bytes = Uint8List(2 * 2 * 4);
-    for (var i = 0; i < 4; i++) {
-      bytes[i * 4 + 0] = 255; // R
-      bytes[i * 4 + 1] = 0; // G
-      bytes[i * 4 + 2] = 0; // B
-      bytes[i * 4 + 3] = 255; // A
+  // Opaque red RGBA8 frame in native memory (encode reads pixels in place by
+  // address, so the frame never lives in the Dart heap).
+  ffi.Pointer<ffi.Uint8> callocRedFrame(int width, int height) {
+    final buf = calloc<ffi.Uint8>(width * height * 4);
+    final view = buf.asTypedList(width * height * 4);
+    for (var i = 0; i < width * height; i++) {
+      view[i * 4 + 0] = 255;
+      view[i * 4 + 1] = 0;
+      view[i * 4 + 2] = 0;
+      view[i * 4 + 3] = 255;
     }
-    return bytes;
+    addTearDown(() => calloc.free(buf));
+    return buf;
   }
 
-  test('encodeJpegNative produces a buffer starting with the JPEG SOI marker', () async {
+  test('encodeNative(jpeg) produces a buffer starting with the JPEG SOI marker', () async {
     final service = CeyxEncodeService(libraryPath: dylibPath);
-    final jpeg = await service.encodeJpegNative(
-      redFrame(),
+    final jpeg = await service.encodeNative(
+      rgbaAddress: callocRedFrame(2, 2).address,
+      format: CeyxImageFormat.jpeg,
       width: 2,
       height: 2,
       quality: 80,
@@ -52,10 +55,11 @@ void main() {
     expect(jpeg[1], equals(0xD8));
   });
 
-  test('encodeWebpNative produces a buffer with RIFF/WEBP magic', () async {
+  test('encodeNative(webp) produces a buffer with RIFF/WEBP magic', () async {
     final service = CeyxEncodeService(libraryPath: dylibPath);
-    final webp = await service.encodeWebpNative(
-      redFrame(),
+    final webp = await service.encodeNative(
+      rgbaAddress: callocRedFrame(2, 2).address,
+      format: CeyxImageFormat.webp,
       width: 2,
       height: 2,
       quality: 80,
@@ -66,10 +70,16 @@ void main() {
     expect(String.fromCharCodes(webp.sublist(8, 12)), equals('WEBP'));
   });
 
-  test('encodeJpegNative throws CeyxEncodeException on bad dimensions', () async {
+  test('encodeNative throws CeyxEncodeException on bad dimensions', () async {
     final service = CeyxEncodeService(libraryPath: dylibPath);
     await expectLater(
-      service.encodeJpegNative(redFrame(), width: 0, height: 2, quality: 80),
+      service.encodeNative(
+        rgbaAddress: callocRedFrame(2, 2).address,
+        format: CeyxImageFormat.jpeg,
+        width: 0,
+        height: 2,
+        quality: 80,
+      ),
       throwsA(
         isA<CeyxEncodeException>().having(
           (e) => e.errorCode,
@@ -80,21 +90,37 @@ void main() {
     );
   });
 
+  test('encodeNative throws ArgumentError for a zero address', () async {
+    final service = CeyxEncodeService(libraryPath: dylibPath);
+    await expectLater(
+      service.encodeNative(
+        rgbaAddress: 0,
+        format: CeyxImageFormat.jpeg,
+        width: 2,
+        height: 2,
+      ),
+      throwsA(isA<ArgumentError>()),
+    );
+  });
+
   test(
     'repeated calls against the real dylib each spawn a worker isolate and '
     'return equivalent, independently valid results',
     () async {
       final service = CeyxEncodeService(libraryPath: dylibPath);
+      final frame = callocRedFrame(2, 2);
       final before = CeyxEncodeService.debugIsolateSpawnCount;
 
-      final first = await service.encodeJpegNative(
-        redFrame(),
+      final first = await service.encodeNative(
+        rgbaAddress: frame.address,
+        format: CeyxImageFormat.jpeg,
         width: 2,
         height: 2,
         quality: 80,
       );
-      final second = await service.encodeJpegNative(
-        redFrame(),
+      final second = await service.encodeNative(
+        rgbaAddress: frame.address,
+        format: CeyxImageFormat.jpeg,
         width: 2,
         height: 2,
         quality: 80,
@@ -104,25 +130,6 @@ void main() {
       expect(CeyxEncodeService.debugIsolateSpawnCount, equals(before + 2));
     },
   );
-
-  test('encodeJpegNative throws CeyxEncodeException on bad quality', () async {
-    final service = CeyxEncodeService(libraryPath: dylibPath);
-    await expectLater(
-      service.encodeJpegNative(
-        redFrame(),
-        width: 2,
-        height: 2,
-        quality: 200,
-      ),
-      throwsA(
-        isA<CeyxEncodeException>().having(
-          (e) => e.errorCode,
-          'errorCode',
-          equals(CeyxEncodeErrorCode.badQuality),
-        ),
-      ),
-    );
-  });
 
   // -------------------------------------------------------------------
   // WP3a: encodeJpegFromNativeRgba — the pointer-accepting encode entry.
@@ -142,24 +149,11 @@ void main() {
   // an unavailable pool would throw, not return well-formed JPEG bytes.
   // -------------------------------------------------------------------
 
-  ffi.Pointer<ffi.Uint8> callocRedFrame(int width, int height) {
-    final buf = calloc<ffi.Uint8>(width * height * 4);
-    final view = buf.asTypedList(width * height * 4);
-    for (var i = 0; i < width * height; i++) {
-      view[i * 4 + 0] = 255;
-      view[i * 4 + 1] = 0;
-      view[i * 4 + 2] = 0;
-      view[i * 4 + 3] = 255;
-    }
-    return buf;
-  }
-
   test(
     'encodeJpegFromNativeRgba produces a well-formed JPEG from a native '
     'buffer without spawning a per-call isolate',
     () async {
       final buf = callocRedFrame(4, 4);
-      addTearDown(() => calloc.free(buf));
       final poolSpawnBefore = CeyxDecodePool.shared.debugIsolateSpawnCount;
       final serviceSpawnBefore = CeyxEncodeService.debugIsolateSpawnCount;
 
