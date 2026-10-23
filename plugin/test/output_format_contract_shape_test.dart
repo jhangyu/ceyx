@@ -68,16 +68,21 @@ void main() {
     );
   });
 
-  test('ceyxOutputFormatByteCount implements the frozen 2a formula', () {
+  test('ceyxOutputFormatByteCount implements the raw_ffi_api.h layout', () {
     // Literals, deliberately not recomputed with the expression under test.
+    // Planes start at 256-byte multiples and the total rounds up to one.
     expect(ceyxOutputFormatByteCount(CeyxOutputFormat.rgba8, 4, 4), 64);
-    expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 4, 4), 24);
-    // ODD extents: a naive w/2 gives 1x1 chroma planes (16 + 2 = 18) instead
-    // of ceil(w/2) = 2x2 (9 + 2*4 = 17 for 3x3). This is the case that
-    // catches a half-plane miscalculation, and an under-count here is a heap
-    // overrun, not a miscount.
-    expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 3, 3), 17);
-    expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 5, 3), 27);
+    expect(ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 4, 4), 768);
+    expect(ceyxYuv420PlaneOffsets(3, 3), [0, 256, 512]);
+    // ODD extent: ceil(w/2) chroma gives Cb 24244736, chroma 3013*2012 =
+    // 6062156, Cr 30307072, total align(36369228) = 36369408; a naive w/2
+    // (3012 wide) gives 36365312. An under-count here is a heap overrun,
+    // not a miscount.
+    expect(ceyxYuv420PlaneOffsets(6025, 4024), [0, 24244736, 30307072]);
+    expect(
+      ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 6025, 4024),
+      36369408,
+    );
     expect(
       () => ceyxOutputFormatByteCount(CeyxOutputFormat.yuv420, 0, 4),
       throwsArgumentError,

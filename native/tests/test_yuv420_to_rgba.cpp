@@ -111,17 +111,28 @@ static uint8_t Cr_of(int32_t r, int32_t g, int32_t b) {
 
 static int32_t chroma_extent(int32_t luma) { return (luma + 1) / 2; }
 
-/* RGBA8 -> tightly packed Y/Cb/Cr per the T12.0 frozen layout.
+/* The raw_ffi_api.h layout, restated independently: planes start at
+ * 256-byte multiples and the total is rounded up to one. */
+static size_t align_plane(size_t bytes) { return (bytes + 255) / 256 * 256; }
+static size_t cb_offset(int32_t w, int32_t h) { return align_plane((size_t)w * h); }
+static size_t cr_offset(int32_t w, int32_t h) {
+    return align_plane(cb_offset(w, h) + (size_t)chroma_extent(w) * chroma_extent(h));
+}
+static size_t yuv420_bytes(int32_t w, int32_t h) {
+    return align_plane(cr_offset(w, h) + (size_t)chroma_extent(w) * chroma_extent(h));
+}
+
+/* RGBA8 -> Y/Cb/Cr per the raw_ffi_api.h layout.
  * Order of operations matters and is libjpeg's: convert EVERY pixel first,
  * then box-average the CHROMA (jcsample runs after jccolor). */
 static void rgba_to_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
                            std::vector<uint8_t> *out) {
     const int32_t cw = chroma_extent(w);
     const int32_t ch = chroma_extent(h);
-    out->assign((size_t)w * h + 2u * (size_t)cw * ch, 0);
+    out->assign(yuv420_bytes(w, h), 0);
     uint8_t *y_plane = out->data();
-    uint8_t *cb_plane = y_plane + (size_t)w * h;
-    uint8_t *cr_plane = cb_plane + (size_t)cw * ch;
+    uint8_t *cb_plane = y_plane + cb_offset(w, h);
+    uint8_t *cr_plane = y_plane + cr_offset(w, h);
 
     std::vector<uint8_t> cb_full((size_t)w * h), cr_full((size_t)w * h);
     for (int32_t j = 0; j < h; ++j) {
@@ -210,27 +221,22 @@ static int32_t mutant_convert(const uint8_t *src, size_t src_cap, uint8_t *dst,
     if (!src || !dst || width <= 0 || height <= 0) return -1;
 #if T13_MUTANT == 2
     const int32_t chroma_w = width / 2;      /* M2: truncation, not ceil */
-    const int32_t chroma_h = height / 2;
 #else
     const int32_t chroma_w = ceyx::yuv420::chroma_extent(width);
-    const int32_t chroma_h = ceyx::yuv420::chroma_extent(height);
 #endif
-    const int64_t need_src =
-        (int64_t)width * height +
-        2 * (int64_t)ceyx::yuv420::chroma_extent(width) *
-            ceyx::yuv420::chroma_extent(height);
+    const int64_t need_src = (int64_t)fwd::yuv420_bytes(width, height);
     if ((int64_t)src_cap < need_src) return -1;
     if ((int64_t)dst_cap < (int64_t)width * height * 4) return -301;
 
     const uint8_t *y_plane = src;
-    const uint8_t *cb_plane = y_plane + (size_t)width * height;
+    const uint8_t *cb_plane = y_plane + fwd::cb_offset(width, height);
 #if T13_MUTANT == 5
     /* M5: PLANE-OFFSET defect -- Cr read from Cb's base. Invisible to every
      * synthetic case whose chroma happens to be symmetric, and exactly the
      * "tuned to one arm's plane layout" failure C5 exists to catch. */
     const uint8_t *cr_plane = cb_plane;
 #else
-    const uint8_t *cr_plane = cb_plane + (size_t)chroma_w * chroma_h;
+    const uint8_t *cr_plane = y_plane + fwd::cr_offset(width, height);
 #endif
     for (int32_t y = 0; y < height; ++y) {
         const int32_t crow = y >> 1;
@@ -403,10 +409,9 @@ static void case_c2() {
         std::vector<uint8_t> yuv;
         fwd::rgba_to_yuv420(rgba.data(), w, h, &yuv);
 
-        /* The frozen layout's byte count, asserted against a literal ceil()
-         * rather than the library's own opinion of it. */
-        const int64_t expect_bytes =
-            (int64_t)w * h + 2 * (int64_t)((w + 1) / 2) * ((h + 1) / 2);
+        /* The layout's byte count, asserted against this file's independent
+         * restatement rather than the library's own opinion of it. */
+        const int64_t expect_bytes = (int64_t)fwd::yuv420_bytes(w, h);
         const bool size_ok = (int64_t)yuv.size() == expect_bytes &&
                              ceyx_output_format_byte_count(1, w, h) ==
                                  expect_bytes;

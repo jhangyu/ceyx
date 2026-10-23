@@ -197,9 +197,9 @@ typedef CeyxGpuSetDevicePreferenceDart = int Function(int preference);
 //
 // `out_planes` (CeyxYuv420PlaneDescriptor*) may be NULL, and Dart always
 // passes null: the plane layout is fixed by contract (single contiguous
-// allocation, plane order Y/Cb/Cr, tightly packed, chroma ceil(w/2) x
-// ceil(h/2)), so there is nothing for Dart to learn from the descriptor that
-// ceyxOutputFormatByteCount does not already state. Typed as Pointer<Void>
+// allocation, plane order Y/Cb/Cr, chroma ceil(w/2) x ceil(h/2)), so there
+// is nothing for Dart to learn from the descriptor that ceyxOutputFormatByteCount
+// and ceyxYuv420PlaneOffsets do not already state. Typed as Pointer<Void>
 // for the same reason — mirroring the struct would create a second source of
 // truth for a shape nobody reads.
 // Failure causes, as returned by the native probe: an unrecognized file

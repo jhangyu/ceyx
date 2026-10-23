@@ -545,7 +545,7 @@ bool acquireStage4OutputBuffer(const PipelineConfig &config,
                                int32_t output_format) {
   (void)config;
   // The floor is the FORMAT's byte count, from the one sizing oracle --
-  // w*h*4 for rgba8 exactly as before, w*h + 2*ceil(w/2)*ceil(h/2) for yuv420.
+  // w*h*4 for rgba8 exactly as before, the yuv420 layout byte count for yuv420.
   // Keeping the *4 here would refuse every yuv420 decode with a buffer that is
   // in fact correctly sized, and (in the opposite direction, had the check been
   // dropped) is precisely the 4-B/px-into-a-1.5-B/px-destination overrun that

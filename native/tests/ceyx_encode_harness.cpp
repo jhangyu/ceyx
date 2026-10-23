@@ -25,6 +25,7 @@
 
 #include "ceyx_encode_api.h"
 #include "test_output_directory.h"
+#include "ceyx_output_format_size.h"
 #include "ceyx_yuv420_oracle.h"
 #include "dng_ffi_api.h"
 #include "raw_ffi_api.h"
@@ -57,20 +58,20 @@ std::vector<uint8_t> MakeRgba(int w, int h) {
   return px;
 }
 
-// RGBA8 -> the decoder's tightly-packed planar 4:2:0 destination layout
-// (raw_ffi_api.h:436-450), using the SHARED oracle rather than a second
+// RGBA8 -> the decoder's planar 4:2:0 destination layout (raw_ffi_api.h,
+// ceyx::yuv420_plane_layout), using the SHARED oracle rather than a second
 // coefficient set — the whole point of ceyx_yuv420_oracle.h. This stands in for
 // what a yuv420 decode writes, so Case 5 can run without a RAW file; Case 6
 // then repeats the test on real decoder output.
 std::vector<uint8_t> RgbaToYuv420(const std::vector<uint8_t> &rgba, int w,
                                   int h) {
-  const int cw = ceyx::yuv420::chroma_extent(w);
-  const int ch = ceyx::yuv420::chroma_extent(h);
-  std::vector<uint8_t> out(static_cast<size_t>(w) * h +
-                           2u * static_cast<size_t>(cw) * ch);
+  const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(w, h);
+  const int cw = layout.width[1];
+  const int ch = layout.height[1];
+  std::vector<uint8_t> out(static_cast<size_t>(layout.byte_count));
   uint8_t *const y = out.data();
-  uint8_t *const cb = y + static_cast<size_t>(w) * h;
-  uint8_t *const cr = cb + static_cast<size_t>(cw) * ch;
+  uint8_t *const cb = y + layout.offset[1];
+  uint8_t *const cr = y + layout.offset[2];
 
   // libjpeg converts EVERY pixel first and downsamples the CHROMA afterwards
   // (oracle header, "ORDER OF OPERATIONS IS PART OF THE ORACLE"), so do the
@@ -367,12 +368,14 @@ int main(int argc, char **argv) {
                     dr ? dr->width : 0, dr ? dr->height : 0);
       Check(derr == 0, "real_decode_yuv420", detail);
       if (derr == 0) {
-        // The layout the decoder REPORTS must be the tightly-packed one the
-        // encoder assumes; asserting it makes the encode below a test of the
+        // The layout the decoder REPORTS must be the one the encoder
+        // assumes; asserting it makes the encode below a test of the
         // production contract rather than of a local assumption.
         Check(planes.plane_base[0] == dst.data() &&
                   planes.plane_base[1] ==
-                      dst.data() + static_cast<size_t>(w) * h &&
+                      dst.data() + ceyx::yuv420_plane_layout(w, h).offset[1] &&
+                  planes.plane_base[2] ==
+                      dst.data() + ceyx::yuv420_plane_layout(w, h).offset[2] &&
                   planes.plane_row_stride[0] == w &&
                   planes.plane_row_stride[1] == (w + 1) / 2,
               "real_plane_layout_matches_contract", "");

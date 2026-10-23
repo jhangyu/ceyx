@@ -118,7 +118,7 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   //
   // The floor is the FORMAT's byte count, from the frozen
   // contract's own sizing function -- w*h*4 for rgba8 exactly as before, and
-  // w*h + 2*ceil(w/2)*ceil(h/2) for yuv420. The invariance-under-transposition
+  // the yuv420 layout byte count for yuv420. The invariance-under-transposition
   // note above still holds for both formats: transposing swaps w and h, and
   // both formulas are symmetric in them (ceil(w/2)*ceil(h/2) included).
   //

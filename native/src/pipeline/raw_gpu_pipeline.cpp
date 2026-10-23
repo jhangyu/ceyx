@@ -411,7 +411,7 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     // arithmetic lives (raw_ffi_api.h: open-coding it is a defect by
     // contract). The name `rgba_bytes` is kept so the surrounding zero-copy /
     // checkout / diagnostics code reads unchanged; under yuv420 it holds
-    // w*h + 2*ceil(w/2)*ceil(h/2). A negative answer means an unknown format:
+    // the yuv420 layout byte count. A negative answer means an unknown format:
     // the format-taking FFI entry validates before reaching here, so this is a
     // backstop, never the caller-facing diagnostic.
     const int64_t dst_bytes_for_format = ceyx::output_format_byte_count(
@@ -626,7 +626,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // arithmetic lives (raw_ffi_api.h: open-coding it is a defect by
     // contract). The name `rgba_bytes` is kept so the surrounding zero-copy /
     // checkout / diagnostics code reads unchanged; under yuv420 it holds
-    // w*h + 2*ceil(w/2)*ceil(h/2). A negative answer means an unknown format:
+    // the yuv420 layout byte count. A negative answer means an unknown format:
     // the format-taking FFI entry validates before reaching here, so this is a
     // backstop, never the caller-facing diagnostic.
     const int64_t dst_bytes_for_format = ceyx::output_format_byte_count(

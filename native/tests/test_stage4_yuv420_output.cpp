@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,24 @@ namespace {
 /* ---------------------------------------------------------------------- */
 /* Harness                                                                 */
 /* ---------------------------------------------------------------------- */
+
+/* The raw_ffi_api.h yuv420 layout, restated independently of the library:
+ * Y at 0, Cb at align(w*h), Cr at align(Cb + cw*ch), total align(Cr + cw*ch),
+ * align = round up to 256 bytes. */
+struct PlaneSpans {
+    size_t offset[3];
+    size_t total;
+};
+
+PlaneSpans plane_spans(int32_t w, int32_t h) {
+    const auto align = [](size_t v) { return (v + 255) / 256 * 256; };
+    const size_t luma = static_cast<size_t>(w) * h;
+    const size_t chroma = static_cast<size_t>((w + 1) / 2) * ((h + 1) / 2);
+    PlaneSpans s{{0, align(luma), 0}, 0};
+    s.offset[2] = align(s.offset[1] + chroma);
+    s.total = align(s.offset[2] + chroma);
+    return s;
+}
 
 int g_pass = 0;
 int g_fail = 0;
@@ -216,18 +235,20 @@ DeltaStats compare_rgb(const std::vector<uint8_t> &a,
     return s;
 }
 
-/* Build tightly-packed yuv420 planes from RGBA8 using the ORACLE's forward
- * direction — the same symbols the kernels build their Halide Exprs from. Used
- * only by Y4a, whose independent authority is libjpeg, not this function. */
+/* Build yuv420 planes (plane_spans layout, zero padding) from RGBA8 using the
+ * ORACLE's forward direction — the same symbols the kernels build their
+ * Halide Exprs from. Used only by Y4a, whose independent authority is
+ * libjpeg, not this function. */
 void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
                            std::vector<uint8_t> *out) {
     namespace o = ceyx::yuv420;
     const int32_t cw = o::chroma_extent(w);
     const int32_t ch = o::chroma_extent(h);
-    out->assign(static_cast<size_t>(w) * h + 2u * cw * ch, 0);
+    const PlaneSpans spans = plane_spans(w, h);
+    out->assign(spans.total, 0);
     uint8_t *y_plane = out->data();
-    uint8_t *cb_plane = y_plane + static_cast<size_t>(w) * h;
-    uint8_t *cr_plane = cb_plane + static_cast<size_t>(cw) * ch;
+    uint8_t *cb_plane = y_plane + spans.offset[1];
+    uint8_t *cr_plane = y_plane + spans.offset[2];
 
     std::vector<uint8_t> cb_full(static_cast<size_t>(w) * h);
     std::vector<uint8_t> cr_full(static_cast<size_t>(w) * h);
@@ -406,25 +427,29 @@ void run_y2() {
         int64_t expect_rgba; /* literal, hand-computed */
         const char *note;
     };
-    /* Hand-computed, shown so a reader can check them without running:
-     *   6024x4024: 24240576 + 2*(3012*2012 = 6060144)  = 36360864
-     *   6000x4000: 24000000 + 2*(3000*2000 = 6000000)  = 36000000
-     *   6246x4170: 26045820 + 2*(3123*2085 = 6511455)  = 39068730
-     *   7x5  ODD : 35       + 2*(4*3 = 12)             = 59
-     *   9x9  ODD : 81       + 2*(5*5 = 25)             = 131
-     *   1x1  ODD : 1        + 2*(1*1 = 1)              = 3
-     *   6025x4024 ODD W: 24244600 + 2*(3013*2012=6062156) = 36368912
-     *   6024x4025 ODD H: 24246600 + 2*(3012*2013=6063156) = 36372912
+    /* Hand-computed, shown so a reader can check them without running
+     * (align = round up to 256; Cb = align(luma), Cr = align(Cb + chroma),
+     * total = align(Cr + chroma)):
+     *   6024x4024: luma 24240576 -> Cb 24240640; chroma 3012*2012 = 6060144
+     *              -> Cr 30300928; total align(36361072)        = 36361216
+     *   6000x4000: Cb 24000000; chroma 6000000 -> Cr 30000128;   = 36000256
+     *   6246x4170: luma 26045820 -> Cb 26045952; chroma 3123*2085 = 6511455
+     *              -> Cr 32557568; total align(39069023)        = 39069184
+     *   7x5, 9x9, 1x1 ODD: Cb 256, Cr 512, total                 = 768
+     *   6025x4024 ODD W: Cb 24244736; chroma 3013*2012 = 6062156
+     *              -> Cr 30307072; total align(36369228)        = 36369408
+     *   6024x4025 ODD H: Cb 24246784; chroma 3012*2013 = 6063156
+     *              -> Cr 30310144; total align(36373300)        = 36373504
      */
     const Row rows[] = {
-        {6024, 4024, 36360864, 96962304, "even (raw_sample.arw)"},
-        {6000, 4000, 36000000, 96000000, "even (dng samples)"},
-        {6246, 4170, 39068730, 104183280, "even (fuji_xt3.raf)"},
-        {7, 5, 59, 140, "ODD w and ODD h"},
-        {9, 9, 131, 324, "ODD w and ODD h"},
-        {1, 1, 3, 4, "ODD minimum"},
-        {6025, 4024, 36368912, 96978400, "ODD w, even h"},
-        {6024, 4025, 36372912, 96986400, "even w, ODD h"},
+        {6024, 4024, 36361216, 96962304, "even (raw_sample.arw)"},
+        {6000, 4000, 36000256, 96000000, "even (dng samples)"},
+        {6246, 4170, 39069184, 104183280, "even (fuji_xt3.raf)"},
+        {7, 5, 768, 140, "ODD w and ODD h"},
+        {9, 9, 768, 324, "ODD w and ODD h"},
+        {1, 1, 768, 4, "ODD minimum"},
+        {6025, 4024, 36369408, 96978400, "ODD w, even h"},
+        {6024, 4025, 36373504, 96986400, "even w, ODD h"},
     };
     for (const Row &r : rows) {
         const int64_t got_yuv =
@@ -459,10 +484,10 @@ void run_y2() {
         &probe_bytes);
     char detail[256];
     snprintf(detail, sizeof(detail),
-             "probe rc=%d %dx%d bytes=%" PRId64 " (expect 6024x4024 36360864)",
+             "probe rc=%d %dx%d bytes=%" PRId64 " (expect 6024x4024 36361216)",
              rc, w, h, probe_bytes);
     verdict("Y2", "bayer-arw", host_arm(),
-            rc == 0 && w == 6024 && h == 4024 && probe_bytes == 36360864,
+            rc == 0 && w == 6024 && h == 4024 && probe_bytes == 36361216,
             detail);
 }
 
@@ -490,34 +515,29 @@ void run_y3() {
         int32_t w, h;
         int64_t expect_contract_bytes; /* LITERAL, hand-computed */
     };
-    /* Hand-computed, shown so a reader can check them without running:
-     *   7x5   : 35 + 2*(4*3 = 12) = 59
-     *   9x9   : 81 + 2*(5*5 = 25) = 131
-     *   1x1   : 1  + 2*(1*1 = 1)  = 3
-     *   15x1  : 15 + 2*(8*1 = 8)  = 31
-     *   1x15  : 15 + 2*(1*8 = 8)  = 31
-     *   8x8   : 64 + 2*(4*4 = 16) = 96   <- the EVEN control: mutation M1
-     *                                       must leave this row green while
-     *                                       every ODD row above goes red.
-     */
+    /* Hand-computed, shown so a reader can check them without running: every
+     * extent here has w*h <= 256 and cw*ch <= 256, so Cb sits at 256, Cr at
+     * 512 and the total rounds up to 768 (e.g. 7x5: luma 35 -> Cb 256,
+     * chroma 4*3 = 12 -> Cr align(268) = 512, total align(524) = 768).
+     * The 8x8 row is the EVEN control: a w/2 chroma extent addresses the
+     * chroma rows correctly there and wrongly at every ODD extent above. */
     const Case cases[] = {
-        {7, 5, 59}, {9, 9, 131}, {1, 1, 3},
-        {15, 1, 31}, {1, 15, 31}, {8, 8, 96},
+        {7, 5, 768}, {9, 9, 768}, {1, 1, 768},
+        {15, 1, 768}, {1, 15, 768}, {8, 8, 768},
     };
 
     for (const Case &c : cases) {
-        /* cw/ch lay out this test's OWN synthetic source and its OWN
-         * independent expectation. They are written here as an explicit
+        /* cw lays out this test's OWN synthetic source and its OWN
+         * independent expectation. It is written here as an explicit
          * ceiling rather than taken from the code under test, so the two
          * addressings are genuinely separate implementations. The size the
          * converter is held to is the LITERAL in the table above. */
         const int32_t cw = (c.w + 1) / 2;
-        const int32_t ch = (c.h + 1) / 2;
         const int64_t contract_bytes = c.expect_contract_bytes;
         const int64_t reported_bytes =
             ceyx_output_format_byte_count(kCeyxOutputFormatYuv420, c.w, c.h);
 
-        std::vector<uint8_t> src(static_cast<size_t>(c.w) * c.h + 2u * cw * ch);
+        std::vector<uint8_t> src(static_cast<size_t>(contract_bytes));
         for (size_t i = 0; i < src.size(); ++i) {
             src[i] = static_cast<uint8_t>((i * 37 + 11) & 0xff);
         }
@@ -544,8 +564,8 @@ void run_y3() {
          * converter used w/2 where this uses ceil, they disagree, and they
          * disagree ONLY at odd extents. */
         const uint8_t *y_plane = src.data();
-        const uint8_t *cb_plane = y_plane + dst_pixels;
-        const uint8_t *cr_plane = cb_plane + static_cast<size_t>(cw) * ch;
+        const uint8_t *cb_plane = y_plane + 256;
+        const uint8_t *cr_plane = y_plane + 512;
         bool pixels_match = true;
         int32_t first_bad_x = -1, first_bad_y = -1;
         for (int32_t yy = 0; yy < c.h && pixels_match; ++yy) {
@@ -567,13 +587,8 @@ void run_y3() {
             }
         }
 
-        /* Under-sized source must be refused before any read. One byte short
-         * of the CONTRACT size is the boundary that a naive w/2 sizing would
-         * ACCEPT: at 7x5 the contract needs 59 bytes and a truncating w/2
-         * computes 35 + 2*(3*2) = 47, so 58 bytes would sail through and the
-         * converter would then read past the end of its own source. At an
-         * EVEN extent the two agree and this rejects either way — which is
-         * why the 8x8 control row below is in the table.
+        /* Under-sized source must be refused before any read: one byte short
+         * of the CONTRACT size.
          *
          * The expected CODE is non-zero, not specifically -301: a source
          * shortfall is deliberately a -1 argument error rather than
@@ -847,9 +862,10 @@ void run_y4a() {
         }
         oracle_forward_yuv420(rgba.data(), w, h, &yuv);
 
+        const PlaneSpans spans = plane_spans(w, h);
         const uint8_t *oy = yuv.data();
-        const uint8_t *ocb = oy + static_cast<size_t>(w) * h;
-        const uint8_t *ocr = ocb + static_cast<size_t>(cw) * ch;
+        const uint8_t *ocb = oy + spans.offset[1];
+        const uint8_t *ocr = oy + spans.offset[2];
 
         int32_t local = 0;
         for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
@@ -868,11 +884,10 @@ void run_y4a() {
 
         /* The INVERSE, run over LIBJPEG'S OWN planes — data this test did not
          * produce — and checked back against the colour we started from. */
-        std::vector<uint8_t> their_packed;
-        their_packed.reserve(static_cast<size_t>(w) * h + 2u * cw * ch);
-        their_packed.insert(their_packed.end(), jy.begin(), jy.end());
-        their_packed.insert(their_packed.end(), jcb.begin(), jcb.end());
-        their_packed.insert(their_packed.end(), jcr.begin(), jcr.end());
+        std::vector<uint8_t> their_packed(spans.total, 0);
+        std::copy(jy.begin(), jy.end(), their_packed.begin());
+        std::copy(jcb.begin(), jcb.end(), their_packed.begin() + spans.offset[1]);
+        std::copy(jcr.begin(), jcr.end(), their_packed.begin() + spans.offset[2]);
         std::vector<uint8_t> restored(static_cast<size_t>(w) * h * 4, 0);
         const int32_t rc =
             ceyx_yuv420_to_rgba8(their_packed.data(), their_packed.size(),
@@ -1196,16 +1211,15 @@ void run_y6() {
         namespace o = ceyx::yuv420;
         const int32_t cw = yuv_ok ? o::chroma_extent(yuv.w) : 0;
         const int32_t ch = yuv_ok ? o::chroma_extent(yuv.h) : 0;
-        const size_t luma = static_cast<size_t>(yuv.w) * yuv.h;
-        const size_t chroma = static_cast<size_t>(cw) * ch;
+        const PlaneSpans spans = plane_spans(yuv.w, yuv.h);
         const uint8_t *base = yuv_ok ? yuv.bytes.data() : nullptr;
         const bool size_ok =
-            yuv_ok && yuv.bytes.size() == luma + 2u * chroma &&
+            yuv_ok && yuv.bytes.size() == spans.total &&
             yuv.w == via_default.w && yuv.h == via_default.h;
         const bool planes_ok =
             yuv_ok && yuv.planes.plane_base[0] == base &&
-            yuv.planes.plane_base[1] == base + luma &&
-            yuv.planes.plane_base[2] == base + luma + chroma &&
+            yuv.planes.plane_base[1] == base + spans.offset[1] &&
+            yuv.planes.plane_base[2] == base + spans.offset[2] &&
             yuv.planes.plane_width[0] == yuv.w &&
             yuv.planes.plane_height[0] == yuv.h &&
             yuv.planes.plane_width[1] == cw && yuv.planes.plane_width[2] == cw &&
@@ -1224,7 +1238,7 @@ void run_y6() {
                  d1 ? fnv1a64(via_default.bytes.data(), via_default.bytes.size())
                     : 0,
                  yuv_ok ? 1 : 0, e3, yuv.w, yuv.h, cw, ch, yuv.bytes.size(),
-                 luma + 2u * chroma, size_ok ? 1 : 0, planes_ok ? 1 : 0,
+                 spans.total, size_ok ? 1 : 0, planes_ok ? 1 : 0,
                  yuv_ok ? fnv1a64(yuv.bytes.data(), yuv.bytes.size()) : 0);
         verdict("Y6", "dng", host_arm(),
                 identical && yuv_ok && size_ok && planes_ok, detail);
@@ -1700,7 +1714,8 @@ void run_y7() {
                 if (a > max_abs[p]) max_abs[p] = a;
                 if (a != 0) ++diff_count[p];
             }
-            offset += plane_bytes[p];
+            if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
+                                            fused.planes.plane_height[0]).offset[p + 1];
         }
     }
 
@@ -1834,7 +1849,8 @@ void run_y13() {
                 if (a > max_abs[p]) max_abs[p] = a;
                 if (a != 0) ++diff_count[p];
             }
-            offset += plane_bytes[p];
+            if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
+                                            fused.planes.plane_height[0]).offset[p + 1];
         }
     }
 
@@ -1957,7 +1973,8 @@ void run_y14() {
             if (a > max_abs[p]) max_abs[p] = a;
             if (a != 0) ++diff_count[p];
         }
-        offset += plane_bytes[p];
+        if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
+                                        fused.planes.plane_height[0]).offset[p + 1];
     }
     double diff_fraction[3] = {0.0, 0.0, 0.0};
     bool bounds_ok = spans_ok;
@@ -2007,7 +2024,7 @@ void run_y8() {
     };
     const R rows[] = {
         {"image_samples/raw_corpus/fuji_xt3.raf", "xtrans-raf", 6246, 4170,
-         39068730},
+         39069184},
         {"image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f", "linearrgb-x3f",
          6208, 4160, 38737920},
     };
@@ -2042,7 +2059,7 @@ void run_y8() {
 }
 
 /* ====================================================================== */
-/* Y9 — LAYOUT: TIGHT PACKING IS ASSERTED, NEVER ASSUMED                  */
+/* Y9 — LAYOUT: TIGHT ROWS AND ALIGNED PLANES ARE ASSERTED, NEVER ASSUMED */
 /*                                                                        */
 /* Every expected value below is a LITERAL for the case's fixed            */
 /* dimensions. Recomputing them with the same expression the code under    */
@@ -2050,24 +2067,25 @@ void run_y8() {
 /* implementation (T12.0.1 obligation 1). Halide packs tightly by default, */
 /* and a default is not a guarantee.                                       */
 /*                                                                        */
-/* Why this matters more than it looks: the frozen byte-count formula is   */
-/* correct ONLY under tight packing. A padded row makes the formula        */
-/* UNDER-count, and an under-count is a heap overrun, not a miscount.      */
+/* Why this matters more than it looks: the byte-count formula is correct  */
+/* ONLY under tight rows. A padded row makes the formula UNDER-count, and  */
+/* an under-count is a heap overrun, not a miscount.                       */
 /* ====================================================================== */
 void run_y9() {
-    /* raw_sample.arw is 6024 x 4024. Hand-computed:
+    /* raw_sample.arw is 6024 x 4024. Hand-computed (align = round up to
+     * 256 bytes):
      *   luma bytes   = 6024 * 4024                  = 24240576
      *   chroma w/h   = 3012 / 2012
      *   chroma bytes = 3012 * 2012                  = 6060144
-     *   Cb offset    = 24240576
-     *   Cr offset    = 24240576 + 6060144           = 30300720
-     *   total        = 24240576 + 2 * 6060144       = 36360864
+     *   Cb offset    = align(24240576)              = 24240640
+     *   Cr offset    = align(24240640 + 6060144)    = 30300928
+     *   total        = align(30300928 + 6060144)    = 36361216
      */
     const int32_t kW = 6024, kH = 4024;
     const int32_t kCw = 3012, kCh = 2012;
-    const size_t kCbOffset = 24240576u;
-    const size_t kCrOffset = 30300720u;
-    const size_t kTotal = 36360864u;
+    const size_t kCbOffset = 24240640u;
+    const size_t kCrOffset = 30300928u;
+    const size_t kTotal = 36361216u;
 
     Yuv yuv;
     int32_t e = 0;
@@ -2275,7 +2293,7 @@ void run_y12() {
                 if (ad > r.max_abs[p]) r.max_abs[p] = ad;
                 if (ad != 0) ++r.diff_bytes[p];
             }
-            offset += n;
+            if (p < 2) offset = plane_spans(d.plane_width[0], d.plane_height[0]).offset[p + 1];
         }
         r.spans_ok = true;
         return r;

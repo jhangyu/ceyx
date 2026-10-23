@@ -13,9 +13,6 @@
 // from both the FFI surface and the pipeline internals, with no new
 // translation unit to add to every target.
 //
-// The raw_ffi_api.h contract block is FROZEN and is deliberately NOT edited to hold
-// this; this header is additive and nothing in the frozen block changes.
-//
 // The chroma extent comes from ceyx::yuv420::chroma_extent (the oracle), not
 // from a second `(x + 1) / 2` written here — the odd-dimension case is exactly
 // where a naive w/2 diverges, and one oracle means one place to be right.
@@ -25,6 +22,45 @@
 #include "ceyx_yuv420_oracle.h"
 
 namespace ceyx {
+
+// Plane start alignment of the yuv420 layout (raw_ffi_api.h): the largest
+// minStorageBufferOffsetAlignment Vulkan permits, which also satisfies Metal,
+// so every plane of a pool slot can be bound in place on every device.
+inline constexpr int64_t kYuv420PlaneAlignmentBytes = 256;
+
+// THE yuv420 layout (raw_ffi_api.h): plane i spans offset[i] ..
+// offset[i] + width[i]*height[i] with row stride width[i]; byte_count is the
+// whole destination. Zeroed when width or height is not positive.
+struct Yuv420PlaneLayout {
+    int64_t offset[3] = {};
+    int32_t width[3] = {};
+    int32_t height[3] = {};
+    int64_t byte_count = 0;
+};
+
+inline Yuv420PlaneLayout yuv420_plane_layout(int32_t width, int32_t height) {
+    Yuv420PlaneLayout layout;
+    if (width <= 0 || height <= 0) return layout;
+    const auto align = [](int64_t value) {
+        return (value + kYuv420PlaneAlignmentBytes - 1) / kYuv420PlaneAlignmentBytes *
+               kYuv420PlaneAlignmentBytes;
+    };
+    const int32_t chroma_width = ceyx::yuv420::chroma_extent(width);
+    const int32_t chroma_height = ceyx::yuv420::chroma_extent(height);
+    const int64_t chroma_bytes = static_cast<int64_t>(chroma_width) * chroma_height;
+    layout.width[0] = width;
+    layout.height[0] = height;
+    for (int plane = 1; plane < 3; ++plane) {
+        layout.width[plane] = chroma_width;
+        layout.height[plane] = chroma_height;
+    }
+    layout.offset[1] = align(static_cast<int64_t>(width) * height);
+    layout.offset[2] = align(layout.offset[1] + chroma_bytes);
+    // The total is aligned too, so the last plane's GPU binding range is a
+    // whole number of 256-byte units like the others.
+    layout.byte_count = align(layout.offset[2] + chroma_bytes);
+    return layout;
+}
 
 // Bytes a decode of width x height occupies in `output_format`
 // (a CeyxOutputFormat value: 0 = rgba8, 1 = yuv420).
@@ -38,13 +74,8 @@ inline int64_t output_format_byte_count(int32_t output_format, int32_t width,
     switch (output_format) {
         case 0:  // kCeyxOutputFormatRgba8
             return w * h * 4;
-        case 1: {  // kCeyxOutputFormatYuv420
-            const int64_t cw =
-                static_cast<int64_t>(ceyx::yuv420::chroma_extent(width));
-            const int64_t ch =
-                static_cast<int64_t>(ceyx::yuv420::chroma_extent(height));
-            return w * h + 2 * cw * ch;
-        }
+        case 1:  // kCeyxOutputFormatYuv420
+            return yuv420_plane_layout(width, height).byte_count;
         default:
             return -1;
     }

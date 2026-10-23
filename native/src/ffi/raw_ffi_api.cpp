@@ -193,12 +193,11 @@ CEYX_FFI_EXPORT int32_t ceyx_yuv420_to_rgba8(const uint8_t *src,
     if (src_capacity < static_cast<size_t>(need_src)) return -1;
     if (dst_capacity < static_cast<size_t>(need_dst)) return kCeyxErrDstTooSmall;
 
-    const int32_t chroma_w = ceyx::yuv420::chroma_extent(width);
-    const int32_t chroma_h = ceyx::yuv420::chroma_extent(height);
+    const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(width, height);
+    const int32_t chroma_w = layout.width[1];
     const uint8_t *y_plane = src;
-    const uint8_t *cb_plane = y_plane + static_cast<size_t>(width) * height;
-    const uint8_t *cr_plane =
-        cb_plane + static_cast<size_t>(chroma_w) * chroma_h;
+    const uint8_t *cb_plane = src + layout.offset[1];
+    const uint8_t *cr_plane = src + layout.offset[2];
 
     for (int32_t y = 0; y < height; ++y) {
         const int32_t chroma_row = y >> 1;   // never out of range: ceil(h/2)
