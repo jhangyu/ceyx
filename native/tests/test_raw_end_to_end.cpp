@@ -63,9 +63,7 @@ bool alphaAll255(const uint8_t* rgba, size_t pixels) {
 
 // Mean of (R+G+B)/3 over the central 20% crop ([0.4W,0.6W) x [0.4H,0.6H)),
 // normalised to [0,1] by /255. Same formula as the scratch oracle harness
-// (native/scripts/tmp/midgray_oracle.cpp) so the two numbers are comparable.
-// Round 1 Task 1.4 (docs/logs/2026-09-03/raw_color_implementation_plan.md
-// Task 1.4; evidence native/scripts/tmp/round1_midgray.md, HEAD 20ab0ad).
+// so the two numbers are comparable.
 double centralCropMeanLumaRgba(const uint8_t* rgba, uint32_t w, uint32_t h) {
     uint32_t x0 = static_cast<uint32_t>(w * 0.4);
     uint32_t x1 = static_cast<uint32_t>(w * 0.6);
@@ -336,7 +334,7 @@ constexpr int kSynthW = 72;      // both multiples of the 6x6 tile
 constexpr int kSynthH = 48;
 
 // Canonical Fujifilm arrangement, i.e. what raw_classify_layout accepts as
-// kRawLayoutClassXTrans6x6. Same tile as src/raw_contract_validate.cpp's
+// kRawLayoutClassXTrans6x6. Same tile as src/pipeline/raw_contract_validate.cpp's
 // kCanonicalXTrans (R=0, G=1, B=2).
 const RawColorKey kCanonicalTile[36] = {
     kRawColorKeyGreen, kRawColorKeyGreen, kRawColorKeyRed,
@@ -1007,7 +1005,8 @@ int main(int argc, char** argv) {
                     static_cast<uint16_t>(600 + ((x * 37 + y * 91) % 9000));
             }
         }
-        // Same tile as src/raw_contract_validate.cpp's kCanonicalXTrans
+        // Same tile as src/pipeline/raw_contract_validate.cpp's
+        // kCanonicalXTrans
         // (R=0, G=1, B=2), spelled with the contract's enum.
         const int tile[36] = {
             1, 1, 0, 1, 1, 2,
@@ -1405,18 +1404,17 @@ int main(int argc, char** argv) {
     // Round-6 nit N2: the xtrans-synthetic predicate above (rc, size, alpha,
     // varies) provably cannot tell a wrong-phase tile from the right one - the
     // reviewer's probe changed 3806 of 13824 output bytes by shifting the tile
-    // and every assertion still passed (scripts/tmp/verify/r6rev_probe_run.txt).
+    // and every assertion still passed.
     // These eight coordinates are asserted EXACTLY, which is what makes a
     // phase-permuting but otherwise total kernel defect fail loudly. The
-    // coordinates were fixed before the values were read
-    // (scripts/tmp/verify/r7_t13_prereg.md section 3); the values are golden
+    // coordinates were fixed before the values were read;
+    // the values are golden
     // constants, and their discriminating power is demonstrated, not assumed,
-    // by scripts/tmp/r7_t13_pixel_probe.cpp re-evaluating this same assertion
+    // by a one-off probe re-evaluating this same assertion
     // against the shifted-tile counterfactual.
     {
         struct PixelExpectation { int x, y; uint8_t r, g, b, a; };
-        // Kept byte-identical to scripts/tmp/verify/r7_t13_goldens.txt, which is
-        // what the discrimination probe reads.
+        // Golden values; the discrimination probe reads the same set.
         static const PixelExpectation kExpect[] = {
             // RE-RECORDED 2026-08-28 for Stage 1b (tone parity: ACR3 contrast
             // curve concatenated onto the exposure tone, plus the Shadows black
@@ -1699,17 +1697,14 @@ int main(int argc, char** argv) {
                     s.id.c_str(), ms[0][1], ms[1][1]);
     }
 
-    // Round 1 Task 1.4 (docs/logs/2026-09-03/raw_color_implementation_plan.md
-    // Task 1.4, Revision 2.5). Case `midgray_pins` replaces both the retired
+    // Case `midgray_pins` replaces both the retired
     // `midgray_within_tolerance` and `midgray_known_deviations`.
     //
     // Reference: user-approved rendering, ruled 2026-09-03 after A/B image
     // review (decision D-10). The LibRaw-oracle +-12% framing is retired --
     // it is a LibRaw-class reference and the user's expectation is
     // camera/Adobe-brighter, so the oracle was measuring against the wrong
-    // target. Its measurements remain on the record in
-    // native/scripts/tmp/round1_midgray.md as historical development data.
-    // These pins detect drift. They do not validate the rendering: with the
+    // target.     // These pins detect drift. They do not validate the rendering: with the
     // oracle retired there is no independent correctness check on these five
     // values. Their job is to make any future change to these renders an
     // attributable, signed decision rather than a silent shift. (The
@@ -1717,8 +1712,7 @@ int main(int argc, char** argv) {
     // remaining behavioural validation -- these pins validate nothing on
     // their own.)
     //
-    // All five values re-measured at HEAD 5b71ced (native/scripts/tmp/
-    // round1_midgray.md, "Decision D-10" section; RC=0) -- not reused from
+    // All five values re-measured (RC=0) -- not reused from
     // any prior quote.
     {
         struct MidgrayPin {
@@ -1837,9 +1831,6 @@ int main(int argc, char** argv) {
     // per-COMPONENT (RawGpuInput::component_black[4], indexed by sample
     // position mod components_per_pixel), not the spatial CFA pattern
     // Bayer/X-Trans use.
-    //
-    // Recorded in native/scripts/tmp/round2_synthetic_underexposure.md with
-    // RC=$? and the HEAD hash.
     {
         const char* path = "image_samples/raw_corpus/sigma_sd_quattro_h_19.x3f";
         if (!fileExists(path)) {

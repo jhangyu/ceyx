@@ -7,7 +7,7 @@
 # Included (not add_subdirectory'd) from native/CMakeLists.txt, after
 # cmake/ffi.cmake, so dng_decoder_native already exists as a target.
 #
-# CEYX_SHIPPED_<PLATFORM>_DECODER / _COMPANIONS (WI-15 step 15.2): the file
+# CEYX_SHIPPED_<PLATFORM>_DECODER / _COMPANIONS: the file
 # names each staging branch below copies are read from the generated
 # native/cmake/shipped_files.cmake, itself derived from the single
 # declaration native/deps/shipped_files.toml -- never hard-coded here. The
@@ -143,15 +143,14 @@ if(DNG_ENABLE_HEIF)
         # see its PROVENANCE.md) rather than built on demand: no machine in this
         # project can produce Windows binaries locally, so it is a reviewed,
         # byte-pinned input. It is the ONLY hint -- the unsuffixed path is not
-        # appended, because a heif-dist/ left behind by a developer running
-        # fetch_heif_deps.sh holds Mach-O dylibs, and letting the search fall
+        # appended, because a heif-dist/ left behind by a developer's
+        # earlier macOS build holds Mach-O dylibs, and letting the search fall
         # through to it would surface as a link error naming the decoder rather
-        # than naming this mismatch. (Historically produced by the now-deleted
-        # native/scripts/fetch_heif_deps.sh; same hazard applies to a dist left
+        # than naming this mismatch. (The same hazard applies to a dist left
         # behind by build_deps.py's heif-stack build.)
         set(HEIF_DIST_HINTS "${THIRD_PARTY_DIR}/heif-dist-${CEYX_WINDOWS_DIST_SUFFIX}")
     elseif(ANDROID)
-        # ANDROID-HEIF (A-T8-FIX, 2026-09-01): the committed dist is
+        # ANDROID-HEIF: the committed dist is
         # arch-suffixed (native/third_party/heif-dist-android-${ANDROID_ABI}),
         # never the unsuffixed ${HEIF_DIST_DIR} -- same isolation rationale as
         # the WIN32/Linux branches: an unsuffixed heif-dist/ left behind by a
@@ -187,7 +186,7 @@ if(DNG_ENABLE_HEIF)
         list(APPEND HEIF_LIB_HINTS "${_heif_hint}/lib")
     endforeach()
 
-    # NO_CMAKE_FIND_ROOT_PATH (A-T8-FIX, 2026-09-01, verified against a real
+    # NO_CMAKE_FIND_ROOT_PATH (verified against a real
     # NDK configure -- not a guess): the Android NDK's android.toolchain.cmake
     # sets CMAKE_FIND_ROOT_PATH_MODE_LIBRARY/_INCLUDE to ONLY, which makes
     # find_library()/find_path() search ONLY inside CMAKE_FIND_ROOT_PATH (the
@@ -276,8 +275,7 @@ if(DNG_ENABLE_HEIF)
     target_link_libraries(dng_decoder_native ${HEIF_LIBRARY} ${DE265_LIBRARY})
     target_compile_definitions(dng_decoder_native PRIVATE DNG_ENABLE_HEIF=1)
 
-    # HEIC/AVIF encode + the still-decode delegation (2026-08-30 codec
-    # expansion, Task 7).
+    # HEIC/AVIF encode + the still-decode delegation.
     #
     # REDUNDANT with pipeline.cmake:90's file(GLOB_RECURSE ${SRC_DIR}/*.cpp),
     # which already sweeps this TU into dng_decoder_native; CMake de-duplicates
@@ -305,7 +303,7 @@ if(DNG_ENABLE_HEIF)
         #     @rpath/libde265.0.dylib (their install names, set by the
         #     heif-stack build), and the dylib carries an @loader_path rpath, so a bare
         #     dlopen out of the build directory resolves them.
-        #  2. scripts/build_apps.py Phase 1 copies every sibling *.dylib from
+        #  2. scripts/build_apps.py copies every sibling *.dylib from
         #     the build dir into plugin/macos/Libraries/, which is how they
         #     reach the app bundle. Staging here is what makes that free.
         # copy_if_different, so an unchanged dist does not retrigger the
@@ -317,7 +315,7 @@ if(DNG_ENABLE_HEIF)
         # bundle_macos_dylib_deps.py and generic_raw.cmake's libomp vendoring
         # respectively) -- looked up BY NAME PREFIX, not by a positional
         # index, so a future change to the declared list's ORDER or LENGTH
-        # (e.g. WI-5 removing liblcms2.2.dylib) cannot silently pick the
+        # (e.g. removing liblcms2.2.dylib) cannot silently pick the
         # wrong companion the way a hard-coded `list(GET ... 1/2)` would.
         set(_ceyx_heif_dylib_name "")
         set(_ceyx_de265_dylib_name "")
@@ -364,8 +362,8 @@ if(DNG_ENABLE_HEIF)
         # bundled-library list and windows_build.yml's staging step consume, so
         # all three ship the same set by construction rather than by three
         # hand-maintained lists happening to agree.
-        # WI-4 step 4.2: CEYX_SHIPPED_WINDOWS_COMPANIONS now has THREE members
-        # (heif.dll, libde265.dll, libomp140.x86_64.dll -- OQ-N2 ruled SHIP).
+        # CEYX_SHIPPED_WINDOWS_COMPANIONS has THREE members
+        # (heif.dll, libde265.dll, libomp140.x86_64.dll).
         # Looked up BY NAME PREFIX, not by positional list(GET ... N), so a
         # future change to the declared list's order or length cannot
         # silently pick the wrong companion -- the same trap the APPLE branch
@@ -406,7 +404,7 @@ if(DNG_ENABLE_HEIF)
         endif()
     elseif(ANDROID)
         # Stage the two UNVERSIONED .so files NEXT TO the built decoder .so
-        # (A-T8-FIX, 2026-09-01). Unlike the Linux desktop branch below,
+        # Unlike the Linux desktop branch below,
         # the Android dist ships unversioned names only (round2-heif-baton.md
         # measured fact: "Filenames are unversioned. Stage libheif.so and
         # libde265.so. There is no libheif.so.1 / libde265.so.0 on this
@@ -477,9 +475,9 @@ else()
     message(STATUS "HEIF: disabled (DNG_ENABLE_HEIF=OFF) — no heif_ symbols will be exported")
 endif()
 
-# libc++_shared.so staging (A-T8-FIX, 2026-09-01; CORRECTED same day after a
-# local pre-gate replay against the real NDK caught the previous version's
-# false premise -- see below) -- gated on DNG_ENABLE_HEIF, on the ACTUAL
+# libc++_shared.so staging (corrected after a
+# local replay against the real NDK caught an earlier false premise --
+# see below) -- gated on DNG_ENABLE_HEIF, on the ACTUAL
 # resolved STL type.
 #
 # CORRECTION, not a narrowing: the original version of this block assumed

@@ -18,7 +18,7 @@
 // The arithmetic and the rounding constants are identical to the normalize
 // expression already fused into RawBayerDemosaicGenerator and
 // RawXTransDemosaicGenerator; the CPU reference in
-// src/raw_demosaic_reference.cpp is a literal transcription of it, so the
+// src/pipeline/raw_demosaic_reference.cpp is a literal transcription of it, so the
 // >=99 dB / max_abs<=1 gate measures codegen, not algorithm choice.
 //
 // The output is a plain 3-D buffer indexed by channel, never a multi-value

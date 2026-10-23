@@ -5,33 +5,31 @@
 // every generator that renders a flat-1D interleaved camera-space RGB source to
 // display-referred 8-bit on that family's input signature.
 //
-// WHY THIS HEADER EXISTS (mem8 v3, T12-pre)
-// ------------------------------------------
+// WHY THIS HEADER EXISTS
+// ----------------------
 // dng_render_stage4_split_expr.h is the split-family twin of
-// dng_render_stage4_expr.h. T20 step C extracted the NON-split (Metal)
-// generator's colour body so the fused Bayer kernel could share it;
-// DngRenderStage4Android was left with its own copy, because its inputs differ
+// dng_render_stage4_expr.h. The NON-split (Metal) generator's colour body
+// lives there so the fused Bayer kernel can share it; DngRenderStage4Android
+// keeps its own copy, because its inputs differ
 // (flat-1D interleaved src, 1-D matrices/tables plus explicit entry counts,
 // where the non-split generator has a 3-D src and 2-D matrices).
 //
-// T12 adds yuv420 output variants. Done naively that would put FOUR copies of
+// The yuv420 output variants, done naively, would put FOUR copies of
 // the Stage-4 colour math in this tree. The project's standing rule forbids
 // maintaining a second path for the same behaviour, and nothing here would
 // detect the drift: there is no cross-generator equivalence test.
 //
-// HOW EQUIVALENCE WAS ESTABLISHED, AND HOW TO RE-ESTABLISH IT
-// ------------------------------------------------------------
-// This body was not retyped. It was sliced verbatim out of
-// DngRenderGenerator.cpp by native/tests/tmp/t12-02-extract.py, which applies
-// ZERO substitutions and asserts every anchor it cuts on.
+// PROVENANCE
+// ----------
+// This header is hand-maintained and is the source of the split Stage-4
+// expression: DngRenderGenerator.cpp includes it. The extractor that first
+// sliced the body out of that generator is retired. The slice applied zero
+// substitutions.
 //
-// The proof that the move changed nothing is that the emitted AOT archive is
-// byte-identical: dng_render_stage4_split.a's SHA-256 was frozen BEFORE the
-// extraction and compared after, with the gate proven live by perturbing one
-// constant. See native/tests/tmp/t12-02-extraction-prereg.txt. Anyone modifying
-// this header should expect that SHA-256 to change and should be able to say
-// why; if a change here is meant to be behaviour-preserving, that SHA is the
-// check.
+// A behaviour-preserving edit must leave the SHA-256 of the emitted
+// dng_render_stage4_split.a archive unchanged; that SHA is the check. A change
+// that moves it should be intentional, and the author should be able to say
+// why.
 //
 // THE SEAM
 // --------
@@ -102,11 +100,9 @@ void build_dng_render_stage4_split_rgb8(
     Halide::Expr& out8_r, Halide::Expr& out8_g, Halide::Expr& out8_b) {
     using namespace Halide;
 
-// ---- BEGIN verbatim slice of DngRenderGenerator.cpp:311-632 ----------------
-// Sliced by native/tests/tmp/t12-02-extract.py. Do not hand-edit: re-run the
-// script instead, so the slice provenance stays true. The 8 `finalize(x, y);`
-// calls of the diag ladder are the only lines dropped; the caller makes that
-// call once, after this function returns.
+// ---- BEGIN split Stage-4 colour body (hand-maintained, see PROVENANCE) -----
+// The 8 `finalize(x, y);` calls of the diag ladder are dropped here; the
+// caller makes that call once, after this function returns.
         // Fused EXIF orientation: permute the OUTPUT coordinate back to the
         // unoriented coordinate before any pixel math runs. Every arithmetic
         // expression below is untouched, so the fused result is a pure index
@@ -118,7 +114,7 @@ void build_dng_render_stage4_split_rgb8(
         //   4: (x, H-1-y)          8: (W-1-y, x)
         // Cases 5-8 transpose, so the caller sizes dst as (H, W).
         //
-        // AFFINE FORM (T7b). The kernel decides NOTHING about orientation. The
+        // AFFINE FORM. The kernel decides NOTHING about orientation. The
         // host computes six int32 coefficients with ceyx_orient_affine_coeffs()
         // (native/include/ceyx_orient.h) and the kernel evaluates one integer
         // multiply-add per axis. There is deliberately no select, no boolean,
@@ -127,11 +123,11 @@ void build_dng_render_stage4_split_rgb8(
         // the host, so no extent scalar reaches the kernel either.
         // Two earlier IN-KERNEL formulations mis-lowered on Adreno 750 / Vulkan
         // while their CPU controls were 8/8 correct on the same text:
-        //   F-T6-1 (Task_t6_android_device_gate.md) 8-way equality chain of
+        //   First formulation: 8-way equality chain of
         //     selects -- asked 4,5,6 it produced the image for 3, asked 8 it
         //     produced 7, byte-exactly. Suspected CSE collapse across select
         //     arms sharing a value expression.
-        //   F-T8-1 (Task_t8_android_device_gate.md) branch-free three-flag form
+        //   Second formulation: branch-free three-flag form
         //     -- 30/40 byte-compares mismatched; every orientation with at
         //     least one flag set behaved as if more flags were set, and only
         //     the all-clear and all-set cases survived. Consistent with the
@@ -434,7 +430,7 @@ void build_dng_render_stage4_split_rgb8(
         emit_rgb8(cast<int32_t>(encode8(f_r)),
                   cast<int32_t>(encode8(f_g)),
                   cast<int32_t>(encode8(f_b)));
-// ---- END verbatim slice -----------------------------------------------------
+// ---- END Stage-4 colour body ------------------------------------------------
 }
 
 }  // namespace ceyx

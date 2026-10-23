@@ -16,7 +16,7 @@ static bool uses_vulkan_planar_layout(const Target &t) {
     return t.os == Target::Android || t.has_feature(Target::Vulkan);
 }
 
-// mem8 v3 T12: the ONE schedule for a yuv420 plane triple now lives in
+// The ONE schedule for a yuv420 plane triple now lives in
 // ceyx_yuv420_write.h as ceyx::schedule_yuv420_planes, next to the ONE plane
 // write, because arm A's fused generator (RawBayerFusedRenderGenerator.cpp)
 // needs the identical schedule and a file-static here could not be shared.
@@ -42,7 +42,7 @@ public:
     // Other targets keep the original interleaved RGB layout for performance.
     Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c
     Input<float> src_scale{"src_scale"};            // usually 1 / 65535
-    // Fused EXIF orientation (productionization plan §1.1, T7b affine form).
+    // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
     // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
@@ -111,15 +111,14 @@ public:
 
         Func src_f("src_f");
         src_f(x, y, c) = src(x, y, c);
-        // mem8 v3 T20 step C: the ~420 lines of Stage-4 colour arithmetic that
+        // The ~420 lines of Stage-4 colour arithmetic that
         // used to sit here now live in dng_render_stage4_expr.h, because the
         // fused Bayer-demosaic+render kernel needs byte-for-byte the SAME
         // arithmetic and a second copy would drift silently -- there is no
         // cross-generator equivalence test in this tree that would catch it.
         // The move was mechanical, not retyped, and it is proven inert: this
         // generator's AOT archive dng_render_stage4.a is byte-identical across
-        // the extraction (SHA-256 frozen before, compared after; see
-        // native/tests/tmp/t20-05c-extraction-prereg.txt).
+        // the extraction (SHA-256 frozen before, compared after).
         // The ONLY thing a caller varies is where the camera-space RGB triple
         // comes from. Everything behind that seam is backend- and
         // layout-independent, which is why one header serves both backend
@@ -193,16 +192,16 @@ public:
 
 // =============================================================================
 // Android Vulkan Stage4 generator.
-// G2 (Round 2): outputs interleaved RGBA8 directly (same dst layout as the
+// Outputs interleaved RGBA8 directly (same dst layout as the
 // macOS kernel: dim0 stride 4, dim2 stride 1 bounds [0,4)), retiring the
 // planar-output workaround + host repack. The interleaved dst construct was
 // re-verified SAFE on Halide v21 Vulkan (Adreno 750) by the G2 pre-check
 // Probe A — fully-inlined kernel, 0/24,000,000 per-channel mismatches at
-// 6000x4000 (docs/logs/2026-07-04/Task_g2_vulkan_rg_bug_recheck.md).
+// 6000x4000.
 // CONSTRAINT: do NOT port the macOS `rendered_rgb.compute_at` schedule as it
 // stands. The reason is NOT `compute_at` itself — the previous wording here
 // ("any materialized compute_at producer still collapses G/B") generalised
-// from a single measurement and is FALSE as stated; T22 measured the actual
+// from a single measurement and is FALSE as stated; a later measurement found the actual
 // variable and it is the producer's ELEMENT TYPE.
 // A Func materialised at a GPU loop level becomes an array in the Workgroup
 // storage class, and this driver miscompiles that array when its element type
@@ -231,16 +230,15 @@ public:
 // here; they are implicated by shared source, not by measurement. The causal
 // story (sub-32-bit Workgroup arrays are miscompiled) is inference consistent
 // with the data, not vendor-confirmed; what is measured is the input/output
-// relation. Evidence: T22, 2026-09-19.
+// relation. Evidence: measured 2026-09-19.
 //
 // TailStrategy::GuardWithIf COMPILES on this target (RC=0 for
 // arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query,
 // host-vulkan and host-metal), verified with a positive control showing the
-// guard_tail=true/false archives differ in size and SHA-256 (finding F-V3-9,
-// docs/logs/2026-09-07/Task_vk_orient_v3_findings.md). The comment previously
+// guard_tail=true/false archives differ in size and SHA-256 (finding F-V3-9). The comment previously
 // here claimed it required Vulkan v1.3 dynamic workgroup sizes; that claim was
 // false as stated. Device CORRECTNESS of the guard is gated on real hardware
-// (Task 6); note F-T6-3 -- TailStrategy::Auto already bounds the tail on this
+// (see the device gate); note that TailStrategy::Auto already bounds the tail on this
 // device, so guard_tail=false is NOT a red-state correctness control here.
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
@@ -263,7 +261,7 @@ public:
     Input<int32_t> crop_l{"crop_l"};
     Input<int32_t> crop_t{"crop_t"};
     Input<float> src_scale{"src_scale"};
-    // Fused EXIF orientation (productionization plan §1.1, T7b affine form).
+    // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
     // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
@@ -324,7 +322,7 @@ public:
         dst.dim(2).set_bounds(0, 4);
         dst.dim(2).set_stride(1);
 
-        // mem8 v3 T12-pre: the ~320 lines of Stage-4 colour arithmetic that used
+        // The ~320 lines of Stage-4 colour arithmetic that used
         // to sit here now live in dng_render_stage4_split_expr.h, because the
         // yuv420 output variants of this kernel need byte-for-byte the SAME
         // arithmetic and further copies would drift silently -- there is no
@@ -332,8 +330,7 @@ public:
         // The move was mechanical, not retyped, and it is proven inert: this
         // generator's AOT archive dng_render_stage4_split.a is byte-identical
         // across the extraction (SHA-256 frozen before, compared after, gate
-        // proven live by a perturbed constant; see
-        // native/tests/tmp/t12-02-extraction-prereg.txt).
+        // proven live by a perturbed constant).
         // The ONLY thing a caller varies is what it does with the three 8-bit
         // channel results. finalize() below is this generator's answer
         // (interleaved RGBA8); the yuv420 variants write planes instead.
@@ -497,10 +494,9 @@ public:
 // =============================================================================
 // Sized (box-filter downscaling) Stage4 generator — macOS/Metal round 1.
 //
-// Purpose: `targetWidth` / sized decode (docs/logs/2026-08-23/
-// targetwidth-sized-decode-handover.md §4 row 6, §5.2). The production
+// Purpose: `targetWidth` / sized decode. The production
 // `dng_render_stage4` AOT must stay bit-identical because its output SHAs are
-// pinned gate artifacts (Gotcha #99), so this is a *separate* generator +
+// pinned gate artifacts, so this is a *separate* generator +
 // separate AOT rather than a scale path bolted into the existing kernel.
 //
 // Semantics: identical to DngRenderStage4 (same inputs, same RGBA8 dst layout,
@@ -508,7 +504,7 @@ public:
 // the requested output size. The averaging happens AFTER the full colour
 // math, in float, and BEFORE the single uint8 quantisation — so the kernel
 // converges on "box downscale of the full-resolution 8-bit output", which is
-// the acceptance reference (contract AC7). Averaging on the source side
+// the acceptance reference. Averaging on the source side
 // instead would NOT converge on that reference, because the tone curve and
 // encode gamma between the two points are non-linear.
 //
@@ -1022,7 +1018,7 @@ public:
 // the open design question this round exists to let the user decide.
 //
 //   dng_render_stage4_scaled        (Variant B, above) — averages AFTER the
-//     colour math. Satisfies frozen contract AC7 (whose reference is a box
+//     colour math. Satisfies the frozen acceptance contract (whose reference is a box
 //     downscale of the full-resolution 8-bit output) on all content, but the
 //     colour pipeline still evaluates at sensor resolution, so it forfeits the
 //     handover §3.1 ~192 ms Stage4 saving.
@@ -1032,9 +1028,9 @@ public:
 //     / tone-curve pipeline evaluates at OUTPUT resolution. That is where the
 //     ~192 ms comes from. Because the tone curve and encode gamma are
 //     non-linear, average-then-render != render-then-average, so it diverges
-//     from AC7's reference by an amount driven by intra-cell contrast:
+//     from that reference by an amount driven by intra-cell contrast:
 //     measured 27.4 dB on a high-contrast synthetic source but 60-67 dB on a
-//     smooth one. Its AC7 failure is content-dependent, not absolute.
+//     smooth one. Its contract failure is content-dependent, not absolute.
 //
 // Both are emitted as independent AOTs so `dng_render_stage4` itself stays
 // bit-identical — its output SHAs are pinned gate artifacts (Gotcha #99).
@@ -1065,7 +1061,7 @@ public:
 
     Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
     Input<float> src_scale{"src_scale"};            // usually 1 / 65535
-    // Fused EXIF orientation (productionization plan §1.1, T7b affine form).
+    // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
     // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
@@ -1145,7 +1141,7 @@ public:
         //   4: (x, H-1-y)          8: (W-1-y, x)
         // Cases 5-8 transpose, so the caller sizes dst as (H, W).
         //
-        // AFFINE FORM (T7b). The kernel decides NOTHING about orientation. The
+        // AFFINE FORM. The kernel decides NOTHING about orientation. The
         // host computes six int32 coefficients with ceyx_orient_affine_coeffs()
         // (native/include/ceyx_orient.h) and the kernel evaluates one integer
         // multiply-add per axis. There is deliberately no select, no boolean,
@@ -1154,11 +1150,11 @@ public:
         // the host, so no extent scalar reaches the kernel either.
         // Two earlier IN-KERNEL formulations mis-lowered on Adreno 750 / Vulkan
         // while their CPU controls were 8/8 correct on the same text:
-        //   F-T6-1 (Task_t6_android_device_gate.md) 8-way equality chain of
+        //   First formulation: 8-way equality chain of
         //     selects -- asked 4,5,6 it produced the image for 3, asked 8 it
         //     produced 7, byte-exactly. Suspected CSE collapse across select
         //     arms sharing a value expression.
-        //   F-T8-1 (Task_t8_android_device_gate.md) branch-free three-flag form
+        //   Second formulation: branch-free three-flag form
         //     -- 30/40 byte-compares mismatched; every orientation with at
         //     least one flag set behaved as if more flags were set, and only
         //     the all-clear and all-set cases survived. Consistent with the
@@ -1579,12 +1575,12 @@ public:
 };
 
 // =============================================================================
-// mem8 v3 T12 — the yuv420 OUTPUT VARIANTS of the two Stage-4 families.
+// The yuv420 OUTPUT VARIANTS of the two Stage-4 families.
 //
 // These are ARM B (two-stage), which the plan requires first because it is the
 // arm every platform needs: the non-split class serves the Metal family, the
 // split class serves the Vulkan family (Android / Windows / Linux). Arm A —
-// the same output variant grafted onto T20's fused kernel — is a separate
+// the same output variant grafted onto the fused kernel — is a separate
 // generator and a separate commit.
 //
 // WHY TWO CLASSES AND NOT A GeneratorParam. A Halide generator cannot switch
@@ -1593,8 +1589,8 @@ public:
 // selection is the host choosing which AOT entry to call.
 //
 // WHAT IS SHARED, AND WHY THAT IS THE WHOLE POINT
-//   * the colour arithmetic — dng_render_stage4_expr.h (non-split, extracted by
-//     T20) and dng_render_stage4_split_expr.h (split, extracted by T12-pre).
+//   * the colour arithmetic — dng_render_stage4_expr.h (non-split) and
+//     dng_render_stage4_split_expr.h (split).
 //     Each yuv420 class calls the SAME header its RGBA8 sibling calls, so a
 //     colour-science change cannot land on one output format and not the other.
 //   * the plane math — ceyx_yuv420_write.h, ONE implementation used by both
@@ -1852,7 +1848,7 @@ public:
 };
 
 // =============================================================================
-// T7 (2026-09-20) — the SCALED yuv420 variant, i.e. the missing cross of the
+// The SCALED yuv420 variant, i.e. the missing cross of the
 // two axes this file already varies independently: geometry (1:1 vs
 // box-averaged downscale) and output format (RGBA8 vs yuv420 planes).
 //
@@ -1906,7 +1902,7 @@ public:
 // int32, never uint8/uint16 — build_yuv420_planes immediately multiplies it by
 // coefficients up to 19235, and an 8-bit birth in the middle of wide integer
 // arithmetic is the Adreno carry-loss shape this project has already paid for
-// twice (T12.6 defect #2). encode8 clamps to [0.0f, 255.0f], so cast<int32_t>
+// twice. encode8 clamps to [0.0f, 255.0f], so cast<int32_t>
 // and cast<uint8_t> return the same integer for every input; the narrowing
 // happens at the plane store and nowhere else.
 //

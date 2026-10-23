@@ -3,8 +3,8 @@
 
 // The ONE yuv420 plane-write implementation, shared by every Stage-4 arm.
 //
-// WHY THIS FILE EXISTS (mem8 v3, T12)
-// ------------------------------------
+// WHY THIS FILE EXISTS
+// --------------------
 // The campaign ships yuv420 output on two kernel shapes: the fused
 // Bayer-demosaic+render kernel (arm A) and the two-stage Stage-4 kernels in
 // both backend families (arm B). The plan is explicit that the arms may differ
@@ -17,7 +17,7 @@
 // native/include/ceyx_yuv420_oracle.h, which was transcribed from the
 // libjpeg-turbo actually vendored on this tree. This file builds the Halide
 // expressions from those symbols; it never spells a coefficient. That is the
-// point of the oracle: the kernels, T13's host converter and the tests derive
+// point of the oracle: the kernels, the host converter and the tests derive
 // from one definition rather than three hand-copied coefficient sets.
 //
 // THREE THINGS HERE ARE EASY TO GET WRONG AND ARE DELIBERATE
@@ -33,7 +33,7 @@
 //
 // ODD EXTENTS: the second source column/row of an edge 2x2 block is clamped to
 // the last valid index, which replicates libjpeg's expand_right_edge before
-// h2v2_downsample. Plane extents are ceil(w/2) x ceil(h/2) by the T12.0 frozen
+// h2v2_downsample. Plane extents are ceil(w/2) x ceil(h/2) by the frozen
 // contract; the caller allocates them, this file only produces the values.
 //
 // LAYOUT IS NOT DECIDED HERE either: three separate 2-D Funcs are produced and
@@ -46,7 +46,7 @@
 // the luma plane and once more per contributing pixel for the chroma planes,
 // i.e. ~2x per output pixel. Staging an intermediate to avoid that is barred
 // on Vulkan (a runtime-affine gather makes the staged extent dynamic, which
-// Vulkan below v1.3 refuses -- T20's finding), so this is the price of the
+// Vulkan below v1.3 refuses), so this is the price of the
 // no-divergence shape, not an oversight.
 
 #include "Halide.h"
@@ -179,9 +179,9 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
         // tb <= 1905105, L <= 294908, H <= 253, result <= 255 -- so the
         // unclamped uint8 store below cannot overflow. The pre-registered
         // content check that the simplifier does not refold the split back into
-        // a single dot product is native/tests/tmp/t12e2-30-runC-prereg.txt
+        // a single dot product is checked in the generated IR
         // (%int_19235 present / 38470 absent; re-confirmed for the shipping
-        // build in dbg-vf-18 V2a).
+        // build).
         static_assert(o::kGToY % 2 == 0,
                       "the split below halves kGToY exactly; an odd "
                       "coefficient voids the exactness proof");
@@ -263,11 +263,11 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
 #endif
 }
 
-// mem8 v3 T12: the ONE schedule for a yuv420 plane triple, so arm B's two
+// The ONE schedule for a yuv420 plane triple, so arm B's two
 // generators (DngRenderGenerator.cpp) and arm A's fused generator
 // (RawBayerFusedRenderGenerator.cpp) cannot drift into per-family or per-arm
 // scheduling. It lived as a file-static in DngRenderGenerator.cpp until arm A
-// landed (T12.6); moving it here is the same body verbatim, and the move is
+// landed; moving it here is the same body verbatim, and the move is
 // asserted inert by the unchanged dng_render_stage4_yuv420 /
 // dng_render_stage4_split_yuv420 archives.
 //

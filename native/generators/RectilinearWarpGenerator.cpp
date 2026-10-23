@@ -6,7 +6,7 @@ using namespace Halide;
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
     // Keep algorithm identical; reduce codegen pressure via simpler scheduling.
-    // Phase 8.1.6 D-1: when true, skip polynomial src_x/src_y derivation and
+    // When true, skip polynomial src_x/src_y derivation and
     // read pre-computed base_x/base_y/frac_x_idx/frac_y_idx from input buffers
     // (host CPU computes them in double precision). This eliminates Metal
     // fast-math/FMA contraction on R/B plane chromatic aberration polynomial.
@@ -27,7 +27,7 @@ public:
     Input<int32_t> is_tan_nop_all{"is_tan_nop_all"};
     Input<int32_t> tile_width{"tile_width"};
     Input<int32_t> tile_height{"tile_height"};
-    // Phase 8.1.6 D-1: precomputed coord inputs (only consumed when
+    // Precomputed coord inputs (only consumed when
     // precompute_coords=true; ignored otherwise but always part of ABI to keep
     // host wiring identical between two AOT variants).
     Input<Buffer<int32_t>> pre_base_x{"pre_base_x", 3};       // x, y, c
@@ -49,7 +49,7 @@ public:
         dst.dim(0).set_stride(3);
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
-        // Phase 8.1.6 D-1: precomputed coord buffers are width × height × c.
+        // Precomputed coord buffers are width × height × c.
         pre_base_x.dim(2).set_bounds(0, 3);
         pre_base_y.dim(2).set_bounds(0, 3);
         pre_frac_x_idx.dim(2).set_bounds(0, 3);

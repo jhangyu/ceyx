@@ -1,7 +1,7 @@
 # third_party.cmake - zlib and libjpeg-turbo acquisition
 #
 # Extracted verbatim from native/CMakeLists.txt (pre-split lines 52-211)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# by the 2026-08-25 Ceyx restructure. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
 # P14-W0B-07: Android NDK sysroot has libz.so but no CMake config file.
@@ -73,7 +73,7 @@ endif()
 #   read /opt/homebrew, so dyld fails the dependency with
 #   "file system sandbox blocked open()" and dlopen of our dylib fails outright.
 #   Static linking removes the external dependency entirely (option B of
-#   docs/logs/2026-08-17/handover-to-dng-decoder-team-libjpeg-blocker.md).
+#   the libjpeg-blocker handover to the decoder team).
 # W2b (2026-08-21, Windows port): Windows has no system libjpeg either, so it
 # reuses the Android vendored-source branch. SIMD differs: Android gets NEON
 # with no extra tooling, while libjpeg-turbo's x86 SIMD path needs NASM — if

@@ -1,7 +1,7 @@
 // Fused normalize + X-Trans 6x6 demosaic for the generic RAW route.
 //
-// Phase 17 ships a bounded, preview-grade interpolation, NOT a port of the
-// LibRaw/dcraw Markesteijn framework (spec section W3-01). The formula:
+// This kernel ships a bounded, preview-grade interpolation, NOT a port of the
+// LibRaw/dcraw Markesteijn framework. The formula:
 //   own channel   -> the normalized sample itself
 //   other channel -> weighted mean of the 5x5 neighbours of that colour,
 //                    w(i,j) = 1 / (1 + i*i + j*j)
@@ -10,7 +10,7 @@
 // makes the algorithm total; the test asserts that property directly rather
 // than trusting it.
 //
-// The CPU reference in src/raw_demosaic_reference.cpp is a literal
+// The CPU reference in src/pipeline/raw_demosaic_reference.cpp is a literal
 // transcription of the same formula, so the >=99 dB / max_abs<=1 gate
 // measures codegen, not algorithm choice.
 //
@@ -36,7 +36,7 @@ public:
     Input<Buffer<uint16_t>> src{"src", 2};   // x, y mosaic
     // Runtime, not a compile-time parameter: the 6x6 arrangement is per-file
     // data (validated against the canonical tile's phase family by
-    // src/raw_contract_validate.cpp), exactly like red_x/red_y on the Bayer
+    // src/pipeline/raw_contract_validate.cpp), exactly like red_x/red_y on the Bayer
     // kernel. One AOT kernel serves every camera.
     Input<Buffer<int32_t>> cfa{"cfa", 2};    // 6x6 RawColorKey values
     Input<Buffer<float>> black{"black", 2};  // black repeat tile

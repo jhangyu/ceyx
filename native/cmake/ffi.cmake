@@ -1,7 +1,7 @@
 # ffi.cmake - AOT/platform link wiring of the shipped C-ABI dylib
 #
 # Extracted verbatim from native/CMakeLists.txt (pre-split lines 823-936)
-# by the 2026-08-25 Ceyx restructure, Round 1 Stream 1B. Included via
+# by the 2026-08-25 Ceyx restructure. Included via
 # include() (not add_subdirectory()) so variable scope and target resolution
 # stay identical to the monolith.
 # =============================================================================
@@ -12,10 +12,10 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
 target_include_directories(dng_decoder_native PUBLIC ${HALIDE_OUTPUT_DIR})
 
 if(NOT DNG_CROSS_BUILD)
-    # T2 (2026-10-02): the always-linked AOT family is declared once in
+    # The always-linked AOT family is declared once in
     # halide_aot.cmake (DNG_PIPELINE_AOT_TARGETS), beside its link list. The
     # yuv420 variants and the fused pair are members of it, so a build that
-    # links one half of a format pair links the other (mem8 v3 T12/T12.6).
+    # links one half of a format pair links the other.
     add_dependencies(dng_decoder_native ${DNG_PIPELINE_AOT_TARGETS})
     if(DNG_STAGE4_SPLIT_KERNEL)
         add_dependencies(dng_decoder_native ${DNG_STAGE4_SPLIT_AOT_TARGETS})
@@ -34,12 +34,12 @@ target_include_directories(dng_decoder_native PUBLIC ${HALIDE_DIR}/include)
 # and test targets that use the Halide host API directly.
 
 # AOT artifacts (always linked — either freshly built or prebuilt). The list
-# and its ORDER are declared once in halide_aot.cmake (T2).
+# and its ORDER are declared once in halide_aot.cmake.
 target_link_libraries(dng_decoder_native ${DNG_PIPELINE_AOT_LIBS})
 # R2 sized decode: the pre-average scaled Stage4 kernel is dispatched by
 # dng_render_halide.cpp on the non-split (macOS/Metal) branch only, so it is
 # linked only there. The split branch refuses sized requests instead.
-# T7: its yuv420 sibling is linked in the SAME breath and under the same
+# Its yuv420 sibling is linked in the SAME breath and under the same
 # condition, deliberately — the family variable holds both.
 if(NOT DNG_STAGE4_SPLIT_KERNEL)
     target_link_libraries(dng_decoder_native ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
@@ -57,7 +57,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
         DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE})
 endif()
 if(APPLE)
-    # R1-T2 (2026-09-05, parallel-decode campaign): the Metal context override
+    # The Metal context override
     # (src/pipeline/dng_metal_context.cpp) is listed explicitly here, Apple-only,
     # so the queue pool's platform scope is visible in the build system and not
     # only in that TU's #if guard. pipeline.cmake's GLOB_RECURSE already picks the

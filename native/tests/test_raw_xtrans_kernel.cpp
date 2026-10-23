@@ -7,7 +7,7 @@
 // false, some pixels would silently fall back to a zero-weight mean.
 //
 // The tile below is the canonical Fujifilm arrangement that
-// src/raw_contract_validate.cpp accepts (kCanonicalXTrans at shift (0,0)) and
+// src/pipeline/raw_contract_validate.cpp accepts (kCanonicalXTrans at shift (0,0)) and
 // that tests/test_raw_layout_contract.cpp already exercises; the coverage case
 // re-derives that equality so this test cannot drift onto a tile the layout
 // validator would reject.
@@ -38,8 +38,8 @@ constexpr uint32_t kW = 132;   // multiples of 6 plus a remainder, on purpose
 constexpr uint32_t kH = 102;
 
 // Canonical Fujifilm X-Trans 6x6 tile, row-major, matching
-// src/raw_contract_validate.cpp:55 kCanonicalXTrans and
-// tests/test_raw_layout_contract.cpp:40 kXTransLetters.
+// src/pipeline/raw_contract_validate.cpp kCanonicalXTrans and
+// tests/test_raw_layout_contract.cpp kXTransLetters.
 const char kXTransLetters[37] = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG";
 
 // The same tile as colour indices, used to prove kXTransLetters really is the
