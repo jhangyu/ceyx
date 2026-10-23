@@ -25,7 +25,7 @@
 // until link time). Removed; the include is the single declaration point.
 // Names and namespace remain FROZEN by plan §4.5.
 
-// Same export decoration as src/dng_ffi_api.cpp, so this entry survives any
+// Same export decoration as src/ffi/dng_ffi_api.cpp, so this entry survives any
 // future visibility tightening on the dylib.
 #include "ceyx_ffi_export.h"
 

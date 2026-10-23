@@ -435,7 +435,7 @@ void makeStage3Buffer(ceyx::RawPersistentDeviceArena* arena,
 //
 // The Stage4 crop is expressed in plane coordinates, exactly like the DNG
 // route's DefaultCropArea against its Stage3 buffer
-// (src/dng_render_halide.cpp:1988-2008).
+// (the Stage-4 dispatch in src/pipeline/dng_render_halide.cpp).
 RawErrorCode validatePlaneAndCrop(const RawGpuInput& input,
                                   bool require_even_row_stride) {
     const RawPlaneView& plane = input.planes[0];
@@ -707,7 +707,8 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         input.black.values, static_cast<int>(bw), static_cast<int>(bh));
 
     // Interleaved RGB16 intermediate, byte-identical in shape to the DNG
-    // route's device-handoff buffer (src/dng_warp_halide.cpp:1123). Left
+    // route's device-handoff buffer (demosaic_warp_rectilinear_halide_dispatch in
+    // src/pipeline/dng_warp_halide.cpp). Left
     // device-dirty for the handoff, so there is no GPU->host->GPU round trip
     // (spec section 5.2.3). mem8 T4 (SR-7): the host allocation that used to
     // sit here unconditionally is gone on the arena path — makeStage3Buffer
@@ -775,7 +776,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
 
     // GPU targets only upload an input whose host_dirty flag is set; without
     // these the kernel reads freshly device-malloc'd memory. Same handshake as
-    // src/raw_demosaic_reference.cpp:139-141. C1 (plan §3.5 "Explicitly NOT
+    // the Bayer reference in src/pipeline/raw_demosaic_reference.cpp. C1 (plan §3.5 "Explicitly NOT
     // changed by C1"): set_host_dirty() stays on the fallback path — C1
     // changes where the bytes live, not how many times they move. C2 (plan
     // §4.2.1 item 2): when the memcpy above actually landed the bytes in the
@@ -940,7 +941,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
 
     // src extent (crop) vs dst extent (scaled): equal on the full-res path, so
     // the shared Stage4 takes the crop branch at
-    // src/dng_render_halide.cpp:1261-1269, which does the raw->dim[i].min = 0
+    // the sized-path crop in src/pipeline/dng_render_halide.cpp, which does the raw->dim[i].min = 0
     // mutation itself (never set_min/translate, which would trigger
     // device_deallocate — memory.md Key Gotchas); when they differ it dispatches
     // the pre-average scaled AOT instead (same entry the DNG path uses).

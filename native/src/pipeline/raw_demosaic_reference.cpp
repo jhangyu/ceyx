@@ -136,7 +136,7 @@ int raw_bayer_demosaic_aot(const uint16_t* src, uint32_t width, uint32_t height,
     // GPU targets: the runtime only uploads an input buffer whose host_dirty
     // flag is set, so without these the kernel reads freshly device-malloc'd
     // (uninitialised) memory. Same handshake as runDemosaicBilinearAot in
-    // src/dng_mosaic_halide.cpp:103-115.
+    // src/pipeline/dng_mosaic_halide.cpp.
     src_buf.set_host_dirty();
     black_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
