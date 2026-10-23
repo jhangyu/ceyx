@@ -91,10 +91,11 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 /// (`kRawDeviceArenaAlignmentBytes` = 16384, `raw_persistent_device_arena.h`).
 /// Every buffer `CeyxNativeBufferPool` hands out as a POOLED allocation is
 /// meant to come from `ceyx_pool_aligned_alloc` and go back through
-/// `ceyx_pool_aligned_free` -- never `malloc`/`free`, since the two allocator
-/// families are not interchangeable (`posix_memalign`/`_aligned_malloc`
-/// memory must be freed by `free`/`_aligned_free`, not by a mismatched
-/// deallocator). Unpooled/oversize/adopted buffers are UNCHANGED by this pair
+/// `ceyx_pool_aligned_free` -- never `malloc`/`free`: the memory is
+/// GPU-visible host memory allocated through the GPU API whenever a GPU device
+/// can provide it (Metal shared buffer, Vulkan HOST_VISIBLE mapped memory), so
+/// a GPU kernel can use the slot as a buffer; otherwise plain aligned host
+/// memory. Unpooled/oversize/adopted buffers are UNCHANGED by this pair
 /// -- they keep using ordinary `malloc`, because an unaligned adopted pointer
 /// is legal input to the alignment probe (it just answers false).
 ///
@@ -109,10 +110,7 @@ void *ceyx_pool_aligned_alloc(size_t byte_count);
 
 /// Frees memory obtained from `ceyx_pool_aligned_alloc`. A NULL pointer is a
 /// no-op. MUST NOT be called on memory obtained from `malloc`/`calloc`, and
-/// `ceyx_pool_aligned_alloc` memory MUST NOT be freed with `free`/`malloc.free`
-/// -- the two allocators are platform-specific and not interchangeable
-/// (`_aligned_malloc`/`_aligned_free` on Windows, `posix_memalign`/`free`
-/// elsewhere).
+/// `ceyx_pool_aligned_alloc` memory MUST NOT be freed with `free`/`malloc.free`.
 void ceyx_pool_aligned_free(void *ptr);
 
 #ifdef __cplusplus
