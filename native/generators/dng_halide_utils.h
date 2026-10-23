@@ -386,4 +386,72 @@ inline Halide::Expr build_warp_bicubic_expr(
     return w0y * row0 + w1y * row1 + w2y * row2 + w3y * row3;
 }
 
+// The ONE box-filter downscale of the Stage-4 source, shared by every scaled
+// Stage-4 kernel on both families (non-split pre-average RGBA8 and yuv420,
+// split RGBA8 and yuv420), so the families cannot disagree on geometry.
+//
+// Defines box_average(x, y, c): the camera-space mean, in float, of the source
+// cell covered by the UNORIENTED output pixel (output_column, output_row),
+// BEFORE any colour math (pre-average). output_column/output_row are either
+// x/y themselves (the caller indexes box_average by the unoriented output
+// coordinate) or Exprs over x/y (the caller indexes it by the oriented
+// destination coordinate). Either way they must already be clamped into
+// [0, output_extent).
+//
+// Cell convention: output pixel x covers source columns
+// [x*source_width/output_width, (x+1)*source_width/output_width), an exact
+// integer-ratio box, so cells tile the source exactly and neighbours differ by
+// at most one pixel. The reduction domain is sized to the worst-case cell (its
+// bounds depend only on the inputs, never on x/y, as Halide requires), surplus
+// taps are masked out, and the divisor is the true cell area. When the output
+// is not smaller than the source the cell is one tap (passthrough).
+//
+// source_sample(column, row, channel) returns the source sample at a
+// coordinate in [0, source_width) x [0, source_height); any crop offset or
+// buffer layout is the caller's business.
+//
+// box_average must stay INLINE (never compute_at'd): a Func materialised at a
+// GPU loop level becomes a Workgroup array (see DngRenderGenerator.cpp,
+// DngRenderStage4Android class comment). The inline reduction's own scalar
+// accumulator is float, i.e. 32 bits wide.
+template <typename SourceSampleFn>
+inline void define_box_downscale_average(Halide::Func &box_average,
+                                         Halide::Var x, Halide::Var y,
+                                         Halide::Var c,
+                                         Halide::Expr output_column,
+                                         Halide::Expr output_row,
+                                         SourceSampleFn source_sample,
+                                         Halide::Expr source_width,
+                                         Halide::Expr source_height,
+                                         Halide::Expr output_width,
+                                         Halide::Expr output_height) {
+    using namespace Halide;
+    Expr safe_output_width = max(output_width, 1);
+    Expr safe_output_height = max(output_height, 1);
+
+    Expr cell_begin_x = (output_column * source_width) / safe_output_width;
+    Expr cell_end_x = ((output_column + 1) * source_width) / safe_output_width;
+    Expr cell_begin_y = (output_row * source_height) / safe_output_height;
+    Expr cell_end_y = ((output_row + 1) * source_height) / safe_output_height;
+    Expr cell_width = max(cell_end_x - cell_begin_x, 1);
+    Expr cell_height = max(cell_end_y - cell_begin_y, 1);
+
+    Expr maximum_cell_width =
+        (source_width + safe_output_width - 1) / safe_output_width + 1;
+    Expr maximum_cell_height =
+        (source_height + safe_output_height - 1) / safe_output_height + 1;
+    // The Halide-side name stays "r" so the pre-average archives emit the same
+    // IR they emitted before this helper existed.
+    RDom cell_domain(0, maximum_cell_width, 0, maximum_cell_height, "r");
+    Expr in_cell = (cell_domain.x < cell_width) && (cell_domain.y < cell_height);
+    Expr sample_column = clamp(cell_begin_x + cell_domain.x, 0, source_width - 1);
+    Expr sample_row = clamp(cell_begin_y + cell_domain.y, 0, source_height - 1);
+
+    box_average(x, y, c) =
+        sum(select(in_cell,
+                   cast<float>(source_sample(sample_column, sample_row, c)),
+                   0.0f)) /
+        cast<float>(cell_width * cell_height);
+}
+
 }  // namespace

@@ -1,4 +1,5 @@
 #include "Halide.h"
+#include "dng_halide_utils.h"
 #include "dng_render_stage4_expr.h"
 #include "dng_render_stage4_split_expr.h"
 #include "ceyx_yuv420_write.h"
@@ -190,6 +191,59 @@ public:
     }
 };
 
+// The interleaved RGBA8 write and schedule shared by the split family's RGBA8
+// kernels (1:1 and scaled), so the two cannot drift apart.
+//
+// G2: wire the three channel results into the interleaved RGBA8 output.
+// red/green/blue are Exprs over (x, y); dst(x, y, c) selects a channel by c
+// (alpha hard 255). reorder(c,x,y) + unroll(c) folds c to a constant per
+// copy so select() prunes to one channel while the pipeline body
+// (independent of c) is CSE-shared — same compute-1x property the planar
+// kernel had, now with coalesced 4-byte interleaved stores.
+template <typename OutputT>
+static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
+                              Expr green, Expr blue) {
+    Var c("c");
+    // The channels are int32-valued in [0,255] (the colour body no
+    // longer BIRTHS an 8-bit type; see dng_render_stage4_split_expr.h).
+    // This store is where the bytes are formed and is the only narrow
+    // conversion left on this path; it is exact, because the value was
+    // already clamped in float to [0,255] before quantisation.
+    dst(x, y, c) = select(c == 0, cast<uint8_t>(red),
+                          c == 1, cast<uint8_t>(green),
+                          c == 2, cast<uint8_t>(blue),
+                                  cast<uint8_t>(255));
+}
+
+template <typename OutputT>
+static void schedule_split_rgba8(const Target &target, bool guard_tail,
+                                 OutputT &dst) {
+    Var x("x"), y("y"), c("c");
+    // G2: exact Probe-A schedule (the verified-safe configuration). Fully
+    // inlined — NO compute_at producer (see the DngRenderStage4Android class
+    // comment; Probe B fails).
+    if (target.has_gpu_feature()) {
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y);
+        if (guard_tail) {
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                         TailStrategy::GuardWithIf);
+        } else {
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+        }
+        dst.unroll(c);
+    } else {
+        Var yo("yo"), yi("yi");
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y)
+           .split(y, yo, yi, 32)
+           .parallel(yo)
+           .vectorize(x, 8)
+           .unroll(c);
+    }
+}
+
 // =============================================================================
 // Android Vulkan Stage4 generator.
 // Outputs interleaved RGBA8 directly (same dst layout as the
@@ -336,8 +390,11 @@ public:
         // (interleaved RGBA8); the yuv420 variants write planes instead.
         ceyx::build_dng_render_stage4_split_rgb8(
             x, y, diag_stage,
-            src_rgb, src_width, src_height, src_row_stride_px,
-            crop_l, crop_t, src_scale,
+            [&](Expr column, Expr row, Expr channel) {
+                return ceyx::split_interleaved_source_sample(
+                    src_rgb, src_row_stride_px, column, row, channel);
+            },
+            crop_l, crop_t, src_width, src_height, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
@@ -354,49 +411,12 @@ public:
         finalize(x, y);
     }
 
-    // G2: wire the three channel results into the interleaved RGBA8 output.
-    // out8_r/g/b are Exprs over (x, y); dst(x, y, c) selects a channel by c
-    // (alpha hard 255). reorder(c,x,y) + unroll(c) folds c to a constant per
-    // copy so select() prunes to one channel while the pipeline body
-    // (independent of c) is CSE-shared — same compute-1x property the planar
-    // kernel had, now with coalesced 4-byte interleaved stores.
     void finalize(Var x, Var y) {
-        Var c("c");
-        // out8_* are now int32-valued in [0,255] (the colour body no
-        // longer BIRTHS an 8-bit type; see dng_render_stage4_split_expr.h).
-        // This store is where the bytes are formed and is the only narrow
-        // conversion left on this path; it is exact, because the value was
-        // already clamped in float to [0,255] before quantisation.
-        dst(x, y, c) = select(c == 0, cast<uint8_t>(out8_r),
-                              c == 1, cast<uint8_t>(out8_g),
-                              c == 2, cast<uint8_t>(out8_b),
-                                      cast<uint8_t>(255));
+        write_split_rgba8(dst, x, y, out8_r, out8_g, out8_b);
     }
 
     void schedule() {
-        Var x("x"), y("y"), c("c");
-        // G2: exact Probe-A schedule (the verified-safe configuration). Fully
-        // inlined — NO compute_at producer (see class comment; Probe B fails).
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y);
-            if (guard_tail) {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                             TailStrategy::GuardWithIf);
-            } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
-            dst.unroll(c);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
-        }
+        schedule_split_rgba8(get_target(), guard_tail, dst);
     }
 };
 
@@ -1169,34 +1189,19 @@ public:
         // The permuted (unoriented) output coordinate drives the box geometry,
         // so a transposing orientation averages exactly the same source cell it
         // does today and only the destination index is permuted.
-        Expr src_w = src.dim(0).extent();
-        Expr src_h = src.dim(1).extent();
+        // The cell geometry is the shared definition in dng_halide_utils.h;
+        // box_avg is indexed by the oriented destination coordinate, and the
+        // cell is that of the clamped unoriented coordinate (xx, yy).
         Expr ow = max(out_w, 1);
         Expr oh = max(out_h, 1);
         Expr xx = clamp(ux, 0, ow - 1);
         Expr yy = clamp(uy, 0, oh - 1);
-
-        // Exact integer-ratio cell. When out >= src this degenerates to a
-        // single tap per output pixel (count clamped to >= 1), i.e. the kernel
-        // is a no-op passthrough at 1:1.
-        Expr x0 = (xx * src_w) / ow;
-        Expr x1 = ((xx + 1) * src_w) / ow;
-        Expr y0 = (yy * src_h) / oh;
-        Expr y1 = ((yy + 1) * src_h) / oh;
-        Expr cnt_x = max(x1 - x0, 1);
-        Expr cnt_y = max(y1 - y0, 1);
-
-        // RDom bounds depend only on the inputs, never on x/y — required.
-        Expr max_cw = (src_w + ow - 1) / ow + 1;
-        Expr max_ch = (src_h + oh - 1) / oh + 1;
-        RDom r(0, max_cw, 0, max_ch, "r");
-        Expr in_cell = (r.x < cnt_x) && (r.y < cnt_y);
-        Expr rsx = clamp(x0 + r.x, 0, src_w - 1);
-        Expr rsy = clamp(y0 + r.y, 0, src_h - 1);
-
-        box_avg(x, y, c) =
-            sum(select(in_cell, cast<float>(src_f(rsx, rsy, c)), 0.0f)) /
-            cast<float>(cnt_x * cnt_y);
+        define_box_downscale_average(
+            box_avg, x, y, c, xx, yy,
+            [&](Expr column, Expr row, Expr channel) {
+                return src_f(column, row, channel);
+            },
+            src.dim(0).extent(), src.dim(1).extent(), out_w, out_h);
 
         Expr s_r = box_avg(x, y, 0) * src_scale;
         Expr s_g = box_avg(x, y, 1) * src_scale;
@@ -1814,8 +1819,11 @@ public:
         Expr out8_r, out8_g, out8_b;
         ceyx::build_dng_render_stage4_split_rgb8(
             x, y, diag_stage,
-            src_rgb, src_width, src_height, src_row_stride_px,
-            crop_l, crop_t, src_scale,
+            [&](Expr column, Expr row, Expr channel) {
+                return ceyx::split_interleaved_source_sample(
+                    src_rgb, src_row_stride_px, column, row, channel);
+            },
+            crop_l, crop_t, src_width, src_height, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
@@ -1834,6 +1842,237 @@ public:
         rgb8_r(x, y) = out8_r;
         rgb8_g(x, y) = out8_g;
         rgb8_b(x, y) = out8_b;
+
+        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                  y_plane.dim(0).extent(),
+                                  y_plane.dim(1).extent(),
+                                  y_plane, cb_plane, cr_plane);
+    }
+
+    void schedule() {
+        Var x("x"), y("y");
+        scheduleYuv420Planes(get_target(), guard_tail, x, y,
+                             y_plane, cb_plane, cr_plane);
+    }
+};
+
+// =============================================================================
+// The SCALED members of the split (Vulkan) family: RGBA8 and yuv420.
+//
+// They are the split-family counterparts of dng_render_stage4_scaled_preavg and
+// dng_render_stage4_scaled_preavg_yuv420, so a sized (max_dim) decode stays on
+// the device route on every backend instead of being refused on Vulkan.
+//
+// WHAT IS SHARED
+//   * the box filter: define_box_downscale_average (dng_halide_utils.h), the
+//     same definition the two non-split pre-average kernels use. Pre-average:
+//     the cell is averaged in Stage-3 camera space BEFORE the colour math.
+//   * the colour arithmetic: build_dng_render_stage4_split_rgb8
+//     (dng_render_stage4_split_expr.h), the body the 1:1 split kernels use.
+//     Its `sample` seam receives the clamped unoriented OUTPUT coordinate here
+//     (zero offset, output extent), which is exactly what box_average is
+//     indexed by.
+//   * the source gather: split_interleaved_source_sample, with the crop offset
+//     added to the cell coordinate.
+//   * the output write: write_split_rgba8 / schedule_split_rgba8 (RGBA8) and
+//     build_yuv420_planes / schedule_yuv420_planes (yuv420).
+//
+// INPUTS differ from the 1:1 split kernels in two places, both carrying the
+// geometry the box needs: source_crop_width/source_crop_height are the SOURCE
+// crop extent (DefaultCropArea), not the buffer extent, because the cells tile
+// the crop; output_width/output_height are the requested output size in
+// UNORIENTED geometry, same meaning and position as the pre-average kernels'
+// out_w/out_h.
+//
+// box_average is INLINE (no staged producer, so no Workgroup array); the
+// inline reduction's accumulator is a 32-bit float.
+// =============================================================================
+class DngRenderStage4SplitScaled
+    : public Halide::Generator<DngRenderStage4SplitScaled> {
+public:
+    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
+    GeneratorParam<bool> guard_tail{"guard_tail", true};
+
+    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    Input<int32_t> source_crop_width{"source_crop_width"};
+    Input<int32_t> source_crop_height{"source_crop_height"};
+    Input<int32_t> src_row_stride_px{"src_row_stride_px"};
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<float> src_scale{"src_scale"};
+    Input<int32_t> orient_a_x{"orient_a_x"};
+    Input<int32_t> orient_b_x{"orient_b_x"};
+    Input<int32_t> orient_c_x{"orient_c_x"};
+    Input<int32_t> orient_a_y{"orient_a_y"};
+    Input<int32_t> orient_b_y{"orient_b_y"};
+    Input<int32_t> orient_c_y{"orient_c_y"};
+    Input<int32_t> output_width{"output_width"};
+    Input<int32_t> output_height{"output_height"};
+    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
+    Input<Buffer<float>> tone_curve{"tone_curve", 1};
+    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<float>> camera_white{"camera_white", 1};
+    Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
+    Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
+    Input<Buffer<float>> huesat_table{"huesat_table", 1};
+    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
+    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
+    Input<int32_t> huesat_hue_div{"huesat_hue_div"};
+    Input<int32_t> huesat_sat_div{"huesat_sat_div"};
+    Input<int32_t> huesat_val_div{"huesat_val_div"};
+    Input<int32_t> huesat_has_table{"huesat_has_table"};
+    Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
+    Input<Buffer<float>> look_table{"look_table", 1};
+    Input<Buffer<float>> look_encode{"look_encode", 1};
+    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<int32_t> look_entry_count{"look_entry_count"};
+    Input<int32_t> look_hue_div{"look_hue_div"};
+    Input<int32_t> look_sat_div{"look_sat_div"};
+    Input<int32_t> look_val_div{"look_val_div"};
+    Input<int32_t> look_has_table{"look_has_table"};
+    Input<int32_t> look_has_encoding{"look_has_encoding"};
+
+    // Interleaved RGBA8, the same layout as dng_render_stage4_split.
+    Output<Buffer<uint8_t>> dst{"dst", 3};  // x, y, c
+
+    Func box_average{"box_average"};
+
+    void generate() {
+        Var x("x"), y("y");
+        dst.dim(0).set_stride(4);
+        dst.dim(2).set_bounds(0, 4);
+        dst.dim(2).set_stride(1);
+
+        Expr red, green, blue;
+        build_split_scaled_rgb8(*this, x, y, diag_stage, box_average,
+                                red, green, blue);
+        write_split_rgba8(dst, x, y, red, green, blue);
+    }
+
+    void schedule() {
+        schedule_split_rgba8(get_target(), guard_tail, dst);
+    }
+
+    // The scaled colour body both scaled split classes share: box filter over
+    // the cropped flat-1D source, then the split colour header at the
+    // unoriented output coordinate. A template over the generator so each
+    // class instantiates it on its own Inputs.
+    template <typename SplitScaledGenerator>
+    static void build_split_scaled_rgb8(SplitScaledGenerator &generator,
+                                        Var x, Var y, int diag_stage,
+                                        Func &box_average, Expr &red,
+                                        Expr &green, Expr &blue) {
+        Var c("c");
+        auto &g = generator;
+        define_box_downscale_average(
+            box_average, x, y, c, x, y,
+            [&](Expr column, Expr row, Expr channel) {
+                return ceyx::split_interleaved_source_sample(
+                    g.src_rgb, g.src_row_stride_px, column + g.crop_l,
+                    row + g.crop_t, channel);
+            },
+            g.source_crop_width, g.source_crop_height,
+            g.output_width, g.output_height);
+
+        ceyx::build_dng_render_stage4_split_rgb8(
+            x, y, diag_stage,
+            [&](Expr column, Expr row, Expr channel) {
+                return box_average(column, row, channel);
+            },
+            Expr(0), Expr(0),
+            max(g.output_width, 1), max(g.output_height, 1), g.src_scale,
+            g.orient_a_x, g.orient_b_x, g.orient_c_x,
+            g.orient_a_y, g.orient_b_y, g.orient_c_y,
+            g.exp_ramp, g.tone_curve, g.encode_gamma, g.camera_white,
+            g.camera_to_rgb, g.rgb_to_final,
+            g.huesat_table, g.huesat_encode, g.huesat_decode,
+            g.huesat_entry_count,
+            g.huesat_hue_div, g.huesat_sat_div, g.huesat_val_div,
+            g.huesat_has_table, g.huesat_has_encoding,
+            g.look_table, g.look_encode, g.look_decode,
+            g.look_entry_count,
+            g.look_hue_div, g.look_sat_div, g.look_val_div,
+            g.look_has_table, g.look_has_encoding,
+            red, green, blue);
+    }
+};
+
+class DngRenderStage4SplitScaledYuv420
+    : public Halide::Generator<DngRenderStage4SplitScaledYuv420> {
+public:
+    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
+    GeneratorParam<bool> guard_tail{"guard_tail", true};
+
+    // Same inputs, same order, same meaning as dng_render_stage4_split_scaled.
+    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    Input<int32_t> source_crop_width{"source_crop_width"};
+    Input<int32_t> source_crop_height{"source_crop_height"};
+    Input<int32_t> src_row_stride_px{"src_row_stride_px"};
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<float> src_scale{"src_scale"};
+    Input<int32_t> orient_a_x{"orient_a_x"};
+    Input<int32_t> orient_b_x{"orient_b_x"};
+    Input<int32_t> orient_c_x{"orient_c_x"};
+    Input<int32_t> orient_a_y{"orient_a_y"};
+    Input<int32_t> orient_b_y{"orient_b_y"};
+    Input<int32_t> orient_c_y{"orient_c_y"};
+    Input<int32_t> output_width{"output_width"};
+    Input<int32_t> output_height{"output_height"};
+    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
+    Input<Buffer<float>> tone_curve{"tone_curve", 1};
+    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<float>> camera_white{"camera_white", 1};
+    Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
+    Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
+    Input<Buffer<float>> huesat_table{"huesat_table", 1};
+    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
+    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
+    Input<int32_t> huesat_hue_div{"huesat_hue_div"};
+    Input<int32_t> huesat_sat_div{"huesat_sat_div"};
+    Input<int32_t> huesat_val_div{"huesat_val_div"};
+    Input<int32_t> huesat_has_table{"huesat_has_table"};
+    Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
+    Input<Buffer<float>> look_table{"look_table", 1};
+    Input<Buffer<float>> look_encode{"look_encode", 1};
+    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<int32_t> look_entry_count{"look_entry_count"};
+    Input<int32_t> look_hue_div{"look_hue_div"};
+    Input<int32_t> look_sat_div{"look_sat_div"};
+    Input<int32_t> look_val_div{"look_val_div"};
+    Input<int32_t> look_has_table{"look_has_table"};
+    Input<int32_t> look_has_encoding{"look_has_encoding"};
+
+#ifdef CEYX_DBGVK_WIDE32
+    Output<Buffer<int32_t>> y_plane{"y_plane", 2};
+    Output<Buffer<int32_t>> cb_plane{"cb_plane", 2};
+    Output<Buffer<int32_t>> cr_plane{"cr_plane", 2};
+#else
+    Output<Buffer<uint8_t>> y_plane{"y_plane", 2};
+    Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
+    Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
+#endif
+
+    Func box_average{"box_average"};
+
+    void generate() {
+        Var x("x"), y("y");
+        y_plane.dim(0).set_stride(1);
+        cb_plane.dim(0).set_stride(1);
+        cr_plane.dim(0).set_stride(1);
+
+        Expr red, green, blue;
+        DngRenderStage4SplitScaled::build_split_scaled_rgb8(
+            *this, x, y, diag_stage, box_average, red, green, blue);
+
+        // Three single-value INLINE Funcs, no Tuple: the same shape as
+        // DngRenderStage4SplitYuv420 (see its comment for the D2 defect).
+        Func rgb8_r("rgb8_r"), rgb8_g("rgb8_g"), rgb8_b("rgb8_b");
+        rgb8_r(x, y) = red;
+        rgb8_g(x, y) = green;
+        rgb8_b(x, y) = blue;
 
         ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
                                   y_plane.dim(0).extent(),
@@ -1908,9 +2147,9 @@ public:
 // happens at the plane store and nowhere else.
 //
 // SCOPE: dispatched on the non-split (macOS/Metal) branch, exactly like its
-// RGBA8 sibling dng_render_stage4_scaled_preavg. The split (Vulkan) family
-// refuses EVERY scaled request, RGBA8 included, and has done so since before
-// this change — that pre-existing gap is not widened, narrowed, or hidden here.
+// RGBA8 sibling dng_render_stage4_scaled_preavg. The split (Vulkan) family's
+// counterpart is dng_render_stage4_split_scaled_yuv420, built on the same box
+// filter definition.
 // =============================================================================
 class DngRenderStage4ScaledPreAvgYuv420
     : public Halide::Generator<DngRenderStage4ScaledPreAvgYuv420> {
@@ -1993,41 +2232,17 @@ public:
         src_f(x, y, c) = src(x, y, c);
 
         // ---- box-filter downscale of the Stage3 source ---------------------
-        // Term for term dng_render_stage4_scaled_preavg's, with ONE difference:
-        // box_avg's (x, y) is the already-permuted, already-clamped UNORIENTED
-        // output coordinate the colour header hands to `sample`, whereas the
-        // pre-average class recomputes the permutation and the clamp itself.
-        // The values are the same; the permutation simply lives in the one
-        // place both formats share.
-        //
-        // Cell convention: output pixel x covers source columns
-        // [x*src_w/out_w, (x+1)*src_w/out_w), an exact integer-ratio box, so
-        // cells tile the source exactly and neighbours differ by at most one
-        // pixel. The RDom is sized to the worst-case cell — its bounds depend
-        // only on the inputs, never on x/y, as Halide requires — surplus taps
-        // are masked by `in_cell`, and the divisor is the true cell area.
-        Expr src_w = src.dim(0).extent();
-        Expr src_h = src.dim(1).extent();
+        // The shared definition (dng_halide_utils.h). box_avg's (x, y) is the
+        // already-permuted, already-clamped UNORIENTED output coordinate the
+        // colour header hands to `sample`.
         Expr ow = max(out_w, 1);
         Expr oh = max(out_h, 1);
-
-        Expr x0 = (x * src_w) / ow;
-        Expr x1 = ((x + 1) * src_w) / ow;
-        Expr y0 = (y * src_h) / oh;
-        Expr y1 = ((y + 1) * src_h) / oh;
-        Expr cnt_x = max(x1 - x0, 1);
-        Expr cnt_y = max(y1 - y0, 1);
-
-        Expr max_cw = (src_w + ow - 1) / ow + 1;
-        Expr max_ch = (src_h + oh - 1) / oh + 1;
-        RDom r(0, max_cw, 0, max_ch, "r");
-        Expr in_cell = (r.x < cnt_x) && (r.y < cnt_y);
-        Expr rsx = clamp(x0 + r.x, 0, src_w - 1);
-        Expr rsy = clamp(y0 + r.y, 0, src_h - 1);
-
-        box_avg(x, y, c) =
-            sum(select(in_cell, cast<float>(src_f(rsx, rsy, c)), 0.0f)) /
-            cast<float>(cnt_x * cnt_y);
+        define_box_downscale_average(
+            box_avg, x, y, c, x, y,
+            [&](Expr column, Expr row, Expr channel) {
+                return src_f(column, row, channel);
+            },
+            src.dim(0).extent(), src.dim(1).extent(), out_w, out_h);
         // ---- end box filter -----------------------------------------------
 
         // THE SEAM. src_extent_0/1 feed nothing in the header but the
@@ -2088,5 +2303,8 @@ HALIDE_REGISTER_GENERATOR(DngRenderStage4Android, dng_render_stage4_split)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4AndroidProbe, dng_render_stage4_split_probe)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4Yuv420, dng_render_stage4_yuv420)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4SplitYuv420, dng_render_stage4_split_yuv420)
+HALIDE_REGISTER_GENERATOR(DngRenderStage4SplitScaled, dng_render_stage4_split_scaled)
+HALIDE_REGISTER_GENERATOR(DngRenderStage4SplitScaledYuv420,
+                          dng_render_stage4_split_scaled_yuv420)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4ScaledPreAvgYuv420,
                           dng_render_stage4_scaled_preavg_yuv420)

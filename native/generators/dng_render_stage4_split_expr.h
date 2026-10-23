@@ -40,6 +40,14 @@
 // That is the whole point of the split: the colour math is identical across
 // output formats, and the output format is never a branch inside the kernel.
 //
+// The camera-space source is the second seam, the same one the non-split
+// header has: `sample(column, row, channel)` returns the source sample at the
+// clamped coordinate clamp(u + sample_offset, 0, sample_extent - 1), where u is
+// the unoriented output coordinate. The 1:1 kernels gather from the flat-1D
+// interleaved source with the crop as the offset; the scaled kernels return the
+// shared box average (dng_halide_utils.h) at the unoriented output coordinate,
+// with a zero offset and the output extent.
+//
 // The diag_stage ladder travels WITH the body as a plain `int` parameter: it is
 // a GeneratorParam (compile-time), never an in-kernel branch.
 //
@@ -53,23 +61,37 @@
 
 namespace ceyx {
 
+// W2: the input-side interleaved gather every split kernel reads its source
+// with (replaces three planar reads). `column`/`row` are absolute coordinates
+// in the flat-1D interleaved buffer, i.e. any crop offset is already added.
+template <typename SrcInput1D, typename IntScalar>
+Halide::Expr split_interleaved_source_sample(SrcInput1D& src_rgb,
+                                             IntScalar& src_row_stride_px,
+                                             Halide::Expr column,
+                                             Halide::Expr row,
+                                             Halide::Expr channel) {
+    using namespace Halide;
+    Expr base = (row * src_row_stride_px + column) * 3;
+    Expr max_idx = src_rgb.dim(0).extent() - 1;
+    return src_rgb(clamp(base + channel, 0, max_idx));
+}
+
 // Templated rather than taking concrete parameter types so that each caller
 // instantiates it on its OWN generator's input types, producing the identical
 // Halide IR the un-extracted code produced. A non-template signature would have
 // required wrapping the Inputs, and that wrapping would itself perturb the
 // emitted code -- which the SHA gate would then report as a failure
 // indistinguishable from a real extraction defect.
-template <typename SrcInput1D, typename BufferInput1D, typename IntScalar,
+template <typename SampleFn, typename BufferInput1D, typename IntScalar,
           typename FloatScalar>
 void build_dng_render_stage4_split_rgb8(
     Halide::Var x, Halide::Var y,
     int diag_stage,
-    SrcInput1D& src_rgb,
-    IntScalar& src_width,
-    IntScalar& src_height,
-    IntScalar& src_row_stride_px,
-    IntScalar& crop_l,
-    IntScalar& crop_t,
+    SampleFn sample,
+    Halide::Expr sample_offset_x,
+    Halide::Expr sample_offset_y,
+    Halide::Expr sample_extent_x,
+    Halide::Expr sample_extent_y,
     FloatScalar& src_scale,
     IntScalar& orient_a_x, IntScalar& orient_b_x, IntScalar& orient_c_x,
     IntScalar& orient_a_y, IntScalar& orient_b_y, IntScalar& orient_c_y,
@@ -137,17 +159,15 @@ void build_dng_render_stage4_split_rgb8(
         Expr ux = orient_a_x * x + orient_b_x * y + orient_c_x;
         Expr uy = orient_a_y * x + orient_b_y * y + orient_c_y;
         // ---- end fused orientation permutation ----
-        // Per-class clamp: this kernel gathers from a cropped 1D interleaved
-        // source, so the permuted coordinate carries the crop offset.
-        Expr sx = clamp(ux + crop_l, 0, src_width - 1);
-        Expr sy = clamp(uy + crop_t, 0, src_height - 1);
+        // Per-class clamp: the 1:1 kernels gather from a cropped 1D
+        // interleaved source, so the permuted coordinate carries the crop
+        // offset; the scaled kernels pass a zero offset and the output extent.
+        Expr sx = clamp(ux + sample_offset_x, 0, sample_extent_x - 1);
+        Expr sy = clamp(uy + sample_offset_y, 0, sample_extent_y - 1);
 
-        // W2: input-side interleaved gather (replaces three planar reads).
-        Expr base = (sy * src_row_stride_px + sx) * 3;
-        Expr max_idx = src_rgb.dim(0).extent() - 1;
-        Expr s_r = cast<float>(src_rgb(clamp(base + 0, 0, max_idx))) * src_scale;
-        Expr s_g = cast<float>(src_rgb(clamp(base + 1, 0, max_idx))) * src_scale;
-        Expr s_b = cast<float>(src_rgb(clamp(base + 2, 0, max_idx))) * src_scale;
+        Expr s_r = cast<float>(sample(sx, sy, 0)) * src_scale;
+        Expr s_g = cast<float>(sample(sx, sy, 1)) * src_scale;
+        Expr s_b = cast<float>(sample(sx, sy, 2)) * src_scale;
 
         // The channel is quantised to
         // the SAME integer value but is BORN int32, never uint8. The argument

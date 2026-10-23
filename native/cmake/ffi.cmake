@@ -38,7 +38,8 @@ target_include_directories(dng_decoder_native PUBLIC ${HALIDE_DIR}/include)
 target_link_libraries(dng_decoder_native ${DNG_PIPELINE_AOT_LIBS})
 # R2 sized decode: the pre-average scaled Stage4 kernel is dispatched by
 # dng_render_halide.cpp on the non-split (macOS/Metal) branch only, so it is
-# linked only there. The split branch refuses sized requests instead.
+# linked only there. The split branch dispatches its own scaled pair, which is
+# a member of DNG_STAGE4_SPLIT_AOT_LIBS below.
 # Its yuv420 sibling is linked in the SAME breath and under the same
 # condition, deliberately — the family variable holds both.
 if(NOT DNG_STAGE4_SPLIT_KERNEL)
