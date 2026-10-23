@@ -2,7 +2,7 @@
 //
 // A NEW generator rather than an edit to DngDemosaicGenerator.cpp, for two
 // reasons: dng_demosaic_bilinear's AOT output hashes are pinned regression
-// artifacts (Gotcha #99), and the DNG route feeds already-linearised Stage2
+// artifacts, and the DNG route feeds already-linearised Stage2
 // data that must not be normalised a second time.
 //
 // NORMALIZE MUST NOT BE MATERIALISED AT ROOT. The schedule below contains no

@@ -14,7 +14,8 @@ extern "C" {
 /// Layout on 64-bit: sizeof==40, rgba_data@0, width@8, height@12,
 /// error_code@16, decode_ms@24, process_ms@32.
 /// Any change here MUST be mirrored in DngResult (dng_bindings.dart).
-/// See also: Gotcha #58 (memory.md) — field-count mismatch was a past bug.
+/// A field-count mismatch between the C and Dart structs once read garbage
+/// timing memory; the static_asserts below pin the layout.
 typedef struct {
   uint8_t *rgba_data; ///< RGBA buffer (width*height*4 bytes), or NULL on error
   int32_t width;      ///< Image width

@@ -939,7 +939,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // the shared Stage4 takes the crop branch at
     // the sized-path crop in src/pipeline/dng_render_halide.cpp, which does the raw->dim[i].min = 0
     // mutation itself (never set_min/translate, which would trigger
-    // device_deallocate — memory.md Key Gotchas); when they differ it dispatches
+    // device_deallocate); when they differ it dispatches
     // the pre-average scaled AOT instead (same entry the DNG path uses).
     // On the fused route the source handed to Stage-4 is the CFA
     // MOSAIC (uncropped -- the kernel applies crop.x/crop.y itself, see

@@ -900,7 +900,7 @@ void dng_demosaic_warp_prewarm_for_size(int width, int height) {
     const size_t bayerElems = static_cast<size_t>(width) * static_cast<size_t>(height);
     const size_t rgbElems = bayerElems * 3u;
 
-    // Gotcha #62: std::vector(N, 0) eager value-inits trivially-constructible
+    // std::vector(N, 0) eager value-inits trivially-constructible
     // elements (~bayer 49MB + dst 146MB here = ~1.9s of pure zero-fill memset
     // for the 6048x4024 case). The dummy content is irrelevant (output
     // discarded); the GPU only needs a readable buffer to H2D-upload. mmap
@@ -1103,7 +1103,7 @@ bool demosaic_warp_rectilinear_halide_finish(DemosaicWarpHalideHandle* handle) {
 
 #if defined(__ANDROID__)
     // C0 diagnostic: split the readback into device_sync (GPU compute wait)
-    // vs copy_to_host (pure D2H transfer). NOTE (Gotcha #70): inserting an
+    // vs copy_to_host (pure D2H transfer). NOTE: inserting an
     // explicit device_sync here moves GPU compute time out of copy_to_host
     // and into sync_wait, so these numbers are a *diagnostic decomposition*,
     // not a production baseline. The fused kernel is a single Halide AOT entry

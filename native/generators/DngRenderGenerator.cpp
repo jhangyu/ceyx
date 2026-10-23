@@ -253,7 +253,7 @@ public:
     // Contents = SDK interleaved RGB buffer (row-major, channel stride 1) laid
     // out as one 1D plane of size src_row_stride_px * src_height * 3. The host
     // zero-copy wraps the SDK buffer (no repack_src). Verified bit-exact on
-    // Vulkan by the W4-2 probe (Gotcha #95).
+    // Vulkan by an on-device probe (an input-side interleaved gather is safe there).
     Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
     Input<int32_t> src_width{"src_width"};
     Input<int32_t> src_height{"src_height"};
@@ -304,9 +304,9 @@ public:
     // repackPlanarToInterleavedMT + RepackThreadPool, all retired).
     //
     // Historical dead ends kept for the record:
-    // - Plan (a), W4-1: single interleaved 1D dst_rgb(j), j=i*3+c — mis-lowered
-    //   on Vulkan (~8 dB border/coverage corruption; Gotcha #93).
-    // - W4-3 (b): 2D planar dst(i, c) — correct but needed a full-frame host
+    // - Single interleaved 1D dst_rgb(j), j=i*3+c — mis-lowered on Vulkan
+    //   under split+gpu_tile (~8 dB border/coverage corruption).
+    // - 2D planar dst(i, c) — correct but needed a full-frame host
     //   repack pass per decode (~8-12 ms MT) plus a 3-plane D2H.
     Output<Buffer<uint8_t>> dst{"dst", 3};  // x, y, c
 
@@ -414,8 +414,8 @@ public:
 // through the SAME verified 2D-planar dst(i,c) output, isolating the src-read
 // construct as the single variable under test.
 //
-// Gotcha context: #92 = interleaved 3D-buffer channel-stride aliasing (R==G);
-// #93 = OUTPUT-side `idx*3+c` mis-lowers under split+gpu_tile. The INPUT-side
+// Known Vulkan defects: an interleaved 3D buffer aliases its channel stride
+// (R==G), and an OUTPUT-side `idx*3+c` mis-lowers under split+gpu_tile. The INPUT-side
 // `idx*3+c` gather is the untested construct this probe settles.
 // =============================================================================
 class DngRenderStage4AndroidProbe
@@ -527,7 +527,7 @@ public:
 // NOTE (round 1 scope): macOS/Metal only. The Vulkan branches below are
 // carried over verbatim from DngRenderStage4 so the class stays a faithful
 // base, but this generator is NOT wired into the Android AOT and has not been
-// checked against Gotcha #93 / #96 on a real Adreno device. Do not claim
+// checked on a real Adreno device against the two known Vulkan defects (an interleaved 1D output mis-lowers, and an internal allocation with a non-trivial buffer min gets wrong values at its head). Do not claim
 // Android coverage from a macOS green.
 // =============================================================================
 class DngRenderStage4Scaled : public Halide::Generator<DngRenderStage4Scaled> {
@@ -1033,7 +1033,7 @@ public:
 //     smooth one. Its contract failure is content-dependent, not absolute.
 //
 // Both are emitted as independent AOTs so `dng_render_stage4` itself stays
-// bit-identical — its output SHAs are pinned gate artifacts (Gotcha #99).
+// bit-identical — its output SHAs are pinned gate artifacts.
 //
 // Cell convention (identical in both): output pixel x covers source columns
 // [x*src_w/dst_width, (x+1)*src_w/dst_width), an exact integer-ratio box, so
@@ -1049,7 +1049,7 @@ public:
 // NOTE (scope): macOS/Metal only. The Vulkan branches below are carried over
 // verbatim from DngRenderStage4 so the class stays a faithful base, but this
 // generator is NOT wired into the Android AOT and has not been checked against
-// Gotcha #93 / #96 on a real Adreno device. Do not claim Android coverage from
+// the two known Vulkan defects (an interleaved 1D output mis-lowers, and an internal allocation with a non-trivial buffer min gets wrong values at its head) on a real Adreno device. Do not claim Android coverage from
 // a macOS green.
 // =============================================================================
 class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4ScaledPreAvg> {
@@ -1604,8 +1604,9 @@ public:
 // destination and passes three halide_buffer_t views over it, so the FFI
 // destination stays a single buffer and the frozen byte-count formula
 // w*h + 2*ceil(w/2)*ceil(h/2) (raw_ffi_api.h) is unchanged. Shape 2 — one
-// output with a computed linear plane index — is BARRED: that is plan (a) /
-// W4-1, already recorded as mis-lowering on Vulkan (Gotcha #93, :604-606).
+// output with a computed linear plane index — is BARRED: that is the
+// interleaved 1D output shape, already recorded as mis-lowering on Vulkan
+// (see the historical dead ends listed in DngRenderStage4Android).
 //
 // NO STAGED PRODUCER on either class, for the reason the class comment above
 // DngRenderStage4Android records: a Func materialised at a GPU loop level
