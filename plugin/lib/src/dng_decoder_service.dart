@@ -461,8 +461,8 @@ class DngDecoderService {
   /// the DNG metadata probe, a generic-RAW file takes the LibRaw one, and both
   /// skip their pipeline's expensive step.
   ///
-  /// Returns null when the probe fails (unrecognized file, metadata-probe
-  /// failure, or an output format the library does not know) — callers then fall back to the self-allocating adoption sink
+  /// Returns null when the probe fails (unrecognized file or metadata-probe
+  /// failure) — callers then fall back to the self-allocating adoption sink
   /// rather than guessing a size. A guess would be sized wrong on the non-Bayer
   /// downgrade or on a format whose geometry moves during unpack.
   ///
