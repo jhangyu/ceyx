@@ -81,10 +81,12 @@
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
 #include "dng_render_stage4_split.h"
 #include "dng_render_stage4_split_yuv420.h"
+// The split family's sized-decode pair (see runRenderStage4HalideAotFromDevice).
+#include "dng_render_stage4_split_scaled.h"
+#include "dng_render_stage4_split_scaled_yuv420.h"
 #else
-// R2 sized decode: pre-average (Variant A) scaled Stage4 kernel. macOS/Metal
-// only — the split (Android/Vulkan) branch has no scaled AOT and refuses
-// sized requests instead (see runRenderStage4HalideAotFromDevice).
+// R2 sized decode: pre-average (Variant A) scaled Stage4 kernel of the
+// non-split family; the split family's counterpart is included above.
 #include "dng_render_stage4_scaled_preavg.h"
 // And its yuv420 output variant, linked under the same condition by
 // cmake/ffi.cmake. Same geometry, same colour body, different destination.
@@ -1648,25 +1650,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     if (any_fused_source && scaled) {
         return false;
     }
-    // The scaled x yuv420 cross USED to refuse here, because
-    // no archive covered it. It now has one — dng_render_stage4_scaled_preavg_
-    // yuv420, dispatched in the arm below — so the refusal is gone rather than
-    // relaxed: the hole it guarded was filled, which is the only legitimate way
-    // to remove a structural guard. That refusal was also the -208 every
-    // Halcyon preview hit, since previews request yuv420 at max_dim=2800 and
-    // any RAW longer than that is a scaled request.
-    //
-    // The SPLIT (Vulkan) family still refuses every scaled request a few lines
-    // below, RGBA8 included. That is pre-existing and untouched: it is a
-    // geometry gap on that family, not a format divergence introduced here.
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // Android/Vulkan has no scaled AOT (unverifiable without a
-    // real device). Refuse rather than crop; the caller falls back to the host
-    // path, which resamples correctly via the SDK.
-    if (scaled) {
-        return false;
-    }
-#endif
+    // Every non-fused scaled request is served on the device by a scaled
+    // archive of the build's own Stage-4 family, in both formats:
+    // dng_render_stage4_scaled_preavg(_yuv420) on the non-split family,
+    // dng_render_stage4_split_scaled(_yuv420) on the split (Vulkan) family.
+    // Both pairs use the same box-filter definition (dng_halide_utils.h), so
+    // a sized decode never falls back to the host-source Stage-4 path.
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // Q2: these timepoints only feed the verbose-gated [Stage4-Perf] print
@@ -1717,6 +1706,18 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         }
         src_row_stride_px = s_row / 3;
         flat_len = s_row * sh;                // elements in the flat plane
+        if (scaled) {
+            // The scaled kernel's box cells tile the SOURCE crop, so the
+            // crop must lie inside the buffer (the non-split branch gets the
+            // same guarantee from Buffer::crop). The kernel then receives the
+            // crop extent where the 1:1 kernel receives the buffer extent.
+            if (crop_l < 0 || crop_t < 0 || crop_l + src_w > sw ||
+                crop_t + src_h > sh) {
+                return false;
+            }
+            sw = src_w;
+            sh = src_h;
+        }
     }
     // Shallow flat-1D view borrowing the device handle at offset 0 — a pure
     // 3D→1D reshape of the same allocation; the crop is absorbed by the
@@ -2302,6 +2303,51 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               y_plane_buf.raw_buffer(),
               cb_plane_buf.raw_buffer(),
               cr_plane_buf.raw_buffer())
+        // Scaled AND yuv420: the split family's sized-decode plane entry,
+        // ordered before the 1:1 yuv420 arm for the same reason the non-split
+        // branch orders its scaled yuv420 arm first. sw/sh are the SOURCE crop
+        // extent here and dst_w/dst_h the UNORIENTED output size, the same
+        // geometry dng_render_stage4_scaled_preavg_yuv420 receives.
+        : (yuv420_output && scaled)
+        ? dng_render_stage4_split_scaled_yuv420(
+              &src_flat,
+              sw,
+              sh,
+              src_row_stride_px,
+              crop_l,
+              crop_t,
+              src_scale,
+              orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
+              orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
+              dst_w,
+              dst_h,
+              exp_buf.raw_buffer(),
+              tone_buf.raw_buffer(),
+              gamma_buf.raw_buffer(),
+              cw_buf.raw_buffer(),
+              c2r_buf.raw_buffer(),
+              r2f_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(),
+              hs_encode_buf.raw_buffer(),
+              hs_decode_buf.raw_buffer(),
+              huesat_entry_count,
+              params.huesat_hue_div,
+              params.huesat_sat_div,
+              params.huesat_val_div,
+              params.huesat_has_table,
+              params.huesat_has_encoding,
+              look_table_buf.raw_buffer(),
+              look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer(),
+              look_entry_count,
+              params.look_hue_div,
+              params.look_sat_div,
+              params.look_val_div,
+              params.look_has_table,
+              params.look_has_encoding,
+              y_plane_buf.raw_buffer(),
+              cb_plane_buf.raw_buffer(),
+              cr_plane_buf.raw_buffer())
         : yuv420_output
         ? dng_render_stage4_split_yuv420(
               &src_flat,
@@ -2444,6 +2490,45 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  params.look_has_table,
                                  params.look_has_encoding,
                                  dst_rgba_buf.raw_buffer())
+        // Scaled RGBA8: same geometry as the scaled yuv420 arm above.
+        : scaled
+        ? dng_render_stage4_split_scaled(
+              &src_flat,
+              sw,
+              sh,
+              src_row_stride_px,
+              crop_l,
+              crop_t,
+              src_scale,
+              orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
+              orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
+              dst_w,
+              dst_h,
+              exp_buf.raw_buffer(),
+              tone_buf.raw_buffer(),
+              gamma_buf.raw_buffer(),
+              cw_buf.raw_buffer(),
+              c2r_buf.raw_buffer(),
+              r2f_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(),
+              hs_encode_buf.raw_buffer(),
+              hs_decode_buf.raw_buffer(),
+              huesat_entry_count,
+              params.huesat_hue_div,
+              params.huesat_sat_div,
+              params.huesat_val_div,
+              params.huesat_has_table,
+              params.huesat_has_encoding,
+              look_table_buf.raw_buffer(),
+              look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer(),
+              look_entry_count,
+              params.look_hue_div,
+              params.look_sat_div,
+              params.look_val_div,
+              params.look_has_table,
+              params.look_has_encoding,
+              dst_rgba_buf.raw_buffer())
         : dng_render_stage4_split(
         &src_flat,
         sw,

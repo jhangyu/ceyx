@@ -115,8 +115,8 @@ struct KernelCheck {
 //     is linked; dng_render_stage4_split is never built at all on this branch.
 //   - Vulkan (Linux/Windows/Android, DNG_STAGE4_SPLIT_KERNEL=ON):
 //     dng_render_stage4_split is linked instead; scaled_preavg is never built
-//     on this branch (sized/"scaled" decode requests fall back to CPU resample
-//     by design on the split branch -- productionization plan R1d). Both
+//     on this branch (sized decode requests are served by the split family's
+//     own dng_render_stage4_split_scaled pair). Both
 //     kernels declare the same six orient_* affine-coefficient Input<>
 //     scalars (see DngRenderStage4ScaledPreAvg / DngRenderStage4Android in
 //     native/generators/DngRenderGenerator.cpp), so the required-args check

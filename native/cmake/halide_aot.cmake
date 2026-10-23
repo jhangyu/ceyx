@@ -439,6 +439,28 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     )
     add_custom_target(dng_render_split_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT})
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT})
+
+    # The SCALED (sized decode) pair of the split family: the split
+    # counterparts of dng_render_stage4_scaled_preavg and its yuv420 sibling,
+    # built on the same box-filter definition, so a sized request stays on the
+    # device route on Vulkan instead of being refused.
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled.h
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled -f dng_render_stage4_split_scaled -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled)..."
+    )
+    add_custom_target(dng_render_split_scaled_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT})
+
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420.h
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled_yuv420 -f dng_render_stage4_split_scaled_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled, yuv420 planes)..."
+    )
+    add_custom_target(dng_render_split_scaled_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT})
 endif()
 
 # MapPolynomial AOT (Stage 2 OpcodeList2 GPU).
@@ -576,11 +598,15 @@ set(DNG_STAGE4_NONSPLIT_AOT_LIBS
 set(DNG_STAGE4_NONSPLIT_AOT_TARGETS
     dng_render_scaled_preavg_aot_target
     dng_render_scaled_preavg_yuv420_aot_target)
-# Split Stage-4 family (Vulkan): the three-channel-split kernel and its yuv420
-# sibling.
+# Split Stage-4 family (Vulkan): the three-channel-split kernel, its yuv420
+# sibling, and the scaled pair.
 set(DNG_STAGE4_SPLIT_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT})
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT})
 set(DNG_STAGE4_SPLIT_AOT_TARGETS
     dng_render_android_aot_target
-    dng_render_split_yuv420_aot_target)
+    dng_render_split_yuv420_aot_target
+    dng_render_split_scaled_aot_target
+    dng_render_split_scaled_yuv420_aot_target)
