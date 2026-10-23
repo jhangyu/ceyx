@@ -1,27 +1,33 @@
 // =============================================================================
-// [DNG-FORK R3-3] Forked copy of Halide v21.0.0 src/runtime/vulkan.cpp
+// [CEYX-FORK] Forked copy of Halide v21.0.0 src/runtime/vulkan.cpp
 // Upstream: https://github.com/halide/Halide/blob/v21.0.0/src/runtime/vulkan.cpp
 // Pristine copy: ./upstream/vulkan.cpp (diff against it for the delta).
 //
-// Purpose: VkPipelineCache cross-launch persistence. This TU is compiled into
-// the Android build (CMake option DNG_VK_PIPELINE_CACHE) and overrides the
-// entire Vulkan runtime module of halide_runtime.a via weak-symbol precedence
-// (all halide_vulkan_* entry points are weak in the generated runtime, and
-// object files precede archives on the link line). Module globals
-// (compilation_cache, cached_device, vk function pointers, ...) are weak
-// EXTERNAL symbols, so the fork and the archive share one winning copy of all
-// state — the archive's vulkan code simply becomes dead.
+// This TU IS the Halide Vulkan runtime module of every Vulkan build (Windows,
+// Linux, Android). CMake generates the Halide runtime archive for the AOT
+// target WITHOUT the vulkan feature and appends this object to it, so there
+// is exactly one Vulkan module and no symbol override (see README.md).
 //
-// Changes vs upstream (all tagged [DNG-FORK R3-3]):
-//   1. vulkan_resources.h is the patched sibling copy (pipeline-cache usage).
-//   2. halide_vulkan_device_release: flush + destroy the persistent cache
-//      before the VkDevice is destroyed.
-//   3. register_vulkan_allocation_pool constructor REMOVED in this copy: the
-//      archive's own (anonymous-namespace) constructor still runs from its
-//      .init_array and registers the shared weak-external pool; keeping a
-//      second constructor here would register the same pool twice and
-//      self-cycle the allocation-pool list.
-//   4. New extern "C" exports: dng_vk_pipeline_cache_set_path / _save /
+// Changes vs upstream (all tagged [CEYX-FORK]):
+//   1. vulkan_context.h / vulkan_memory.h / vulkan_internal.h /
+//      vulkan_resources.h are the patched sibling copies (decode lanes,
+//      allocator lock, refcounted block mapping, per-lane kernel state,
+//      pipeline-cache usage). Each header lists its own changes.
+//   2. Concurrency: halide_vulkan_acquire_context no longer holds a lock
+//      until release; thread_lock guards context creation / destruction only.
+//      Every submit goes through vk_submit_and_wait (lane queue + lane fence).
+//      No vkQueueWaitIdle remains; halide_vulkan_device_sync is a no-op
+//      because every entry point waits for its own work before returning.
+//   3. halide_vulkan_run uses the calling lane's descriptor set, pipeline and
+//      scalar-argument buffer; shared per-module objects (descriptor set
+//      layouts, pipeline layout) are created once under shader_setup_lock.
+//   4. halide_vulkan_wrap_vk_buffer builds a real region (VulkanExternalRegion)
+//      instead of storing the raw VkBuffer in buf->device, which every
+//      consumer reads as a MemoryRegion pointer. halide_vulkan_get_vk_buffer
+//      returns the VkBuffer; detach and device_free release only the wrapper.
+//   5. halide_vulkan_device_release: flush + destroy the persistent pipeline
+//      cache before the VkDevice is destroyed.
+//   6. New extern "C" exports: dng_vk_pipeline_cache_set_path / _save /
 //      _status / _loaded_bytes / _prepare (used by dng_ffi_api.cpp and
 //      dng_pipeline.cpp via weak references).
 // =============================================================================
@@ -37,11 +43,33 @@
 #include "vulkan_memory.h"
 #include "vulkan_resources.h"
 
+// [CEYX-FORK] upstream/vulkan_extensions.h includes "vulkan_internal.h" from
+// its own directory; vulkan_context.h includes this directory's copy first so
+// it owns the include guard. Fail the build if that ordering ever breaks.
+#if !defined(HALIDE_RUNTIME_VULKAN_INTERNAL_IS_CEYX_FORK)
+#error "upstream/vulkan_internal.h was included instead of the fork copy"
+#endif
+
 using namespace Halide::Runtime::Internal::Vulkan;
+
+namespace Halide {
+namespace Runtime {
+namespace Internal {
+namespace Vulkan {
+// [CEYX-FORK] Guards one-time creation of shared per-module objects in
+// halide_vulkan_run (descriptor set layouts, pipeline layout).
+WEAK halide_mutex shader_setup_lock;
+}  // namespace Vulkan
+}  // namespace Internal
+}  // namespace Runtime
+}  // namespace Halide
 
 // --------------------------------------------------------------------------
 
 extern "C" {
+
+// [CEYX-FORK] defined below; halide_vulkan_device_free forwards wrapped buffers to it
+WEAK int halide_vulkan_detach_vk_buffer(void *user_context, halide_buffer_t *buf);
 
 // --------------------------------------------------------------------------
 
@@ -57,6 +85,11 @@ extern "C" {
 //   call to halide_release_vulkan_context. halide_acquire_vulkan_context
 //   should block while a previous call (if any) has not yet been
 //   released via halide_release_vulkan_context.
+//
+// [CEYX-FORK] This implementation does NOT serialize callers: it only creates
+// the context once under thread_lock. Concurrent callers are made safe by
+// decode lanes (vulkan_context.h), the allocator mutex (vulkan_memory.h) and
+// per-lane kernel state (vulkan_resources.h).
 WEAK int halide_vulkan_acquire_context(void *user_context,
                                        halide_vulkan_memory_allocator **allocator,
                                        VkInstance *instance,
@@ -73,7 +106,8 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
     halide_debug_assert(user_context, device != nullptr);
     halide_debug_assert(user_context, queue != nullptr);
     halide_debug_assert(user_context, &thread_lock != nullptr);
-    halide_mutex_lock(&thread_lock);
+    // [CEYX-FORK] thread_lock covers creation and the snapshot only (note 2).
+    ScopedMutexLock lock(&thread_lock);
 
     // If the context has not been initialized, initialize it now.
     if ((cached_instance == nullptr) && create) {
@@ -87,7 +121,6 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
                                            &cached_messenger);
         if (error_code != halide_error_code_success) {
             debug(user_context) << "halide_vulkan_acquire_context: FAILED to create context!\n";
-            halide_mutex_unlock(&thread_lock);
             return error_code;
         }
     }
@@ -103,7 +136,7 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
 }
 
 WEAK int halide_vulkan_release_context(void *user_context, VkInstance instance, VkDevice device, VkQueue queue, VkDebugUtilsMessengerEXT messenger) {
-    halide_mutex_unlock(&thread_lock);
+    // [CEYX-FORK] Nothing to release: acquire holds no lock past its return.
     return halide_error_code_success;
 }
 
@@ -124,6 +157,11 @@ WEAK int halide_vulkan_device_free(void *user_context, halide_buffer_t *halide_b
     // including ones that have never been used with a GPU.
     if (halide_buffer->device == 0) {
         return halide_error_code_success;
+    }
+
+    // [CEYX-FORK] A wrapped buffer owns only its wrapper (note 4).
+    if (vk_external_region_of(reinterpret_cast<MemoryRegion *>(halide_buffer->device)) != nullptr) {
+        return halide_vulkan_detach_vk_buffer(user_context, halide_buffer);
     }
 
     VulkanContext ctx(user_context);
@@ -226,27 +264,9 @@ WEAK void halide_vulkan_finalize_kernels(void *user_context, void *state_ptr) {
 WEAK int halide_vulkan_device_sync(void *user_context, halide_buffer_t *) {
     debug(user_context) << "halide_vulkan_device_sync (user_context: " << user_context << ")\n";
 
-    VulkanContext ctx(user_context);
-    if (ctx.error != halide_error_code_success) {
-        error(user_context) << "Vulkan: Failed to acquire context!\n";
-        return ctx.error;
-    }
-
-#ifdef DEBUG_RUNTIME
-    uint64_t t_before = halide_current_time_ns(user_context);
-#endif
-
-    VkResult result = vkQueueWaitIdle(ctx.queue);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueWaitIdle returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_generic_error;
-    }
-
-#ifdef DEBUG_RUNTIME
-    uint64_t t_after = halide_current_time_ns(user_context);
-    debug(user_context) << "    Time: " << (t_after - t_before) / 1.0e6 << " ms\n";
-#endif
-
+    // [CEYX-FORK] Every entry point of this runtime waits on its lane fence
+    // before returning, so no work submitted by any caller is ever pending
+    // here. Waiting on a queue would only stall on other lanes' work (note 2).
     return halide_error_code_success;
 }
 
@@ -268,9 +288,13 @@ WEAK int halide_vulkan_device_release(void *user_context) {
                                                        &instance, &device, &physical_device, &queue, &queue_family_index, &messenger, false);
 
     if (acquire_status == halide_error_code_success) {
+        // [CEYX-FORK] acquire no longer holds thread_lock; hold it across the
+        // destruction so no caller can create or snapshot the context midway.
+        // Callers must be quiescent (no Halide call in flight), as before.
+        ScopedMutexLock lock(&thread_lock);
         // Destroy the context if we created it
-        if ((instance == cached_instance) && (device == cached_device)) {
-            // [DNG-FORK R3-3] Flush the persistent pipeline cache to disk and
+        if ((instance != VK_NULL_HANDLE) && (instance == cached_instance) && (device == cached_device)) {
+            // [CEYX-FORK] Flush the persistent pipeline cache to disk and
             // destroy the VkPipelineCache object before its device dies.
             dng_vkpc_on_device_release(user_context, allocator);
             destroy_status = vk_destroy_context(user_context, allocator, instance, device, physical_device, queue, messenger);
@@ -306,6 +330,10 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
         if (device_region->size >= size) {
             debug(user_context) << "Vulkan: Requested allocation for existing device memory ... using existing buffer!\n";
             return halide_error_code_success;
+        } else if (vk_external_region_of(device_region) != nullptr) {
+            // [CEYX-FORK] A wrapped buffer is never reallocated by the runtime.
+            error(user_context) << "Vulkan: Wrapped device buffer is smaller than the requested allocation!\n";
+            return halide_error_code_device_malloc_failed;
         } else {
             debug(user_context) << "Vulkan: Requested allocation of different size ... reallocating buffer!\n";
             if (halide_can_reuse_device_allocations(user_context)) {
@@ -378,7 +406,11 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
         return cmds.error_code;
     }
 
-    int error_code = vk_clear_device_buffer(user_context, ctx.allocator, cmds.command_buffer, ctx.queue, *device_buffer);
+    // [CEYX-FORK] record the fill, then submit it on this call's lane
+    int error_code = vk_clear_device_buffer(user_context, ctx.allocator, cmds.command_buffer, *device_buffer);
+    if (error_code == halide_error_code_success) {
+        error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    }
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to clear device buffer!\n";
     }
@@ -539,30 +571,9 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
         return halide_error_code_device_buffer_copy_failed;
     }
 
-    //// 13. Submit the command buffer to our command queue
-    VkSubmitInfo submit_info =
-        {
-            VK_STRUCTURE_TYPE_SUBMIT_INFO,  // struct type
-            nullptr,                        // pointer to struct extending this
-            0,                              // wait semaphore count
-            nullptr,                        // semaphores
-            nullptr,                        // pipeline stages where semaphore waits occur
-            1,                              // how many command buffers to execute
-            &(cmds.command_buffer),         // the command buffers
-            0,                              // number of semaphores to signal
-            nullptr                         // the semaphores to signal
-        };
-
-    result = vkQueueSubmit(ctx.queue, 1, &submit_info, VK_NULL_HANDLE);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueSubmit returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_device_buffer_copy_failed;
-    }
-
-    //// 14. Wait until the queue is done with the command buffer
-    result = vkQueueWaitIdle(ctx.queue);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueWaitIdle returned " << vk_get_error_name(result) << "\n";
+    //// 13-14. [CEYX-FORK] Submit on this call's lane and wait for it
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    if (error_code != halide_error_code_success) {
         return halide_error_code_device_buffer_copy_failed;
     }
 
@@ -708,30 +719,9 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
         return result;
     }
 
-    //// 13. Submit the command buffer to our command queue
-    VkSubmitInfo submit_info =
-        {
-            VK_STRUCTURE_TYPE_SUBMIT_INFO,  // struct type
-            nullptr,                        // pointer to struct extending this
-            0,                              // wait semaphore count
-            nullptr,                        // semaphores
-            nullptr,                        // pipeline stages where semaphore waits occur
-            1,                              // how many command buffers to execute
-            &(cmds.command_buffer),         // the command buffers
-            0,                              // number of semaphores to signal
-            nullptr                         // the semaphores to signal
-        };
-
-    result = vkQueueSubmit(ctx.queue, 1, &submit_info, VK_NULL_HANDLE);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueSubmit returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_copy_to_device_failed;
-    }
-
-    //// 14. Wait until the queue is done with the command buffer
-    result = vkQueueWaitIdle(ctx.queue);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueWaitIdle returned " << vk_get_error_name(result) << "\n";
+    //// 13-14. [CEYX-FORK] Submit on this call's lane and wait for it
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    if (error_code != halide_error_code_success) {
         return halide_error_code_copy_to_device_failed;
     }
 
@@ -822,16 +812,8 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
         MemoryRegion *src_buffer_region = nullptr;
         MemoryRegion *dst_buffer_region = nullptr;
 
-        //// wait until the queue is done with the command buffer
-        VkResult wait_result = vkQueueWaitIdle(ctx.queue);
-        if (wait_result != VK_SUCCESS) {
-            error(user_context) << "Vulkan: vkQueueWaitIdle returned " << vk_get_error_name(wait_result) << "\n";
-            if (to_host) {
-                return halide_error_code_copy_to_host_failed;
-            } else {
-                return halide_error_code_copy_to_device_failed;
-            }
-        }
+        // [CEYX-FORK] No pre-copy queue wait: every earlier call on any lane
+        // already waited for its own work before returning (note 2).
 
         int error_code = halide_error_code_success;
         if (!from_host && !to_host) {
@@ -995,31 +977,14 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
             }
         }
 
-        //// submit the command buffer to our command queue
-        VkSubmitInfo submit_info =
-            {
-                VK_STRUCTURE_TYPE_SUBMIT_INFO,  // struct type
-                nullptr,                        // pointer to struct extending this
-                0,                              // wait semaphore count
-                nullptr,                        // semaphores
-                nullptr,                        // pipeline stages where semaphore waits occur
-                1,                              // how many command buffers to execute
-                &(cmds.command_buffer),         // the command buffers
-                0,                              // number of semaphores to signal
-                nullptr                         // the semaphores to signal
-            };
-
-        result = vkQueueSubmit(ctx.queue, 1, &submit_info, VK_NULL_HANDLE);
-        if (result != VK_SUCCESS) {
-            error(user_context) << "vkQueueSubmit returned " << vk_get_error_name(result) << "\n";
-            return result;
-        }
-
-        //// wait until the queue is done with the command buffer
-        result = vkQueueWaitIdle(ctx.queue);
-        if (result != VK_SUCCESS) {
-            error(user_context) << "vkQueueWaitIdle returned " << vk_get_error_name(result) << "\n";
-            return result;
+        //// [CEYX-FORK] submit on this call's lane and wait for it
+        error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+        if (error_code != halide_error_code_success) {
+            if (to_host) {
+                return halide_error_code_copy_to_host_failed;
+            } else {
+                return halide_error_code_copy_to_device_failed;
+            }
         }
 
         if (!from_host && to_host) {
@@ -1215,6 +1180,8 @@ WEAK int halide_vulkan_run(void *user_context,
     }
 
     int error_code = halide_error_code_success;
+    // [CEYX-FORK] Shared per-module objects are created once, under a lock (note 3).
+    halide_mutex_lock(&shader_setup_lock);
     if (shader_module->pipeline_layout == VK_NULL_HANDLE) {
 
         // 2a. Create all descriptor set layouts
@@ -1225,6 +1192,7 @@ WEAK int halide_vulkan_run(void *user_context,
                 debug(user_context) << " creating descriptor set layout [" << n << "] " << shader_module->shader_bindings[n].entry_point_name << "\n";
                 error_code = vk_create_descriptor_set_layout(user_context, ctx.allocator, uniform_buffer_count, storage_buffer_count, &(shader_module->descriptor_set_layouts[n]));
                 if (error_code != halide_error_code_success) {
+                    halide_mutex_unlock(&shader_setup_lock);
                     error(user_context) << "Vulkan: Failed to create descriptor set layout!\n";
                     return error_code;
                 }
@@ -1234,9 +1202,17 @@ WEAK int halide_vulkan_run(void *user_context,
         // 2b. Create the pipeline layout
         error_code = vk_create_pipeline_layout(user_context, ctx.allocator, shader_module->shader_count, shader_module->descriptor_set_layouts, &(shader_module->pipeline_layout));
         if (error_code != halide_error_code_success) {
+            halide_mutex_unlock(&shader_setup_lock);
             error(user_context) << "Vulkan: Failed to create pipeline layout!\n";
             return error_code;
         }
+    }
+    halide_mutex_unlock(&shader_setup_lock);
+
+    // [CEYX-FORK] Everything below runs on this call's lane state only (note 3).
+    if (ctx.lane == nullptr) {
+        error(user_context) << "Vulkan: Unable to run ... no decode lane bound to the context!\n";
+        return halide_error_code_internal_error;
     }
 
     VulkanDispatchData dispatch_data = {};
@@ -1249,16 +1225,17 @@ WEAK int halide_vulkan_run(void *user_context,
     dispatch_data.local_size[2] = threadsZ;
 
     VulkanShaderBinding *entry_point_binding = (shader_module->shader_bindings + entry_point_index);
+    VulkanLaneBinding *lane_binding = &(entry_point_binding->lane_bindings[ctx.lane->index]);
 
     // 2c. Setup the compute pipeline (eg override any specializations for shared mem or workgroup size)
-    error_code = vk_setup_compute_pipeline(user_context, ctx.allocator, entry_point_binding, &dispatch_data, shader_module->shader_module, shader_module->pipeline_layout, &(entry_point_binding->compute_pipeline));
+    error_code = vk_setup_compute_pipeline(user_context, ctx.allocator, entry_point_binding, &dispatch_data, shader_module->shader_module, shader_module->pipeline_layout, &(lane_binding->compute_pipeline));
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to setup compute pipeline!\n";
         return error_code;
     }
 
     // 2d. Create a descriptor set
-    if (entry_point_binding->descriptor_set == VK_NULL_HANDLE) {
+    if (lane_binding->descriptor_set == VK_NULL_HANDLE) {
 
         // Construct a descriptor pool
         //
@@ -1267,14 +1244,14 @@ WEAK int halide_vulkan_run(void *user_context,
 
         uint32_t uniform_buffer_count = entry_point_binding->uniform_buffer_count;
         uint32_t storage_buffer_count = entry_point_binding->storage_buffer_count;
-        error_code = vk_create_descriptor_pool(user_context, ctx.allocator, uniform_buffer_count, storage_buffer_count, &(entry_point_binding->descriptor_pool));
+        error_code = vk_create_descriptor_pool(user_context, ctx.allocator, uniform_buffer_count, storage_buffer_count, &(lane_binding->descriptor_pool));
         if (error_code != halide_error_code_success) {
             error(user_context) << "Vulkan: Unable to create shader module ... failed to create descriptor pool!\n";
             return error_code;
         }
 
         // Create the descriptor set
-        error_code = vk_create_descriptor_set(user_context, ctx.allocator, shader_module->descriptor_set_layouts[entry_point_index], entry_point_binding->descriptor_pool, &(entry_point_binding->descriptor_set));
+        error_code = vk_create_descriptor_set(user_context, ctx.allocator, shader_module->descriptor_set_layouts[entry_point_index], lane_binding->descriptor_pool, &(lane_binding->descriptor_set));
         if (error_code != halide_error_code_success) {
             error(user_context) << "Vulkan: Unable to create shader module ... failed to create descriptor set!\n";
             return error_code;
@@ -1282,11 +1259,11 @@ WEAK int halide_vulkan_run(void *user_context,
     }
 
     // 3a. Create a buffer for the scalar parameters
-    if ((entry_point_binding->args_region == nullptr) && entry_point_binding->uniform_buffer_count) {
+    if ((lane_binding->args_region == nullptr) && entry_point_binding->uniform_buffer_count) {
         size_t scalar_buffer_size = vk_estimate_scalar_uniform_buffer_size(user_context, arg_sizes, args, arg_is_buffer);
         if (scalar_buffer_size > 0) {
-            entry_point_binding->args_region = vk_create_scalar_uniform_buffer(user_context, ctx.allocator, scalar_buffer_size);
-            if (entry_point_binding->args_region == nullptr) {
+            lane_binding->args_region = vk_create_scalar_uniform_buffer(user_context, ctx.allocator, scalar_buffer_size);
+            if (lane_binding->args_region == nullptr) {
                 error(user_context) << "Vulkan: Failed to create scalar uniform buffer!\n";
                 return halide_error_code_out_of_memory;
             }
@@ -1295,14 +1272,14 @@ WEAK int halide_vulkan_run(void *user_context,
 
     // 3b. Update uniform buffer with scalar parameters
     VkBuffer *args_buffer = nullptr;
-    if ((entry_point_binding->args_region != nullptr) && entry_point_binding->uniform_buffer_count) {
-        error_code = vk_update_scalar_uniform_buffer(user_context, ctx.allocator, entry_point_binding->args_region, arg_sizes, args, arg_is_buffer);
+    if ((lane_binding->args_region != nullptr) && entry_point_binding->uniform_buffer_count) {
+        error_code = vk_update_scalar_uniform_buffer(user_context, ctx.allocator, lane_binding->args_region, arg_sizes, args, arg_is_buffer);
         if (error_code != halide_error_code_success) {
             error(user_context) << "Vulkan: Failed to update scalar uniform buffer!\n";
             return error_code;
         }
 
-        args_buffer = reinterpret_cast<VkBuffer *>(entry_point_binding->args_region->handle);
+        args_buffer = reinterpret_cast<VkBuffer *>(lane_binding->args_region->handle);
         if (args_buffer == nullptr) {
             error(user_context) << "Vulkan: Failed to retrieve scalar args buffer for device memory!\n";
             return halide_error_code_internal_error;
@@ -1310,7 +1287,7 @@ WEAK int halide_vulkan_run(void *user_context,
     }
 
     // 3c. Update buffer bindings for descriptor set
-    error_code = vk_update_descriptor_set(user_context, ctx.allocator, args_buffer, entry_point_binding->uniform_buffer_count, entry_point_binding->storage_buffer_count, arg_sizes, args, arg_is_buffer, entry_point_binding->descriptor_set);
+    error_code = vk_update_descriptor_set(user_context, ctx.allocator, args_buffer, entry_point_binding->uniform_buffer_count, entry_point_binding->storage_buffer_count, arg_sizes, args, arg_is_buffer, lane_binding->descriptor_set);
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to update descriptor set!\n";
         return error_code;
@@ -1326,9 +1303,9 @@ WEAK int halide_vulkan_run(void *user_context,
     // 5. Fill the command buffer
     error_code = vk_fill_command_buffer_with_dispatch_call(user_context,
                                                            ctx.device, cmds.command_buffer,
-                                                           entry_point_binding->compute_pipeline,
+                                                           lane_binding->compute_pipeline,
                                                            shader_module->pipeline_layout,
-                                                           entry_point_binding->descriptor_set,
+                                                           lane_binding->descriptor_set,
                                                            entry_point_index,
                                                            blocksX, blocksY, blocksZ);
     if (error_code != halide_error_code_success) {
@@ -1336,18 +1313,11 @@ WEAK int halide_vulkan_run(void *user_context,
         return error_code;
     }
 
-    // 6. Submit the command buffer to our command queue
-    error_code = vk_submit_command_buffer(user_context, ctx.queue, cmds.command_buffer);
+    // 6-7. [CEYX-FORK] Submit on this call's lane and wait for exactly this work
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
     if (error_code != halide_error_code_success) {
-        error(user_context) << "Vulkan: Failed to fill submit command buffer!\n";
+        error(user_context) << "Vulkan: Failed to submit command buffer!\n";
         return error_code;
-    }
-
-    // 7. Wait until the queue is done with the command buffer
-    VkResult result = vkQueueWaitIdle(ctx.queue);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueWaitIdle returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_generic_error;
     }
 
 #ifdef DEBUG_RUNTIME
@@ -1372,13 +1342,35 @@ WEAK int halide_vulkan_device_and_host_free(void *user_context, struct halide_bu
     return halide_default_device_and_host_free(user_context, buf, &vulkan_device_interface);
 }
 
+// [CEYX-FORK] Registers an externally created VkBuffer as this buffer's device
+// allocation (note 4). The VkBuffer must cover buf->size_in_bytes() bytes from
+// its start, stay alive until detach, and come from the runtime's VkDevice
+// (halide_vulkan_acquire_context). The runtime never frees it.
 WEAK int halide_vulkan_wrap_vk_buffer(void *user_context, struct halide_buffer_t *buf, uint64_t vk_buffer) {
     halide_debug_assert(user_context, buf->device == 0);
     if (buf->device != 0) {
         error(user_context) << "Vulkan: Unable to wrap buffer ... invalid device pointer!\n";
         return halide_error_code_device_wrap_native_failed;
     }
-    buf->device = vk_buffer;
+    if (vk_buffer == 0) {
+        error(user_context) << "Vulkan: Unable to wrap buffer ... null VkBuffer!\n";
+        return halide_error_code_device_wrap_native_failed;
+    }
+    VulkanExternalRegion *external = (VulkanExternalRegion *)halide_malloc(user_context, sizeof(VulkanExternalRegion));
+    if (external == nullptr) {
+        error(user_context) << "Vulkan: Unable to wrap buffer ... out of memory!\n";
+        return halide_error_code_out_of_memory;
+    }
+    memset(external, 0, sizeof(VulkanExternalRegion));
+    external->buffer = (VkBuffer)vk_buffer;
+    MemoryRegion *region = &(external->block_region.memory);
+    region->handle = (void *)&(external->buffer);
+    region->offset = 0;
+    region->size = buf->size_in_bytes();
+    region->is_owner = true;
+    region->dedicated = true;
+    external->block_region.block_ptr = nullptr;  // marks the region as external
+    buf->device = (uint64_t)region;
     buf->device_interface = &vulkan_device_interface;
     buf->device_interface->impl->use_module();
     return halide_error_code_success;
@@ -1392,18 +1384,33 @@ WEAK int halide_vulkan_detach_vk_buffer(void *user_context, halide_buffer_t *buf
         error(user_context) << "Vulkan: Unable to detach buffer ... invalid device interface!\n";
         return halide_error_code_incompatible_device_interface;
     }
+    // [CEYX-FORK] Only buffers created by halide_vulkan_wrap_vk_buffer can be detached.
+    VulkanExternalRegion *external = vk_external_region_of(reinterpret_cast<MemoryRegion *>(buf->device));
+    if (external == nullptr) {
+        error(user_context) << "Vulkan: Unable to detach buffer ... buffer was not wrapped!\n";
+        return halide_error_code_device_detach_native_failed;
+    }
+    halide_free(user_context, external);
     buf->device = 0;
     buf->device_interface->impl->release_module();
     buf->device_interface = nullptr;
     return halide_error_code_success;
 }
 
+// [CEYX-FORK] Returns the VkBuffer backing the buffer (wrapped or runtime
+// allocated), not the internal region pointer. Byte offset of a crop inside
+// that VkBuffer is not reported.
 WEAK uintptr_t halide_vulkan_get_vk_buffer(void *user_context, halide_buffer_t *buf) {
     if (buf->device == 0) {
         return 0;
     }
     halide_debug_assert(user_context, buf->device_interface == &vulkan_device_interface);
-    return (uintptr_t)buf->device;
+    MemoryRegion *region = reinterpret_cast<MemoryRegion *>(buf->device);
+    MemoryRegion *owner = region->is_owner ? region : reinterpret_cast<MemoryRegion *>(region->handle);
+    if ((owner == nullptr) || (owner->handle == nullptr)) {
+        return 0;
+    }
+    return (uintptr_t)(*reinterpret_cast<VkBuffer *>(owner->handle));
 }
 
 WEAK const struct halide_device_interface_t *halide_vulkan_device_interface() {
@@ -1430,7 +1437,7 @@ WEAK int halide_vulkan_release_unused_device_allocations(void *user_context) {
     return halide_error_code_success;
 }
 
-// [DNG-FORK R3-3] FFI-facing pipeline-cache controls. New strong symbols (not
+// [CEYX-FORK] FFI-facing pipeline-cache controls. New strong symbols (not
 // present upstream); dng_ffi_api.cpp references them as weak imports so
 // builds without this fork TU (macOS, or DNG_VK_PIPELINE_CACHE=OFF) still link.
 
@@ -1487,7 +1494,7 @@ int64_t dng_vk_pipeline_cache_loaded_bytes(void) {
     return (int64_t)dng_vkpc_loaded_bytes;
 }
 
-// [DNG-FORK R3-3 Option B] Eagerly create the Vulkan context (if needed) and
+// [CEYX-FORK] Eagerly create the Vulkan context (if needed) and
 // the persistent VkPipelineCache object, so callers can query a meaningful
 // cross-launch HIT status (bit 4) BEFORE any dispatch — the cache object is
 // otherwise created lazily at first pipeline creation. Used by the warmup
@@ -1516,13 +1523,12 @@ int dng_vk_pipeline_cache_prepare(void) {
 
 namespace {
 
-// [DNG-FORK R3-3] Upstream defines an anonymous-namespace
-// __attribute__((constructor)) register_vulkan_allocation_pool() here. It is
-// intentionally OMITTED in this fork copy: the halide_runtime.a archive's own
-// local constructor still runs from its .init_array and registers the shared
-// weak-external vulkan_allocation_pool (whose release_unused pointer resolves
-// to this TU's halide_vulkan_release_unused_device_allocations override). A
-// second registration would set pool->next = pool and hang every pool walk.
+// The Halide runtime archive is generated without the vulkan feature, so this
+// TU is the only place the Vulkan allocation pool is registered.
+WEAK __attribute__((constructor)) void register_vulkan_allocation_pool() {
+    vulkan_allocation_pool.release_unused = &halide_vulkan_release_unused_device_allocations;
+    halide_register_device_allocation_pool(&vulkan_allocation_pool);
+}
 
 WEAK __attribute__((destructor)) void halide_vulkan_cleanup() {
     // NOTE: In some cases, we've observed the NVIDIA driver causing a segfault

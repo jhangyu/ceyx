@@ -119,13 +119,6 @@ set(DNG_PREBUILT_AOT_DIR "" CACHE PATH
 set(DNG_AOT_TARGET_OVERRIDE "" CACHE STRING
     "Override AOT target string (e.g. arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query)")
 
-# Halide Vulkan runtime fork with VkPipelineCache cross-launch
-# persistence (Android only). OFF = stock runtime, feature cleanly absent.
-# See native/halide_runtime_fork/README.md.
-option(DNG_VK_PIPELINE_CACHE
-       "Fork the Halide Vulkan runtime to persist VkPipelineCache across launches (Android only; OFF = stock runtime)"
-       ON)
-
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pipeline.cmake)
 
 # =============================================================================

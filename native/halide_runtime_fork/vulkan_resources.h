@@ -2,21 +2,30 @@
 #define HALIDE_RUNTIME_VULKAN_RESOURCES_H
 
 // =============================================================================
-// [DNG-FORK R3-3] Forked copy of Halide v21.0.0 src/runtime/vulkan_resources.h
+// [CEYX-FORK] Forked copy of Halide v21.0.0 src/runtime/vulkan_resources.h
 // Upstream: https://github.com/halide/Halide/blob/v21.0.0/src/runtime/vulkan_resources.h
 // Pristine copy: ./upstream/vulkan_resources.h (diff against it for the delta).
-// Changes (all tagged [DNG-FORK R3-3]):
+// Changes (all tagged [CEYX-FORK]):
 //   1. Include dng_vk_pipeline_cache_persist.h (persistence logic lives there).
 //   2. vk_create_compute_pipeline: use the persistent VkPipelineCache instead
 //      of VK_NULL_HANDLE; on failure with a cache, retry cacheless (cache I/O
 //      or driver rejection must never fail a decode); mark cache dirty on
 //      successful creation.
+//   3. Per-lane kernel state. The descriptor pool, descriptor set, compute
+//      pipeline and scalar-argument buffer of each entry point exist once per
+//      decode lane (VulkanShaderBinding::lane_bindings), because halide_vulkan_run
+//      rewrites them on every call and lanes run concurrently. Destroyed per
+//      lane with the shader module.
+//   4. vk_setup_compute_pipeline writes the pipeline it is given (the caller's
+//      lane slot) instead of the shared binding field.
+//   5. vk_submit_command_buffer removed (submits go through vk_submit_and_wait).
 // =============================================================================
 
+#include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
 #include "vulkan_internal.h"
 #include "vulkan_memory.h"
 
-// [DNG-FORK R3-3] persistence logic (must follow vulkan_memory.h).
+// [CEYX-FORK] persistence logic (must follow vulkan_memory.h).
 #include "dng_vk_pipeline_cache_persist.h"
 
 // --------------------------------------------------------------------------
@@ -54,13 +63,19 @@ struct VulkanSharedMemoryAllocation {
     const char *variable_name = nullptr;
 };
 
+// [CEYX-FORK] Kernel state one decode lane rewrites on every run (note 3).
+struct VulkanLaneBinding {
+    VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+    VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
+    VkPipeline compute_pipeline = VK_NULL_HANDLE;
+    MemoryRegion *args_region = nullptr;
+};
+
 // Entry point metadata for shader modules
 struct VulkanShaderBinding {
     char *entry_point_name = nullptr;
     VulkanDispatchData dispatch_data = {};
-    VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
-    VkDescriptorSet descriptor_set = VK_NULL_HANDLE;
-    VkPipeline compute_pipeline = VK_NULL_HANDLE;
+    VulkanLaneBinding lane_bindings[vulkan_maximum_lane_count];  // [CEYX-FORK] indexed by VulkanLane::index
     uint32_t uniform_buffer_count = 0;
     uint32_t storage_buffer_count = 0;
     uint32_t specialization_constants_count = 0;
@@ -68,7 +83,6 @@ struct VulkanShaderBinding {
     VulkanSpecializationConstant *specialization_constants = nullptr;
     VulkanSharedMemoryAllocation *shared_memory_allocations = nullptr;
     uint32_t bindings_count = 0;
-    MemoryRegion *args_region = nullptr;
 };
 
 // Compiled shader module and associated bindings
@@ -264,34 +278,7 @@ int vk_fill_command_buffer_with_dispatch_call(void *user_context,
     return halide_error_code_success;
 }
 
-int vk_submit_command_buffer(void *user_context, VkQueue queue, VkCommandBuffer command_buffer) {
-#ifdef DEBUG_RUNTIME
-    debug(user_context)
-        << " vk_submit_command_buffer (user_context: " << user_context << ", "
-        << "queue: " << (void *)queue << ", "
-        << "command_buffer: " << (void *)command_buffer << ")\n";
-#endif
-
-    VkSubmitInfo submit_info =
-        {
-            VK_STRUCTURE_TYPE_SUBMIT_INFO,  // struct type
-            nullptr,                        // pointer to struct extending this
-            0,                              // wait semaphore count
-            nullptr,                        // semaphores
-            nullptr,                        // pipeline stages where semaphore waits occur
-            1,                              // how many command buffers to execute
-            &command_buffer,                // the command buffers
-            0,                              // number of semaphores to signal
-            nullptr                         // the semaphores to signal
-        };
-
-    VkResult result = vkQueueSubmit(queue, 1, &submit_info, VK_NULL_HANDLE);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkQueueSubmit returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_generic_error;
-    }
-    return halide_error_code_success;
-}
+// [CEYX-FORK] vk_submit_command_buffer removed (note 5).
 
 // --
 
@@ -891,13 +878,13 @@ int vk_create_compute_pipeline(void *user_context,
             0                 // base pipeline index for derived pipeline
         };
 
-    // [DNG-FORK R3-3] Use the persistent pipeline cache when enabled.
+    // [CEYX-FORK] Use the persistent pipeline cache when enabled.
     // dng_vkpc_acquire returns VK_NULL_HANDLE whenever the feature is
     // disabled or unavailable, which reproduces upstream behavior exactly.
     VkPipelineCache dng_pipeline_cache = dng_vkpc_acquire(user_context, allocator);
     VkResult result = vkCreateComputePipelines(allocator->current_device(), dng_pipeline_cache, 1, &compute_pipeline_info, allocator->callbacks(), compute_pipeline);
     if ((result != VK_SUCCESS) && (dng_pipeline_cache != VK_NULL_HANDLE)) {
-        // [DNG-FORK R3-3] Red line: the cache must never fail a decode —
+        // [CEYX-FORK] Red line: the cache must never fail a decode —
         // retry exactly as upstream would have called it.
         result = vkCreateComputePipelines(allocator->current_device(), VK_NULL_HANDLE, 1, &compute_pipeline_info, allocator->callbacks(), compute_pipeline);
     }
@@ -906,7 +893,7 @@ int vk_create_compute_pipeline(void *user_context,
         return halide_error_code_generic_error;
     }
     if (dng_pipeline_cache != VK_NULL_HANDLE) {
-        // [DNG-FORK R3-3] New pipeline state may have been added to the cache.
+        // [CEYX-FORK] New pipeline state may have been added to the cache.
         dng_vkpc_mark_dirty();
     }
 
@@ -1075,16 +1062,17 @@ int vk_setup_compute_pipeline(void *user_context,
         specialization_info.pData = dispatch_constant_values;
 
         // Recreate the pipeline with the requested shared memory allocation
-        if (shader_bindings->compute_pipeline) {
-            int error_code = vk_destroy_compute_pipeline(user_context, allocator, shader_bindings->compute_pipeline);
+        // [CEYX-FORK] `compute_pipeline` is the caller's lane slot (note 4).
+        if (*compute_pipeline) {
+            int error_code = vk_destroy_compute_pipeline(user_context, allocator, *compute_pipeline);
             if (error_code != halide_error_code_success) {
                 error(user_context) << "Vulkan: Failed to destroy compute pipeline!\n";
                 return halide_error_code_generic_error;
             }
-            shader_bindings->compute_pipeline = VK_NULL_HANDLE;
+            *compute_pipeline = VK_NULL_HANDLE;
         }
 
-        int error_code = vk_create_compute_pipeline(user_context, allocator, entry_point_name, shader_module, pipeline_layout, &specialization_info, &(shader_bindings->compute_pipeline));
+        int error_code = vk_create_compute_pipeline(user_context, allocator, entry_point_name, shader_module, pipeline_layout, &specialization_info, compute_pipeline);
         if (error_code != halide_error_code_success) {
             error(user_context) << "Vulkan: Failed to create compute pipeline!\n";
             return error_code;
@@ -1093,8 +1081,8 @@ int vk_setup_compute_pipeline(void *user_context,
     } else {
 
         // Construct and re-use the fixed pipeline
-        if (shader_bindings->compute_pipeline == VK_NULL_HANDLE) {
-            int error_code = vk_create_compute_pipeline(user_context, allocator, entry_point_name, shader_module, pipeline_layout, nullptr, &(shader_bindings->compute_pipeline));
+        if (*compute_pipeline == VK_NULL_HANDLE) {
+            int error_code = vk_create_compute_pipeline(user_context, allocator, entry_point_name, shader_module, pipeline_layout, nullptr, compute_pipeline);
             if (error_code != halide_error_code_success) {
                 error(user_context) << "Vulkan: Failed to create compute pipeline!\n";
                 return error_code;
@@ -1675,15 +1663,25 @@ void vk_destroy_compiled_shader_module(VulkanCompiledShaderModule *shader_module
             } else {
                 debug(user_context) << "<unknown entry point>\n";
             }
-            if (shader_module->shader_bindings[n].args_region) {
-                debug(user_context) << "  destroying shader binding args regions [" << n << "]\n";
-                vk_destroy_scalar_uniform_buffer(user_context, allocator, shader_module->shader_bindings[n].args_region);
-                shader_module->shader_bindings[n].args_region = nullptr;
-            }
-            if (shader_module->shader_bindings[n].descriptor_pool) {
-                debug(user_context) << "  destroying shader binding descriptor pool [" << n << "]\n";
-                vk_destroy_descriptor_pool(user_context, allocator, shader_module->shader_bindings[n].descriptor_pool);
-                shader_module->shader_bindings[n].descriptor_pool = VK_NULL_HANDLE;
+            // [CEYX-FORK] per-lane state (note 3)
+            for (uint32_t lane_index = 0; lane_index < vulkan_maximum_lane_count; lane_index++) {
+                VulkanLaneBinding &lane_binding = shader_module->shader_bindings[n].lane_bindings[lane_index];
+                if (lane_binding.args_region) {
+                    debug(user_context) << "  destroying shader binding args region [" << n << "] lane " << lane_index << "\n";
+                    vk_destroy_scalar_uniform_buffer(user_context, allocator, lane_binding.args_region);
+                    lane_binding.args_region = nullptr;
+                }
+                if (lane_binding.descriptor_pool) {
+                    debug(user_context) << "  destroying shader binding descriptor pool [" << n << "] lane " << lane_index << "\n";
+                    vk_destroy_descriptor_pool(user_context, allocator, lane_binding.descriptor_pool);
+                    lane_binding.descriptor_pool = VK_NULL_HANDLE;
+                    lane_binding.descriptor_set = VK_NULL_HANDLE;
+                }
+                if (lane_binding.compute_pipeline) {
+                    debug(user_context) << "  destroying shader binding compute pipeline [" << n << "] lane " << lane_index << "\n";
+                    vk_destroy_compute_pipeline(user_context, allocator, lane_binding.compute_pipeline);
+                    lane_binding.compute_pipeline = VK_NULL_HANDLE;
+                }
             }
             if (shader_module->shader_bindings[n].specialization_constants) {
                 debug(user_context) << "  destroying shader binding specialization constants [" << n << "]\n";
@@ -1694,11 +1692,6 @@ void vk_destroy_compiled_shader_module(VulkanCompiledShaderModule *shader_module
                 debug(user_context) << "  destroying shader binding shared memory allocations [" << n << "]\n";
                 vk_host_free(user_context, shader_module->shader_bindings[n].shared_memory_allocations, allocator->callbacks());
                 shader_module->shader_bindings[n].shared_memory_allocations = nullptr;
-            }
-            if (shader_module->shader_bindings[n].compute_pipeline) {
-                debug(user_context) << "  destroying shader binding compute pipeline [" << n << "]\n";
-                vk_destroy_compute_pipeline(user_context, allocator, shader_module->shader_bindings[n].compute_pipeline);
-                shader_module->shader_bindings[n].compute_pipeline = VK_NULL_HANDLE;
             }
         }
         vk_host_free(user_context, shader_module->shader_bindings, allocator->callbacks());

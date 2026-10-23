@@ -135,9 +135,9 @@ target_include_directories(test_stage4_oriented PRIVATE
     ${HALIDE_OUTPUT_DIR}
     ${HALIDE_DIR}/include)
 if(DNG_USE_LIBJPEG)
-    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
+    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
 else()
-    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+    target_link_libraries(test_stage4_oriented dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 endif()
 if(NOT DNG_STAGE4_SPLIT_KERNEL)
     target_link_libraries(test_stage4_oriented ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
@@ -254,7 +254,7 @@ if(APPLE)
         ${HALIDE_DIR}/include)
     target_link_libraries(test_metal_api_gate
         Halide::Halide
-        ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+        halide_runtime
         ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
         ${COREFOUNDATION_LIBRARY}
         ${CORESERVICES_LIBRARY}
@@ -369,7 +369,7 @@ target_include_directories(test_sized_decode PRIVATE
 target_link_libraries(test_sized_decode
     dng_sdk
     Halide::Halide
-    ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+    halide_runtime
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
@@ -436,7 +436,7 @@ target_include_directories(test_cfa_phase PRIVATE
     ${HALIDE_OUTPUT_DIR}
     ${HALIDE_DIR}/include)
 # dng_sdk: the resolver case feeds dng_resolve_cfa_phase a synthetic dng_mosaic_info.
-target_link_libraries(test_cfa_phase dng_sdk Halide::Halide ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
+target_link_libraries(test_cfa_phase dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
 add_dependencies(test_cfa_phase halide_runtime_target)
 add_dependencies(test_cfa_phase dng_demosaic_aot_target)
 if(APPLE)
@@ -461,7 +461,7 @@ add_dependencies(test_raw_bayer_kernel raw_bayer_demosaic_aot_target
                  raw_xtrans_demosaic_aot_target
                  raw_linear_rgb_normalize_aot_target halide_runtime_target)
 target_link_libraries(test_raw_bayer_kernel
-    ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+    halide_runtime
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
@@ -486,7 +486,7 @@ add_dependencies(test_raw_xtrans_kernel raw_xtrans_demosaic_aot_target
                  raw_bayer_demosaic_aot_target
                  raw_linear_rgb_normalize_aot_target halide_runtime_target)
 target_link_libraries(test_raw_xtrans_kernel
-    ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+    halide_runtime
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
@@ -508,7 +508,7 @@ add_dependencies(test_raw_linear_rgb_kernel raw_linear_rgb_normalize_aot_target
                  raw_bayer_demosaic_aot_target raw_xtrans_demosaic_aot_target
                  halide_runtime_target)
 target_link_libraries(test_raw_linear_rgb_kernel
-    ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+    halide_runtime
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})

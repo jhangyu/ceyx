@@ -102,6 +102,18 @@ else()
 endif()
 message(STATUS "Halide AOT lib extension: ${DNG_AOT_LIB_EXT}; Stage4 split kernel: ${DNG_STAGE4_SPLIT_KERNEL}")
 
+# Halide runtime: generated for the AOT target minus its Vulkan features, so
+# the generated runtime carries no Vulkan module; the `halide_runtime` library
+# (below, after the AOT commands) supplies the single Vulkan module from
+# native/halide_runtime_fork whenever the AOT target uses the Vulkan backend.
+# Selected by the AOT target's backend, like DNG_STAGE4_SPLIT_KERNEL above.
+string(REGEX REPLACE "-(vulkan|vk_int8|vk_int16|vk_int64)" "" DNG_HALIDE_RUNTIME_AOT_TARGET "${AOT_TARGET}")
+if(AOT_TARGET MATCHES "windows")
+    set(DNG_HALIDE_RUNTIME_OBJECT ${HALIDE_OUTPUT_DIR}/halide_runtime.obj)
+else()
+    set(DNG_HALIDE_RUNTIME_OBJECT ${HALIDE_OUTPUT_DIR}/halide_runtime.o)
+endif()
+
 # Single source of truth for the Stage4 kernel-variant macro (2026-10-02):
 # every native TU (the library and every test target) sees
 # DNG_STAGE4_SPLIT_KERNEL=1 exactly when this variable is ON -- the same
@@ -149,14 +161,17 @@ set(DNG_AOT_DECLARED_OUTPUTS "")
 
 # W6 M-4: Standalone Halide runtime replaces legacy dng_pipeline.a runtime anchor.
 # Any generator binary can emit the runtime via `-r`; we use dng_demosaic_generator.
+# Emitted as an object (DNG_HALIDE_RUNTIME_OBJECT) for the runtime target
+# without its Vulkan module; the `halide_runtime` library below adds the forked
+# Vulkan module (native/halide_runtime_fork/README.md).
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
-    COMMAND dng_demosaic_generator -r halide_runtime -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}
+    OUTPUT ${DNG_HALIDE_RUNTIME_OBJECT}
+    COMMAND dng_demosaic_generator -r halide_runtime -e object -o ${HALIDE_OUTPUT_DIR} target=${DNG_HALIDE_RUNTIME_AOT_TARGET}
     DEPENDS dng_demosaic_generator
     COMMENT "Generating standalone Halide runtime..."
 )
-add_custom_target(halide_runtime_target DEPENDS ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT})
+add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h
@@ -481,8 +496,42 @@ endif() # NOT DNG_CROSS_BUILD (AOT custom commands)
 # moving them out would make the Android cross test targets start linking the
 # fused archives, which is a link change, not a refactor.
 # =============================================================================
+
+# The linked Halide runtime: the generated runtime object plus, on the Vulkan
+# backend, the forked Vulkan module (native/halide_runtime_fork/README.md).
+# Built by the TARGET toolchain, so a two-stage cross build compiles the fork
+# in stage 2 from stage 1's prebuilt runtime object. Every consumer links the
+# `halide_runtime` target name.
+if(NOT DNG_HOST_GENERATORS_ONLY)
+    add_library(halide_runtime STATIC ${DNG_HALIDE_RUNTIME_OBJECT})
+    set_source_files_properties(${DNG_HALIDE_RUNTIME_OBJECT} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    set_target_properties(halide_runtime PROPERTIES LINKER_LANGUAGE CXX)
+    if(NOT DNG_CROSS_BUILD)
+        add_dependencies(halide_runtime halide_runtime_target)
+    endif()
+    if(AOT_TARGET MATCHES "vulkan")
+        set(DNG_VULKAN_FORK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/halide_runtime_fork)
+        target_sources(halide_runtime PRIVATE ${DNG_VULKAN_FORK_DIR}/vulkan.cpp)
+        # Quoted includes resolve to the fork's patched headers first, then
+        # the pristine upstream copies. <vulkan/vulkan.h> comes from the
+        # platform's Vulkan headers (NDK sysroot, Vulkan SDK, libvulkan-dev).
+        target_include_directories(halide_runtime PRIVATE ${DNG_VULKAN_FORK_DIR} ${DNG_VULKAN_FORK_DIR}/upstream)
+        if(WIN32 AND DEFINED ENV{VULKAN_SDK})
+            target_include_directories(halide_runtime PRIVATE "$ENV{VULKAN_SDK}/Include")
+        endif()
+        # Halide runtime build environment: runtime_internal.h rejects hosted
+        # compiles; COMPILING_HALIDE_RUNTIME selects the runtime typedefs.
+        target_compile_definitions(halide_runtime PRIVATE COMPILING_HALIDE_RUNTIME)
+        if(MSVC)
+            target_compile_options(halide_runtime PRIVATE /clang:-ffreestanding /GR-)
+        else()
+            target_compile_options(halide_runtime PRIVATE -ffreestanding -fno-exceptions -fno-rtti)
+        endif()
+    endif()
+endif()
+
 set(DNG_PIPELINE_AOT_LIBS
-    ${HALIDE_OUTPUT_DIR}/halide_runtime${DNG_AOT_LIB_EXT}
+    halide_runtime
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
