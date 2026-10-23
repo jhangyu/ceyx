@@ -117,11 +117,11 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
   `native/third_party/libraw/LICENSE.LGPL` /
   `native/third_party/libraw/COPYRIGHT` for LibRaw's own
   bundling notice).
-- Build policy: dead code prior to Phase 19 W2 (compiled but entirely
+- Build policy: dead code before Foveon X3F support was enabled (compiled but entirely
   inside `#ifdef USE_X3FTOOLS`, never defined). `ENABLE_X3FTOOLS=ON` (set
   in `native/CMakeLists.txt`, see
   `native/third_party/libraw/PROVENANCE.md` "Foveon X3F
-  support (Phase 19 W2)") makes the LibRaw-cmake overlay define
+  support") makes the LibRaw-cmake overlay define
   `USE_X3FTOOLS`, so this code now ships live in `dng_decoder_native`.
   Permissive license; no source-offer obligation beyond what LibRaw's own
   entry already provides.
