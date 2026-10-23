@@ -14,7 +14,7 @@ Cases:
   bit-exact    native/tests/run_gpu_gates.py bit-exact judging; natural and
                forced children are gpu_gate_device_driver_android on the device.
                Compares the two modes itself, so it runs once (mode=both).
-  idle-memory  native/tests/run_gpu_gates.py idle-memory judging; device memory
+  idle-memory  native/tests/run_gpu_gates.py idle-memory judging, both modes (mode=both); device memory
                in use = the process's total in `dumpsys gpu --gpumem` (Android
                GPU memory accounting; the Mali driver lacks VK_EXT_memory_budget).
   transfer-bytes
@@ -68,6 +68,8 @@ import run_parallel_bench  # noqa: E402
 SKIP_RC = 77
 REMOTE_ROOT = "/data/local/tmp/ceyx-gates"
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
+# Vulkan pipeline cache file, one per run (REMOTE_ROOT is removed at the end): every device process reuses it.
+PIPELINE_CACHE = f"DNG_VK_PIPELINE_CACHE_PATH={REMOTE_ROOT}/vk_pipeline_cache.bin"
 CAPABILITY_MARK = "gpu|ev=capability|"
 MODES = ("default", "discrete")
 BUILD_DIR_DEFAULT = "native/build-android/android-arm64"
@@ -79,7 +81,7 @@ DEVICE_TESTS = {
     "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
 }
 CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
-BOTH_MODE_CASES = ("bit-exact", "transfer-bytes")  # the gate runs and compares both modes itself
+BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
            "test_device_handoff_android", "probe_concurrent_raw_android",
            "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
@@ -123,7 +125,7 @@ class Device:
         lib_dir = self.remote(self.build_dir)
         mapped = [self.remote(a) if os.path.isabs(str(a)) and Path(os.path.abspath(a)).is_relative_to(ROOT)
                   else str(a) for a in argv]
-        env = f"export {ENV_NAME}=discrete ; " if forced else ""
+        env = f"export {PIPELINE_CACHE} ; " + (f"export {ENV_NAME}=discrete ; " if forced else "")
         return (f"cd {shlex.quote(lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
                 + " ".join(shlex.quote(m) for m in mapped))
 
@@ -335,7 +337,7 @@ def case_matrix(device, args, log, mode):
             "--android-test-decode", f"{args.build_dir}/test_decode_android",
             "--android-ffi-harness", f"{args.build_dir}/dng_ffi_harness_android",
             "--android-device-handoff-harness", f"{args.build_dir}/test_device_handoff_android",
-            "--android-include-lossy", "--repeat", "1"]
+            "--android-include-lossy", "--repeat", "1", "--env", PIPELINE_CACHE]
     if mode == "discrete":
         argv += ["--env", f"{ENV_NAME}=discrete"]
     proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, creationflags=NO_WINDOW)
@@ -462,7 +464,7 @@ def main(argv=None, announce=print):
                     else:
                         rc, text = case_matrix(device, args, log, mode)
                 if text is not None:
-                    ok, detail = mode_exercised(text, mode)
+                    ok, detail = mode_exercised(text, "discrete" if mode == "both" else mode)
                     print(f"capability {'ok' if ok else 'FAIL'}: {detail}")
                     if not ok:
                         rc = 1

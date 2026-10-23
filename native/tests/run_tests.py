@@ -488,7 +488,12 @@ def run_group(ctx, group: Group) -> tuple:
     return executed, skipped, failed
 
 
+PIPELINE_CACHE_ENV = "DNG_VK_PIPELINE_CACHE_PATH"  # Vulkan pipeline cache file (memory-only when unset)
+
+
 def run_groups(ctx, names) -> int:
+    # One cache file per run: every child process of the run reuses the pipelines compiled before it.
+    ctx.env[PIPELINE_CACHE_ENV] = str(ctx.artifact_dir / "vk_pipeline_cache.bin")
     totals = [0, 0, 0]
     for group in GROUPS:
         if group.name in names:

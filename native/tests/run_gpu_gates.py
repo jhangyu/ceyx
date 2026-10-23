@@ -15,9 +15,12 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                      ignored by a build that does not implement it);
                   2. every file must decode (rc 0) in both children;
                   3. the SHA-256 of every output must be equal.
-  idle-memory   One child process: allocated-size floor before the first decode,
+  idle-memory   Two child processes, natural and CEYX_GPU_MEMORY_MODEL=discrete,
+                each judged alone: allocated-size floor before the first decode,
                 decode burst, ceyx_native_idle_shrink(0), allocated size again.
-                Pass iff after - floor <= --tolerance-mib (default 16).
+                Pass iff after - floor <= --tolerance-mib (default 16) in both;
+                the forced child fails when its capability record reports
+                unified_memory=1 (override not honoured).
                 Allocated size = ceyx_debug_gpu_device_allocated_bytes (Metal
                 MTLDevice.currentAllocatedSize; Vulkan VK_EXT_memory_budget
                 heapUsage summed over device-local heaps), the same call on every
@@ -52,7 +55,7 @@ Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
                 pass), the transfer-bytes decodes, allocated size after
                 decoding, ceyx_native_idle_shrink(0), allocated size again.
                 bit-exact compares the two children, transfer-bytes judges
-                each, idle-memory judges the natural child. Every rule above
+                each, idle-memory judges each. Every rule above
                 is unchanged; exit 1 if any gate fails, else 77 if any gate
                 declared a skip, else 0.
 
@@ -235,31 +238,41 @@ def judge_bit_exact(natural_run, forced_run):
     return 1 if bad else 0
 
 
-def judge_idle_memory(run, tolerance_mib):
+def judge_idle_memory(run, tolerance_mib, forced):
+    label = "forced-discrete" if forced else "natural"
     rc, payload, err = run
     if rc != 0 or payload is None:
-        print(f"GATE idle-memory FAIL: worker crashed rc={rc}\n{err[-2000:]}")
+        print(f"GATE idle-memory FAIL: {label} worker crashed rc={rc}\n{err[-2000:]}")
+        return 1
+    if forced and capability_unified(err) is not False:
+        print(f"GATE idle-memory FAIL: override not honoured - {ENV_NAME}=discrete child printed no "
+              "capability line with unified_memory=0")
         return 1
     if "unavailable" in payload:
-        print(f"GATE idle-memory SKIP: {payload['unavailable']}")
+        print(f"GATE idle-memory SKIP: {label} {payload['unavailable']}")
         return SKIP_RC
     if any(v["rc"] != 0 for v in payload["files"].values()):
-        print(f"GATE idle-memory FAIL: a decode failed {payload['files']}")
+        print(f"GATE idle-memory FAIL: {label} a decode failed {payload['files']}")
         return 1
     mib = 1 << 20
     floor, peak, after = payload["floor_bytes"], payload["after_decode_bytes"], payload["after_idle_bytes"]
     if peak is None or after is None:
-        print("GATE idle-memory FAIL: the allocated-size query stopped answering after the first decode")
+        print(f"GATE idle-memory FAIL: {label} the allocated-size query stopped answering after the first decode")
         return 1
-    print(f"idle-memory floor={floor / mib:.1f}MiB after_decode={peak / mib:.1f}MiB "
+    print(f"idle-memory {label} floor={floor / mib:.1f}MiB after_decode={peak / mib:.1f}MiB "
           f"after_idle={after / mib:.1f}MiB shrink_released={payload['shrink_released_bytes'] / mib:.1f}MiB")
     if peak <= floor:
-        print("GATE idle-memory FAIL: allocated size did not rise during decodes - instrument cannot see the allocation")
+        print(f"GATE idle-memory FAIL: {label} allocated size did not rise during decodes - "
+              "instrument cannot see the allocation")
         return 1
     over = (after - floor) / mib
     ok = over <= tolerance_mib
-    print(f"GATE idle-memory {'PASS' if ok else 'FAIL'}: residual {over:.1f}MiB, tolerance {tolerance_mib}MiB")
+    print(f"GATE idle-memory {'PASS' if ok else 'FAIL'} {label}: residual {over:.1f}MiB, tolerance {tolerance_mib}MiB")
     return 0 if ok else 1
+
+
+def idle_verdict(rcs):
+    return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
 
 
 def expected_transfer(unified, px):
@@ -321,7 +334,8 @@ def gate_bit_exact(args):
 
 
 def gate_idle_memory(args):
-    return judge_idle_memory(run_child(args, "memory", forced=False), args.tolerance_mib)
+    return idle_verdict([judge_idle_memory(run_child(args, "memory", forced=forced), args.tolerance_mib, forced)
+                         for forced in (False, True)])
 
 
 def gate_transfer_bytes(args):
@@ -334,7 +348,8 @@ def gate_all(args):
     rcs = [judge_bit_exact(natural, forced),
            transfer_verdict(sum(judge_transfer(run, is_forced, lambda payload: payload["transfer"])
                                 for run, is_forced in ((natural, False), (forced, True)))),
-           judge_idle_memory(natural, args.tolerance_mib)]
+           idle_verdict([judge_idle_memory(natural, args.tolerance_mib, False),
+                         judge_idle_memory(forced, args.tolerance_mib, True)])]
     return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
 
 
