@@ -25,7 +25,9 @@ Cases:
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
   kernels, stage4-oriented, stage4-yuv420
                the Android builds of ceyx_kernel_tests, test_stage4_oriented
-               and test_stage4_yuv420_output, run on the device in each mode.
+               and test_stage4_yuv420_output, run on the device. stage4-yuv420
+               runs in each mode; kernels and stage4-oriented never select a GPU
+               device, cannot see the override, and run in the default mode only.
                Exit 0 plus the host runner's pass line (or a "[<X> SUMMARY]
                executed=<n>" line with n > 0) passes.
 
@@ -86,8 +88,8 @@ DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/l
                        "image_samples/raw_sample.arw", "image_samples/raw_corpus/fuji_xt3.raf",
                        "image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f")
 # Device tests that select a GPU device, so they read CEYX_GPU_MEMORY_MODEL (gpu_capability.cpp) and
-# print the capability line rule 1 checks. kernels and stage4-oriented never select a device: the
-# override does not reach them, so their discrete run repeats the default run.
+# print the capability line rule 1 checks: they run in every mode. kernels and stage4-oriented never
+# select a device (the override does not reach them), so they run in the default mode only.
 MODE_READING_DEVICE_TESTS = ("stage4-yuv420",)
 CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
 BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
@@ -462,7 +464,9 @@ def main(argv=None, announce=print):
     results = []
     try:
         for case in args.cases:
-            modes = ["both"] if case in BOTH_MODE_CASES else args.modes
+            modes = (["both"] if case in BOTH_MODE_CASES
+                     else ["default"] if case in DEVICE_TESTS and case not in MODE_READING_DEVICE_TESTS
+                     else args.modes)
             for mode in modes:
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
