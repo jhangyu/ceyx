@@ -22,10 +22,17 @@ Judging rules (fixed before any number was taken):
   3. ratio = median(width 2) / median(width 1) over the timed rounds;
      required ratio from the device's capability line: discrete memory 1.3,
      Vulkan unified memory 1.2, Metal unified memory none;
-  3b. every width's median >= MIN_BASELINE_RATIO x this device's recorded
-     median (throughput_baseline.json, keyed by api|device|memory model); a
-     device with no recorded baseline exits 77 (never a pass); --record
-     writes the baseline only from a run in which every route passes;
+  3b. every width's median >= MIN_BASELINE_RATIO x this device's baseline
+     (throughput_baseline.json, keyed by api|device|memory model): the median
+     over MIN_BASELINE_RUNS --record runs of one commit, each started below
+     the temperature limit with every route passing; a device with fewer
+     recorded runs exits 77 (never a pass);
+  3c. a phone run starts only at or below START_TEMPERATURE_LIMIT_C (HAL
+     CPU/GPU temperature): above it the gate exits 1 at once, naming the
+     measured and the required temperature (no waiting inside the gate);
+     the SoC heats ~15 C during one run, so a hot start lowers every rate;
+  3d. the route order rotates between runs (--rotation, default the clock
+     minute), so no route is always measured hottest;
   4. the verdict is refused (exit 1) when a width's robust spread
      (1.4826 x median absolute deviation / median) exceeds MAX_SPREAD: the
      device was not quiet; the plain cv is printed too. Robust, because the
@@ -74,6 +81,10 @@ BURST_RE = re.compile(r"BURST index=(\d+) threads=(\d+) decodes=(\d+) wall_ms=([
 CAPABILITY_RE = re.compile(r"gpu\|ev=capability\|api=(\w+)\|device=([^|]*)\|.*?\|unified_memory=(\d)\|")
 BASELINE_PATH = ROOT / "native/scripts/throughput_baseline.json"
 MIN_BASELINE_RATIO = 0.95  # contract: concurrent throughput no worse than 0.95 x the recorded baseline
+MIN_BASELINE_RUNS = 5
+# Mali-G925 phone: 34-36 C idle, ~51 C after one run, back to idle in ~80 s (ROOT_CAUSE.md 4b).
+START_TEMPERATURE_LIMIT_C = 40.0
+HAL_TEMPERATURE_RE = re.compile(r"Temperature\{mValue=([0-9.]+), mType=\d+, mName=(CPU|GPU),")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -91,6 +102,9 @@ class Local:
         argv = [str(self.binary), str(self.out_dir), *options, *(str(ROOT / f) for f in files)]
         proc = subprocess.run(argv, capture_output=True, text=True, creationflags=NO_WINDOW)
         return proc.returncode, proc.stdout + proc.stderr
+
+    def temperature(self):
+        return None  # ponytail: no host temperature reading; add an OS adapter when a host baseline drifts
 
 
 class Phone:
@@ -136,6 +150,17 @@ class Phone:
         proc = subprocess.run([*self.adb, "shell", command], capture_output=True, text=True, creationflags=NO_WINDOW)
         return proc.returncode, proc.stdout + proc.stderr
 
+    def temperature(self):
+        """Hottest current HAL CPU/GPU temperature in C (dumpsys thermalservice)."""
+        proc = subprocess.run([*self.adb, "shell", "dumpsys thermalservice"], capture_output=True, text=True,
+                              creationflags=NO_WINDOW)
+        current = proc.stdout.split("Current temperatures from HAL:")[-1].split("Current cooling devices")[0]
+        values = [float(v) for v, _ in HAL_TEMPERATURE_RE.findall(current)]
+        if proc.returncode != 0 or not values:
+            sys.exit(f"GATE throughput FAIL: no HAL CPU/GPU temperature from dumpsys thermalservice "
+                     f"(rc={proc.returncode})")
+        return max(values)
+
 
 def measure(runner, route, log):
     """{width: [(img/s, wall ms)]} over the timed rounds of one driver process, plus its output."""
@@ -164,19 +189,31 @@ def main(argv=None):
     ap.add_argument("--android-ndk", default=os.environ.get("ANDROID_NDK_HOME"))
     ap.add_argument("--log", default="native/scripts/tmp/throughput_gate/gate.log", help="repo-relative")
     ap.add_argument("--record", action="store_true",
-                    help=f"write this device's medians to {BASELINE_PATH.relative_to(ROOT)} (refused unless every route passes)")
+                    help=f"add this run to the device's baseline runs in {BASELINE_PATH.relative_to(ROOT)} "
+                         "(refused unless every route passes)")
+    ap.add_argument("--rotation", type=int, help="route order rotation (default: clock minute)")
     args = ap.parse_args(argv)
     runner = (Phone(args.adb_serial, args.build_dir or ANDROID_BUILD, args.android_ndk) if args.adb_serial
               else Local(args.build_dir or "native/build"))
+    start_temperature = runner.temperature()
+    if start_temperature is not None and start_temperature > START_TEMPERATURE_LIMIT_C:
+        print(f"GATE throughput FAIL: device at {start_temperature:.1f} C, a run must start at or below "
+              f"{START_TEMPERATURE_LIMIT_C:.1f} C; let it cool, then start again")
+        return 1
+    rotation = (int(time.time() // 60) if args.rotation is None else args.rotation) % len(ROUTES)
+    order = list(ROUTES)[rotation:] + list(ROUTES)[:rotation]
+    print(f"start temperature {start_temperature if start_temperature is not None else 'not read'} C "
+          f"(limit {START_TEMPERATURE_LIMIT_C}), route order {order}", flush=True)
     baselines = json.loads(BASELINE_PATH.read_text()) if BASELINE_PATH.is_file() else {}
     log_path = ROOT / args.log
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     need = key = None
+    entry = {}
     bad = 0
     recorded = {}
     with open(log_path, "w") as log:
-        for route in ROUTES:
+        for route in order:
             measured, text = measure(runner, route, log)
             if key is None:
                 capability = CAPABILITY_RE.search(text)
@@ -185,8 +222,9 @@ def main(argv=None):
                 api, device, unified = capability.group(1), capability.group(2), capability.group(3) == "1"
                 key = f"{api}|{device}|{'unified' if unified else 'discrete'}"
                 need = 1.3 if not unified else 1.2 if api == "vulkan" else 0.0
+                entry = baselines.get(key, {})
                 print(f"device {key} required width2/width1={need if need else 'none'} "
-                      f"baseline={'recorded' if key in baselines else 'none'}", flush=True)
+                      f"baseline runs={len(entry.get('runs', []))} of {MIN_BASELINE_RUNS}", flush=True)
             samples = {w: [rate for rate, _ in s] for w, s in measured.items()}
             slowest_ms = max(wall for s in measured.values() for _, wall in s)
             medians = {w: statistics.median(s) for w, s in samples.items()}
@@ -195,7 +233,7 @@ def main(argv=None):
             spreads = {w: 1.4826 * statistics.median(abs(x - medians[w]) for x in s) / medians[w]
                        for w, s in samples.items()}
             noisy = [w for w, spread in spreads.items() if spread > MAX_SPREAD]
-            base = baselines.get(key, {}).get("routes", {}).get(route)
+            base = None if args.record else entry.get("routes", {}).get(route)
             below = [w for w in medians if base is not None and medians[w] < MIN_BASELINE_RATIO * base[str(w)]]
             ok = not noisy and not below and slowest_ms <= SAMPLE_LIMIT_MS and (not need or ratio >= need)
             bad += not ok
@@ -208,19 +246,30 @@ def main(argv=None):
                   + (f" | below the baseline floor at width {below}" if below else "")
                   + (f" | spread above {MAX_SPREAD} at width {noisy}: device not quiet" if noisy else ""), flush=True)
     seconds = time.monotonic() - started
+    end_temperature = runner.temperature()
+    print(f"end temperature {end_temperature if end_temperature is not None else 'not read'} C", flush=True)
     if args.record:
         if bad:
             print(f"RECORD REFUSED: a route failed ({seconds:.1f}s, log {args.log})")
             return 1
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        baselines[key] = {"commit": commit, "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                          "routes": recorded}
+        runs = [r for r in baselines.get(key, {}).get("runs", []) if r["commit"] == commit]
+        runs.append({"commit": commit, "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                     "start_temperature_c": start_temperature, "end_temperature_c": end_temperature,
+                     "route_order": order, "routes": recorded})
+        entry = {"runs": runs}
+        if len(runs) >= MIN_BASELINE_RUNS:
+            entry["routes"] = {route: {w: round(statistics.median(r["routes"][route][w] for r in runs), 3)
+                                       for w in ("1", "2")} for route in ROUTES}
+        baselines[key] = entry
         BASELINE_PATH.write_text(json.dumps(baselines, indent=2, sort_keys=True) + "\n")
-        print(f"RECORDED baseline for {key} ({seconds:.1f}s, log {args.log})")
+        print(f"RECORDED run {len(runs)} of {MIN_BASELINE_RUNS} for {key} at {commit[:8]}"
+              + (f"; baseline = median of {len(runs)} runs: {entry['routes']}" if "routes" in entry else "")
+              + f" ({seconds:.1f}s, log {args.log})")
         return 0
-    if not bad and key not in baselines:
-        print(f"GATE throughput SKIP: no recorded baseline for {key}; record one with --record "
-              f"({seconds:.1f}s, log {args.log})")
+    if not bad and "routes" not in entry:
+        print(f"GATE throughput SKIP: {key} has {len(entry.get('runs', []))} of {MIN_BASELINE_RUNS} baseline runs; "
+              f"record them with --record ({seconds:.1f}s, log {args.log})")
         return SKIP_RC
     print(f"GATE throughput {'FAIL' if bad else 'PASS'} ({seconds:.1f}s, log {args.log})")
     return 1 if bad else 0
