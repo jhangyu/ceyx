@@ -114,6 +114,62 @@ bool pipelineVerbose() {
     return cached;
 }
 
+// The element type the linked Stage-4 kernels declare for the nine colour
+// tables, read once from the kernels' own metadata: 64-bit words, or float
+// where the target has no 64-bit integers (stage4_packed_colour_table_layout.h
+// makes that choice per target). A type with bits == 0 means the kernels
+// disagree, or one declares no table.
+halide_type_t stage4ColourTableElementType() {
+    static const halide_type_t cached = []() {
+        static const char* const kTableNames[] = {
+            "exp_ramp", "tone_curve", "encode_gamma",
+            "huesat_table", "huesat_encode", "huesat_decode",
+            "look_table", "look_encode", "look_decode"};
+        const halide_filter_metadata_t* const kernels[] = {
+#if defined(DNG_STAGE4_SPLIT_KERNEL)
+            dng_render_stage4_split_metadata(),
+            dng_render_stage4_split_yuv420_metadata(),
+            dng_render_stage4_split_scaled_metadata(),
+            dng_render_stage4_split_scaled_yuv420_metadata(),
+#else
+            dng_render_stage4_metadata(),
+            dng_render_stage4_yuv420_metadata(),
+            dng_render_stage4_scaled_preavg_metadata(),
+            dng_render_stage4_scaled_preavg_yuv420_metadata(),
+#endif
+            raw_bayer_fused_render_metadata(),
+            raw_bayer_fused_render_yuv420_metadata(),
+            raw_xtrans_fused_render_metadata(),
+            raw_xtrans_fused_render_yuv420_metadata(),
+            raw_linear_rgb_fused_render_metadata(),
+            raw_linear_rgb_fused_render_yuv420_metadata(),
+        };
+        halide_type_t agreed(halide_type_uint, 0);
+        bool first = true;
+        for (const halide_filter_metadata_t* kernel : kernels) {
+            int tables_found = 0;
+            for (int index = 0; index < kernel->num_arguments; ++index) {
+                const halide_filter_argument_t& argument = kernel->arguments[index];
+                bool is_table = false;
+                for (const char* name : kTableNames) {
+                    is_table = is_table || std::strcmp(argument.name, name) == 0;
+                }
+                if (!is_table) continue;
+                ++tables_found;
+                if (first) {
+                    agreed = argument.type;
+                    first = false;
+                } else if (!(argument.type == agreed)) {
+                    return halide_type_t(halide_type_uint, 0);
+                }
+            }
+            if (tables_found != 9) return halide_type_t(halide_type_uint, 0);
+        }
+        return agreed;
+    }();
+    return cached;
+}
+
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
 // G2: the split Stage4 generator emits interleaved RGBA8 directly (macOS
 // layout; Probe-A verified). The only remaining host pass is the alpha-strip
@@ -1380,12 +1436,42 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     }
 #endif
 
-    Buffer<float> exp_buf(const_cast<float*>(params.exp_ramp.data()),
-                          static_cast<int>(params.exp_ramp.size()));
-    Buffer<float> tone_buf(const_cast<float*>(params.tone_curve.data()),
-                           static_cast<int>(params.tone_curve.size()));
-    Buffer<float> gamma_buf(const_cast<float*>(params.encode_gamma.data()),
-                            static_cast<int>(params.encode_gamma.size()));
+    // THE nine colour tables, packed once (stage4_packed_colour_table_layout.h)
+    // and bound to every kernel family. Every kernel reads the same bytes; the
+    // element type each one declares (64-bit words, or two floats per word
+    // where the target has no 64-bit integers) comes from the kernels' own
+    // metadata (stage4ColourTableElementType).
+    const halide_type_t table_element_type = stage4ColourTableElementType();
+    if (table_element_type.bits == 0) {
+        fprintf(stderr, "[Stage4] linked kernels disagree on the colour table element type\n");
+        g_stage4_failure_reason = Stage4FailureReason::kKernel;
+        return false;
+    }
+    namespace colour_layout = ceyx::stage4_colour_table_layout;
+    std::vector<uint64_t> packed_words[9] = {
+        colour_layout::pack_curve(params.exp_ramp),
+        colour_layout::pack_curve(params.tone_curve),
+        colour_layout::pack_curve(params.encode_gamma),
+        colour_layout::pack_hue_saturation_map(params.huesat_table),
+        colour_layout::pack_curve(params.huesat_encode),
+        colour_layout::pack_curve(params.huesat_decode),
+        colour_layout::pack_hue_saturation_map(params.look_table),
+        colour_layout::pack_curve(params.look_encode),
+        colour_layout::pack_curve(params.look_decode)};
+    const auto table_view = [&](int index) {
+        const int elements_per_word = 64 / table_element_type.bits;
+        return Buffer<void>(table_element_type, packed_words[index].data(),
+                            static_cast<int>(packed_words[index].size()) * elements_per_word);
+    };
+    Buffer<void> exp_buf = table_view(0);
+    Buffer<void> tone_buf = table_view(1);
+    Buffer<void> gamma_buf = table_view(2);
+    Buffer<void> hs_table_buf = table_view(3);
+    Buffer<void> hs_encode_buf = table_view(4);
+    Buffer<void> hs_decode_buf = table_view(5);
+    Buffer<void> look_table_buf = table_view(6);
+    Buffer<void> look_encode_buf = table_view(7);
+    Buffer<void> look_decode_buf = table_view(8);
     Buffer<float> cw_buf(const_cast<float*>(params.camera_white), 3);
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // dng_render_stage4_split declares the two matrices FLAT;
@@ -1405,54 +1491,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     Buffer<float> c2r_buf(const_cast<float*>(params.camera_to_rgb), 3, 3);
     Buffer<float> r2f_buf(const_cast<float*>(params.rgb_to_final), 3, 3);
 #endif
-    Buffer<float> hs_table_buf(const_cast<float*>(params.huesat_table.data()),
-                               static_cast<int>(params.huesat_table.size() / 3), 3);
-    Buffer<float> look_table_buf(const_cast<float*>(params.look_table.data()),
-                                 static_cast<int>(params.look_table.size() / 3), 3);
-    Buffer<float> hs_encode_buf(const_cast<float*>(params.huesat_encode.data()),
-                                static_cast<int>(params.huesat_encode.size()));
-    Buffer<float> hs_decode_buf(const_cast<float*>(params.huesat_decode.data()),
-                                static_cast<int>(params.huesat_decode.size()));
-    Buffer<float> look_encode_buf(const_cast<float*>(params.look_encode.data()),
-                                  static_cast<int>(params.look_encode.size()));
-    Buffer<float> look_decode_buf(const_cast<float*>(params.look_decode.data()),
-                                  static_cast<int>(params.look_decode.size()));
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // The split kernels read the nine colour tables in the packed layout
-    // (stage4_packed_colour_table_layout.h); the fused kernels read the plain
-    // float tables above.
-    const bool reads_packed_tables = !any_fused_source;
-#else
-    const bool reads_packed_tables = false;
-#endif
-    namespace colour_layout = ceyx::stage4_colour_table_layout;
-    std::vector<uint64_t> packed_words[9];
-    if (reads_packed_tables) {
-        packed_words[0] = colour_layout::pack_curve(params.exp_ramp);
-        packed_words[1] = colour_layout::pack_curve(params.tone_curve);
-        packed_words[2] = colour_layout::pack_curve(params.encode_gamma);
-        packed_words[3] = colour_layout::pack_hue_saturation_map(params.huesat_table);
-        packed_words[4] = colour_layout::pack_curve(params.huesat_encode);
-        packed_words[5] = colour_layout::pack_curve(params.huesat_decode);
-        packed_words[6] = colour_layout::pack_hue_saturation_map(params.look_table);
-        packed_words[7] = colour_layout::pack_curve(params.look_encode);
-        packed_words[8] = colour_layout::pack_curve(params.look_decode);
-    }
-    const auto packed_view = [&](int index) {
-        return reads_packed_tables
-                   ? Buffer<uint64_t>(packed_words[index].data(),
-                                      static_cast<int>(packed_words[index].size()))
-                   : Buffer<uint64_t>();
-    };
-    Buffer<uint64_t> packed_exp_buf = packed_view(0);
-    Buffer<uint64_t> packed_tone_buf = packed_view(1);
-    Buffer<uint64_t> packed_gamma_buf = packed_view(2);
-    Buffer<uint64_t> packed_hs_table_buf = packed_view(3);
-    Buffer<uint64_t> packed_hs_encode_buf = packed_view(4);
-    Buffer<uint64_t> packed_hs_decode_buf = packed_view(5);
-    Buffer<uint64_t> packed_look_table_buf = packed_view(6);
-    Buffer<uint64_t> packed_look_encode_buf = packed_view(7);
-    Buffer<uint64_t> packed_look_decode_buf = packed_view(8);
     // ======================================================================
     // THE destination, one for both formats and both #if arms below
     // (Stage4Destination). rgba8 kernels write kernel_output(); yuv420 kernels
@@ -1504,23 +1542,18 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         raw->set_host_dirty(true);
     };
     using Identity = ceyx::RenderParameterBufferIdentity;
-    // Each table binds the buffer the dispatched kernel reads: packed or float.
-    const auto bind_table = [&](Identity identity, Buffer<uint64_t>& packed,
-                                Buffer<float>& plain) {
-        bind_parameter(identity, reads_packed_tables ? packed.raw_buffer() : plain.raw_buffer());
-    };
-    bind_table(Identity::kExposureRamp, packed_exp_buf, exp_buf);
-    bind_table(Identity::kToneCurve, packed_tone_buf, tone_buf);
-    bind_table(Identity::kEncodeGamma, packed_gamma_buf, gamma_buf);
+    bind_parameter(Identity::kExposureRamp, exp_buf.raw_buffer());
+    bind_parameter(Identity::kToneCurve, tone_buf.raw_buffer());
+    bind_parameter(Identity::kEncodeGamma, gamma_buf.raw_buffer());
     bind_parameter(Identity::kCameraWhite, cw_buf.raw_buffer());
     bind_parameter(Identity::kCameraToRgb, c2r_buf.raw_buffer());
     bind_parameter(Identity::kRgbToFinal, r2f_buf.raw_buffer());
-    bind_table(Identity::kHueSaturationTable, packed_hs_table_buf, hs_table_buf);
-    bind_table(Identity::kHueSaturationEncode, packed_hs_encode_buf, hs_encode_buf);
-    bind_table(Identity::kHueSaturationDecode, packed_hs_decode_buf, hs_decode_buf);
-    bind_table(Identity::kLookTable, packed_look_table_buf, look_table_buf);
-    bind_table(Identity::kLookEncode, packed_look_encode_buf, look_encode_buf);
-    bind_table(Identity::kLookDecode, packed_look_decode_buf, look_decode_buf);
+    bind_parameter(Identity::kHueSaturationTable, hs_table_buf.raw_buffer());
+    bind_parameter(Identity::kHueSaturationEncode, hs_encode_buf.raw_buffer());
+    bind_parameter(Identity::kHueSaturationDecode, hs_decode_buf.raw_buffer());
+    bind_parameter(Identity::kLookTable, look_table_buf.raw_buffer());
+    bind_parameter(Identity::kLookEncode, look_encode_buf.raw_buffer());
+    bind_parameter(Identity::kLookDecode, look_decode_buf.raw_buffer());
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     const int32_t huesat_entry_count = static_cast<int32_t>(params.huesat_table.size() / 3);
@@ -1706,24 +1739,24 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
               dst_w,
               dst_h,
-              packed_exp_buf.raw_buffer(),
-              packed_tone_buf.raw_buffer(),
-              packed_gamma_buf.raw_buffer(),
+              exp_buf.raw_buffer(),
+              tone_buf.raw_buffer(),
+              gamma_buf.raw_buffer(),
               cw_buf.raw_buffer(),
               c2r_buf.raw_buffer(),
               r2f_buf.raw_buffer(),
-              packed_hs_table_buf.raw_buffer(),
-              packed_hs_encode_buf.raw_buffer(),
-              packed_hs_decode_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(),
+              hs_encode_buf.raw_buffer(),
+              hs_decode_buf.raw_buffer(),
               huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
               params.huesat_has_table,
               params.huesat_has_encoding,
-              packed_look_table_buf.raw_buffer(),
-              packed_look_encode_buf.raw_buffer(),
-              packed_look_decode_buf.raw_buffer(),
+              look_table_buf.raw_buffer(),
+              look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer(),
               look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
@@ -1744,24 +1777,24 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               src_scale,
               orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
               orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
-              packed_exp_buf.raw_buffer(),
-              packed_tone_buf.raw_buffer(),
-              packed_gamma_buf.raw_buffer(),
+              exp_buf.raw_buffer(),
+              tone_buf.raw_buffer(),
+              gamma_buf.raw_buffer(),
               cw_buf.raw_buffer(),
               c2r_buf.raw_buffer(),
               r2f_buf.raw_buffer(),
-              packed_hs_table_buf.raw_buffer(),
-              packed_hs_encode_buf.raw_buffer(),
-              packed_hs_decode_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(),
+              hs_encode_buf.raw_buffer(),
+              hs_decode_buf.raw_buffer(),
               huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
               params.huesat_has_table,
               params.huesat_has_encoding,
-              packed_look_table_buf.raw_buffer(),
-              packed_look_encode_buf.raw_buffer(),
-              packed_look_decode_buf.raw_buffer(),
+              look_table_buf.raw_buffer(),
+              look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer(),
               look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
@@ -1889,24 +1922,24 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
               dst_w,
               dst_h,
-              packed_exp_buf.raw_buffer(),
-              packed_tone_buf.raw_buffer(),
-              packed_gamma_buf.raw_buffer(),
+              exp_buf.raw_buffer(),
+              tone_buf.raw_buffer(),
+              gamma_buf.raw_buffer(),
               cw_buf.raw_buffer(),
               c2r_buf.raw_buffer(),
               r2f_buf.raw_buffer(),
-              packed_hs_table_buf.raw_buffer(),
-              packed_hs_encode_buf.raw_buffer(),
-              packed_hs_decode_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(),
+              hs_encode_buf.raw_buffer(),
+              hs_decode_buf.raw_buffer(),
               huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
               params.huesat_has_table,
               params.huesat_has_encoding,
-              packed_look_table_buf.raw_buffer(),
-              packed_look_encode_buf.raw_buffer(),
-              packed_look_decode_buf.raw_buffer(),
+              look_table_buf.raw_buffer(),
+              look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer(),
               look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
@@ -1926,24 +1959,24 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // every Stage4 kernel family. No orientation value reaches the kernel.
         orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
         orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
-        packed_exp_buf.raw_buffer(),
-        packed_tone_buf.raw_buffer(),
-        packed_gamma_buf.raw_buffer(),
+        exp_buf.raw_buffer(),
+        tone_buf.raw_buffer(),
+        gamma_buf.raw_buffer(),
         cw_buf.raw_buffer(),
         c2r_buf.raw_buffer(),
         r2f_buf.raw_buffer(),
-        packed_hs_table_buf.raw_buffer(),
-        packed_hs_encode_buf.raw_buffer(),
-        packed_hs_decode_buf.raw_buffer(),
+        hs_table_buf.raw_buffer(),
+        hs_encode_buf.raw_buffer(),
+        hs_decode_buf.raw_buffer(),
         huesat_entry_count,
         params.huesat_hue_div,
         params.huesat_sat_div,
         params.huesat_val_div,
         params.huesat_has_table,
         params.huesat_has_encoding,
-        packed_look_table_buf.raw_buffer(),
-        packed_look_encode_buf.raw_buffer(),
-        packed_look_decode_buf.raw_buffer(),
+        look_table_buf.raw_buffer(),
+        look_encode_buf.raw_buffer(),
+        look_decode_buf.raw_buffer(),
         look_entry_count,
         params.look_hue_div,
         params.look_sat_div,
