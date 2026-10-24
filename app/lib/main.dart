@@ -85,19 +85,11 @@ class _DngHomePageState extends State<DngHomePage> {
   /// from the second launch onward (and its results are saved for the next
   /// launch).
   Future<void> _startupWarmup() async {
-    try {
-      final cacheDir = await getApplicationCacheDirectory();
-      final rc = _decoder.setPipelineCachePath(
-        '${cacheDir.path}/dng_pipeline.cache',
-      );
-      debugPrint(
-        'DNG pipeline cache path set rc=$rc '
-        'status=${_decoder.pipelineCacheStatus}',
-      );
-    } catch (e) {
-      // Cache setup failure must never block warmup/decoding.
-      debugPrint('DNG pipeline cache setup failed (non-fatal): $e');
-    }
+    final cacheDir = await getApplicationCacheDirectory();
+    _decoder.setPipelineCachePath('${cacheDir.path}/dng_pipeline.cache');
+    debugPrint(
+      'DNG pipeline cache path set status=${_decoder.pipelineCacheStatus}',
+    );
     try {
       await _decoder.warmupForSize();
       // Evidence hook: bit 4 = cache file was loaded this launch (hit).
