@@ -933,11 +933,11 @@ HOST_UNSUPPORTED: dict = {
             allowed=(_SETENV_UNDECLARED, _GENERATED, _DECODE_TESTS_OBJ_FAILED)),
         "target:test_raw_render_params": _link_entry(
             "test_raw_render_params",
-            "dng_render_params_for_test|halide_stage2_ol2_dispatch_failed|halide_try_dispatch_opcode2"
+            "buildRenderParams|halide_stage2_ol2_dispatch_failed|halide_try_dispatch_opcode2"
             "|halide_try_dispatch_opcode2_batch|raw_build_render_params|runRenderStage4HalideAot"
             "|raw_camera_to_pcs_from_libraw|LibRawFrontendContext|LibRawGpuInputAdapter|raw_pcs_white"
             "|raw_srgb_to_pcs_matrix|toIdentityHueSatMap",
-            "raw_build_render_params, dng_render_params_for_test, raw_pcs_white ... (15 symbols)"),
+            "raw_build_render_params, buildRenderParams, raw_pcs_white ... (15 symbols)"),
         "target:test_stage4_oriented": Unsupported(
             "metal-link",
             "references halide_metal_device_interface and the Metal-only AOT stage4 objects",
