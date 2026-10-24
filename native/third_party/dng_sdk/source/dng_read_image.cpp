@@ -2883,13 +2883,24 @@ class dng_read_tiles_task : public dng_area_task
 			uint64_t tlocal_max_decode_ns = 0;
 			uint64_t tlocal_min_decode_ns = UINT64_MAX;
 
-			AutoPtr<dng_memory_block> compressedBuffer;
+			// Up to kTileBatch tiles are claimed and read per mutex hold while
+			// at least kTileBatchTail tiles per batch slot remain; near the end
+			// one tile at a time keeps the threads finishing together. Fewer
+			// holds, fewer waits for a contended mutex.
+
+			const uint32 kTileBatch = 4;
+			const uint32 kTileBatchTail = 16;
+
+			AutoPtr<dng_memory_block> compressedBuffer [kTileBatch];
 			AutoPtr<dng_memory_block> uncompressedBuffer;
 			AutoPtr<dng_memory_block> subTileBlockBuffer;
 
 			if (!fJPEGImage)
 				{
-				compressedBuffer.Reset (fHost.Allocate (fCompressedSize));
+				for (uint32 slot = 0; slot < kTileBatch; slot++)
+					{
+					compressedBuffer [slot].Reset (fHost.Allocate (fCompressedSize));
+					}
 				}
 
 			if (fUncompressedSize)
@@ -2900,8 +2911,9 @@ class dng_read_tiles_task : public dng_area_task
 			while (true)
 				{
 
-				uint32 tileIndex;
-				uint32 byteCount;
+				uint32 batchTileIndex [kTileBatch];
+				uint32 batchByteCount [kTileBatch];
+				uint32 batchCount = 0;
 
 					{
 
@@ -2913,37 +2925,56 @@ class dng_read_tiles_task : public dng_area_task
 							t_lock_acquired - t_lock_begin).count ();
 					}
 
-					if (fNextTileIndex == fOuterSamples * fTilesDown * fTilesAcross)
+					const uint32 tileCount = fOuterSamples * fTilesDown * fTilesAcross;
+
+					if (fNextTileIndex == tileCount)
 						{
 						break;
 						}
 
-					tileIndex = fNextTileIndex++;
+					batchCount = Min_uint32 (kTileBatch,
+											 Max_uint32 (1, (tileCount - fNextTileIndex) / kTileBatchTail));
 
 					TempStreamSniffer noSniffer (fStream, NULL);
 
-					fStream.SetReadPosition (fTileOffset [tileIndex]);
-
-					byteCount = fTileByteCount [tileIndex];
-
-					if (fJPEGImage)
+					for (uint32 slot = 0; slot < batchCount; slot++)
 						{
 
-						fJPEGImage->fJPEGData [tileIndex] . Reset (fHost.Allocate (byteCount));
+						const uint32 tileIndex = fNextTileIndex++;
+
+						fStream.SetReadPosition (fTileOffset [tileIndex]);
+
+						const uint32 byteCount = fTileByteCount [tileIndex];
+
+						if (fJPEGImage)
+							{
+
+							fJPEGImage->fJPEGData [tileIndex] . Reset (fHost.Allocate (byteCount));
+
+							}
+
+						auto t_read_begin = timing ? clock::now () : clock::time_point{};
+						fStream.Get (fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]->Buffer ()
+												: compressedBuffer [slot]->Buffer (),
+									 byteCount);
+						auto t_read_end = timing ? clock::now () : clock::time_point{};
+						if (timing) {
+							tlocal_stream_read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+								t_read_end - t_read_begin).count ();
+						}
+
+						batchTileIndex [slot] = tileIndex;
+						batchByteCount [slot] = byteCount;
 
 						}
 
-					auto t_read_begin = timing ? clock::now () : clock::time_point{};
-					fStream.Get (fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]->Buffer ()
-											: compressedBuffer->Buffer (),
-								 byteCount);
-					auto t_read_end = timing ? clock::now () : clock::time_point{};
-					if (timing) {
-						tlocal_stream_read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
-							t_read_end - t_read_begin).count ();
 					}
 
-					}
+				for (uint32 slot = 0; slot < batchCount; slot++)
+				{
+
+				const uint32 tileIndex = batchTileIndex [slot];
+				const uint32 byteCount = batchByteCount [slot];
 
 				dng_abort_sniffer::SniffForAbort (sniffer);
 				
@@ -2952,7 +2983,7 @@ class dng_read_tiles_task : public dng_area_task
 					
 					dng_md5_printer printer;
 					
-					printer.Process (compressedBuffer->Buffer (),
+					printer.Process (compressedBuffer [slot]->Buffer (),
 									 byteCount);
 									 
 					fJPEGTileDigest [tileIndex] = printer.Result ();
@@ -2960,7 +2991,7 @@ class dng_read_tiles_task : public dng_area_task
 					}
 					
 				dng_stream tileStream (fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]->Buffer ()
-												  : compressedBuffer->Buffer (),
+												  : compressedBuffer [slot]->Buffer (),
 									   byteCount);
 									   
 				tileStream.SetLittleEndian (fStream.LittleEndian ());
@@ -2986,7 +3017,7 @@ class dng_read_tiles_task : public dng_area_task
 									 fInnerSamples,
 									 byteCount,
 									 fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]
-												: compressedBuffer,
+												: compressedBuffer [slot],
 									 uncompressedBuffer,
 									 subTileBlockBuffer);
 				if (timing) {
@@ -2997,6 +3028,8 @@ class dng_read_tiles_task : public dng_area_task
 					tlocal_tiles++;
 					if (dt > tlocal_max_decode_ns) tlocal_max_decode_ns = dt;
 					if (dt < tlocal_min_decode_ns) tlocal_min_decode_ns = dt;
+				}
+
 				}
 
 				}

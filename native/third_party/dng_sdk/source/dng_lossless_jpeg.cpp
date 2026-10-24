@@ -1589,6 +1589,42 @@ inline void dng_lossless_decoder::FillBitBuffer (int32 nbits)
 
 		uint64 position = fDataPosition;
 
+		// The common case in one step: the next four bytes hold no 0xFF, so
+		// the whole bytes still needed (one to four, as bitsLeft is not
+		// negative; a corrupt stream can drive it below zero) append as they
+		// are.
+
+		if (bitsLeft >= 0 && bitsLeft < kMinGetBits && position + 4 <= fDataLength)
+			{
+
+			const uint8 *next = fData + position;
+
+			const uint32 word = ((uint32) next [0] << 24) |
+								((uint32) next [1] << 16) |
+								((uint32) next [2] <<  8) |
+								((uint32) next [3]      );
+
+			// A zero byte of ~word is a 0xFF byte of word.
+
+			const uint32 inverted = ~word;
+
+			if (((inverted - 0x01010101u) & ~inverted & 0x80808080u) == 0)
+				{
+
+				const int32 needed = (kMinGetBits - bitsLeft + 7) >> 3;
+
+				getBuffer = (getBuffer << (needed * 8)) | (word >> (32 - needed * 8));
+
+				fDataPosition = position + (uint64) needed;
+
+				bitsLeft += needed * 8;
+
+				return;
+
+				}
+
+			}
+
 		while (bitsLeft < kMinGetBits)
 			{
 

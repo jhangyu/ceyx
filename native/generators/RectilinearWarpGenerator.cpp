@@ -9,10 +9,10 @@ using namespace Halide;
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
     Input<Buffer<uint16_t>> src{"src", 3};      // x, y, c
-    Input<Buffer<float>> rad{"rad", 2};         // coeff, plane
-    Input<Buffer<float>> tan{"tan", 2};         // coeff, plane
+    // Per output channel (see warp_channel_coefficient in dng_halide_utils.h).
+    Input<float[kWarpChannels * kWarpRadialTerms]> radial{"radial"};
+    Input<float[kWarpChannels * kWarpTangentialTerms]> tangential{"tangential"};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
-    Input<int32_t> planes{"planes"};
     Input<float> center_x{"center_x"};
     Input<float> center_y{"center_y"};
     Input<float> norm_radius{"norm_radius"};
@@ -39,17 +39,18 @@ public:
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
 
-        Expr plane = select(planes <= 1, 0, select(c < planes, c, 0));
-        plane = clamp(plane, 0, rad.dim(1).extent() - 1);
-
         // Warp coordinates from the polynomial distortion shared with DngDemosaicWarp.
         const WarpCoords coords = compute_warp_polynomial(
-            x, y, plane,
+            x, y, c,
             center_x, center_y, norm_radius, inv_norm_radius,
             pixel_scale_v, pixel_scale_v_inv,
             is_rad_nop_all, is_tan_nop_all,
-            [&](int i, Expr p) { return rad(i, p); },
-            [&](int i, Expr p) { return tan(i, p); });
+            [&](int term, Expr channel) {
+                return warp_channel_coefficient(radial, kWarpRadialTerms, term, channel);
+            },
+            [&](int term, Expr channel) {
+                return warp_channel_coefficient(tangential, kWarpTangentialTerms, term, channel);
+            });
 
         // Clamped float view of src for bicubic sampling.
         src_clamped(x, y, c) = cast<float>(src(clamp(x, 0, src.dim(0).extent() - 1),
@@ -73,10 +74,10 @@ public:
 
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            // Simpler schedule reduces compile-time pressure on Metal codegen.
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
+               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
+               .unroll(c);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)

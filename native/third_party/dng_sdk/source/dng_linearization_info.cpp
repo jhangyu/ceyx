@@ -423,17 +423,77 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
 					{
 					
 					int32 z = Round_int32 (y * 0x0FFFF * 256.0);
-					
+
 					fScale_buffer->Buffer_int32 () [j] = z;
-					
+
 					}
-				
+
 				}
-				
+
 			}
-		
+
 		}
-		
+
+	// A black level pattern whose entries are all equal, with no per-row
+	// part, is one black level for every pixel: the integer math case then
+	// maps each source value to one output value. That map becomes a 16-bit
+	// table built with the integer case's own arithmetic, and the simple LUT
+	// case applies it (same output values, one table read per pixel).
+
+	if (!fReal32 &&
+		fDstPixelType == ttShort &&
+		fSrcPixelType != ttLong &&
+		fSrcPixelType != ttFloat &&
+		fBlack_1D_rows == 0 &&
+		fBlack_2D_rows != 0)
+		{
+
+		const int32 *b2 = fBlack_2D_buffer->Buffer_int32 ();
+
+		const uint32 b2Entries = fBlack_2D_rows * fBlack_2D_cols;
+
+		bool constantBlack = true;
+
+		for (j = 1; j < b2Entries; j++)
+			{
+			constantBlack = constantBlack && (b2 [j] == b2 [0]);
+			}
+
+		if (constantBlack)
+			{
+
+			const int32 *lut = fScale_buffer->Buffer_int32 ();
+
+			AutoPtr<dng_memory_block> table (host.Allocate (0x10000 * (uint32) sizeof (uint16)));
+
+			uint16 *table16 = table->Buffer_uint16 ();
+
+			const int32 b1 = -128;		// Rounding for 8 bit shift
+
+			for (j = 0; j < 0x10000; j++)
+				{
+
+				int32 x = lut [j] - b1;
+
+				x -= b2 [0];
+
+				x >>= 8;
+
+				table16 [j] = Pin_uint16 (x);
+
+				}
+
+			fScale_buffer.Reset (table.Release ());
+
+			fBlack_2D_rows = 0;
+			fBlack_2D_cols = 0;
+
+			fBlack_2D_buffer.Reset ();
+
+			}
+
+		}
+
 	}
 							 
 /*****************************************************************************/

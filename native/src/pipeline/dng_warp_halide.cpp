@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <future>
 #include <iterator>
 #include <limits>
 #include <list>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "HalideBuffer.h"
@@ -165,7 +167,9 @@ TileClippingGrid buildTileClippingGrid(int width,
     constexpr int kKernelRadius = 2;
     constexpr int kBicubicWidth = 4;
 
-    for (int ty = 0; ty < grid.tiles_y; ++ty) {
+    // Each row of tiles writes only its own bounds entries, so the rows run on
+    // separate threads (a 60 MP frame evaluates millions of edge positions).
+    const auto build_tile_row = [&](int ty) {
         const int t = ty * grid.tile_height;
         const int b = std::min(height, t + grid.tile_height);
         for (int tx = 0; tx < grid.tiles_x; ++tx) {
@@ -224,6 +228,20 @@ TileClippingGrid buildTileClippingGrid(int width,
             grid.bounds[base + 2] = vMin;
             grid.bounds[base + 3] = vMax;
         }
+    };
+
+    const int bands = std::max(1, std::min(static_cast<int>(std::thread::hardware_concurrency()), grid.tiles_y));
+    std::vector<std::future<void>> band_results;
+    band_results.reserve(static_cast<size_t>(bands));
+    for (int band = 0; band < bands; ++band) {
+        band_results.push_back(std::async(std::launch::async, [&, band] {
+            for (int ty = band; ty < grid.tiles_y; ty += bands) {
+                build_tile_row(ty);
+            }
+        }));
+    }
+    for (std::future<void>& band_result : band_results) {
+        band_result.get();
     }
 
     return grid;
@@ -256,33 +274,27 @@ bool imageToInterleaved(dng_image* image,
     return true;
 }
 
-// The radial / tangential coefficients as the 2-D (coefficient, plane) buffers
-// both warp kernels declare.
-struct WarpCoefficientBuffers {
-    std::vector<float> rad_storage;
-    std::vector<float> tan_storage;
-    Buffer<float> rad_buf;
-    Buffer<float> tan_buf;
+// The radial / tangential coefficients of each output channel, channel-major,
+// as both warp kernels take them (scalar arguments; warp_channel_coefficient in
+// generators/dng_halide_utils.h). Channel c uses opcode plane warpPlaneIndex(c).
+struct WarpChannelCoefficients {
+    static constexpr int kChannels = 3;
+    static constexpr int kRadialTerms = 4;
+    static constexpr int kTangentialTerms = 2;
+    float radial[kChannels * kRadialTerms] = {};
+    float tangential[kChannels * kTangentialTerms] = {};
 
-    explicit WarpCoefficientBuffers(const WarpRectilinearParams& params) {
-        const int plane_count = static_cast<int>(std::max<uint32_t>(1, params.planes));
-        rad_storage.assign(static_cast<size_t>(4 * plane_count), 0.0f);
-        tan_storage.assign(static_cast<size_t>(2 * plane_count), 0.0f);
-        for (int plane = 0; plane < plane_count; ++plane) {
-            for (int i = 0; i < 4; ++i) {
-                rad_storage[static_cast<size_t>(plane * 4 + i)] = params.rad_params[plane][i];
+    explicit WarpChannelCoefficients(const WarpRectilinearParams& params) {
+        for (int channel = 0; channel < kChannels; ++channel) {
+            const int plane = warpPlaneIndex(channel, params);
+            for (int term = 0; term < kRadialTerms; ++term) {
+                radial[channel * kRadialTerms + term] = params.rad_params[plane][term];
             }
-            for (int i = 0; i < 2; ++i) {
-                tan_storage[static_cast<size_t>(plane * 2 + i)] = params.tan_params[plane][i];
+            for (int term = 0; term < kTangentialTerms; ++term) {
+                tangential[channel * kTangentialTerms + term] = params.tan_params[plane][term];
             }
         }
-        rad_buf = Buffer<float>(rad_storage.data(), 4, plane_count);
-        tan_buf = Buffer<float>(tan_storage.data(), 2, plane_count);
-        rad_buf.set_host_dirty();
-        tan_buf.set_host_dirty();
     }
-    WarpCoefficientBuffers(const WarpCoefficientBuffers&) = delete;
-    WarpCoefficientBuffers& operator=(const WarpCoefficientBuffers&) = delete;
 };
 
 // One OpcodeList3 WarpRectilinear on the device: the kernel's inputs and its
@@ -291,7 +303,6 @@ struct WarpCoefficientBuffers {
 // Held in a std::list so a step never moves (the Buffers point into it).
 struct DeviceWarpStep {
     TileClippingGrid tile_grid;
-    std::unique_ptr<WarpCoefficientBuffers> coefficients;
     Buffer<int32_t> tile_bounds_buf;
     // A host-resident Stage3 source (after a host opcode): gathered here and
     // uploaded by the kernel call.
@@ -309,7 +320,6 @@ struct DeviceWarpStep {
 struct DngStage3DeviceHandle {
     WarpRectilinearParams warp_params;
     std::unique_ptr<TileClippingGrid> tile_grid;
-    std::unique_ptr<WarpCoefficientBuffers> coefficients;
     ceyx::DeviceSourceUpload source;
     Buffer<int32_t> tile_bounds_buf;
     // Declared before its binding, so the binding detaches first.
@@ -426,17 +436,19 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
         handle->tile_grid = std::make_unique<TileClippingGrid>(
             buildTileClippingGrid(width, height, 3, runtime, *warp));
-        handle->coefficients = std::make_unique<WarpCoefficientBuffers>(handle->warp_params);
+        const WarpChannelCoefficients coefficients(handle->warp_params);
         handle->tile_bounds_buf = Buffer<int32_t>(handle->tile_grid->bounds.data(),
                                                   4,
                                                   handle->tile_grid->tiles_x,
                                                   handle->tile_grid->tiles_y);
         handle->tile_bounds_buf.set_host_dirty();
         result = dng_demosaic_warp(const_cast<halide_buffer_t*>(source),
-                                   handle->coefficients->rad_buf.raw_buffer(),
-                                   handle->coefficients->tan_buf.raw_buffer(),
+                                   coefficients.radial[0], coefficients.radial[1], coefficients.radial[2], coefficients.radial[3],
+                                   coefficients.radial[4], coefficients.radial[5], coefficients.radial[6], coefficients.radial[7],
+                                   coefficients.radial[8], coefficients.radial[9], coefficients.radial[10], coefficients.radial[11],
+                                   coefficients.tangential[0], coefficients.tangential[1], coefficients.tangential[2], coefficients.tangential[3],
+                                   coefficients.tangential[4], coefficients.tangential[5],
                                    handle->tile_bounds_buf.raw_buffer(),
-                                   static_cast<int32_t>(warp->planes),
                                    static_cast<float>(runtime.center_x),
                                    static_cast<float>(runtime.center_y),
                                    static_cast<float>(runtime.norm_radius),
@@ -502,7 +514,7 @@ bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
 
     const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
     step.tile_grid = buildTileClippingGrid(width, height, 3, runtime, params);
-    step.coefficients = std::make_unique<WarpCoefficientBuffers>(params);
+    const WarpChannelCoefficients coefficients(params);
     step.tile_bounds_buf = Buffer<int32_t>(step.tile_grid.bounds.data(), 4,
                                            step.tile_grid.tiles_x, step.tile_grid.tiles_y);
     step.tile_bounds_buf.set_host_dirty();
@@ -512,10 +524,12 @@ bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
     }
 
     return rectilinear_warp(source,
-                            step.coefficients->rad_buf.raw_buffer(),
-                            step.coefficients->tan_buf.raw_buffer(),
+                            coefficients.radial[0], coefficients.radial[1], coefficients.radial[2], coefficients.radial[3],
+                            coefficients.radial[4], coefficients.radial[5], coefficients.radial[6], coefficients.radial[7],
+                            coefficients.radial[8], coefficients.radial[9], coefficients.radial[10], coefficients.radial[11],
+                            coefficients.tangential[0], coefficients.tangential[1], coefficients.tangential[2], coefficients.tangential[3],
+                            coefficients.tangential[4], coefficients.tangential[5],
                             step.tile_bounds_buf.raw_buffer(),
-                            static_cast<int32_t>(params.planes),
                             static_cast<float>(runtime.center_x),
                             static_cast<float>(runtime.center_y),
                             static_cast<float>(runtime.norm_radius),
