@@ -94,6 +94,9 @@ file(GLOB_RECURSE NATIVE_SOURCES CONFIGURE_DEPENDS "${SRC_DIR}/*.cpp")
 # it themselves; keeping it in the dylib exported the reference symbols from
 # the production ABI.
 list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_demosaic_reference\\.cpp$")
+# The precompiled Metal kernel loader reaches every image through the
+# `halide_runtime` target on the Metal backend only (cmake/halide_aot.cmake).
+list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/metal_kernel_library_loader\\.cpp$")
 # src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
 # only on an include path when DNG_ENABLE_HEIF is ON (cmake/heif.cmake). The
 # GLOB_RECURSE above would otherwise sweep it into
