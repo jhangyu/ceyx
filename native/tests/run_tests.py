@@ -490,13 +490,16 @@ def phone_group(ctx):
     argv = ["--build", "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
     if ctx.adb_serial:
         argv += ["--serial", ctx.adb_serial]
-    if ctx.reference_android_build is not None:
+    wanted = [*android_device_gates.DEFAULT_CASES, *(["reference"] if ctx.reference_android_build else [])]
+    cases = [case for case in wanted if f"phone:{case}" not in ctx.exclude_cases]
+    for case in sorted(set(wanted) - set(cases)):
+        ctx.inner_skips.append((f"phone:{case}", "excluded by --exclude-case"))
+    if not cases:
+        ctx.emit("[GROUP phone] setup every case excluded by --exclude-case")
+        return SKIP_RC
+    argv += ["--cases", *cases]
+    if "reference" in cases:
         argv += ["--reference-build-dir", str(ctx.reference_android_build)]
-    excluded = [case for case in android_device_gates.CASES if f"phone:{case}" in ctx.exclude_cases]
-    if excluded:
-        for case in excluded:
-            ctx.inner_skips.append((f"phone:{case}", "excluded by --exclude-case"))
-        argv += ["--cases", *(case for case in android_device_gates.DEFAULT_CASES if case not in excluded)]
     return android_device_gates.main(argv, announce=lambda text: ctx.emit(f"[GROUP phone] setup {text}"))
 
 
