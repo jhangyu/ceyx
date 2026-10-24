@@ -737,9 +737,10 @@ int main() {
                         wb, no_blue, 2, 2, 0.01f);
         }
 
-        // 11e: interleaved arm control -- untouched by T-V3, compared through
-        // the same bitwise predicate so a leak out of the CFA branch fails
-        // here too (§6.4).
+        // 11e: interleaved arm -- per-channel histogram with a merge walk,
+        // compared through the same bitwise predicate against the vector
+        // path; ch 0 and ch 3 fold into class 0 under different black[ch]
+        // (§6.4).
         {
             const uint32_t components = 4;
             const uint32_t pixels_w = 64, h = 64;

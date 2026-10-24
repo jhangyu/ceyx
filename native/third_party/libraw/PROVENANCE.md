@@ -160,6 +160,7 @@ gate patch exists.
 | 16.nikon-he-refactor.patch | 56a97c4e2935d38ab1779e67391a2dd54657c14139d3c13c20261172642d62c1 |
 | 17.nikon-he-cleanup.patch | 5d5bf826f01839b4564bab6dbe494bce31f3319be50e7948ec7d0812a21df458 |
 | 18.x3f-quattro-calloc.patch | e0268a791328ea5c40ca7a7c0e591c77af484d7af3eb1263184417f9278212fa |
+| 19.x3f-quattro-row-bands.patch | e93c2d3c463117123b41b84ed6daa72f1021491d2ab26d2e92e14b51bc734a79 |
 
 R4 item 2 (2026-09-05): `src/metadata/normalize_model.cpp:406` declared a
 function-local `static const char *orig;` inside `LibRaw::GetNormalizedModel()`
