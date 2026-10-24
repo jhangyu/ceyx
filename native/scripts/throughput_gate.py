@@ -12,13 +12,13 @@ Phone prerequisite (Android build of the driver):
       --cmake-arg=-DCEYX_ENABLE_JXL=OFF
 
 Judging rules (fixed before any number was taken):
-  1. one sample = one test_concurrent_decode process: one untimed prime
-     decode, then a burst of decodes at width 1 or 2 with no output dumps;
-     throughput = burst decodes / the driver's own burst wall time (process
-     start, prime and teardown are outside the window);
-  2. per route, ROUNDS_DISCARDED + ROUNDS_TIMED rounds; a round runs width 1
-     and width 2 back to back, alternating which goes first, so slow drift
-     (thermal) hits both widths alike; discarded rounds absorb cold pipelines;
+  1. one test_concurrent_decode process per route: one untimed prime decode,
+     then ROUNDS_DISCARDED + ROUNDS_TIMED rounds; a round is one burst at
+     width 1 and one at width 2 (no output dumps), alternating which goes
+     first, so slow drift (thermal) hits both widths alike; discarded rounds
+     absorb first-use lane growth;
+  2. one sample = one burst; throughput = burst decodes / the driver's own
+     burst wall time; a timed sample over SAMPLE_LIMIT_MS fails the route;
   3. ratio = median(width 2) / median(width 1) over the timed rounds;
      required ratio from the device's capability line: discrete memory 1.3,
      Vulkan unified memory 1.2, Metal unified memory none (no scaling check,
@@ -43,17 +43,22 @@ sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402  (NDK lookup shared with the phone runner)
 
 ROUNDS_DISCARDED = 1
-ROUNDS_TIMED = 5
+ROUNDS_TIMED = 10
 MAX_CV = 0.05
+SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes within 1 s
 SKIP_RC = 77
+# A width-1 burst is 4 decodes (each <= 500 ms, the per-operation bound) so the sample stays under 1 s.
+# wide_repeat sets the width-2 burst: 3 RAW decodes per lane, because with 2 per lane the start/drain
+# alignment of the two lanes made the width-2 samples bimodal (cv 5.0%, gate_run1.out).
 ROUTES = {
-    "dng": {"repeat": 4, "files": ["image_samples/lossless_dng_sample.dng", "image_samples/bayer_conc_a.dng",
+    "dng": {"repeat": 1, "wide_repeat": 1, "files": ["image_samples/lossless_dng_sample.dng", "image_samples/bayer_conc_a.dng",
                                    "image_samples/bayer_conc_b.dng", "image_samples/lossy_dng_sample.dng"]},
-    "raw": {"repeat": 16, "files": ["image_samples/raw_sample.arw"]},
+    "raw": {"repeat": 4, "wide_repeat": 6, "files": ["image_samples/raw_sample.arw"]},
 }
 REMOTE_ROOT = "/data/local/tmp/ceyx-throughput"
 ANDROID_BUILD = "native/build-android/android-arm64"
-BURST_RE = re.compile(r"^BURST threads=(\d+) decodes=(\d+) wall_ms=([0-9.]+)$", re.MULTILINE)
+# Not anchored: the driver's stdout and stderr share one stream and may join mid-line.
+BURST_RE = re.compile(r"BURST index=(\d+) threads=(\d+) decodes=(\d+) wall_ms=([0-9.]+)")
 CAPABILITY_RE = re.compile(r"gpu\|ev=capability\|api=(\w+)\|.*?\|unified_memory=(\d)\|")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -118,15 +123,22 @@ class Phone:
         return proc.returncode, proc.stdout + proc.stderr
 
 
-def sample(runner, route, width, log):
+def measure(runner, route, log):
+    """{width: [(img/s, wall ms)]} over the timed rounds of one driver process, plus its output."""
     spec = ROUTES[route]
-    options = [str(width), "--prime", "1", "--repeat", str(spec["repeat"]), "--no-dump"]
+    rounds = ROUNDS_DISCARDED + ROUNDS_TIMED
+    options = ["2", "--prime", "1", "--repeat", str(spec["repeat"]), "--no-dump", "--alternate-rounds", str(rounds),
+               "--wide-repeat", str(spec["wide_repeat"])]
     rc, text = runner.run(options, spec["files"])
-    log.write(f"=== {route} width={width} rc={rc}\n{text}")
-    burst = BURST_RE.search(text)
-    if rc != 0 or burst is None:
-        sys.exit(f"GATE throughput FAIL: {route} width={width} rc={rc} burst_line={'yes' if burst else 'no'}\n{text[-800:]}")
-    return int(burst.group(2)) / (float(burst.group(3)) / 1000.0), text
+    log.write(f"=== {route} rc={rc}\n{text}")
+    bursts = BURST_RE.findall(text)
+    if rc != 0 or len(bursts) != 2 * rounds:
+        sys.exit(f"GATE throughput FAIL: {route} rc={rc} burst lines {len(bursts)} of {2 * rounds}\n{text[-800:]}")
+    samples = {1: [], 2: []}
+    for index, width, decodes, wall_ms in bursts:
+        if int(index) // 2 >= ROUNDS_DISCARDED:
+            samples[int(width)].append((int(decodes) / (float(wall_ms) / 1000.0), float(wall_ms)))
+    return samples, text
 
 
 def main(argv=None):
@@ -147,31 +159,28 @@ def main(argv=None):
     bad = 0
     with open(log_path, "w") as log:
         for route in ROUTES:
-            samples = {1: [], 2: []}
-            for round_index in range(ROUNDS_DISCARDED + ROUNDS_TIMED):
-                for width in ((1, 2) if round_index % 2 == 0 else (2, 1)):
-                    rate, text = sample(runner, route, width, log)
-                    if need is None:
-                        capability = CAPABILITY_RE.search(text)
-                        if capability is None:
-                            sys.exit("GATE throughput FAIL: the driver printed no capability line")
-                        api, unified = capability.group(1), capability.group(2) == "1"
-                        need = 1.3 if not unified else 1.2 if api == "vulkan" else 0.0
-                        print(f"device api={api} unified_memory={int(unified)} required width2/width1="
-                              f"{need if need else 'none'}", flush=True)
-                    if round_index >= ROUNDS_DISCARDED:
-                        samples[width].append(rate)
+            measured, text = measure(runner, route, log)
+            if need is None:
+                capability = CAPABILITY_RE.search(text)
+                if capability is None:
+                    sys.exit("GATE throughput FAIL: the driver printed no capability line")
+                api, unified = capability.group(1), capability.group(2) == "1"
+                need = 1.3 if not unified else 1.2 if api == "vulkan" else 0.0
+                print(f"device api={api} unified_memory={int(unified)} required width2/width1="
+                      f"{need if need else 'none'}", flush=True)
+            samples = {w: [rate for rate, _ in s] for w, s in measured.items()}
+            slowest_ms = max(wall for s in measured.values() for _, wall in s)
             medians = {w: statistics.median(s) for w, s in samples.items()}
             cvs = {w: statistics.pstdev(s) / medians[w] for w, s in samples.items()}
             ratio = medians[2] / medians[1]
             noisy = [w for w, cv in cvs.items() if cv > MAX_CV]
-            ok = not noisy and (not need or ratio >= need)
+            ok = not noisy and slowest_ms <= SAMPLE_LIMIT_MS and (not need or ratio >= need)
             bad += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {route}: width1 median={medians[1]:.3f} img/s cv={cvs[1]:.3f} "
                   f"samples={[round(x, 3) for x in samples[1]]} | width2 median={medians[2]:.3f} img/s "
                   f"cv={cvs[2]:.3f} samples={[round(x, 3) for x in samples[2]]} | ratio={ratio:.3f} "
-                  f"need>={need if need else 'none'}" + (f" | cv above {MAX_CV} at width {noisy}: device not quiet"
-                                                          if noisy else ""), flush=True)
+                  f"need>={need if need else 'none'} | slowest sample {slowest_ms:.0f} ms (limit {SAMPLE_LIMIT_MS})"
+                  + (f" | cv above {MAX_CV} at width {noisy}: device not quiet" if noisy else ""), flush=True)
     seconds = time.monotonic() - started
     if not need and not bad:
         print(f"GATE throughput SKIP: no scaling requirement for this device ({seconds:.1f}s, log {args.log})")
