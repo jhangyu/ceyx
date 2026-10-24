@@ -15,8 +15,4 @@ bool raw_build_render_params(const RawGpuInput& input,
                               const RawDevelopParams& develop,
                               RenderParams& params);
 
-// Test affordance: build the DNG-side params for a file, so the generic
-// builder can be cross-checked against production behaviour.
-bool dng_render_params_for_test(const char* dng_path, RenderParams& out);
-
 #endif  // RAW_RENDER_PARAMS_BUILDER_H_

@@ -189,8 +189,8 @@ std::atomic<bool> g_polynomial3_first_seen{false};
 
 // B1 set site, shared by both dispatch entry points.
 //
-// N1: plain-dng_host callers do exist (raw_render_params_builder.cpp's
-// dng_render_params_for_test and two test files). They have no context, so a
+// N1: plain-dng_host callers do exist (test harnesses that build the
+// SDK stages themselves). They have no context, so a
 // dispatch failure would propagate nowhere and halide_stage2_ol2_dispatch_failed
 // would answer false — turning a hard failure into a silent wrong-pixels path
 // for exactly the diagnostic tooling most likely to be trusted. Make that case
@@ -559,8 +559,8 @@ bool run_polynomial3_kernel(dng_host &host,
     // poly3_scratch lives on the per-decode context, so no
     // lock and no cross-decode resize can invalidate the pointer taken here.
     //
-    // Null context = plain-dng_host caller (raw_render_params_builder.cpp's
-    // dng_render_params_for_test and the test harnesses). Those callers can
+    // Null context = plain-dng_host caller (the test harnesses that build
+    // the SDK stages themselves). Those callers can
     // never request a device handoff (device_handoff_requested() answers false
     // without a context), so the scratch does not have to outlive this call
     // frame and a local vector is exactly equivalent. The defensive check

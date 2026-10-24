@@ -8,15 +8,20 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <future>
 #include <string>
 #include <vector>
 
 #include "dng_1d_function.h"
 #include "dng_1d_table.h"
 #include "dng_color_space.h"
+#include "dng_file_stream.h"
+#include "dng_host.h"
+#include "dng_info.h"
+#include "dng_negative.h"
+#include "dng_pipeline_config.h"
 #include "dng_render.h"
 #include "dng_render_params.h"
+#include "dng_tag_values.h"
 #include "HalideBuffer.h"
 #include "libraw_frontend.h"
 #include "libraw_gpu_input_adapter.h"
@@ -452,6 +457,48 @@ bool librawParamsForFile(const char* path, LibRawFrontendContext& ctx,
     return true;
 }
 
+// The DNG route's RenderParams for a file: the DNG decode's own builder,
+// buildRenderParams (dng_render_params.h), over the parsed negative. The SDK
+// Stage 1-3 image builds are not run: buildRenderParams reads the colour spec,
+// camera profile, white balance, baseline exposure, shadow scale and
+// Stage3Gain, all parse-time metadata except Stage3Gain, which the SDK changes
+// only when it merges a multi-plane CFA image into stage 3
+// (dng_negative.cpp DoBuildStage3 -> DoMergeStage3). Such a file is refused
+// here, loudly, rather than given the default gain.
+bool dngRouteRenderParams(const char* path, RenderParams& out, char* why, size_t why_cap) {
+    try {
+        dng_file_stream stream(path);
+        dng_host host;
+        dng_info info;
+        info.Parse(host, stream);
+        info.PostParse(host);
+        if (!info.IsValidDNG()) {
+            std::snprintf(why, why_cap, "%s is not a valid DNG", path);
+            return false;
+        }
+        const dng_ifd& raw_ifd = *info.fIFD[info.fMainIndex].Get();
+        if (raw_ifd.fPhotometricInterpretation == piCFA && raw_ifd.fSamplesPerPixel > 1) {
+            std::snprintf(why, why_cap,
+                          "%s is a %u-plane CFA image: its Stage3Gain is set by the SDK's "
+                          "stage 3 merge, which this reference does not run",
+                          path, raw_ifd.fSamplesPerPixel);
+            return false;
+        }
+        AutoPtr<dng_negative> negative(host.Make_dng_negative());
+        negative->Parse(host, stream, info);
+        negative->PostParse(host, stream, info);
+        dng_render renderer(host, *negative);
+        if (!buildRenderParams(host, *negative, renderer, PipelineConfig::loadFromEnv(), out)) {
+            std::snprintf(why, why_cap, "buildRenderParams returned false for %s", path);
+            return false;
+        }
+        return true;
+    } catch (const dng_exception& e) {
+        std::snprintf(why, why_cap, "DNG SDK error %d parsing %s", static_cast<int>(e.ErrorCode()), path);
+        return false;
+    }
+}
+
 bool fileExists(const char* path) {
     std::FILE* f = std::fopen(path, "rb");
     if (!f) return false;
@@ -474,15 +521,6 @@ const FormatSample kFormatSamples[] = {
 }  // namespace
 
 int main() {
-    // The DNG SDK side of dng-equivalence (parse plus the SDK's own Stage 1-3
-    // build of a full-size DNG) is the slowest step in this binary and shares
-    // nothing with the other checks, so it runs on its own thread while they
-    // run; dng-equivalence and the curve checks read it at the end.
-    RenderParams dng_params;
-    std::future<bool> dng_params_ready = std::async(std::launch::async, [&dng_params] {
-        return dng_render_params_for_test("image_samples/lossless_dng_sample.dng", dng_params);
-    });
-
     {
         RenderParams params;
         const RawGpuInput in = makeInput(true);
@@ -839,12 +877,13 @@ int main() {
     {
         // Cross-check against the DNG builder on a real file: the same white
         // balance and camera matrix must produce the same Stage4 inputs, or the
-        // two routes would render the same sensor differently. The DNG side
-        // was built on its own thread, started at the top of main().
-        const bool have_dng = dng_params_ready.get();
+        // two routes would render the same sensor differently.
+        RenderParams dng_params;
+        char dng_why[300] = {0};
+        const bool have_dng = dngRouteRenderParams("image_samples/lossless_dng_sample.dng",
+                                                   dng_params, dng_why, sizeof(dng_why));
         if (!have_dng) {
-            report("dng-equivalence", false,
-                   "sample unavailable; the dng-equivalence gate is mandatory");
+            report("dng-equivalence", false, dng_why);
         } else {
             RawGpuInput in = makeInput(true);
             for (int i = 0; i < 3; ++i) in.as_shot_neutral[i] = dng_params.camera_white[i];

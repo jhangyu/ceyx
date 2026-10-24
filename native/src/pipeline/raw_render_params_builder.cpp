@@ -7,10 +7,6 @@
 #include "dng_1d_function.h"
 #include "dng_1d_table.h"
 #include "dng_color_space.h"
-#include "dng_file_stream.h"
-#include "dng_host.h"
-#include "dng_info.h"
-#include "dng_negative.h"
 #include "dng_render.h"
 
 namespace {
@@ -257,29 +253,4 @@ bool raw_build_render_params(const RawGpuInput& input,
     // The AutoPtr members stay null on purpose: they are only read on the SDK
     // render path, which the generic route never takes.
     return true;
-}
-
-bool dng_render_params_for_test(const char* dng_path, RenderParams& out) {
-    if (!dng_path) return false;
-    try {
-        dng_file_stream stream(dng_path);
-        dng_host host;
-        dng_info info;
-        info.Parse(host, stream);
-        info.PostParse(host);
-        if (!info.IsValidDNG()) return false;
-
-        AutoPtr<dng_negative> negative(host.Make_dng_negative());
-        negative->Parse(host, stream, info);
-        negative->PostParse(host, stream, info);
-        negative->ReadStage1Image(host, stream, info);
-        negative->BuildStage2Image(host);
-        negative->BuildStage3Image(host);
-
-        dng_render renderer(host, *negative);
-        const PipelineConfig config = PipelineConfig::loadFromEnv();
-        return buildRenderParams(host, *negative, renderer, config, out);
-    } catch (...) {
-        return false;
-    }
 }
