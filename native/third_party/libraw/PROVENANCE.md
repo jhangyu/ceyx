@@ -161,6 +161,25 @@ gate patch exists.
 | 17.nikon-he-cleanup.patch | 5d5bf826f01839b4564bab6dbe494bce31f3319be50e7948ec7d0812a21df458 |
 | 18.x3f-quattro-calloc.patch | e0268a791328ea5c40ca7a7c0e591c77af484d7af3eb1263184417f9278212fa |
 | 19.x3f-quattro-row-bands.patch | e93c2d3c463117123b41b84ed6daa72f1021491d2ab26d2e92e14b51bc734a79 |
+| 20.nikon-he-team-ceiling.patch | bffd209153a09a8b8c4dd8b9b3f89b5acb2103d13992f86a1b200a7bdf236379 |
+| 21.fuji-bytewise-bit-reader.patch | 5733d3e44af82de5f37759de76a04c037e405b3e103ad0a5a7ddd6fd26f0d2ab |
+
+Patches 20 and 21 cut decode CPU under load; neither changes a decoded
+pixel (raw-plane FNV-1a of every corpus file, including three X-T5 RAFs and
+both Nikon HE samples, identical before and after).
+- 20 (`src/decoders/nikon_he/nikon_he_decode.cpp`): the three OpenMP regions
+  of the Nikon HE decoder get `num_threads(min(omp_get_max_threads(), 8))`.
+  The entropy loop's `ordered` tail is serial per tile, so the default team
+  (every logical core) only added waiting threads: nikon_z8_he.nef took
+  121 ms / 0.94 s CPU with 28 threads against 79 ms / 0.34 s with 8, and on a
+  loaded machine 228 ms median, 656 ms worst against 153 / 164 ms.
+- 21 (`src/decoders/fuji_compressed.cpp`): `fuji_zerobits()` counts the zero
+  run a byte at a time from a 256-entry leading-zero table instead of a bit
+  at a time, and `bitDiff()` computes its result from the two bit lengths
+  instead of one trial shift per candidate. Fill points, stream position and
+  results are unchanged (bitDiff checked exhaustively against the loop over
+  value2 0..2048, value1 0..2^21). Single-thread fuji_xt5.raf decode:
+  1047 ms -> 814 ms.
 
 R4 item 2 (2026-09-05): `src/metadata/normalize_model.cpp:406` declared a
 function-local `static const char *orig;` inside `LibRaw::GetNormalizedModel()`

@@ -1,0 +1,65 @@
+--- a/src/decoders/nikon_he/nikon_he_decode.cpp
++++ b/src/decoders/nikon_he/nikon_he_decode.cpp
+@@ -29,6 +29,10 @@
+ #include <atomic>
+ #include <vector>
+ 
++#if defined(_OPENMP)
++#include <omp.h>
++#endif
++
+ namespace nikon_he {
+ 
+ static uint32_t read_be24(const uint8_t* p) {
+@@ -37,6 +41,24 @@
+          | static_cast<uint32_t>(p[2]);
+ }
+ 
++// Ceyx project patch 20: team-size ceiling for the three parallel regions
++// below. The entropy loop's `ordered` tail runs the vertical IDWT one tile at a
++// time, so extra team members mostly wait for their ordered turn. Measured on
++// an M3 Ultra (28 logical cores): eight threads decode nikon_z8_he.nef in
++// 79 ms with 0.34 s of CPU; the OpenMP default of 28 took 121 ms and 0.94 s,
++// and on a loaded machine 228 ms median, 656 ms worst, against 153/164 ms
++// with eight -- a preempted thread holding the next ordered turn stalls the
++// whole team.
++// OMP_NUM_THREADS below the ceiling still lowers it.
++#if defined(_OPENMP)
++static const int kDecodeThreadLimit = 8;
++
++static int decode_team_size() {
++    const int available = omp_get_max_threads();
++    return available < kDecodeThreadLimit ? available : kDecodeThreadLimit;
++}
++#endif
++
+ static int tile_working_rows(int image_height, int tile, int n_tiles) {
+     const bool is_last = (tile == n_tiles - 1);
+     if (is_last && (image_height % 64) != 0) {
+@@ -107,7 +129,7 @@
+     std::atomic<bool> ok{true};
+ 
+ #if defined(_OPENMP)
+-#pragma omp parallel
++#pragma omp parallel num_threads(decode_team_size())
+ #endif
+     {
+         TileWorkScratch scratch;
+@@ -181,7 +203,7 @@
+     }
+ 
+ #if defined(_OPENMP)
+-#pragma omp parallel for schedule(dynamic, 1)
++#pragma omp parallel for schedule(dynamic, 1) num_threads(decode_team_size())
+ #endif
+     for (int t = 0; t < loop_n_tiles; t++) {
+         const bool is_first = (t == 0);
+@@ -209,7 +231,7 @@
+     }
+ 
+ #if defined(_OPENMP)
+-#pragma omp parallel for schedule(dynamic, 1)
++#pragma omp parallel for schedule(dynamic, 1) num_threads(decode_team_size())
+ #endif
+     for (int t = 0; t < loop_n_tiles; t++) {
+         const bool is_first = (t == 0);
