@@ -8,8 +8,8 @@
 //   1. Marker macro so vulkan.cpp can prove this copy (not upstream/) won the
 //      include-guard race (upstream/vulkan_extensions.h includes this header
 //      by quoted name from its own directory).
-//   2. vk_clear_device_buffer only records the fill; the caller submits it on
-//      its decode lane (no queue parameter).
+//   2. vk_clear_device_buffer removed: device allocations are not zero-filled
+//      (vulkan.cpp header note 8).
 //   3. vk_submit_command_buffer removed: every submit goes through the lane
 //      helper vk_submit_and_wait (vulkan_context.h).
 //   4. Names the runtime uses that older Vulkan headers lack (Ubuntu 22.04
@@ -66,11 +66,6 @@ VulkanMemoryAllocator *vk_create_memory_allocator(void *user_context, VkDevice d
                                                   const VkAllocationCallbacks *alloc_callbacks);
 
 int vk_destroy_memory_allocator(void *user_context, VulkanMemoryAllocator *allocator);
-// [CEYX-FORK] Records the fill only (no queue parameter); the caller submits.
-int vk_clear_device_buffer(void *user_context,
-                           VulkanMemoryAllocator *allocator,
-                           VkCommandBuffer command_buffer,
-                           VkBuffer device_buffer);
 // --------------------------------------------------------------------------
 // Context
 // --------------------------------------------------------------------------

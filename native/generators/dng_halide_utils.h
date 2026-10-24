@@ -303,13 +303,30 @@ struct WarpCoords {
     Halide::Expr frac_x_idx, frac_y_idx;
 };
 
+// The warp coefficients of each output channel, as scalar kernel arguments,
+// channel-major: radial[channel * kWarpRadialTerms + term] and
+// tangential[channel * kWarpTangentialTerms + term]. The host resolves which
+// opcode plane serves each channel. Scalars, not buffers: a GPU thread then
+// reads them from the argument block instead of issuing a memory load per
+// coefficient and channel.
+constexpr int kWarpChannels = 3;
+constexpr int kWarpRadialTerms = 4;
+constexpr int kWarpTangentialTerms = 2;
+
+template <typename Coefficients>
+Halide::Expr warp_channel_coefficient(const Coefficients& values, int terms, int term,
+                                      Halide::Expr channel) {
+    return Halide::select(channel == 0, values[term],
+                          channel == 1, values[terms + term],
+                          values[2 * terms + term]);
+}
+
 // Radial + tangential lens distortion polynomial → bicubic base/frac coords.
-// `rad_access(coeff, plane)` and `tan_access(coeff, plane)` provide buffer
-// lookups for the 4-coeff radial and 2-coeff tangential polynomials.
-// The caller computes `plane` (clamped per-channel index) before calling.
+// `rad_access(coeff, channel)` and `tan_access(coeff, channel)` return the
+// 4-coeff radial and 2-coeff tangential polynomial terms of an output channel.
 inline WarpCoords compute_warp_polynomial(
     Halide::Var x, Halide::Var y,
-    Halide::Expr plane,
+    Halide::Expr channel,
     Halide::Expr center_x, Halide::Expr center_y,
     Halide::Expr norm_radius, Halide::Expr inv_norm_radius,
     Halide::Expr pixel_scale_v, Halide::Expr pixel_scale_v_inv,
@@ -326,18 +343,18 @@ inline WarpCoords compute_warp_polynomial(
     Halide::Expr rr = Halide::min(diff_scaled_x * diff_scaled_x +
                                   diff_scaled_y * diff_scaled_y, 1.0f);
 
-    Halide::Expr ratio = rad_access(0, plane) +
-        rr * (rad_access(1, plane) +
-              rr * (rad_access(2, plane) +
-                    rr * rad_access(3, plane)));
+    Halide::Expr ratio = rad_access(0, channel) +
+        rr * (rad_access(1, channel) +
+              rr * (rad_access(2, channel) +
+                    rr * rad_access(3, channel)));
 
-    Halide::Expr tan_v = tan_access(0, plane) *
+    Halide::Expr tan_v = tan_access(0, channel) *
                             (rr + 2.0f * diff_scaled_y * diff_scaled_y) +
-                         (2.0f * tan_access(1, plane) *
+                         (2.0f * tan_access(1, channel) *
                             diff_scaled_x * diff_scaled_y);
-    Halide::Expr tan_h = tan_access(1, plane) *
+    Halide::Expr tan_h = tan_access(1, channel) *
                             (rr + 2.0f * diff_scaled_x * diff_scaled_x) +
-                         (2.0f * tan_access(0, plane) *
+                         (2.0f * tan_access(0, channel) *
                             diff_scaled_x * diff_scaled_y);
 
     Halide::Expr src_x_rad  = center_x + diff_x * ratio;

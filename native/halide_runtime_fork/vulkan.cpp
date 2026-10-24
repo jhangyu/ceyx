@@ -33,6 +33,11 @@
 //   7. halide_vulkan_cleanup (the at-exit destructor) is replaced by
 //      halide_vulkan_release_at_exit, registered with atexit at first context
 //      creation, so the exit release runs before the driver's own teardown.
+//   8. halide_vulkan_device_malloc does not zero-fill the region (upstream
+//      records and submits a vkCmdFillBuffer per allocation, also when it
+//      reuses a region). Device memory is uninitialized as on Metal: Halide
+//      writes every intermediate before reading it, and a Stage3 60 MP decode
+//      spent 13 ms on Mali filling its 363 MB demosaic intermediate.
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -415,20 +420,7 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
         return halide_error_code_internal_error;
     }
 
-    ScopedVulkanCommandBufferAndPool cmds(user_context, ctx.allocator, ctx.queue_family_index);
-    if (cmds.error_code != halide_error_code_success) {
-        error(user_context) << "Vulkan: Failed to create command buffer and pool for context!\n";
-        return cmds.error_code;
-    }
-
-    // [CEYX-FORK] record the fill, then submit it on this call's lane
-    int error_code = vk_clear_device_buffer(user_context, ctx.allocator, cmds.command_buffer, *device_buffer);
-    if (error_code == halide_error_code_success) {
-        error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
-    }
-    if (error_code != halide_error_code_success) {
-        error(user_context) << "Vulkan: Failed to clear device buffer!\n";
-    }
+    // [CEYX-FORK] no zero fill of the region (header note 8).
 
 #ifdef DEBUG_RUNTIME
     debug(user_context) << "Vulkan: Reserved memory for device region ("
@@ -440,7 +432,7 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
     debug(user_context) << "    Time: " << (t_after - t_before) / 1.0e6 << " ms\n";
 #endif
 
-    return error_code;
+    return halide_error_code_success;
 }
 
 WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halide_buffer) {

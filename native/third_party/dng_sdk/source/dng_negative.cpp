@@ -3747,15 +3747,34 @@ void dng_negative::DoBuildStage2 (dng_host &host)
 	dng_linearization_info &info = *fLinearizationInfo.Get ();
 	
 	uint32 pixelType = ttShort;
-	
+
 	if (stage1.PixelType () == ttLong ||
 		stage1.PixelType () == ttFloat)
 		{
-		
+
 		pixelType = ttFloat;
-		
+
 		}
-	
+
+	// A 16-bit stage 1 image that is exactly the active area becomes the
+	// stage 2 image: each pixel is linearized in place (read, then written
+	// at the same position, 16-bit to 16-bit), so no second full-size image
+	// is allocated, and the stage 1 image is not freed separately.
+
+	if (stage1.PixelType () == ttShort &&
+		info.fActiveArea == stage1.Bounds ())
+		{
+
+		info.Linearize (host,
+						stage1,
+						stage1);
+
+		fStage2Image.Reset (fStage1Image.Release ());
+
+		return;
+
+		}
+
 	fStage2Image.Reset (host.Make_dng_image (info.fActiveArea.Size (),
 											 stage1.Planes (),
 											 pixelType));

@@ -16,7 +16,7 @@
 //      mapped, and two decode lanes may map regions of one block at once.
 //   3. Regions created by halide_vulkan_wrap_vk_buffer (external regions, no
 //      owning block) are accepted by create_crop / destroy_crop.
-//   4. vk_clear_device_buffer only records the fill; the caller submits it.
+//   4. vk_clear_device_buffer removed (vulkan.cpp header note 8).
 //   5. Block and region sizes are rounded up to the driver memory alignment
 //      (conform_block_request, conform), so every split-off region starts aligned
 //      and fits its block.
@@ -1505,50 +1505,6 @@ int vk_destroy_memory_allocator(void *user_context, VulkanMemoryAllocator *alloc
         VulkanMemoryAllocator::destroy(user_context, allocator);
         allocator = nullptr;
     }
-    return halide_error_code_success;
-}
-
-// --------------------------------------------------------------------------
-
-// [CEYX-FORK] Records the fill only; the caller submits it on its lane (header note 4).
-int vk_clear_device_buffer(void *user_context,
-                           VulkanMemoryAllocator *allocator,
-                           VkCommandBuffer command_buffer,
-                           VkBuffer device_buffer) {
-
-#ifdef DEBUG_RUNTIME
-    debug(user_context)
-        << " vk_clear_device_buffer (user_context: " << user_context << ", "
-        << "allocator: " << (void *)allocator << ", "
-        << "command_buffer: " << (void *)command_buffer << ", "
-        << "device_buffer: " << (void *)device_buffer << ")\n";
-#endif
-
-    // begin the command buffer
-    VkCommandBufferBeginInfo command_buffer_begin_info =
-        {
-            VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,  // struct type
-            nullptr,                                      // pointer to struct extending this
-            VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,  // flags
-            nullptr                                       // pointer to parent command buffer
-        };
-
-    VkResult result = vkBeginCommandBuffer(command_buffer, &command_buffer_begin_info);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkBeginCommandBuffer returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_generic_error;
-    }
-
-    // fill buffer with zero values up to the size of the buffer
-    vkCmdFillBuffer(command_buffer, device_buffer, 0, VK_WHOLE_SIZE, 0);
-
-    // end the command buffer
-    result = vkEndCommandBuffer(command_buffer);
-    if (result != VK_SUCCESS) {
-        error(user_context) << "Vulkan: vkEndCommandBuffer returned " << vk_get_error_name(result) << "\n";
-        return halide_error_code_generic_error;
-    }
-
     return halide_error_code_success;
 }
 

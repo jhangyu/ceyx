@@ -32,7 +32,7 @@
 /// \brief An opcode to fix individual bad pixels that are marked with a constant
 /// value (e.g., 0) in a Bayer image.
 
-class dng_opcode_FixBadPixelsConstant: public dng_filter_opcode
+class dng_opcode_FixBadPixelsConstant: public dng_opcode
 	{
 	
 	private:
@@ -55,28 +55,17 @@ class dng_opcode_FixBadPixelsConstant: public dng_filter_opcode
 	
 		virtual void PutData (dng_stream &stream) const;
 
-		virtual dng_point SrcRepeat ();
-	
-		virtual dng_rect SrcArea (const dng_rect &dstArea,
-								  const dng_rect &imageBounds);
+		/// Fixes the bad pixels in place: finds them, computes every
+		/// replacement from the unmodified image (a 2x2 phase edge repeat
+		/// outside the image bounds), then writes them. No second full-size
+		/// image: a bad pixel is rare, the scan is the whole cost.
 
-		virtual void Prepare (dng_negative &negative,
-							  uint32 threadCount,
-							  const dng_point &tileSize,
-							  const dng_rect &imageBounds,
-							  uint32 imagePlanes,
-							  uint32 bufferPixelType,
-							  dng_memory_allocator &allocator);
+		virtual void Apply (dng_host &host,
+							dng_negative &negative,
+							AutoPtr<dng_image> &image);
 
-		virtual void ProcessArea (dng_negative &negative,
-								  uint32 threadIndex,
-								  dng_pixel_buffer &srcBuffer,
-								  dng_pixel_buffer &dstBuffer,
-								  const dng_rect &dstArea,
-								  const dng_rect &imageBounds);
-								  
 	protected:
-	
+
 		bool IsGreen (int32 row, int32 col) const
 			{
 			return (((uint32) row + (uint32) col + fBayerPhase + (fBayerPhase >> 1)) & 1) == 0;

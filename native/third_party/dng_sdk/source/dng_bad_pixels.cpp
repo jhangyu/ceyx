@@ -15,6 +15,7 @@
 
 #include "dng_bad_pixels.h"
 
+#include "dng_area_task.h"
 #include "dng_filter_task.h"
 #include "dng_globals.h"
 #include "dng_host.h"
@@ -29,7 +30,7 @@ dng_opcode_FixBadPixelsConstant::dng_opcode_FixBadPixelsConstant
 								 (uint32 constant,
 								  uint32 bayerPhase)
 
-	:	dng_filter_opcode (dngOpcode_FixBadPixelsConstant,
+	:	dng_opcode (dngOpcode_FixBadPixelsConstant,
 						   dngVersion_1_3_0_0,
 						   0)
 					
@@ -45,7 +46,7 @@ dng_opcode_FixBadPixelsConstant::dng_opcode_FixBadPixelsConstant
 dng_opcode_FixBadPixelsConstant::dng_opcode_FixBadPixelsConstant
 								 (dng_stream &stream)
 								 
-	:	dng_filter_opcode (dngOpcode_FixBadPixelsConstant,
+	:	dng_opcode (dngOpcode_FixBadPixelsConstant,
 						   stream,
 						   "FixBadPixelsConstant")
 					
@@ -91,195 +92,212 @@ void dng_opcode_FixBadPixelsConstant::PutData (dng_stream &stream) const
 	
 /*****************************************************************************/
 
-dng_point dng_opcode_FixBadPixelsConstant::SrcRepeat ()
+// Finds every pixel equal to the bad pixel constant, one list per thread. The
+// image is read through tile buffers, which borrow a dng_simple_image's
+// memory instead of copying it.
+
+class dng_find_constant_pixels_task: public dng_area_task
 	{
-	
-	return dng_point (2, 2);
-	
-	}
-	
-/*****************************************************************************/
 
-dng_rect dng_opcode_FixBadPixelsConstant::SrcArea (const dng_rect &dstArea,
-												   const dng_rect & /* imageBounds */)
-	{
-	
-	dng_rect srcArea = dstArea;
-	
-	srcArea.t -= 2;
-	srcArea.l -= 2;
-	
-	srcArea.b += 2;
-	srcArea.r += 2;
-	
-	return srcArea;
-	
-	}
+	private:
 
-/*****************************************************************************/
+		const dng_image &fImage;
 
-void dng_opcode_FixBadPixelsConstant::Prepare (dng_negative & /* negative */,
-											   uint32 /* threadCount */,
-											   const dng_point & /* tileSize */,
-											   const dng_rect & /* imageBounds */,
-											   uint32 imagePlanes,
-											   uint32 bufferPixelType,
-											   dng_memory_allocator & /* allocator */)
-	{
-	
-	// This opcode is restricted to single channel images.
-	
-	if (imagePlanes != 1)
-		{
-		
-		ThrowBadFormat ();
-		
-		}
+		const uint16 fConstant;
 
-	// This opcode is restricted to 16-bit images.
-	
-	if (bufferPixelType != ttShort)
-		{
-		
-		ThrowBadFormat ();
-		
-		}
-		
-	}
+	public:
 
-/*****************************************************************************/
+		std::vector<std::vector<dng_point> > fFound;
 
-void dng_opcode_FixBadPixelsConstant::ProcessArea (dng_negative & /* negative */,
-												   uint32 /* threadIndex */,
-												   dng_pixel_buffer &srcBuffer,
-												   dng_pixel_buffer &dstBuffer,
-												   const dng_rect &dstArea,
-												   const dng_rect & /* imageBounds */)
-	{
-	
-	dstBuffer.CopyArea (srcBuffer,
-						dstArea,
-						0,
-						dstBuffer.fPlanes);
-						
-	uint16 badPixel = (uint16) fConstant;
-	
-	for (int32 dstRow = dstArea.t; dstRow < dstArea.b; dstRow++)
-		{
-		
-		const uint16 *sPtr = srcBuffer.ConstPixel_uint16 (dstRow, dstArea.l, 0);
-			  uint16 *dPtr = dstBuffer.DirtyPixel_uint16 (dstRow, dstArea.l, 0);
-		
-		for (int32 dstCol = dstArea.l; dstCol < dstArea.r; dstCol++)
+		dng_find_constant_pixels_task (const dng_image &image,
+									   uint16 constant)
+
+			:	dng_area_task ()
+			,	fImage    (image)
+			,	fConstant (constant)
+			,	fFound    ()
+
 			{
-			
-			if (*sPtr == badPixel)
-				{
-				
-				uint32 count = 0;
-				uint32 total = 0;
-				
-				uint16 value;
-				
-				if (IsGreen (dstRow, dstCol))	// Green pixel
-					{
-			
-					value = sPtr [-srcBuffer.fRowStep - 1];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-					
-					value = sPtr [-srcBuffer.fRowStep + 1];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-							
-					value = sPtr [srcBuffer.fRowStep - 1];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-					
-					value = sPtr [srcBuffer.fRowStep + 1];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-													
-					}
-					
-				else	// Red/blue pixel.
-					{
-					
-					value = sPtr [-srcBuffer.fRowStep * 2];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-							
-					value = sPtr [srcBuffer.fRowStep * 2];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-							
-					value = sPtr [-2];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-						
-					value = sPtr [2];
-					
-					if (value != badPixel)
-						{
-						count += 1;
-						total += value;
-						}
-						
-					}
-					
-				if (count == 4)		// Most common case.
-					{
-					
-					*dPtr = (uint16) ((total + 2) >> 2);
-					
-					}
-					
-				else if (count > 0)
-					{
-					
-					*dPtr = (uint16) ((total + (count >> 1)) / count);
-					
-					}
-				
-				}
-			
-			sPtr++;
-			dPtr++;
-			
 			}
-		
+
+		virtual void Start (uint32 threadCount,
+							const dng_point & /* tileSize */,
+							dng_memory_allocator * /* allocator */,
+							dng_abort_sniffer * /* sniffer */)
+			{
+			fFound.resize (threadCount);
+			}
+
+		virtual void Process (uint32 threadIndex,
+							  const dng_rect &tile,
+							  dng_abort_sniffer * /* sniffer */)
+			{
+
+			dng_const_tile_buffer buffer (fImage, tile);
+
+			const int32 colStep = buffer.fColStep;
+
+			const uint32 cols = tile.W ();
+
+			std::vector<dng_point> &found = fFound [threadIndex];
+
+			for (int32 row = tile.t; row < tile.b; row++)
+				{
+
+				const uint16 *sPtr = buffer.ConstPixel_uint16 (row, tile.l, 0);
+
+				// Most rows have none: a branch-free test first.
+
+				bool any = false;
+
+				for (uint32 j = 0; j < cols; j++)
+					{
+					any |= (sPtr [j * colStep] == fConstant);
+					}
+
+				if (!any)
+					{
+					continue;
+					}
+
+				for (uint32 j = 0; j < cols; j++)
+					{
+
+					if (sPtr [j * colStep] == fConstant)
+						{
+						found.push_back (dng_point (row, tile.l + (int32) j));
+						}
+
+					}
+
+				}
+
+			}
+
+	};
+
+/*****************************************************************************/
+
+void dng_opcode_FixBadPixelsConstant::Apply (dng_host &host,
+											 dng_negative & /* negative */,
+											 AutoPtr<dng_image> &image)
+	{
+
+	// This opcode is restricted to single channel 16-bit images.
+
+	if (image->Planes () != 1 || image->PixelType () != ttShort)
+		{
+		ThrowBadFormat ();
 		}
-	
+
+	const dng_rect bounds = image->Bounds ();
+
+	if (bounds.IsEmpty ())
+		{
+		return;
+		}
+
+	const uint16 badPixel = (uint16) fConstant;
+
+	dng_find_constant_pixels_task task (*image, badPixel);
+
+	host.PerformAreaTask (task, bounds);
+
+	// Every replacement from the unmodified image, before any is written.
+	// The 5x5 neighborhood outside the bounds repeats the edge 2x2 phase.
+
+	const int32 kSide = 5;
+
+	uint16 neighborhood [kSide * kSide];
+
+	dng_pixel_buffer buffer;
+
+	buffer.fPlane     = 0;
+	buffer.fPlanes    = 1;
+	buffer.fRowStep   = kSide;
+	buffer.fColStep   = 1;
+	buffer.fPlaneStep = 1;
+	buffer.fPixelType = ttShort;
+	buffer.fPixelSize = (uint32) sizeof (uint16);
+	buffer.fData      = neighborhood;
+
+	std::vector<dng_point> fixedPoints;
+	std::vector<uint16> fixedValues;
+
+	for (const std::vector<dng_point> &found : task.fFound)
+		{
+
+		for (const dng_point &point : found)
+			{
+
+			buffer.fArea = dng_rect (point.v - 2,
+									 point.h - 2,
+									 point.v + 3,
+									 point.h + 3);
+
+			image->Get (buffer, dng_image::edge_repeat, 2, 2);
+
+			const uint16 *sPtr = neighborhood + 2 * kSide + 2;
+
+			// Green: the four diagonal neighbors. Red/blue: the four
+			// same-color neighbors two pixels away.
+
+			const bool green = IsGreen (point.v, point.h);
+
+			const uint16 neighbors [4] =
+				{
+				green ? sPtr [-kSide - 1] : sPtr [-kSide * 2],
+				green ? sPtr [-kSide + 1] : sPtr [ kSide * 2],
+				green ? sPtr [ kSide - 1] : sPtr [-2],
+				green ? sPtr [ kSide + 1] : sPtr [ 2]
+				};
+
+			uint32 count = 0;
+			uint32 total = 0;
+
+			for (uint16 value : neighbors)
+				{
+
+				if (value != badPixel)
+					{
+					count += 1;
+					total += value;
+					}
+
+				}
+
+			if (count == 4)		// Most common case.
+				{
+				fixedPoints.push_back (point);
+				fixedValues.push_back ((uint16) ((total + 2) >> 2));
+				}
+
+			else if (count > 0)
+				{
+				fixedPoints.push_back (point);
+				fixedValues.push_back ((uint16) ((total + (count >> 1)) / count));
+				}
+
+			}
+
+		}
+
+	for (size_t index = 0; index < fixedPoints.size (); index++)
+		{
+
+		buffer.fArea = dng_rect (fixedPoints [index].v,
+								 fixedPoints [index].h,
+								 fixedPoints [index].v + 1,
+								 fixedPoints [index].h + 1);
+
+		buffer.fData = &fixedValues [index];
+
+		image->Put (buffer);
+
+		}
+
 	}
-		
+
 /*****************************************************************************/
 
 dng_bad_pixel_list::dng_bad_pixel_list ()

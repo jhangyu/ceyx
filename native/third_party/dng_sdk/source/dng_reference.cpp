@@ -265,16 +265,56 @@ void RefCopyArea16 (const uint16 *sPtr,
 					int32 dColStep,
 					int32 dPlaneStep)
 	{
-	
+
+	// Rows whose pixels are contiguous on both sides (one plane, or
+	// interleaved planes) are one block copy each, when the source and
+	// destination rows do not overlap (the loop below copies forward).
+
+	const bool contiguousRows = (planes == 1 && sColStep == 1 && dColStep == 1) ||
+								(sPlaneStep == 1 && dPlaneStep == 1 &&
+								 sColStep == (int32) planes && dColStep == (int32) planes);
+
+	if (contiguousRows)
+		{
+
+		const uint32 count = cols * planes;
+
+		for (uint32 row = 0; row < rows; row++)
+			{
+
+			const uint16 *sPtr1 = sPtr + (int64) row * sRowStep;
+			      uint16 *dPtr1 = dPtr + (int64) row * dRowStep;
+
+			if (dPtr1 + count <= sPtr1 || sPtr1 + count <= dPtr1)
+				{
+				memcpy (dPtr1, sPtr1, count * sizeof (uint16));
+				}
+
+			else
+				{
+
+				for (uint32 index = 0; index < count; index++)
+					{
+					dPtr1 [index] = sPtr1 [index];
+					}
+
+				}
+
+			}
+
+		return;
+
+		}
+
 	for (uint32 row = 0; row < rows; row++)
 		{
-		
+
 		const uint16 *sPtr1 = sPtr;
 		      uint16 *dPtr1 = dPtr;
-		      
+
 		for (uint32 col = 0; col < cols; col++)
 			{
-			
+
 			const uint16 *sPtr2 = sPtr1;
 			      uint16 *dPtr2 = dPtr1;
 			      
