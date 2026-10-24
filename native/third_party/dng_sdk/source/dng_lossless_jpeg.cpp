@@ -58,7 +58,12 @@
 #include "dng_utils.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <exception>
+#include <mutex>
 #include <vector>
 
 /*****************************************************************************/
@@ -439,6 +444,10 @@ typedef uint16 ComponentType; 		// the type of image components
 
 typedef ComponentType *MCU;  		// MCU - array of samples
 
+// The unstuffed scan of the parallel decode (DecodeImageParallel).
+
+class ScanBits;
+
 /*****************************************************************************/
 
 class dng_lossless_decoder
@@ -456,6 +465,11 @@ class dng_lossless_decoder
 		const uint8 *fData;
 		uint64 fDataLength;
 		uint64 fDataPosition;
+
+		// fData when the caller lets the decoder overwrite it (the parallel
+		// decode unstuffs the scan in place), else NULL.
+
+		uint8 *fWritableData;
 		
 		dng_spooler *fSpooler;		// Output data.
 				
@@ -486,7 +500,8 @@ class dng_lossless_decoder
 	
 		dng_lossless_decoder (dng_stream *stream,
 						      dng_spooler *spooler,
-						      bool bug16);
+						      bool bug16,
+						      bool streamDataWritable);
 	
 		void StartRead (uint32 &imageWidth,
 						uint32 &imageHeight,
@@ -571,8 +586,7 @@ class dng_lossless_decoder
 		bool CanDecodeParallel () const;
 
 		void DecodeImageParallel (dng_host &host,
-								  const uint8 *bits,
-								  uint64 bitBytes);
+								  const ScanBits &bits);
 		
 		// Hidden copy constructor and assignment operator.
 		
@@ -586,12 +600,14 @@ class dng_lossless_decoder
 
 dng_lossless_decoder::dng_lossless_decoder (dng_stream *stream,
 									        dng_spooler *spooler,
-									        bool bug16)
+									        bool bug16,
+									        bool streamDataWritable)
 									
 	:	fStream  (stream )
 	,	fData    ((const uint8 *) stream->Data ())
 	,	fDataLength (stream->Length ())
 	,	fDataPosition (0)
+	,	fWritableData (streamDataWritable ? (uint8 *) stream->Data () : NULL)
 	,	fSpooler (spooler)
 	,	fBug16   (bug16  )
 	
@@ -2728,20 +2744,32 @@ void dng_lossless_decoder::DecodeImage ()
 // column and along each row, as in DecodeImage, in bands of rows that go to
 // the spooler from several threads at once.
 //
+// The differences of only a few chunks per thread are in memory at once, in
+// slots used again: a thread takes the next chunks when a slot is free; the
+// thread that finishes the next chunks in order joins them and plans the
+// rows they complete, whose bands any thread then sends to the spooler; once
+// those rows are sent, the chunks' slots are free (the symbols of a row not
+// yet complete are copied over to the next rows planned). So the memory stays
+// a few chunks' worth, whatever the scan size, with no wait between groups
+// of chunks.
+//
 // The bits are the ones DecodeImage reads: the scan bytes with the stuffed
-// zero after each 0xFF removed, up to the first marker, then zero bits. A
-// scan that ends without a marker is decoded by DecodeImage: there the point
-// where the read runs out of data (and throws) depends on its refills.
+// zero after each 0xFF removed, up to the first marker, then zero bits. They
+// are unstuffed in place, piece by piece: each piece's bytes move to the
+// start of its own stuffed bytes, so the stream's memory holds the bits in
+// pieces with a few bytes of gap between them. A scan that ends without a
+// marker is decoded by DecodeImage: there the point where the read runs out
+// of data (and throws) depends on its refills.
 
-// Scan bytes per chunk (unstuffed for the decode, stuffed for the unstuffing).
+// Stuffed scan bytes per piece; one chunk decodes one piece.
 
-static const uint32 kParallelChunkBytes = 1 << 19;
+static const uint32 kParallelChunkBytes = 1 << 17;
 
 // Smaller scans (one tile of a tiled image) are decoded by DecodeImage: the
 // tiles of an image already decode on several threads, and a few chunks do
 // not pay for the thread start and the join pass.
 
-static const uint64 kParallelMinimumScanBytes = 8 * (uint64) kParallelChunkBytes;
+static const uint64 kParallelMinimumScanBytes = 1 << 22;
 
 // Symbol starts each chunk keeps for the join pass. The true path meets a
 // chunk's decode within a few symbols; past the kept starts the join pass
@@ -2753,14 +2781,24 @@ static const uint32 kParallelJoinStarts = 1024;
 
 static const uint32 kParallelInterleavedChunks = 4;
 
+// Items (of kParallelInterleavedChunks chunks) per thread whose differences
+// are in memory at once: an item waits for a free slot until the rows of an
+// item that many before it went to the spooler.
+
+static const uint32 kParallelSlotItemsPerThread = 2;
+
 // Scan rows per band of the output, at least.
 
 static const uint32 kParallelBandRows = 16;
 
-// Zero bytes after the unstuffed scan, so a whole-word read at any byte of it
-// stays in the buffer.
+// Out of line: inlined into the chunk loop, a rare path takes the registers
+// the loop's decodes need.
 
-static const uint32 kScanWordBytes = 8;
+#if defined(_MSC_VER) && !defined(__clang__)
+#define DNG_LOSSLESS_NOINLINE __declspec(noinline)
+#else
+#define DNG_LOSSLESS_NOINLINE __attribute__((noinline))
+#endif
 
 /*****************************************************************************/
 
@@ -2791,49 +2829,161 @@ static inline uint64 ReadBigEndian64 (const uint8 *p)
 
 /*****************************************************************************/
 
-// The 64 scan bits from bit position "bit" on, most significant first; zero
-// past the scan. "size" counts the zero bytes after the scan.
+// The unstuffed scan as the parallel decode reads it: its bytes lie in
+// pieces in memory (each piece at the start of its stuffed bytes), in scan
+// order; past the last byte the bits are zero.
 
-static inline uint64 PeekScanBits (const uint8 *data,
-								   uint64 size,
-								   uint64 bit)
+struct ScanPiece
 	{
 
-	const uint64 byte = bit >> 3;
+	// The piece's first unstuffed byte in the scan, where it lies in memory,
+	// and its byte count (at least 1).
 
-	uint64 word = 0;
+	uint64 logical;
+	uint64 physical;
+	uint64 length;
 
-	if (byte + 8 <= size)
-		{
-		word = ReadBigEndian64 (data + byte);
-		}
+	};
 
-	else
-		{
+class ScanBits
+	{
 
-		for (uint32 k = 0; k < 8; k++)
+	public:
+
+		const uint8 *fData;
+
+		uint64 fSize;
+
+		std::vector<ScanPiece> fPieces;
+
+		ScanBits ()
+
+			:	fData (NULL)
+			,	fSize (0)
+			,	fPieces ()
+
 			{
-			word = (word << 8) | (byte + k < size ? data [byte + k] : 0);
 			}
 
+		// The piece holding scan byte "byte" (below fSize).
+
+		const ScanPiece & Find (uint64 byte) const
+			{
+
+			const std::vector<ScanPiece>::const_iterator next =
+				std::upper_bound (fPieces.begin (),
+								  fPieces.end (),
+								  byte,
+								  [] (uint64 value, const ScanPiece &piece)
+									  {
+									  return value < piece.logical;
+									  });
+
+			return *(next - 1);
+
+			}
+
+		uint8 Byte (uint64 byte) const
+			{
+
+			if (byte >= fSize)
+				{
+				return 0;
+				}
+
+			const ScanPiece &piece = Find (byte);
+
+			return fData [piece.physical + (byte - piece.logical)];
+
+			}
+
+		// The 64 scan bits from bit position "bit" on, most significant
+		// first.
+
+		uint64 Peek (uint64 bit) const
+			{
+
+			const uint64 byte = bit >> 3;
+
+			uint64 word = 0;
+
+			if (byte < fSize)
+				{
+
+				const ScanPiece &piece = Find (byte);
+
+				if (byte + 8 <= piece.logical + piece.length)
+					{
+					word = ReadBigEndian64 (fData + piece.physical + (byte - piece.logical));
+					}
+
+				else
+					{
+
+					for (uint32 k = 0; k < 8; k++)
+						{
+						word = (word << 8) | Byte (byte + k);
+						}
+
+					}
+
+				}
+
+			return word << (bit & 7);
+
+			}
+
+	};
+
+/*****************************************************************************/
+
+// The piece holding scan byte "byte", or for a byte past the scan an empty
+// piece there. Out of line, by value: the chunk loop's readers stay in
+// registers.
+
+static DNG_LOSSLESS_NOINLINE ScanPiece FindScanPiece (const ScanBits &bits,
+													  uint64 byte)
+	{
+
+	if (byte < bits.fSize)
+		{
+		return bits.Find (byte);
 		}
 
-	return word << (bit & 7);
+	ScanPiece none;
 
+	none.logical  = byte;
+	none.physical = 0;
+	none.length   = 0;
+
+	return none;
+
+	}
+
+static DNG_LOSSLESS_NOINLINE uint64 PeekScanBitsAcrossPieces (const ScanBits &bits,
+															  uint64 bit)
+	{
+	return bits.Peek (bit);
 	}
 
 /*****************************************************************************/
 
 // The scan bits from a bit position on, read ahead into a word: the symbol
-// decode then shifts the word instead of reading memory per symbol.
+// decode then shifts the word instead of reading memory per symbol. The
+// reader keeps the piece it is in, so a refill inside a piece is one load.
 
 class ScanBitReader
 	{
 
 	private:
 
-		const uint8 *fData;
-		uint64 fSize;
+		const ScanBits *fBits;
+
+		// The reader's piece: the address of scan byte n is fBase + n for n
+		// below fPieceEnd (none past the scan).
+
+		uintptr_t fBase;
+		uint64 fPieceEnd;
 
 		uint64 fNextByte;
 
@@ -2845,12 +2995,12 @@ class ScanBitReader
 		uint64 fBuffer;
 		uint32 fAvailable;
 
-		ScanBitReader (const uint8 *data,
-					   uint64 size,
+		ScanBitReader (const ScanBits &bits,
 					   uint64 bit)
 
-			:	fData (data)
-			,	fSize (size)
+			:	fBits (&bits)
+			,	fBase (0)
+			,	fPieceEnd (0)
 			,	fNextByte (bit >> 3)
 			,	fBuffer (0)
 			,	fAvailable (0)
@@ -2875,7 +3025,31 @@ class ScanBitReader
 		void Refill ()
 			{
 
-			fBuffer |= PeekScanBits (fData, fSize, fNextByte * 8) >> fAvailable;
+			uint64 word;
+
+			if (fNextByte + 8 <= fPieceEnd)
+				{
+				word = ReadBigEndian64 ((const uint8 *) (fBase + (uintptr_t) fNextByte));
+				}
+
+			else
+				{
+
+				// Into the piece holding the next byte; a word across two
+				// pieces (or the scan's end) byte by byte.
+
+				const ScanPiece piece = FindScanPiece (*fBits, fNextByte);
+
+				fBase     = (uintptr_t) (fBits->fData + piece.physical) - (uintptr_t) piece.logical;
+				fPieceEnd = piece.logical + piece.length;
+
+				word = (fNextByte + 8 <= fPieceEnd)
+					 ? ReadBigEndian64 ((const uint8 *) (fBase + (uintptr_t) fNextByte))
+					 : PeekScanBitsAcrossPieces (*fBits, fNextByte * 8);
+
+				}
+
+			fBuffer |= word >> fAvailable;
 
 			const uint32 bytes = (63 - fAvailable) >> 3;
 
@@ -3026,20 +3200,12 @@ struct ScanDecodeTable
 // DecodeScanSymbol out of line: inlined into the chunk loop, its bit-by-bit
 // path takes the registers the loop's two decodes need.
 
-#if defined(_MSC_VER) && !defined(__clang__)
-#define DNG_LOSSLESS_NOINLINE __declspec(noinline)
-#else
-#define DNG_LOSSLESS_NOINLINE __attribute__((noinline))
-#endif
-
 static DNG_LOSSLESS_NOINLINE uint32 DecodeScanSymbolOutOfLine (const ScanDecodeTable &decodeTable,
 															   uint64 bits,
 															   uint16 &difference)
 	{
 	return DecodeScanSymbol (decodeTable.table, decodeTable.bug16, bits, difference);
 	}
-
-#undef DNG_LOSSLESS_NOINLINE
 
 // DecodeScanSymbol, with one table load for a code of at most 8 bits.
 
@@ -3075,6 +3241,11 @@ namespace
 
 		uint64 stuffedZeros;
 		uint64 marker;
+
+		// The byte before the piece is a 0xFF, whose stuffed zero is the
+		// piece's first byte (read before the unstuffing overwrites it).
+
+		bool stuffedFirst;
 
 		uint64 output;
 
@@ -3138,15 +3309,14 @@ namespace
 
 			ChunkDecode (ParallelScanChunk &chunk,
 						 const ScanDecodeTable &decodeTable,
-						 const uint8 *bits,
-						 uint64 bitSize)
+						 const ScanBits &bits)
 
 				:	fChunk (chunk)
 				,	fDecodeTable (decodeTable)
 				,	fEndBit (chunk.endBit)
 				,	fCapacity (chunk.capacity)
 				,	fDifferences (chunk.differences)
-				,	fReader (bits, bitSize, chunk.firstBit)
+				,	fReader (bits, chunk.firstBit)
 				,	fCount (0)
 
 				{
@@ -3227,8 +3397,10 @@ namespace
 
 		public:
 
-			ScanSymbols ()
-				:	fCount (0)
+			// The symbols from index "first" on.
+
+			explicit ScanSymbols (uint64 first = 0)
+				:	fCount (first)
 				{
 				}
 
@@ -3285,6 +3457,28 @@ namespace
 
 		};
 
+	// Rows [rowsBegin, rowsEnd) for the spooler, from the symbols from
+	// rowsBegin on: the ones carried over from the batch before (carry) and
+	// the items' before endItem. Its bands taken and done.
+
+	struct ParallelRowBatch
+		{
+
+		std::vector<uint16> carry;
+
+		ScanSymbols symbols;
+
+		uint64 rowsBegin;
+		uint64 rowsEnd;
+
+		uint32 endItem;
+
+		uint32 bandCount;
+		uint32 bandsTaken;
+		uint32 bandsDone;
+
+		};
+
 	uint64 GreatestCommonDivisor (uint64 a,
 								  uint64 b)
 		{
@@ -3304,17 +3498,17 @@ namespace
 
 /*****************************************************************************/
 
-// The scan bytes [begin, end) with the stuffed zero after each 0xFF removed,
-// up to the first marker: the bytes DecodeImage's bit reader takes. Pieces of
-// the scan are counted, then copied, on the host's threads. False when the
-// data ends without a marker.
+// The scan bytes [begin, end) of "data" with the stuffed zero after each 0xFF
+// removed, up to the first marker: the bytes DecodeImage's bit reader takes.
+// Pieces of the scan are counted, then unstuffed in place, each to the start
+// of its own bytes, on the host's threads. False (and the data unchanged)
+// when the data ends without a marker.
 
 static bool UnstuffScan (dng_host &host,
-						 const uint8 *data,
+						 uint8 *data,
 						 uint64 begin,
 						 uint64 end,
-						 uint8 *bits,
-						 uint64 &bitBytes,
+						 ScanBits &bits,
 						 uint64 &markerPosition)
 	{
 
@@ -3328,6 +3522,7 @@ static bool UnstuffScan (dng_host &host,
 		pieces [k].end          = Min_uint64 (end, pieces [k].begin + kParallelChunkBytes);
 		pieces [k].stuffedZeros = 0;
 		pieces [k].marker       = 0;
+		pieces [k].stuffedFirst = false;
 		pieces [k].output       = 0;
 		}
 
@@ -3343,6 +3538,8 @@ static bool UnstuffScan (dng_host &host,
 		// byte.
 
 		uint64 position = (k > 0) ? piece.begin - 1 : piece.begin;
+
+		piece.stuffedFirst = (k > 0) && data [position] == 0xFF;
 
 		while (position < piece.end)
 			{
@@ -3384,7 +3581,7 @@ static bool UnstuffScan (dng_host &host,
 
 		});
 
-	// The first marker, and where each piece before it goes.
+	// The first marker, and where each piece before it goes in the scan.
 
 	uint64 output = 0;
 
@@ -3411,8 +3608,8 @@ static bool UnstuffScan (dng_host &host,
 		return false;
 		}
 
-	bitBytes = pieces [markerPiece].output +
-			   (markerPosition - pieces [markerPiece].begin) - pieces [markerPiece].stuffedZeros;
+	// Each piece in place: its bytes only move towards its start, and the
+	// pieces do not overlap.
 
 	RunParallelItems (host, markerPiece + 1, [&] (uint32 k, uint32 /* thread */)
 		{
@@ -3423,11 +3620,11 @@ static bool UnstuffScan (dng_host &host,
 
 		uint64 position = piece.begin;
 
-		uint8 *next = bits + piece.output;
+		uint8 *next = data + piece.begin;
 
 		// Before the marker every 0xFF has a stuffed zero after it.
 
-		if (k > 0 && data [position - 1] == 0xFF)
+		if (piece.stuffedFirst)
 			{
 			position++;
 			}
@@ -3439,7 +3636,7 @@ static bool UnstuffScan (dng_host &host,
 
 			const uint64 run = mark ? (uint64) (mark - (data + position)) : limit - position;
 
-			memcpy (next, data + position, (size_t) run);
+			memmove (next, data + position, (size_t) run);
 
 			next += run;
 
@@ -3458,6 +3655,33 @@ static bool UnstuffScan (dng_host &host,
 
 		});
 
+	bits.fData = data + begin;
+
+	bits.fSize = pieces [markerPiece].output +
+				 (markerPosition - pieces [markerPiece].begin) - pieces [markerPiece].stuffedZeros;
+
+	bits.fPieces.clear ();
+
+	for (uint32 k = 0; k <= markerPiece; k++)
+		{
+
+		const uint64 next = (k < markerPiece) ? pieces [k + 1].output : bits.fSize;
+
+		if (next > pieces [k].output)
+			{
+
+			ScanPiece piece;
+
+			piece.logical  = pieces [k].output;
+			piece.physical = pieces [k].begin - begin;
+			piece.length   = next - pieces [k].output;
+
+			bits.fPieces.push_back (piece);
+
+			}
+
+		}
+
 	return true;
 
 	}
@@ -3467,7 +3691,7 @@ static bool UnstuffScan (dng_host &host,
 bool dng_lossless_decoder::CanDecodeParallel () const
 	{
 
-	if (!fData || info.Ss != 1 || info.restartInRows != 0)
+	if (!fWritableData || info.Ss != 1 || info.restartInRows != 0)
 		{
 		return false;
 		}
@@ -3528,11 +3752,8 @@ bool dng_lossless_decoder::CanDecodeParallel () const
 /*****************************************************************************/
 
 void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
-												const uint8 *bits,
-												uint64 bitBytes)
+												const ScanBits &bits)
 	{
-
-	const uint64 bitSize = bitBytes + kScanWordBytes;
 
 	const int32 components = info.compsInScan;
 
@@ -3573,75 +3794,162 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 
 		}
 
-	// The chunks, and one block for their differences (the pages a chunk
-	// does not fill are never touched).
+	// One chunk per piece; the chunks of a wave, and one block for their
+	// differences, used again by every wave.
 
-	const uint64 totalBits  = bitBytes * 8;
-	const uint64 chunkBits  = (uint64) kParallelChunkBytes * 8;
-	const uint32 chunkCount = (uint32) ((totalBits + chunkBits - 1) / chunkBits);
+	const uint32 chunkTotal = (uint32) bits.fPieces.size ();
 
-	std::vector<ParallelScanChunk> chunks (chunkCount);
+	// At least one symbol, for a block of nonzero size (a scan of no bits).
 
-	uint64 differenceTotal = 0;
+	uint64 chunkCapacity = 1;
 
-	for (uint32 index = 0; index < chunkCount; index++)
+	for (const ScanPiece &piece : bits.fPieces)
 		{
-
-		ParallelScanChunk &chunk = chunks [index];
-
-		chunk.firstBit = index * chunkBits;
-		chunk.endBit   = Min_uint64 (totalBits, chunk.firstBit + chunkBits);
-
-		chunk.capacity = Min_uint64 (symbolTotal,
-									 (chunk.endBit - chunk.firstBit + shortestSymbol - 1) / shortestSymbol);
-
-		chunk.symbolCount = 0;
-		chunk.exitBit     = chunk.firstBit;
-		chunk.startCount  = 0;
-		chunk.joinIndex   = 0;
-		chunk.joinCount   = 0;
-
-		differenceTotal += chunk.capacity;
-
+		chunkCapacity = Max_uint64 (chunkCapacity,
+									Min_uint64 (symbolTotal,
+												(piece.length * 8 + shortestSymbol - 1) / shortestSymbol));
 		}
 
-	if (differenceTotal > 0xFFFFFFFF / sizeof (uint16))
+	const uint32 itemTotal = (chunkTotal + kParallelInterleavedChunks - 1) / kParallelInterleavedChunks;
+
+	const uint32 threads = ParallelItemThreads (host, 0xFFFFFFFF);
+
+	const uint32 slotCount = Max_uint32 (1, Min_uint32 (itemTotal, threads * kParallelSlotItemsPerThread));
+
+	const uint64 slotChunks = (uint64) slotCount * kParallelInterleavedChunks;
+
+	if (slotChunks * chunkCapacity > 0xFFFFFFFF / sizeof (uint16))
 		{
 		ThrowMemoryFull ("Lossless JPEG scan too large for the parallel decode");
 		}
 
-	AutoPtr<dng_memory_block> differenceBlock (host.Allocate ((uint32) (differenceTotal * sizeof (uint16))));
+	AutoPtr<dng_memory_block> differenceBlock (host.Allocate ((uint32) (slotChunks *
+																		chunkCapacity *
+																		sizeof (uint16))));
 
+	std::vector<ParallelScanChunk> chunks ((size_t) slotChunks);
+
+	for (uint64 c = 0; c < slotChunks; c++)
+		{
+		chunks [(size_t) c].differences = differenceBlock->Buffer_uint16 () + c * chunkCapacity;
+		}
+
+	// The rows, in bands of whole spooler rows: a band is a multiple of the
+	// scan rows that span whole spooler rows.
+
+	const uint64 spoolRowSymbols = fSpooler->RowBytes () / sizeof (uint16);
+
+	const uint64 unitRows = spoolRowSymbols / GreatestCommonDivisor (rowSymbols, spoolRowSymbols);
+
+	const uint64 bandRows = unitRows * ((kParallelBandRows + unitRows - 1) / unitRows);
+
+	if ((uint64) threads * bandRows * rowSymbols > 0xFFFFFFFF / sizeof (uint16))
+		{
+		ThrowMemoryFull ("Lossless JPEG rows too large for the parallel decode");
+		}
+
+	AutoPtr<dng_memory_block> bandBlock (host.Allocate ((uint32) ((uint64) threads *
+																  bandRows *
+																  rowSymbols *
+																  sizeof (uint16))));
+
+	// The first column: the first row from the initial predictor, the rows
+	// below from the sample above (DecodeFirstRow and DecodeImage).
+
+	std::vector<uint16> firstColumn ((size_t) (rows * (uint64) components));
+
+	// The join pass's state, touched by one thread at a time (the one that
+	// joins): the bit after the true symbols so far (truth), their count
+	// (index), the rows planned so far, the symbols after them (carry) and
+	// the zero-bit symbols after the scan's data (endTail).
+
+	uint64 truth = 0;
+
+	uint64 index = 0;
+
+	uint64 rowsPlanned = 0;
+
+	std::vector<uint16> carry;
+
+	std::vector<uint16> endTail;
+
+	// The shared state, under "lock".
+
+	std::mutex lock;
+
+	std::condition_variable changed;
+
+	uint32 nextItem = 0;			// the next item to decode
+	uint32 releasedItems = 0;		// items whose slots are free again
+	uint32 activeItems = 0;			// items being decoded
+	uint32 joinedItems = 0;			// items joined, in order
+	uint32 plannedItems = 0;		// items whose symbols a batch holds
+	bool joining = false;			// a thread is joining
+	bool lastPlanned = false;		// the last rows are planned
+	bool spooled = false;			// every row went to the spooler
+
+	std::vector<uint8> itemDone (itemTotal, 0);
+
+	std::deque<ParallelRowBatch> batches;
+
+	std::exception_ptr failure;
+
+	// The chunks of item "item", in its slot.
+
+	auto itemChunks = [&] (uint32 item,
+						   uint32 &count) -> ParallelScanChunk *
 		{
 
-		uint16 *differences = differenceBlock->Buffer_uint16 ();
+		const uint32 first = item * kParallelInterleavedChunks;
 
-		for (uint32 index = 0; index < chunkCount; index++)
-			{
-			chunks [index].differences = differences;
-			differences += chunks [index].capacity;
-			}
+		count = Min_uint32 (kParallelInterleavedChunks, chunkTotal - first);
 
-		}
+		return chunks.data () + (size_t) (item % slotCount) * kParallelInterleavedChunks;
+
+		};
 
 	// Four chunks per item, their symbols decoded in turn: a symbol waits on
 	// the one before it, and the other chunks' fill the wait. A last item of
 	// fewer chunks decodes them one after another.
 
-	const uint32 groupCount = (chunkCount + kParallelInterleavedChunks - 1) / kParallelInterleavedChunks;
-
-	RunParallelItems (host, groupCount, [&] (uint32 group, uint32 /* thread */)
+	auto decodeItem = [&] (uint32 item)
 		{
 
-		const uint32 first = group * kParallelInterleavedChunks;
+		uint32 count;
 
-		if (first + kParallelInterleavedChunks <= chunkCount)
+		ParallelScanChunk *itemChunk = itemChunks (item, count);
+
+		for (uint32 c = 0; c < count; c++)
 			{
 
-			ChunkDecode a (chunks [first    ], decodeTable, bits, bitSize);
-			ChunkDecode b (chunks [first + 1], decodeTable, bits, bitSize);
-			ChunkDecode c (chunks [first + 2], decodeTable, bits, bitSize);
-			ChunkDecode d (chunks [first + 3], decodeTable, bits, bitSize);
+			const ScanPiece &piece = bits.fPieces [item * kParallelInterleavedChunks + c];
+
+			ParallelScanChunk &chunk = itemChunk [c];
+
+			chunk.firstBit = piece.logical * 8;
+			chunk.endBit   = (piece.logical + piece.length) * 8;
+
+			chunk.capacity = Min_uint64 (symbolTotal,
+										 (chunk.endBit - chunk.firstBit + shortestSymbol - 1) / shortestSymbol);
+
+			chunk.symbolCount = 0;
+			chunk.exitBit     = chunk.firstBit;
+			chunk.startCount  = 0;
+			chunk.joinIndex   = 0;
+			chunk.joinCount   = 0;
+
+			chunk.lead.clear ();
+			chunk.tail.clear ();
+
+			}
+
+		if (count == kParallelInterleavedChunks)
+			{
+
+			ChunkDecode a (itemChunk [0], decodeTable, bits);
+			ChunkDecode b (itemChunk [1], decodeTable, bits);
+			ChunkDecode c (itemChunk [2], decodeTable, bits);
+			ChunkDecode d (itemChunk [3], decodeTable, bits);
 
 			a.StepKeepingStarts ();
 			b.StepKeepingStarts ();
@@ -3666,10 +3974,10 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 		else
 			{
 
-			for (uint32 index = first; index < chunkCount; index++)
+			for (uint32 c = 0; c < count; c++)
 				{
 
-				ChunkDecode chunk (chunks [index], decodeTable, bits, bitSize);
+				ChunkDecode chunk (itemChunk [c], decodeTable, bits);
 
 				chunk.StepKeepingStarts ();
 
@@ -3679,150 +3987,195 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 
 			}
 
-		});
+		};
 
-	// The join pass, in chunk order: the true path from the bit after the
-	// symbols before (truth), symbol by symbol, until it meets a start of the
-	// chunk's decode.
+	// The join pass over item "item", in chunk order: the true path from the
+	// bit after the symbols before (truth), symbol by symbol, until it meets
+	// a start of the chunk's decode. After the last item, a scan whose data
+	// ends before its last symbol gets zero bits, as in DecodeImage.
 
-	uint64 truth = 0;
-
-	uint64 index = 0;
-
-	for (uint32 c = 0; c < chunkCount && index < symbolTotal; c++)
+	auto joinItem = [&] (uint32 item)
 		{
 
-		ParallelScanChunk &chunk = chunks [c];
+		uint32 count;
 
-		bool joined = false;
+		ParallelScanChunk *itemChunk = itemChunks (item, count);
 
-		uint32 start = 0;
-
-		while (truth < chunk.endBit && index < symbolTotal)
+		for (uint32 c = 0; c < count && index < symbolTotal; c++)
 			{
 
-			if (!joined)
+			ParallelScanChunk &chunk = itemChunk [c];
+
+			bool joined = false;
+
+			uint32 start = 0;
+
+			while (truth < chunk.endBit && index < symbolTotal)
 				{
 
-				while (start < chunk.startCount && chunk.starts [start] < truth)
-					{
-					start++;
-					}
-
-				if (start < chunk.startCount && chunk.starts [start] == truth)
+				if (!joined)
 					{
 
-					chunk.joinIndex = start;
-					chunk.joinCount = Min_uint64 (chunk.symbolCount - start, symbolTotal - index);
+					while (start < chunk.startCount && chunk.starts [start] < truth)
+						{
+						start++;
+						}
 
-					index += chunk.joinCount;
+					if (start < chunk.startCount && chunk.starts [start] == truth)
+						{
 
-					truth = chunk.exitBit;
+						chunk.joinIndex = start;
+						chunk.joinCount = Min_uint64 (chunk.symbolCount - start, symbolTotal - index);
 
-					joined = true;
+						index += chunk.joinCount;
 
-					continue;
+						truth = chunk.exitBit;
+
+						joined = true;
+
+						continue;
+
+						}
 
 					}
+
+				uint16 difference;
+
+				truth += DecodeScanSymbol (table,
+										   bug16,
+										   bits.Peek (truth),
+										   difference);
+
+				(joined ? chunk.tail : chunk.lead).push_back (difference);
+
+				index++;
 
 				}
 
-			uint16 difference;
-
-			truth += DecodeScanSymbol (table,
-									   bug16,
-									   PeekScanBits (bits, bitSize, truth),
-									   difference);
-
-			(joined ? chunk.tail : chunk.lead).push_back (difference);
-
-			index++;
-
 			}
 
-		}
-
-	// A scan whose data ends before its last symbol: zero bits, as in
-	// DecodeImage.
-
-	while (index < symbolTotal)
-		{
-
-		uint16 difference;
-
-		truth += DecodeScanSymbol (table,
-								   bug16,
-								   PeekScanBits (bits, bitSize, truth),
-								   difference);
-
-		chunks [chunkCount - 1].tail.push_back (difference);
-
-		index++;
-
-		}
-
-	ScanSymbols symbols;
-
-	for (const ParallelScanChunk &chunk : chunks)
-		{
-		symbols.Append (chunk.lead.data (), chunk.lead.size ());
-		symbols.Append (chunk.differences + chunk.joinIndex, chunk.joinCount);
-		symbols.Append (chunk.tail.data (), chunk.tail.size ());
-		}
-
-	// The first column: the first row from the initial predictor, the rows
-	// below from the sample above (DecodeFirstRow and DecodeImage).
-
-	std::vector<uint16> firstColumn ((size_t) (rows * (uint64) components));
-
-	for (uint64 row = 0; row < rows; row++)
-		{
-
-		for (int32 component = 0; component < components; component++)
+		if (item + 1 == itemTotal)
 			{
 
-			const uint16 predictor = row == 0
-								   ? (uint16) (1 << (info.dataPrecision - info.Pt - 1))
-								   : firstColumn [(size_t) ((row - 1) * components + component)];
+			while (index < symbolTotal)
+				{
 
-			firstColumn [(size_t) (row * components + component)] =
-				(uint16) (symbols.At (row * rowSymbols + (uint64) component) + predictor);
+				uint16 difference;
+
+				truth += DecodeScanSymbol (table,
+										   bug16,
+										   bits.Peek (truth),
+										   difference);
+
+				endTail.push_back (difference);
+
+				index++;
+
+				}
 
 			}
 
-		}
+		};
 
-	// The rows, in bands of whole spooler rows: a band is a multiple of the
-	// scan rows that span whole spooler rows.
+	// A batch for the items [firstItem, endItem) just joined: the rows their
+	// symbols complete (in whole units of spooler rows unless they are the
+	// last), with their first column; the symbols after them carry over to
+	// the next batch.
 
-	const uint64 spoolRowSymbols = fSpooler->RowBytes () / sizeof (uint16);
-
-	const uint64 unitRows = spoolRowSymbols / GreatestCommonDivisor (rowSymbols, spoolRowSymbols);
-
-	const uint64 bandRows = unitRows * ((kParallelBandRows + unitRows - 1) / unitRows);
-
-	const uint32 bandCount = (uint32) ((rows + bandRows - 1) / bandRows);
-
-	const uint32 bandThreads = ParallelItemThreads (host, bandCount);
-
-	if ((uint64) bandThreads * bandRows * rowSymbols > 0xFFFFFFFF / sizeof (uint16))
+	auto planBatch = [&] (uint32 firstItem,
+						  uint32 endItem,
+						  ParallelRowBatch &batch)
 		{
-		ThrowMemoryFull ("Lossless JPEG rows too large for the parallel decode");
-		}
 
-	AutoPtr<dng_memory_block> bandBlock (host.Allocate ((uint32) ((uint64) bandThreads *
-																  bandRows *
-																  rowSymbols *
-																  sizeof (uint16))));
+		batch.carry.swap (carry);
 
-	RunParallelItems (host, bandCount, bandThreads, [&] (uint32 band, uint32 thread)
+		batch.symbols = ScanSymbols (rowsPlanned * rowSymbols);
+
+		batch.symbols.Append (batch.carry.data (), batch.carry.size ());
+
+		for (uint32 item = firstItem; item < endItem; item++)
+			{
+
+			uint32 count;
+
+			const ParallelScanChunk *itemChunk = itemChunks (item, count);
+
+			for (uint32 c = 0; c < count; c++)
+				{
+				batch.symbols.Append (itemChunk [c].lead.data (), itemChunk [c].lead.size ());
+				batch.symbols.Append (itemChunk [c].differences + itemChunk [c].joinIndex, itemChunk [c].joinCount);
+				batch.symbols.Append (itemChunk [c].tail.data (), itemChunk [c].tail.size ());
+				}
+
+			}
+
+		const uint64 rowsKnown = index / rowSymbols;
+
+		batch.rowsBegin = rowsPlanned;
+
+		batch.rowsEnd = (rowsKnown == rows) ? rows : rowsKnown - rowsKnown % unitRows;
+
+		if (batch.rowsEnd == rows)
+			{
+			batch.symbols.Append (endTail.data (), endTail.size ());
+			}
+
+		batch.bandCount = (uint32) ((batch.rowsEnd - batch.rowsBegin + bandRows - 1) / bandRows);
+		batch.bandsTaken = 0;
+		batch.bandsDone  = 0;
+		batch.endItem    = endItem;
+
+		for (uint64 row = batch.rowsBegin; row < batch.rowsEnd; row++)
+			{
+
+			for (int32 component = 0; component < components; component++)
+				{
+
+				const uint16 predictor = row == 0
+									   ? (uint16) (1 << (info.dataPrecision - info.Pt - 1))
+									   : firstColumn [(size_t) ((row - 1) * components + component)];
+
+				firstColumn [(size_t) (row * components + component)] =
+					(uint16) (batch.symbols.At (row * rowSymbols + (uint64) component) + predictor);
+
+				}
+
+			}
+
+		const uint64 carryFirst = batch.rowsEnd * rowSymbols;
+
+		carry.resize ((size_t) (index - carryFirst));
+
+		for (uint64 at = carryFirst; at < index; )
+			{
+
+			uint64 count;
+
+			const uint16 *run = batch.symbols.Run (at, index, count);
+
+			memcpy (carry.data () + (at - carryFirst), run, (size_t) (count * sizeof (uint16)));
+
+			at += count;
+
+			}
+
+		rowsPlanned = batch.rowsEnd;
+
+		};
+
+	// Band "band" of a batch, on "thread": each sample from the one before
+	// it of its component.
+
+	auto spoolBand = [&] (const ParallelRowBatch &batch,
+						  uint32 band,
+						  uint32 thread)
 		{
 
 		uint16 *bandData = bandBlock->Buffer_uint16 () + (uint64) thread * bandRows * rowSymbols;
 
-		const uint64 firstRow = (uint64) band * bandRows;
+		const uint64 firstRow = batch.rowsBegin + (uint64) band * bandRows;
 
-		const uint64 lastRow = Min_uint64 (firstRow + bandRows, rows);
+		const uint64 lastRow = Min_uint64 (firstRow + bandRows, batch.rowsEnd);
 
 		for (uint64 row = firstRow; row < lastRow; row++)
 			{
@@ -3834,8 +4187,6 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 				out [component] = firstColumn [(size_t) (row * components + component)];
 				}
 
-			// Each sample from the one before it of its component.
-
 			uint64 position = (uint64) components;
 
 			const uint64 rowFirst = row * rowSymbols;
@@ -3845,7 +4196,7 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 
 				uint64 count;
 
-				const uint16 *run = symbols.Run (rowFirst + position, rowFirst + rowSymbols, count);
+				const uint16 *run = batch.symbols.Run (rowFirst + position, rowFirst + rowSymbols, count);
 
 				for (uint64 k = 0; k < count; k++)
 					{
@@ -3862,7 +4213,215 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 							 (uint32) (firstRow * rowSymbols / spoolRowSymbols),
 							 (uint32) ((lastRow - firstRow) * rowSymbols / spoolRowSymbols));
 
+		};
+
+	// Under the lock: the batches done from the front free their items'
+	// slots.
+
+	auto releaseBatches = [&] ()
+		{
+
+		while (!batches.empty () && batches.front ().bandsDone == batches.front ().bandCount)
+			{
+
+			releasedItems = batches.front ().endItem;
+
+			spooled = batches.front ().rowsEnd == rows;
+
+			batches.pop_front ();
+
+			}
+
+		};
+
+	// Under the lock ("held"): joins the items done in order from
+	// joinedItems on, and queues their batch.
+
+	auto joinDoneItems = [&] (std::unique_lock<std::mutex> &held)
+		{
+
+		joining = true;
+
+		while (!lastPlanned && joinedItems < itemTotal && itemDone [joinedItems])
+			{
+
+			const uint32 firstItem = joinedItems;
+
+			uint32 endItem = firstItem;
+
+			while (endItem < itemTotal && itemDone [endItem])
+				{
+				endItem++;
+				}
+
+			held.unlock ();
+
+			for (uint32 item = firstItem; item < endItem; item++)
+				{
+				joinItem (item);
+				}
+
+			ParallelRowBatch batch;
+
+			planBatch (firstItem, endItem, batch);
+
+			held.lock ();
+
+			joinedItems = endItem;
+
+			plannedItems = endItem;
+
+			lastPlanned = batch.rowsEnd == rows;
+
+			batches.push_back (std::move (batch));
+
+			releaseBatches ();
+
+			}
+
+		joining = false;
+
+		};
+
+	// No items (a scan of no bits): the zero-bit symbols only.
+
+	if (itemTotal == 0)
+		{
+
+		while (index < symbolTotal)
+			{
+
+			uint16 difference;
+
+			truth += DecodeScanSymbol (table,
+									   bug16,
+									   bits.Peek (truth),
+									   difference);
+
+			endTail.push_back (difference);
+
+			index++;
+
+			}
+
+		ParallelRowBatch batch;
+
+		planBatch (0, 0, batch);
+
+		lastPlanned = true;
+
+		batches.push_back (std::move (batch));
+
+		releaseBatches ();
+
+		}
+
+	// Every thread takes, in turn: a band of a planned batch; else the next
+	// item, when its slot is free; else waits for a change. The thread that
+	// finishes the next item to join joins the items done in order.
+
+	RunParallelItems (host, threads, threads, [&] (uint32 /* item */, uint32 thread)
+		{
+
+		std::unique_lock<std::mutex> held (lock);
+
+		try
+			{
+
+			while (!failure && !(spooled && activeItems == 0))
+				{
+
+				ParallelRowBatch *bandBatch = NULL;
+
+				for (ParallelRowBatch &batch : batches)
+					{
+
+					if (batch.bandsTaken < batch.bandCount)
+						{
+						bandBatch = &batch;
+						break;
+						}
+
+					}
+
+				if (bandBatch)
+					{
+
+					const uint32 band = bandBatch->bandsTaken++;
+
+					held.unlock ();
+
+					spoolBand (*bandBatch, band, thread);
+
+					held.lock ();
+
+					bandBatch->bandsDone++;
+
+					releaseBatches ();
+
+					changed.notify_all ();
+
+					continue;
+
+					}
+
+				if (!lastPlanned && nextItem < itemTotal && nextItem < releasedItems + slotCount)
+					{
+
+					const uint32 item = nextItem++;
+
+					activeItems++;
+
+					held.unlock ();
+
+					decodeItem (item);
+
+					held.lock ();
+
+					itemDone [item] = 1;
+
+					activeItems--;
+
+					if (!joining && item == joinedItems)
+						{
+						joinDoneItems (held);
+						}
+
+					changed.notify_all ();
+
+					continue;
+
+					}
+
+				changed.wait (held);
+
+				}
+
+			}
+
+		catch (...)
+			{
+
+			if (!held.owns_lock ())
+				{
+				held.lock ();
+				}
+
+			if (!failure)
+				{
+				failure = std::current_exception ();
+				}
+
+			changed.notify_all ();
+
+			}
+
 		});
+
+	if (failure)
+		{
+		std::rethrow_exception (failure);
+		}
 
 	}
 
@@ -3894,29 +4453,14 @@ void dng_lossless_decoder::FinishRead (dng_host &host)
 	if (CanDecodeParallel ())
 		{
 
-		// The unstuffed scan, and zero bytes after it for whole-word reads.
-
-		const uint64 scanBytes = fDataLength - fDataPosition;
-
-		if (scanBytes + kScanWordBytes > 0xFFFFFFFF)
-			{
-			ThrowMemoryFull ("Lossless JPEG scan too large to unstuff");
-			}
-
-		AutoPtr<dng_memory_block> bitBlock (host.Allocate ((uint32) (scanBytes + kScanWordBytes)));
-
-		uint8 *bits = bitBlock->Buffer_uint8 ();
-
-		uint64 bitBytes = 0;
+		ScanBits bits;
 
 		uint64 markerPosition = 0;
 
-		if (UnstuffScan (host, fData, fDataPosition, fDataLength, bits, bitBytes, markerPosition))
+		if (UnstuffScan (host, fWritableData, fDataPosition, fDataLength, bits, markerPosition))
 			{
 
-			memset (bits + bitBytes, 0, kScanWordBytes);
-
-			DecodeImageParallel (host, bits, bitBytes);
+			DecodeImageParallel (host, bits);
 
 			// The stream stays on the marker (DecodeImage's bit reader stops
 			// there at the latest).
@@ -3938,6 +4482,8 @@ void dng_lossless_decoder::FinishRead (dng_host &host)
 
 	}
 
+#undef DNG_LOSSLESS_NOINLINE
+
 /*****************************************************************************/
 
 void DecodeLosslessJPEG (dng_host &host,
@@ -3945,12 +4491,14 @@ void DecodeLosslessJPEG (dng_host &host,
 					     dng_spooler &spooler,
 					     uint32 minDecodedSize,
 					     uint32 maxDecodedSize,
-						 bool bug16)
+						 bool bug16,
+						 bool streamDataWritable)
 	{
 	
 	dng_lossless_decoder decoder (&stream,
 							      &spooler,
-							      bug16);
+							      bug16,
+							      streamDataWritable);
 	
 	uint32 imageWidth;
 	uint32 imageHeight;

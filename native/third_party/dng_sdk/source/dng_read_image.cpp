@@ -2006,6 +2006,7 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 	// through the stream buffer.
 	// The block holds the tile's bytes, or up to the end of the stream when
 	// the byte count runs past it (the decoder reads no further either way).
+	// The decoder may overwrite the block (a large scan is unstuffed in place).
 
 	if (stream.Data () == NULL)
 		{
@@ -2026,7 +2027,8 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 							spooler,
 							decodedSize,
 							decodedSize,
-							bug16);
+							bug16,
+							true);
 
 		stream.SetReadPosition (tileOffset + tileStream.Position ());
 
@@ -2039,7 +2041,8 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 					    spooler,
 					    decodedSize,
 					    decodedSize,
-						bug16);
+						bug16,
+						false);
 						
 	if (stream.Position () > tileOffset + tileByteCount)
 		{

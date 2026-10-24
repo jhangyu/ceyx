@@ -57,14 +57,17 @@ class dng_spooler
 /*****************************************************************************/
 
 // The host allocates the decode's buffers and runs a large scan's parallel
-// decode on its area-task threads.
+// decode on its area-task threads. streamDataWritable: the stream is one
+// memory block (Data ()) the decode may overwrite; only then does a large
+// scan decode in parallel (it is unstuffed in place).
 
 void DecodeLosslessJPEG (dng_host &host,
 						 dng_stream &stream,
 					     dng_spooler &spooler,
 					     uint32 minDecodedSize,
 					     uint32 maxDecodedSize,
-						 bool bug16);
+						 bool bug16,
+						 bool streamDataWritable);
 						   
 /*****************************************************************************/
 
