@@ -64,6 +64,7 @@
 #include "dng_pipeline_config.h"
 #include "dng_render_halide.h"
 #include "dng_render_params.h"
+#include "../generators/stage4_packed_colour_table_layout.h"
 
 // The Stage4 kernel family this build ships, selected by the same macro that
 // selects the library's Stage4 archives (cmake/halide_aot.cmake): the split
@@ -73,11 +74,15 @@
 #include "dng_render_stage4_split_scaled.h"
 constexpr const char kFullKernelName[] = "dng_render_stage4_split";
 constexpr const char kScaledKernelName[] = "dng_render_stage4_split_scaled";
+const halide_filter_metadata_t* fullKernelMetadata() { return dng_render_stage4_split_metadata(); }
+const halide_filter_metadata_t* scaledKernelMetadata() { return dng_render_stage4_split_scaled_metadata(); }
 #else
 #include "dng_render_stage4.h"
 #include "dng_render_stage4_scaled_preavg.h"
 constexpr const char kFullKernelName[] = "dng_render_stage4";
 constexpr const char kScaledKernelName[] = "dng_render_stage4_scaled_preavg";
+const halide_filter_metadata_t* fullKernelMetadata() { return dng_render_stage4_metadata(); }
+const halide_filter_metadata_t* scaledKernelMetadata() { return dng_render_stage4_scaled_preavg_metadata(); }
 #endif
 
 using std::cerr;
@@ -146,50 +151,77 @@ struct CaseSpec {
     vector<uint16_t> data;
 };
 
-// The Stage4 parameter buffers of one case, in the shapes this build's kernel
-// family declares (the split family takes the matrices and hue/sat tables
-// flat; the element data is identical).
+namespace colour_layout = ceyx::stage4_colour_table_layout;
+
+// The element type the kernel declares for its colour tables. The layout
+// header chooses it per target (64-bit words, or two floats per word where the
+// GPU has no 64-bit integers); it is read from the kernel's own metadata so
+// this harness cannot disagree with the build. bits == 0 means not found.
+halide_type_t tableElementType(const halide_filter_metadata_t* metadata) {
+    for (int32_t i = 0; metadata && i < metadata->num_arguments; ++i) {
+        if (std::strcmp(metadata->arguments[i].name, "exp_ramp") == 0) {
+            return metadata->arguments[i].type;
+        }
+    }
+    return halide_type_t(halide_type_uint, 0);
+}
+
+// One packed colour table viewed with the kernel's element type: the same
+// bytes as 64-bit words or as twice as many floats.
+Halide::Runtime::Buffer<void> tableView(std::vector<uint64_t>& words, halide_type_t type) {
+    const int elements_per_word = 64 / type.bits;
+    return Halide::Runtime::Buffer<void>(type, words.data(),
+                                         static_cast<int>(words.size()) * elements_per_word);
+}
+
+// The Stage4 parameter buffers of one case: the nine colour tables in the
+// packed layout (stage4_packed_colour_table_layout.h), the white and the two
+// matrices as floats in the shapes this build's kernel family declares (the
+// split family takes the matrices flat; the element data is identical).
 struct ParameterBuffers {
-    explicit ParameterBuffers(const RenderParams& p)
+    ParameterBuffers(const RenderParams& p, halide_type_t table_type)
         : params(p),
-          exp_buf(const_cast<float*>(p.exp_ramp.data()), static_cast<int>(p.exp_ramp.size())),
-          tone_buf(const_cast<float*>(p.tone_curve.data()), static_cast<int>(p.tone_curve.size())),
-          gamma_buf(const_cast<float*>(p.encode_gamma.data()), static_cast<int>(p.encode_gamma.size())),
+          exp_words(colour_layout::pack_curve(p.exp_ramp)),
+          tone_words(colour_layout::pack_curve(p.tone_curve)),
+          gamma_words(colour_layout::pack_curve(p.encode_gamma)),
+          hs_table_words(colour_layout::pack_hue_saturation_map(p.huesat_table)),
+          hs_encode_words(colour_layout::pack_curve(p.huesat_encode)),
+          hs_decode_words(colour_layout::pack_curve(p.huesat_decode)),
+          look_table_words(colour_layout::pack_hue_saturation_map(p.look_table)),
+          look_encode_words(colour_layout::pack_curve(p.look_encode)),
+          look_decode_words(colour_layout::pack_curve(p.look_decode)),
+          exp_buf(tableView(exp_words, table_type)),
+          tone_buf(tableView(tone_words, table_type)),
+          gamma_buf(tableView(gamma_words, table_type)),
+          hs_table_buf(tableView(hs_table_words, table_type)),
+          hs_encode_buf(tableView(hs_encode_words, table_type)),
+          hs_decode_buf(tableView(hs_decode_words, table_type)),
+          look_table_buf(tableView(look_table_words, table_type)),
+          look_encode_buf(tableView(look_encode_words, table_type)),
+          look_decode_buf(tableView(look_decode_words, table_type)),
           cw_buf(const_cast<float*>(p.camera_white), 3),
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
           c2r_buf(const_cast<float*>(p.camera_to_rgb), 9),
-          r2f_buf(const_cast<float*>(p.rgb_to_final), 9),
-          hs_table_buf(const_cast<float*>(p.huesat_table.data()),
-                       static_cast<int>(p.huesat_table.size())),
-          look_table_buf(const_cast<float*>(p.look_table.data()),
-                         static_cast<int>(p.look_table.size())),
+          r2f_buf(const_cast<float*>(p.rgb_to_final), 9) {
 #else
           c2r_buf(const_cast<float*>(p.camera_to_rgb), 3, 3),
-          r2f_buf(const_cast<float*>(p.rgb_to_final), 3, 3),
-          hs_table_buf(const_cast<float*>(p.huesat_table.data()),
-                       static_cast<int>(p.huesat_table.size() / 3), 3),
-          look_table_buf(const_cast<float*>(p.look_table.data()),
-                         static_cast<int>(p.look_table.size() / 3), 3),
+          r2f_buf(const_cast<float*>(p.rgb_to_final), 3, 3) {
 #endif
-          hs_encode_buf(const_cast<float*>(p.huesat_encode.data()),
-                        static_cast<int>(p.huesat_encode.size())),
-          hs_decode_buf(const_cast<float*>(p.huesat_decode.data()),
-                        static_cast<int>(p.huesat_decode.size())),
-          look_encode_buf(const_cast<float*>(p.look_encode.data()),
-                          static_cast<int>(p.look_encode.size())),
-          look_decode_buf(const_cast<float*>(p.look_decode.data()),
-                          static_cast<int>(p.look_decode.size())) {
-        for (Halide::Runtime::Buffer<float>* b :
-             {&exp_buf, &tone_buf, &gamma_buf, &cw_buf, &c2r_buf, &r2f_buf, &hs_table_buf,
-              &hs_encode_buf, &hs_decode_buf, &look_table_buf, &look_encode_buf,
-              &look_decode_buf}) {
+        for (Halide::Runtime::Buffer<void>* b :
+             {&exp_buf, &tone_buf, &gamma_buf, &hs_table_buf, &hs_encode_buf, &hs_decode_buf,
+              &look_table_buf, &look_encode_buf, &look_decode_buf}) {
+            b->set_host_dirty();
+        }
+        for (Halide::Runtime::Buffer<float>* b : {&cw_buf, &c2r_buf, &r2f_buf}) {
             b->set_host_dirty();
         }
     }
     const RenderParams& params;
-    Halide::Runtime::Buffer<float> exp_buf, tone_buf, gamma_buf, cw_buf, c2r_buf, r2f_buf,
-        hs_table_buf, look_table_buf, hs_encode_buf, hs_decode_buf, look_encode_buf,
-        look_decode_buf;
+    std::vector<uint64_t> exp_words, tone_words, gamma_words, hs_table_words, hs_encode_words,
+        hs_decode_words, look_table_words, look_encode_words, look_decode_words;
+    Halide::Runtime::Buffer<void> exp_buf, tone_buf, gamma_buf, hs_table_buf, hs_encode_buf,
+        hs_decode_buf, look_table_buf, look_encode_buf, look_decode_buf;
+    Halide::Runtime::Buffer<float> cw_buf, c2r_buf, r2f_buf;
 };
 
 // The case's Stage3 source in the shape this build's kernel family declares:
@@ -316,7 +348,16 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
                     int32_t mutate_orientation) {
     CaseOutcome outcome;
     Halide::Runtime::Buffer<uint16_t> src_buf = makeSourceBuffer(spec);
-    ParameterBuffers parameter_buffers(params);
+    const halide_type_t table_type =
+        tableElementType(spec.scaled ? scaledKernelMetadata() : fullKernelMetadata());
+    if (table_type.bits != 32 && table_type.bits != 64) {
+        cout << "CASE case=" << spec.label << " kernel=" << spec.kernel_name
+             << " [SETUP FAIL] colour table element type not 32 or 64 bits (bits="
+             << static_cast<int>(table_type.bits) << ")\n";
+        outcome.executed = 8;  // count all 8 orientations of this case as failed
+        return outcome;
+    }
+    ParameterBuffers parameter_buffers(params, table_type);
 
     const size_t std_bytes = static_cast<size_t>(spec.dst_w) * spec.dst_h * 4;
     const size_t tr_bytes = std_bytes;  // transpose swaps w/h, same byte count
