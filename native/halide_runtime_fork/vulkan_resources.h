@@ -19,6 +19,10 @@
 //   4. vk_setup_compute_pipeline writes the pipeline it is given (the caller's
 //      lane slot) instead of the shared binding field.
 //   5. vk_submit_command_buffer removed (submits go through vk_submit_and_wait).
+//   6. vk_update_scalar_uniform_buffer zero-fills the whole region before it
+//      copies the arguments. The allocator rounds the region up past the packed
+//      argument size and the descriptor binds all of it, so a reused region
+//      otherwise keeps stale tail bytes that a kernel can read.
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -725,6 +729,9 @@ int vk_update_scalar_uniform_buffer(void *user_context,
         error(user_context) << "Vulkan: Failed to update scalar uniform buffer ... unable to map host pointer to device memory!\n";
         return halide_error_code_internal_error;
     }
+
+    // [CEYX-FORK] Clear the bytes past the packed arguments (note 6).
+    memset(host_ptr, 0, region->size);
 
     // copy to the (host-visible/coherent) scalar uniform buffer
     size_t arg_offset = 0;
