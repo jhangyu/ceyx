@@ -1,0 +1,20 @@
+{
+  "vulkan|Mali-G925-Immortalis MC12|unified": {
+    "commit": "f271f1463d098cec92a18988a37d431b0cc1be3f",
+    "recorded_utc": "2026-10-24T15:49:10Z",
+    "routes": {
+      "dng-large": {
+        "1": 3.766,
+        "2": 5.307
+      },
+      "dng-small": {
+        "1": 4.953,
+        "2": 7.215
+      },
+      "raw": {
+        "1": 6.281,
+        "2": 9.458
+      }
+    }
+  }
+}
