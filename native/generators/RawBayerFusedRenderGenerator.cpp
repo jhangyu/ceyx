@@ -217,6 +217,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
 
         if (get_target().has_gpu_feature()) {
@@ -476,6 +477,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule. In particular `normalized`
         // is left INLINE on every target, unlike the rgba8 sibling which stages

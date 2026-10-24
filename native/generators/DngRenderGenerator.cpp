@@ -167,6 +167,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         // W7 (M-11): macOS outputs 4 channels (RGBA8); Android (separate
         // DngRenderStage4Android generator) stays 3. This generator is only
@@ -438,6 +439,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         schedule_split_rgba8(get_target(), guard_tail, dst);
     }
 };
@@ -514,6 +516,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var i("i"), c("c");
         if (get_target().has_gpu_feature()) {
             Var io("io"), ii("ii");
@@ -702,6 +705,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
@@ -890,6 +894,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         scheduleYuv420Planes(get_target(), guard_tail, x, y,
                              y_plane, cb_plane, cr_plane);
@@ -1016,6 +1021,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         scheduleYuv420Planes(get_target(), guard_tail, x, y,
                              y_plane, cb_plane, cr_plane);
@@ -1128,6 +1134,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         schedule_split_rgba8(get_target(), guard_tail, dst);
         // One box per destination pixel: at the GPU thread loop, outside the
         // unrolled channel loop of dst, instead of once per output channel.
@@ -1321,6 +1328,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         scheduleYuv420Planes(get_target(), guard_tail, x, y,
                              y_plane, cb_plane, cr_plane);
@@ -1570,6 +1578,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // Nothing beyond the shared plane schedule — in particular box_avg is
         // left INLINE on every target (see the class comment).
