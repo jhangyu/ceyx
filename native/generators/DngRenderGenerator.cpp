@@ -18,19 +18,6 @@ static bool uses_vulkan_planar_layout(const Target &t) {
     return t.os == Target::Android || t.has_feature(Target::Vulkan);
 }
 
-// The ONE schedule for a yuv420 plane triple now lives in
-// ceyx_yuv420_write.h as ceyx::schedule_yuv420_planes, next to the ONE plane
-// write, because arm A's fused generator (RawBayerFusedRenderGenerator.cpp)
-// needs the identical schedule and a file-static here could not be shared.
-// The body moved verbatim; the two archives below are unchanged across the
-// move.
-template <typename OutputT>
-static void scheduleYuv420Planes(const Target &t, bool guard_tail, Var x, Var y,
-                                 OutputT &y_plane, OutputT &cb_plane,
-                                 OutputT &cr_plane) {
-    ceyx::schedule_yuv420_planes(t, guard_tail, x, y, y_plane, cb_plane,
-                                 cr_plane);
-}
 
 
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
@@ -788,6 +775,9 @@ public:
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
 
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
+
     Func rendered_rgb{"rendered_rgb"};
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
@@ -856,17 +846,17 @@ public:
         // The luma plane's extents ARE the oriented output extents, so the
         // odd-extent edge clamp reads them from there rather than from a
         // separate scalar the host could get wrong.
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        scheduleYuv420Planes(get_target(), guard_tail, x, y,
-                             y_plane, cb_plane, cr_plane);
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
     }
 };
 
@@ -923,6 +913,9 @@ public:
     Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
+
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
     // their element type follows the target's 64-bit integer support.
@@ -983,17 +976,17 @@ public:
         rgb8_g(x, y) = out8_g;
         rgb8_b(x, y) = out8_b;
 
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        scheduleYuv420Planes(get_target(), guard_tail, x, y,
-                             y_plane, cb_plane, cr_plane);
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
     }
 };
 
@@ -1258,13 +1251,14 @@ public:
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
 
-    // Each plane is its own GPU kernel and reads the box over its own
-    // footprint (luma one destination point per sample, chroma a 2x2 block),
-    // so each plane gets its own box instance and cell-sum Func, computed at
-    // that plane's thread loop with a fixed region.
-    Func y_box_average{"y_box_average"}, cb_box_average{"cb_box_average"},
-        cr_box_average{"cr_box_average"};
-    Func y_cell_sum, cb_cell_sum, cr_cell_sum;
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
+
+    // ONE box and cell sum feed all three planes through the colour block;
+    // the cell sum is computed once per colour-block entry (one destination
+    // point, a fixed 1x1 region).
+    Func box_average{"box_average"};
+    Func cell_sum;
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
     // their element type follows the target's 64-bit integer support.
@@ -1281,47 +1275,8 @@ public:
         cb_plane.dim(0).set_stride(1);
         cr_plane.dim(0).set_stride(1);
 
-        // Every instance runs the ONE plane writer and keeps one of its
-        // planes; the other two are never called, so they are not part of
-        // the pipeline.
-        Func y_from_y("y_from_y"), cb_from_y("cb_from_y"), cr_from_y("cr_from_y");
-        Func y_from_cb("y_from_cb"), cb_from_cb("cb_from_cb"), cr_from_cb("cr_from_cb");
-        Func y_from_cr("y_from_cr"), cb_from_cr("cb_from_cr"), cr_from_cr("cr_from_cr");
-        y_cell_sum = build_planes_from_box(x, y, y_box_average, y_from_y,
-                                           cb_from_y, cr_from_y);
-        cb_cell_sum = build_planes_from_box(x, y, cb_box_average, y_from_cb,
-                                            cb_from_cb, cr_from_cb);
-        cr_cell_sum = build_planes_from_box(x, y, cr_box_average, y_from_cr,
-                                            cb_from_cr, cr_from_cr);
-        y_plane(x, y) = y_from_y(x, y);
-        cb_plane(x, y) = cb_from_cb(x, y);
-        cr_plane(x, y) = cr_from_cr(x, y);
-    }
-
-    void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
-        Var x("x"), y("y");
-        scheduleYuv420Planes(get_target(), guard_tail, x, y,
-                             y_plane, cb_plane, cr_plane);
-        // The chroma region is a fixed, unrolled 2x2 so every per-thread
-        // index is a constant: a per-thread array addressed from a
-        // data-dependent region min gave wrong chroma on lavapipe while Metal
-        // was exact.
-        if (get_target().has_gpu_feature()) {
-            y_cell_sum.compute_at(y_plane, Var("xi"));
-            cb_cell_sum.compute_at(cb_plane, Var("xi"));
-            cr_cell_sum.compute_at(cr_plane, Var("xi"));
-        }
-        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), y_cell_sum, 1);
-        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cb_cell_sum, 2);
-        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cr_cell_sum, 2);
-    }
-
-private:
-    Func build_planes_from_box(Var x, Var y, Func &box_average, Func &plane_y,
-                               Func &plane_cb, Func &plane_cr) {
         Expr red, green, blue;
-        Func cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
+        cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
             *this, x, y, diag_stage, box_average, red, green, blue);
 
         // Three single-value INLINE Funcs, no Tuple: the same shape as
@@ -1331,11 +1286,25 @@ private:
         rgb8_g(x, y) = green;
         rgb8_b(x, y) = blue;
 
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  plane_y, plane_cb, plane_cr);
-        return cell_sum;
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
+    }
+
+    void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
+        Var x("x"), y("y");
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
+        // One cell sum per colour-block entry, inside the unrolled block
+        // loops, so its region is a fixed 1x1 and every per-thread index is a
+        // constant: a per-thread array addressed from a data-dependent region
+        // min gave wrong chroma on lavapipe while Metal was exact.
+        if (get_target().has_gpu_feature()) {
+            cell_sum.compute_at(colour_block.packed_rgb, colour_block.column);
+        }
+        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cell_sum, 1);
     }
 };
 
@@ -1456,6 +1425,9 @@ public:
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
 
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
+
     Func box_avg{"box_avg"};
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
@@ -1542,10 +1514,10 @@ public:
         // The luma plane's extents ARE the oriented output extents, so the
         // odd-extent edge clamp reads them from there rather than from a
         // separate scalar the host could get wrong.
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
     }
 
     void schedule() {
@@ -1553,8 +1525,8 @@ public:
         Var x("x"), y("y");
         // Nothing beyond the shared plane schedule — in particular box_avg is
         // left INLINE on every target (see the class comment).
-        scheduleYuv420Planes(get_target(), guard_tail, x, y,
-                             y_plane, cb_plane, cr_plane);
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
     }
 };
 
