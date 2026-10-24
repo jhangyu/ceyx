@@ -437,7 +437,7 @@ def memory_cases(ctx):
     return [
         binary_case("test_virtual_region"),
         binary_case("test_dng_slot_decommit"),
-        binary_case("test_idle_funnel", "image_samples/raw_corpus/DXT50003.RAF"),
+        binary_case("test_idle_funnel", RAW_SAMPLE),
         binary_case("test_persistent_device_arena"),
         binary_case("test_persistent_device_arena_shrink"),
         binary_case("test_concurrent_raw_decode_wrapped"),

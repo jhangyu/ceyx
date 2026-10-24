@@ -34,6 +34,15 @@
 namespace {
 
 constexpr const char kReportPrefix[] = "IdleFunnel";
+constexpr size_t kSmallestPageBytes = 4096;
+
+// Untimed setup that only needs the bytes resident: one write per 4 KiB page
+// (the smallest page size of every leg) dirties every page, so the funnel finds
+// the same resident bytes a full memset leaves, without the memset bandwidth.
+void touch_every_page(void *p, size_t bytes) {
+  auto *b = static_cast<unsigned char *>(p);
+  for (size_t o = 0; o < bytes; o += kSmallestPageBytes) b[o] = 0x5A;
+}
 
 struct FunnelCounters {
   uint64_t funnel_calls = 0, runs = 0, skipped = 0, errors = 0, page = 0,
@@ -166,8 +175,8 @@ int main(int argc, char** argv) {
     if (slots[0] == nullptr || slots[1] == nullptr) {
       report("F7_slot_discard_returns_resident", false, "ceyx_pool_aligned_alloc returned null");
     } else {
-      std::memset(slots[0], 0x5A, kSlot);
-      std::memset(slots[1], 0x5A, kSlot);
+      touch_every_page(slots[0], kSlot);
+      touch_every_page(slots[1], kSlot);
       size_t r0 = process_resident_bytes();
       (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
       size_t r1 = process_resident_bytes();
@@ -313,7 +322,7 @@ int main(int argc, char** argv) {
         void *slots[1] = {ceyx_pool_aligned_alloc(kSlot)};
         uint64_t sizes[1] = {kSlot};
         if (slots[0] == nullptr) break;
-        std::memset(slots[0], 0x5A, kSlot);
+        touch_every_page(slots[0], kSlot);
         (void)ceyx_native_idle_shrink(0, slots, sizes, 1);
         t0 = Clock::now();
         ceyx::prepare_slot_reuse(slots[0], kSlot);  // production re-arm, timed with the write
@@ -345,8 +354,8 @@ int main(int argc, char** argv) {
       const FunnelCounters g0 = read_counters();
       if (slots[0] != nullptr && slots[1] != nullptr) {
         for (int i = 0; i < kN; ++i) {
-          std::memset(slots[0], 0x5A, kSlot);
-          std::memset(slots[1], 0x5A, kSlot);
+          touch_every_page(slots[0], kSlot);
+          touch_every_page(slots[1], kSlot);
           const Clock::time_point t0 = Clock::now();
           (void)ceyx_native_idle_shrink(0, slots, sizes, 2);
           t.push_back(ms_since(t0));
