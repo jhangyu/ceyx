@@ -13,7 +13,10 @@
 // Decodes go through the exported FFI entry (ceyx_decode_into_buffer), not the
 // internal raw_pipeline_* functions: a Windows DLL exports only CEYX_FFI_EXPORT
 // symbols, so the test links the same way on every leg.
-#include <algorithm>
+//
+// The funnel performance gates (slot refault cost, funnel call duration) are
+// not in the suite: native/tools/perf/idle_funnel_perf.cpp (user ruling R15
+// 2026-10-24, TEST_SUITE_90S_CONTRACT.md).
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -24,41 +27,22 @@
 #include "ceyx_decode_into.h"
 #include "dng_ffi_api.h"
 #include "heap_page_return.h"
+#include "idle_funnel_support.h"
 #include "raw_ffi_api.h"
 #include "test_memory_instrument.h"
 #include "test_report.h"
-#if !defined(_WIN32)
-#include <sys/mman.h>
-#endif
 
 namespace {
 
+using idle_funnel_support::FunnelCounters;
+using idle_funnel_support::kMiB;
+using idle_funnel_support::os_fresh_pages;
+using idle_funnel_support::os_release_pages;
+using idle_funnel_support::read_counters;
+using idle_funnel_support::set_skip_cold_handoff;
+using idle_funnel_support::touch_every_page;
+
 constexpr const char kReportPrefix[] = "IdleFunnel";
-constexpr size_t kSmallestPageBytes = 4096;
-
-// Untimed setup that only needs the bytes resident: one write per 4 KiB page
-// (the smallest page size of every leg) dirties every page, so the funnel finds
-// the same resident bytes a full memset leaves, without the memset bandwidth.
-void touch_every_page(void *p, size_t bytes) {
-  auto *b = static_cast<unsigned char *>(p);
-  for (size_t o = 0; o < bytes; o += kSmallestPageBytes) b[o] = 0x5A;
-}
-
-struct FunnelCounters {
-  uint64_t funnel_calls = 0, runs = 0, skipped = 0, errors = 0, page = 0,
-           page_unavailable = 0, last = 0, cold_ran = 0, cold_unavailable = 0,
-           cold_refused = 0;
-};
-
-FunnelCounters read_counters() {
-  FunnelCounters c;
-  const int32_t rc = ceyx_debug_idle_funnel_counters(
-      &c.funnel_calls, &c.runs, &c.skipped, &c.errors, &c.page,
-      &c.page_unavailable, &c.last, &c.cold_ran, &c.cold_unavailable,
-      &c.cold_refused);
-  if (rc != 0) std::printf("[IdleFunnel] WARNING: probe rc=%d\n", (int)rc);
-  return c;
-}
 
 bool decode_one(const char* path) {
   int32_t w = 0, h = 0;
@@ -70,40 +54,6 @@ bool decode_one(const char* path) {
   const bool ok = r != nullptr && r->error_code == 0 && r->rgba_data == dst.data();
   if (r != nullptr) dng_free_result(r);
   return ok;
-}
-
-// G2 baseline: pages newly obtained from the OS, so the fresh write pays the
-// same first-touch faults as the re-touch side (an allocator could hand back
-// cached, already-faulted pages). Test instrumentation only.
-void *os_fresh_pages(size_t bytes) {
-#if defined(_WIN32)
-  return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-  void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  return p == MAP_FAILED ? nullptr : p;
-#endif
-}
-
-void os_release_pages(void *p, size_t bytes) {
-#if defined(_WIN32)
-  (void)bytes;
-  VirtualFree(p, 0, MEM_RELEASE);
-#else
-  munmap(p, bytes);
-#endif
-}
-
-// Spec §9.1 Windows gate collision (option 1, layer isolation): the Layer-A
-// cases F7c/F7/F9 run the funnel with step 5 skipped through the debug-only
-// CEYX_DEBUG_SKIP_COLD_HANDOFF toggle (read by the library from the OS
-// environment block). Set only around those cases and G4; F10/G5 run the real step 5.
-void set_skip_cold_handoff(bool on) {
-#if defined(_WIN32)
-  SetEnvironmentVariableA("CEYX_DEBUG_SKIP_COLD_HANDOFF", on ? "1" : nullptr);
-#else
-  if (on) setenv("CEYX_DEBUG_SKIP_COLD_HANDOFF", "1", 1);
-  else unsetenv("CEYX_DEBUG_SKIP_COLD_HANDOFF");
-#endif
 }
 
 void report(const char* name, bool ok, const char* detail) {
@@ -147,8 +97,6 @@ int main(int argc, char** argv) {
   // F6 / TC-1458 (memory-reclamation M4.3): the one physical-memory source
   // answers a positive byte count on every leg that runs native tests locally.
   report("F6_physical_memory_bytes_positive", ceyx_physical_memory_bytes() > 0, "");
-
-  constexpr size_t kMiB = size_t{1024} * 1024;
 
   // Layer A in isolation (spec §9.1): step 5 off for F7c/F7/F9 only, and the
   // toggle itself is checked — a skipped pass must move no step-5 counter.
@@ -293,98 +241,14 @@ int main(int argc, char** argv) {
     report("F10_cold_pages_handoff", ok, d);
   }
 
-  // Perf gates (spec §5, frozen thresholds), same process, same binary.
+#if !defined(__APPLE__)
+  // Step 5 re-access gate (spec §5, frozen threshold).
   {
     using Clock = std::chrono::steady_clock;
     const auto ms_since = [](Clock::time_point t0) {
       return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     };
-    const auto median = [](std::vector<double> v) {
-      std::sort(v.begin(), v.end());
-      return v[v.size() / 2];
-    };
-    constexpr size_t kSlot = 96 * kMiB;
     char d[200];
-
-    // G2: N=9 medians; re-touch write of a discarded 96 MiB slot <= 1.5x the
-    // write of a freshly allocated one.
-    {
-      constexpr int kN = 9;
-      std::vector<double> fresh, retouch;
-      for (int i = 0; i < kN; ++i) {
-        void *f = os_fresh_pages(kSlot);
-        if (f == nullptr) break;
-        Clock::time_point t0 = Clock::now();
-        std::memset(f, 0x5A, kSlot);
-        fresh.push_back(ms_since(t0));
-        os_release_pages(f, kSlot);
-
-        void *slots[1] = {ceyx_pool_aligned_alloc(kSlot)};
-        uint64_t sizes[1] = {kSlot};
-        if (slots[0] == nullptr) break;
-        touch_every_page(slots[0], kSlot);
-        (void)ceyx_native_idle_shrink(0, slots, sizes, 1);
-        t0 = Clock::now();
-        ceyx::prepare_slot_reuse(slots[0], kSlot);  // production re-arm, timed with the write
-        std::memset(slots[0], 0xA5, kSlot);
-        retouch.push_back(ms_since(t0));
-        ceyx_pool_aligned_free(slots[0]);
-      }
-      const bool ran = retouch.size() == kN;
-      const double fr = ran ? median(fresh) : 0, rt = ran ? median(retouch) : 0;
-      std::snprintf(d, sizeof d, "fresh_ms=%.2f retouch_ms=%.2f ratio=%.2f", fr, rt,
-                    fr > 0 ? rt / fr : 0.0);
-      report("G2_slot_refault_cost", ran && rt <= 1.5 * fr, d);
-    }
-
-    // G4: wall time of one synchronous funnel call (2 slots listed, 512 MiB
-    // live set) EXCLUDING step 5, p95 under the per-platform limit below, on every
-    // platform. Spec §9.1 (Windows gate collision, option 1 (b)) allows "G4
-    // measures the funnel excluding step 5": SetProcessWorkingSetSize's own
-    // duration swings 60-115 ms run to run on Windows, so a step-5-inclusive
-    // limit is flaky by construction. Step 5's real cost stays gated by F10/G5.
-    // The loop also asserts the toggle held: no step-5 counter may move.
-    {
-      constexpr int kN = 20;
-      std::vector<unsigned char> live(512 * kMiB, 0x6C);
-      void *slots[2] = {ceyx_pool_aligned_alloc(kSlot), ceyx_pool_aligned_alloc(kSlot)};
-      uint64_t sizes[2] = {kSlot, kSlot};
-      std::vector<double> t;
-      set_skip_cold_handoff(true);
-      const FunnelCounters g0 = read_counters();
-      if (slots[0] != nullptr && slots[1] != nullptr) {
-        for (int i = 0; i < kN; ++i) {
-          touch_every_page(slots[0], kSlot);
-          touch_every_page(slots[1], kSlot);
-          const Clock::time_point t0 = Clock::now();
-          (void)ceyx_native_idle_shrink(0, slots, sizes, 2);
-          t.push_back(ms_since(t0));
-        }
-      }
-      const FunnelCounters g1 = read_counters();
-      set_skip_cold_handoff(false);
-      ceyx_pool_aligned_free(slots[0]);
-      ceyx_pool_aligned_free(slots[1]);
-      std::sort(t.begin(), t.end());
-      const bool ran = t.size() == kN;
-      const double p95 = ran ? t[(kN * 95 + 99) / 100 - 1] : 0;
-      const bool step5_skipped = g1.cold_ran == g0.cold_ran &&
-                                 g1.cold_unavailable == g0.cold_unavailable &&
-                                 g1.cold_refused == g0.cold_refused;
-      // Limit per spec §9.1 "Round-3 final G4 ruling", Windows raised to 150 ms by user ruling 2026-10-04 (real
-      // DiscardVirtualMemory + HeapOptimizeResources cost, p95 48.68 measured),
-      // 8 ms elsewhere.
-#if defined(_WIN32)
-      constexpr double kLimitMs = 150.0;  // user ruling 2026-10-04, supersedes 60
-#else
-      constexpr double kLimitMs = 8.0;
-#endif
-      std::snprintf(d, sizeof d, "p95_ms=%.3f max_ms=%.3f limit_ms=%.0f step5_skipped=%d live_byte=%d",
-                    p95, ran ? t.back() : 0.0, kLimitMs, (int)step5_skipped, (int)live[live.size() / 2]);
-      report("G4_reclaim_call_duration", ran && step5_skipped && p95 <= kLimitMs, d);
-    }
-
-#if !defined(__APPLE__)
     // G5 (Win/Linux/Android; macOS step 5 is `unavailable`): 256 MiB live data,
     // step 5, read+write all pages <= 2.0x a fresh 256 MiB write; pattern intact.
     {
@@ -410,7 +274,7 @@ int main(int argc, char** argv) {
       // Baseline (spec §9.1 option 1 (c), instrument fix): the old malloc'd
       // baseline read 0.00 ms on Windows -- stores into never-escaped malloc
       // memory may legally sink past the clock read, and a heap block may be
-      // pre-faulted. Fresh OS pages (as G2) make the timed write a real
+      // pre-faulted. Fresh OS pages make the timed write a real
       // 256 MiB first-touch workload.
       auto *f = static_cast<unsigned char *>(os_fresh_pages(kL));
       t0 = Clock::now();
@@ -427,8 +291,8 @@ int main(int argc, char** argv) {
       report("G5_cold_page_reaccess_cost",
              observable && alloc_ok && intact && reaccess <= kMaxReaccessMs, d);
     }
-#endif
   }
+#endif
 
   if (argc < 2) {
     test_report::reportSkip(kReportPrefix, "F2_F4", "no-raw-argument");

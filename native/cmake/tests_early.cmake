@@ -323,6 +323,9 @@ target_link_libraries(test_render_parameter_cache PRIVATE dng_decoder_native)
 add_executable(test_persistent_device_arena tests/test_persistent_device_arena.cpp)
 target_include_directories(test_persistent_device_arena PRIVATE ${INC_DIR})
 target_link_libraries(test_persistent_device_arena PRIVATE dng_decoder_native)
+if(DNG_LINUX_TEST_LIBS)  # its corpus unpacks run on std::thread
+    target_link_libraries(test_persistent_device_arena PRIVATE ${DNG_LINUX_TEST_LIBS})
+endif()
 
 # Arena idle release down to a lane floor. Needs
 # ${HALIDE_DIR}/include on top of ${INC_DIR}, unlike its sibling above,

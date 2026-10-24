@@ -8,6 +8,8 @@
 //
 // Procedure:
 //   0. raw_persistent_device_arena_release_all_lanes() — clean baseline.
+//   Setup: every corpus file is unpacked once on the CPU (LibRaw, one thread
+//      per file); both passes below run the GPU route on that one unpack.
 //   1. Warmup = every corpus file decoded once. Regions only grow and each
 //      region's size is a function of the file, so after the warmup every
 //      region holds the corpus maximum, whichever route and residency arm
@@ -29,12 +31,17 @@
 // Runs on either residency arm: CEYX_GPU_MEMORY_MODEL=discrete selects the
 // discrete arm (gpu_capability.h).
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "libraw_frontend.h"
+#include "libraw_gpu_input_adapter.h"
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
 #include "raw_persistent_device_arena.h"
@@ -85,25 +92,46 @@ void print_counters(const char* label, const ArenaCounters& c) {
       (unsigned long long)c.live_lane_count);
 }
 
-bool decode_one(const char* path) {
+// One corpus file unpacked once on the CPU. The arena is bound only by the GPU
+// route (raw_pipeline_decode_to_rgba_into, the same call the file entry makes
+// after its unpack), so the warmup and the measured pass both decode from this
+// one unpack instead of paying the CPU unpack twice.
+struct UnpackedFile {
+  std::string path;
+  LibRawFrontendContext context;
+  LibRawGpuInputAdapter adapter;
+  RawGpuInput input{};
   RawDevelopParams develop{};
-  develop.exposure_ev = 0.0f;
-  develop.tone_curve_strength = 1.0f;
-  develop.output_space = kRawOutputColorSpaceSrgb;
-  develop.max_output_long_edge = 0u;
-  develop.auto_exposure_mode = kRawAutoExposureOff;
+  size_t output_bytes = 0;
+  bool ready = false;
+};
 
-  uint32_t pw = 0, ph = 0;
-  if (raw_pipeline_probe_output_size(path, develop.max_output_long_edge, &pw,
-                                      &ph) != kRawSuccess ||
-      pw == 0 || ph == 0) {
-    return false;
+// Runs on an unpacker thread: CPU only, no arena, no GPU.
+void unpack(UnpackedFile& file) {
+  file.develop.auto_exposure_mode = kRawAutoExposureOff;
+  char reason[256] = {0};
+  if (file.context.open_and_unpack(file.path.c_str()) != kRawSuccess ||
+      file.adapter.build(file.context, &file.input, &file.develop, reason,
+                         sizeof(reason)) != kRawSuccess) {
+    std::printf("[PersistentDeviceArena] unpack FAILED (%s) %s\n", file.path.c_str(), reason);
+    return;
   }
-  std::vector<uint8_t> dst(static_cast<size_t>(pw) * ph * 4);
+  // The caller knobs the file entry restores after the adapter's build.
+  file.develop.exposure_ev = 0.0f;
+  file.develop.tone_curve_strength = 1.0f;
+  file.develop.output_space = kRawOutputColorSpaceSrgb;
+  file.develop.max_output_long_edge = 0u;
+  file.ready = file.output_bytes != 0;
+}
+
+// Every decode writes into the one caller buffer sized for the largest corpus
+// file, as a caller's pooled slot is reused: the arena is the measured object,
+// so the driver does not allocate and fault a fresh output buffer per decode.
+bool decode_one(const UnpackedFile& file, std::vector<uint8_t>& dst) {
+  if (!file.ready) return false;
   RawPipelineResult result{};
-  const RawErrorCode rc = raw_pipeline_decode_file_into(path, develop,
-                                                         dst.data(),
-                                                         dst.size(), result);
+  const RawErrorCode rc = raw_pipeline_decode_to_rgba_into(
+      file.input, file.develop, dst.data(), file.output_bytes, result);
   return rc == kRawSuccess && result.rgba_ptr == dst.data();
 }
 
@@ -120,15 +148,37 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) corpus.push_back(argv[i]);
   }
 
+  // Output extents come from the open-only probe, so the one output buffer is
+  // sized before any unpack. The unpacks are CPU-only and touch no arena, so
+  // they run one thread per file, and the warmup decodes each file on this one
+  // lane (the main thread) as soon as its unpack is done.
+  std::vector<std::unique_ptr<UnpackedFile>> files;
+  size_t largest_output_bytes = 0;
+  for (const std::string& path : corpus) {
+    files.push_back(std::make_unique<UnpackedFile>());
+    files.back()->path = path;
+    uint32_t width = 0, height = 0;
+    if (raw_pipeline_probe_output_size(path.c_str(), 0u, &width, &height) == kRawSuccess) {
+      files.back()->output_bytes = static_cast<size_t>(width) * height * 4;
+    }
+    largest_output_bytes = std::max(largest_output_bytes, files.back()->output_bytes);
+  }
+  std::vector<uint8_t> dst(largest_output_bytes);
+  std::vector<std::thread> unpackers;
+  for (const auto& file : files) {
+    unpackers.emplace_back([&file] { unpack(*file); });
+  }
+
   // Step 0: clean baseline.
   ceyx::raw_persistent_device_arena_release_all_lanes();
 
   // Step 1: warmup, every file once.
   bool warmup_ok = true;
-  for (const std::string& path : corpus) {
-    if (!decode_one(path.c_str())) {
+  for (size_t i = 0; i < files.size(); ++i) {
+    unpackers[i].join();
+    if (!decode_one(*files[i], dst)) {
       std::printf("[PersistentDeviceArena] warmup decode FAILED (%s)\n",
-                  path.c_str());
+                  files[i]->path.c_str());
       warmup_ok = false;
     }
   }
@@ -146,10 +196,10 @@ int main(int argc, char** argv) {
   const int measured_decode_count = static_cast<int>(corpus.size());
   bool all_measured_ok = true;
   for (int n = 1; n <= measured_decode_count; ++n) {
-    const std::string& path = corpus[static_cast<size_t>(n) % corpus.size()];
-    if (!decode_one(path.c_str())) {
+    const UnpackedFile& file = *files[static_cast<size_t>(n) % files.size()];
+    if (!decode_one(file, dst)) {
       std::printf("[PersistentDeviceArena] decode %d FAILED (%s)\n", n,
-                  path.c_str());
+                  file.path.c_str());
       all_measured_ok = false;
     }
   }
