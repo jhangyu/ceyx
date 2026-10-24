@@ -50,8 +50,9 @@
 // campaign forbids, so nothing is staged on EITHER backend. Both targets emit
 // ONE dispatch with zero shared memory -- same source, same shape.
 // This costs no redundant compute for the same reason the Android Stage-4
-// kernel is fully inlined: unroll(c) plus the select folds c per copy and CSE
-// shares the c-independent body.
+// kernel is fully inlined: the four channels are one vector store per pixel
+// (schedule_rgba8_output in dng_halide_utils.h), so CSE shares the
+// c-independent body.
 //
 // THE HARD CONSTRAINT IF A PRODUCER IS EVER STAGED HERE
 // ------------------------------------------------------
@@ -218,35 +219,17 @@ public:
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
-        Var x("x"), y("y"), c("c");
-
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y);
-            if (guard_tail) {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                             TailStrategy::GuardWithIf);
-            } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
-            dst.unroll(c);
-            // 16x16 is the production tile the tile-bench measured. 32x32 was
-            // faster there but was never validated against threadgroup-memory
-            // and occupancy limits on smaller Apple GPUs, so changing it is a
-            // separate, measured decision.
-            // normalized is deliberately NOT staged here. See the header note
-            // "WHY NOTHING IS STAGED": the render gathers through a RUNTIME
-            // orientation affine, so a staged producer's extent is not known
-            // at compile time, and Vulkan refuses a dynamic workgroup size.
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
+        // 16x16 is the production tile the tile-bench measured. 32x32 was
+        // faster there but was never validated against threadgroup-memory
+        // and occupancy limits on smaller Apple GPUs, so changing it is a
+        // separate, measured decision.
+        schedule_rgba8_output(get_target(), guard_tail, dst);
+        // On GPU targets normalized is deliberately NOT staged. See the header
+        // note "WHY NOTHING IS STAGED": the render gathers through a RUNTIME
+        // orientation affine, so a staged producer's extent is not known at
+        // compile time, and Vulkan refuses a dynamic workgroup size.
+        if (!get_target().has_gpu_feature()) {
+            Var x("x"), yo("yo");
             normalized.compute_at(dst, yo)
                       .vectorize(x, 8);
         }

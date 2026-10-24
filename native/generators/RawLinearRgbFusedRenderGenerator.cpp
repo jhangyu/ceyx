@@ -152,27 +152,7 @@ public:
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
-        Var x("x"), y("y"), c("c");
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y);
-            if (guard_tail) {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                             TailStrategy::GuardWithIf);
-            } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
-            dst.unroll(c);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
-        }
+        schedule_rgba8_output(get_target(), guard_tail, dst);
     }
 };
 
