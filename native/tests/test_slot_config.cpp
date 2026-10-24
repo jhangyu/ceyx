@@ -97,10 +97,6 @@ size_t observedPeak(DecodeSlotPool &pool, size_t threads, size_t expected_bound)
   return peak;
 }
 
-// A small arena keeps this test's own footprint trivial. Arena size is
-// irrelevant to slot bookkeeping, which is all that is under test here.
-constexpr size_t kTestArenaBytes = static_cast<size_t>(8) * 1024 * 1024;
-
 }  // namespace
 
 int main() {
@@ -159,7 +155,7 @@ int main() {
         static_cast<long long>(rec61), static_cast<long long>(rec61));
 
   // ---- (b) resize bookkeeping: grow, then narrow, everything idle --------
-  DecodeSlotPool pool(2, kTestArenaBytes);
+  DecodeSlotPool pool(2);
   check(pool.configured_slots() == 2, "initial configured",
         static_cast<long long>(pool.configured_slots()), 2);
   pool.resize(5);
@@ -206,9 +202,7 @@ int main() {
         static_cast<long long>(kHostSliderMax));
 
   // ---- (e) the C ABI honours the request, unclamped ----------------------
-  // Touches the PROCESS-GLOBAL singleton, so it must come last: its contexts
-  // carry the production arena reserve. On POSIX that is address space only
-  // and is never touched here.
+  // Touches the PROCESS-GLOBAL singleton, so it must come last.
   const int32_t eff8 = dng_decode_configure_slots(8);
   check(eff8 == 8, "C ABI: configure(8) returns 8 even below recommendation",
         eff8, 8);

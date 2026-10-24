@@ -109,27 +109,24 @@ class CeyxNativeBufferPool {
 
   // --- page-aligned pooled allocations ---
   //
-  // The zero-copy wrap only engages when the caller's destination pointer
-  // AND capacity are BOTH multiples of `_kAlignmentBytes` (the alignment
-  // probe in `ceyxDecodeIntoPrepare`, native/src/ffi/ceyx_decode_into_ffi.cpp,
-  // and the constant the device arena asserts on its own allocations,
+  // A GPU API can only back a slot with GPU-visible host memory when the
+  // pointer AND capacity are BOTH multiples of `_kAlignmentBytes` (the
+  // constant the device arena asserts on its own allocations,
   // `kRawDeviceArenaAlignmentBytes`). `package:ffi`'s `malloc` has no aligned
   // form, so POOLED allocations go through the native `ceyx_pool_aligned_alloc`
   // / `ceyx_pool_aligned_free` pair (native/include/ceyx_decode_into.h) when
   // the loaded dylib exports it, rounding the requested size UP to a
   // `_kAlignmentBytes` multiple so the capacity half of the contract holds
   // too. A dylib predating this pair falls back to ordinary `malloc` — the
-  // decode is still correct, it just never satisfies the alignment probe.
+  // decode is still correct, it just never gets a GPU-visible slot.
   //
   // ONLY pooled allocations take this path. Unpooled/oversize buffers
   // (`acquireOrNull`'s `bytes > maxBufferBytes` branch) and adopted foreign
-  // pointers (`adoptUnpooled`) are UNCHANGED: an unaligned adopted pointer is
-  // legal input to the probe (it just answers false), and there is no
-  // "aligned adopt" concept to introduce.
+  // pointers (`adoptUnpooled`) are UNCHANGED: there is no "aligned adopt"
+  // concept to introduce.
 
   /// Apple Silicon page size; matches `kRawDeviceArenaAlignmentBytes`
-  /// (native/include/raw_persistent_device_arena.h) and the alignment probe
-  /// constant — one physical number, checked by three call sites.
+  /// (native/include/raw_persistent_device_arena.h) — one physical number.
   static const int _kAlignmentBytes = 16384;
 
   static int _roundUpToAlignment(int bytes) {
@@ -714,8 +711,8 @@ class CeyxNativeBufferPool {
     // a mixed-resolution folder is measured to thrash it.
     //
     // Rounded UP to the page-alignment contract (both halves — pointer
-    // AND capacity) so the zero-copy wrap's alignment probe can engage on
-    // this buffer. See the block comment above [_kAlignmentBytes].
+    // AND capacity) so a GPU API can back this buffer. See the block comment
+    // above [_kAlignmentBytes].
     final rounded = _roundUpToAlignment(bytes);
     final (address, wasAligned) = _allocateAlignedAddress(rounded);
     final buffer = CeyxNativeBuffer._(

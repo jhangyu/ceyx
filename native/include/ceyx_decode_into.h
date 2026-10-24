@@ -84,10 +84,9 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 
 /// A page-aligned allocator pair
 /// for the Dart-side pooled RGBA buffers. `package:ffi`'s `malloc` has no
-/// aligned form, and the zero-copy wrap
-/// (`ceyx::decodeIntoPrepare`'s `out_destination_is_page_aligned` probe, this
-/// TU's .cpp) only ever answers true for a destination whose pointer AND
-/// capacity are BOTH multiples of the same page-size constant the arena uses
+/// aligned form, and a GPU API can only back a slot with GPU-visible host
+/// memory when its pointer AND capacity are BOTH multiples of the same
+/// page-size constant the arena uses
 /// (`kRawDeviceArenaAlignmentBytes` = 16384, `raw_persistent_device_arena.h`).
 /// Every buffer `CeyxNativeBufferPool` hands out as a POOLED allocation is
 /// meant to come from `ceyx_pool_aligned_alloc` and go back through
@@ -96,8 +95,7 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 /// can provide it (Metal shared buffer, Vulkan HOST_VISIBLE mapped memory), so
 /// a GPU kernel can use the slot as a buffer; otherwise plain aligned host
 /// memory. Unpooled/oversize/adopted buffers are UNCHANGED by this pair
-/// -- they keep using ordinary `malloc`, because an unaligned adopted pointer
-/// is legal input to the alignment probe (it just answers false).
+/// -- they keep using ordinary `malloc`.
 ///
 /// ALWAYS COMPILED (same TU as the rest of this header): the alignment
 /// constant is a fixed number, so these two symbols exist on every platform.

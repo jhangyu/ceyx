@@ -157,16 +157,14 @@ static std::atomic<bool> g_slot_pool_constructed{false};
 
 DecodeSlotPool &decodeSlotPool() {
   // DELIBERATELY LEAKED. A by-value function-local static
-  // would run N Metal device_free calls (stage2_device_dst survives
-  // reset_for_reuse by design) plus N x 1.5 GiB munmap during static
+  // would run N Metal device_free calls (stage2_device_dst) during static
   // destruction, ordered only by static-destruction rules relative to the
   // Halide/Metal runtime's own teardown. That exit path did not exist while
   // contexts were stack-scoped per decode, and no gate covers it for the
   // dylib-inside-a-host-app case. Nothing observable depends on running these
   // destructors: the OS reclaims the mapping and the device at process exit.
   static DecodeSlotPool *pool = [] {
-    auto *p = new DecodeSlotPool(PipelineConfig::decodeSlotCount(),
-                                 PipelineConfig::kDecodeArenaReserveBytes);
+    auto *p = new DecodeSlotPool(PipelineConfig::decodeSlotCount());
     g_slot_pool_constructed.store(true, std::memory_order_release);
     return p;
   }();
@@ -175,7 +173,7 @@ DecodeSlotPool &decodeSlotPool() {
 
 // Answers the idle funnel's "is there a DNG slot pool at all?"
 // WITHOUT constructing one — which is the entire point, since touching the
-// accessor above would mmap 8 x 1.5 GiB on a pure-RAW session just to answer a
+// accessor above would build the pool on a pure-RAW session just to answer a
 // bookkeeping question.
 bool dng_decode_slot_pool_exists() {
   return g_slot_pool_constructed.load(std::memory_order_acquire);
@@ -374,31 +372,6 @@ size_t dng_decode_published_slot_count_raw() {
   return g_configured_slots.load(std::memory_order_relaxed);
 }
 
-// DEBUG/TEST INSTRUMENTATION ONLY — see the contract on the
-// declaration in dng_pipeline.h.
-//
-// The guard is load-bearing and is the SAME one the idle funnel uses: reading
-// it cannot construct the pool, so a pure-RAW session asking this question
-// pays nothing. Returning 0 here is the honest answer for "there are no decode
-// arenas", not an error.
-size_t dng_debug_arena_ranges(DngDebugArenaRange *out, size_t cap) {
-  if (!dng_decode_slot_pool_exists()) return 0;
-  // Two layouts, one field-for-field copy: DecodeArenaRange is internal to
-  // decode_context.h and must not leak into the public header, which is
-  // consumed by translation units that cannot see the pool's definition.
-  std::vector<DecodeArenaRange> tmp(cap);
-  const size_t n =
-      decodeSlotPool().debug_arena_ranges(cap > 0 ? tmp.data() : nullptr, cap);
-  if (out != nullptr) {
-    const size_t copied = n < cap ? n : cap;
-    for (size_t i = 0; i < copied; ++i) {
-      out[i].base = tmp[i].base;
-      out[i].bytes = tmp[i].bytes;
-    }
-  }
-  return n;
-}
-
 // R4 item 1 (ruling r-5): live reconfiguration of the slot pool. Clamping is
 // the CALLER's job (dng_ffi_api.cpp bounds it only by the allocation-sanity
 // constant, per ruling r-6 — there is deliberately no memory-derived clamp);
@@ -416,7 +389,7 @@ void dng_decode_resize_slots(size_t n) {
   ceyx::raw_persistent_device_arena_configure_lane_count(n);
 }
 
-// Idle-release the arenas and scratch of FREE decode contexts
+// Idle-release the scratch of FREE decode contexts
 // in excess of `floor`. Returns bytes released.
 //
 // THIS IS A SECOND ENTRY ON THE SLOT POOL, BUT NOT A SECOND LANE-WIDTH POLICY.
@@ -429,7 +402,7 @@ void dng_decode_resize_slots(size_t n) {
 // native idle funnel.
 size_t dng_decode_decommit_free_slots_to_floor(size_t floor) {
   // Never construct the pool to answer this. A pure-RAW session has no DNG
-  // contexts to reclaim and must not pay 8 x 1.5 GiB of mmap for an idle
+  // contexts to reclaim and must not build the pool for an idle
   // timer's bookkeeping question.
   if (!dng_decode_slot_pool_exists()) return 0;
   return decodeSlotPool().decommit_free_to_floor(floor);
@@ -452,22 +425,6 @@ size_t dng_decode_physical_slot_count() {
 size_t dng_decode_in_flight_count() { return decodeSlotPool().in_flight(); }
 size_t dng_decode_max_in_flight_observed() {
   return decodeSlotPool().high_water_in_flight();
-}
-size_t dng_decode_arena_high_water_bytes() {
-  return decodeSlotPool().high_water_bytes();
-}
-
-// Instantaneous committed arena bytes across every context.
-//
-// DELIBERATELY NOT the same quantity as dng_decode_arena_high_water_bytes()
-// directly above. High-water is MONOTONIC and is the existing disclosure
-// figure; D-P1-4 pins it to stay unchanged across a decommit, so that
-// disclosure does not silently change meaning. This one is RESETTABLE and is
-// what a decommit zeroes — it answers "is this process still holding those
-// pages", which high-water structurally cannot.
-size_t dng_decode_committed_context_bytes() {
-  if (!dng_decode_slot_pool_exists()) return 0;
-  return decodeSlotPool().committed_context_bytes();
 }
 
 // Decommit bookkeeping, for the probe. A call count that moves
@@ -1394,10 +1351,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     // function scope, so the RAII release runs on every exit path including
     // exceptions.
     //
-    // The arena is reserved address space, not resident memory — pages arrive
-    // on first touch. The arithmetic behind kDecodeArenaReserveBytes is in
-    // dng_pipeline_config.h; the slot count comes from
-    // the host's configured lane width.
+    // The slot count comes from the host's configured lane width.
     DecodeSlotPool::Slot decodeSlot = decodeSlotPool().acquire();
     DecodeContext &decodeCtx = decodeSlot.context();
     // Counts THIS decode, not the pool's opinion of it.

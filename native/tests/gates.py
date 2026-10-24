@@ -40,7 +40,6 @@ GATES: dict[str, str] = {
     "test_render_parameter_cache": GPU_DECODE,
     "ceyx_encode_harness": GPU_DECODE,
     # memory: the process is the measured object, so one process per case.
-    "test_virtual_region": MEMORY,
     "test_dng_slot_decommit": MEMORY,
     "test_idle_funnel": MEMORY,
     "test_persistent_device_arena": MEMORY,

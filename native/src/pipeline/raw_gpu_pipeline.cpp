@@ -517,9 +517,9 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         input.black.values, static_cast<int>(bw), static_cast<int>(bh));
 
     // Interleaved RGB16 intermediate, byte-identical in shape to the DNG
-    // route's device-handoff buffer (demosaic_warp_rectilinear_halide_dispatch in
-    // src/pipeline/dng_warp_halide.cpp). Left
-    // device-dirty for the handoff, so there is no GPU->host->GPU round trip. The host allocation that used to
+    // route's device-handoff buffer (dng_stage3_device_dispatch in
+    // src/pipeline/dng_warp_halide.cpp). Left device-dirty for the handoff, so
+    // there is no GPU->host->GPU round trip. The host allocation that used to
     // sit here unconditionally is gone on the arena path — makeStage3Buffer
     // binds the lane arena's device region onto a host-null buffer and only
     // falls back to a host allocation when the arena cannot supply one. Read

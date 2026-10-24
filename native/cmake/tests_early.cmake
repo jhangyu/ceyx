@@ -338,10 +338,9 @@ target_include_directories(test_persistent_device_arena_shrink PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_persistent_device_arena_shrink PRIVATE dng_decoder_native)
 
-# DNG-route DecodeContext idle decommit, cases D1-D6. Needs ${SRC_DIR}/pipeline for decode_context.h and
+# DNG-route DecodeContext idle release, cases D0-D8. Needs ${SRC_DIR}/pipeline for decode_context.h and
 # ${HALIDE_DIR}/include for the HalideBuffer.h that header pulls in.
-# It constructs its OWN small DecodeSlotPool and never calls decodeSlotPool():
-# touching the process-wide accessor would mmap 8 x 1.5 GiB just to run a test.
+# Cases D1-D6 construct their OWN small DecodeSlotPool; only the last case (D8) builds the process-wide pool.
 add_executable(test_dng_slot_decommit tests/test_dng_slot_decommit.cpp)
 target_include_directories(test_dng_slot_decommit PRIVATE
     ${INC_DIR}
@@ -361,10 +360,6 @@ target_include_directories(test_idle_funnel PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_idle_funnel PRIVATE dng_decoder_native)
 add_dependencies(test_idle_funnel dng_decoder_native)
-
-# Memory-reclamation campaign M5: VirtualRegion contract V1-V5, every leg.
-add_executable(test_virtual_region tests/test_virtual_region.cpp)
-target_include_directories(test_virtual_region PRIVATE ${SRC_DIR}/pipeline ${CMAKE_CURRENT_SOURCE_DIR}/tests)
 
 # Under-load gate for decodes into GPU-visible pool slots
 # (ceyx_pool_aligned_alloc): the driver that catches a missing

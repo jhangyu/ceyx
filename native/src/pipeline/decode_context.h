@@ -9,9 +9,7 @@
 // correctness depends on the inventory being complete is the wrong bet when the
 // failure mode is wrong pixels).
 
-#include <algorithm>
 #include <atomic>
-#include <cassert>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -22,107 +20,7 @@
 
 #include "HalideBuffer.h"
 
-#include "virtual_region.h"
-
 class dng_host;
-
-// Bump allocator over a VirtualRegion.
-//
-// No per-allocation free, no free list, no best-fit scan, no eviction policy:
-// the whole region is reclaimed by reset() at decode end. The address space is
-// reserved up front; pages are committed on grow through VirtualRegion (64 MiB
-// granules) and arrive on first touch, which preserves the property the
-// buffers this replaces were built around (dng_pipeline.cpp cites a ~262ms
-// eager zero-fill avoided by the mmap-backed Stage3WorkspacePool).
-class DecodeArena {
- public:
-  explicit DecodeArena(size_t reserve_bytes) : region_(reserve_bytes) {}
-
-  DecodeArena(const DecodeArena &) = delete;
-  DecodeArena &operator=(const DecodeArena &) = delete;
-
-  // Returns nullptr on exhaustion (including a refused commit). The arena
-  // deliberately does NOT grow: a growing arena would move memory a caller is
-  // still holding, which is the exact bug class this design removes.
-  void *allocate(size_t bytes, size_t align = 64) {
-    uint8_t *const base = region_.base();
-    if (base == nullptr) return nullptr;
-    // align must be a power of two; the mask below assumes it.
-    if (align == 0 || (align & (align - 1)) != 0) return nullptr;
-    const size_t aligned = (offset_ + (align - 1)) & ~(align - 1);
-    if (aligned < offset_) return nullptr;                     // overflow on rounding
-    if (bytes > region_.capacity() - aligned) return nullptr;  // overflow-safe bound
-    // Commit on grow: a refused commit is exhaustion, the existing failure path.
-    if (!region_.ensure_committed(aligned + bytes)) return nullptr;
-    offset_ = aligned + bytes;
-    if (offset_ > high_water_) high_water_ = offset_;
-    // committed_ tracks pages touched SINCE the last
-    // decommit(), so it re-grows naturally after a decommit while high_water_
-    // keeps its monotonic, process-lifetime meaning.
-    if (offset_ > committed_) committed_ = offset_;
-    return base + aligned;
-  }
-
-  void reset() { offset_ = 0; }
-  size_t high_water() const { return high_water_; }
-  size_t capacity() const { return region_.capacity(); }
-
-  // DEBUG/TEST INSTRUMENTATION ONLY — the mapping's base, so a
-  // test can ask the kernel how many of THESE pages are host-resident.
-  //
-  // Exists because no region-scanning heuristic can answer that question
-  // soundly. Three were tried and three were wrong, each failing silently with
-  // a plausible number: matching
-  // a region by size finds nothing; matching any region ">= 1 GiB" is
-  // UNFALSIFIABLE, because the kernel SPLITS a reservation at the
-  // touched/untouched boundary so the surviving large region is always the
-  // UNTOUCHED tail and reads zero whether the arena is empty or full; matching
-  // contiguous runs over-attributes, because the reserves are allocated
-  // adjacently and coalesce with unrelated neighbours. Exact ranges are the
-  // only sound attribution, and only the arena knows its own range.
-  //
-  // Returns nullptr for a zero-reserve arena. Never dereference this — it is an
-  // address to MEASURE, not to read: after decommit() the contents are
-  // undefined by construction.
-  const void *base_address() const { return region_.base(); }
-
-  // Bytes this arena has actually TOUCHED and not yet handed
-  // back to the OS. Distinct from high_water() on purpose:
-  //   high_water() is MONOTONIC and is the process's disclosure figure
-  //                 (dng_decode_arena_high_water_bytes). D-P1-4 pins it: a
-  //                 decommit must NOT move it, or the existing disclosure
-  //                 silently changes meaning. D6 is the test that pins this.
-  //   committed_bytes() is RESETTABLE and is what decommit() zeroes, i.e. the
-  //                 quantity that answers "is this idle context still holding
-  //                 physical pages".
-  size_t committed_bytes() const { return committed_; }
-
-  // Hand the touched pages back to the OS, keeping the
-  // reservation and capacity intact.
-  //
-  // PRECONDITION, asserted rather than documented-only: offset_ == 0, i.e. this
-  // arena has been reset() and its owning context is sitting in the pool's free
-  // list. Discarding pages under a live bump offset would hand undefined
-  // contents to a decode that still holds pointers into them.
-  //
-  // Commit charge and pages go back through VirtualRegion::decommit(); allocate() re-commits on grow, so the next decode cannot fault.
-  void decommit() {
-    assert(offset_ == 0 &&
-           "DecodeArena::decommit() requires a reset() arena — a context in "
-           "the pool's free list. Discarding pages under a live bump offset "
-           "hands undefined contents to a decode still holding pointers.");
-    region_.decommit();
-    committed_ = 0;
-  }
-
- private:
-  VirtualRegion region_;
-  size_t offset_ = 0;
-  size_t high_water_ = 0;
-  // See committed_bytes(). Maintained in allocate() with one
-  // comparison on an already-hot-but-cheap path.
-  size_t committed_ = 0;
-};
 
 // A2: Stage-2 -> Stage-4 device-handoff state. Moved verbatim from the
 // anonymous namespace of dng_opcodelist2_halide.cpp EXCEPT that its
@@ -149,10 +47,6 @@ struct DeviceHandoffState {
 };
 
 struct DecodeContext {
-  explicit DecodeContext(size_t arena_reserve_bytes)
-      : arena(arena_reserve_bytes) {}
-  DecodeArena arena;
-
   // Occupancy flag owned by the DECODE, not by the pool.
   // Set on entry to the decode body and cleared on exit (DecodeBodyCensus in
   // dng_pipeline.cpp). It exists so the slot bound can be checked against
@@ -176,22 +70,14 @@ struct DecodeContext {
   bool ol2_dispatch_failed = false;
   std::string ol2_dispatch_failure_msg;
 
-  // A3: Stage-2 device-resident dst scratch. Device memory, so not arena
-  // memory; reused across planes within one decode, freed with the context.
+  // A3: Stage-2 device-resident dst scratch. Reused across planes within one decode, freed with the context.
   Halide::Runtime::Buffer<uint16_t> stage2_device_dst;
   int stage2_dst_w = 0;
   int stage2_dst_h = 0;
 
-  // Called when a pooled slot is handed back, never mid-decode. Must clear
-  // every pointer that names arena storage: reset() rewinds the bump offset,
-  // so a cached pointer would alias the NEXT decode's allocations.
-  void reset_for_reuse() {
-    arena.reset();
-  }
-
   // Device memory is never kept warm at idle (memory-reclamation M1.7): a floor
-  // context keeps its HOST arena committed for the next decode, but its device
-  // scratch goes back to the backend pool, where funnel step 3 can return it.
+  // context's device scratch goes back to the backend pool, where funnel step 3
+  // can return it.
   // Same precondition as release_idle_state(): this context is in free_.
   void release_idle_device_state() {
     stage2_device_dst = Halide::Runtime::Buffer<uint16_t>();
@@ -199,9 +85,7 @@ struct DecodeContext {
     stage2_dst_h = 0;
   }
 
-  // The IDLE counterpart of reset_for_reuse(): that one makes a
-  // context ready for the next decode and deliberately keeps everything warm;
-  // this one hands the memory back because no decode is expected soon.
+  // Hands the context's memory back because no decode is expected soon.
   //
   // CALLED ONLY FROM THE POOL, ONLY FOR A CONTEXT IN free_. That is the same
   // eligibility rule trim_free_surplus_locked() uses, and it is what makes the
@@ -211,14 +95,9 @@ struct DecodeContext {
   // so the deliberate-leak rationale at dng_pipeline.cpp:236-247 is untouched —
   // the POOL is still never destroyed, only its idle contexts are emptied.
   void release_idle_state() {
-    // A11a: pages back to the OS; mapping and capacity survive.
-    arena.decommit();
-
     // A11b: swap, NOT clear(). clear() sets size to 0 and KEEPS the capacity,
     // so the scratch would stay fully resident and this whole function would
-    // silently do a fraction of its job while every arena assertion still went
-    // green. Do not "simplify" this back — D2 asserts the CAPACITY, not just
-    // the arena, precisely to catch that edit.
+    // silently do a fraction of its job. Do not "simplify" this back.
     std::vector<uint16_t>().swap(handoff.poly3_scratch);
 
     // A11c: the Stage-2 device-resident scratch. Its destructor issues a Metal
@@ -231,21 +110,11 @@ struct DecodeContext {
   }
 };
 
-// DEBUG/TEST INSTRUMENTATION ONLY: one decode arena's mapped
-// range, for host-residency measurement over exactly those bytes. `bytes` is
-// the arena's monotonic high_water, i.e. the widest prefix it has ever handed
-// out, which is the correct span to interrogate precisely because it survives
-// the decommit whose effect is under test.
-struct DecodeArenaRange {
-  const void *base = nullptr;
-  size_t bytes = 0;
-};
-
 // Fixed-size decode slot pool. Spec R7: without this, the in-flight decode
 // count is whatever the FFI caller supplies (dng_ffi_api.cpp is a plain
 // synchronous call with no admission control), so peak native memory is
 // unbounded and the worst-case footprint cannot be stated. With it the
-// footprint is N * (arena reserve + per-slot non-arena scratch) — a constant.
+// footprint is N * per-slot scratch — a constant.
 //
 // It also supplies the in-flight count that bounds the nested area-task
 // fan-out (spec R8): the process-wide single-flight mutex used to be the only
@@ -273,14 +142,13 @@ class DecodeSlotPool {
     DecodeContext *ctx_;
   };
 
-  DecodeSlotPool(size_t slots, size_t arena_reserve_bytes)
-      : arena_reserve_bytes_(arena_reserve_bytes) {
+  explicit DecodeSlotPool(size_t slots) {
     if (slots < 1) slots = 1;
     target_ = slots;
     contexts_.reserve(slots);
     free_.reserve(slots);
     for (size_t i = 0; i < slots; ++i) {
-      contexts_.push_back(std::make_unique<DecodeContext>(arena_reserve_bytes));
+      contexts_.push_back(std::make_unique<DecodeContext>());
       free_.push_back(contexts_.back().get());
     }
   }
@@ -317,13 +185,6 @@ class DecodeSlotPool {
     std::lock_guard<std::mutex> lock(mu_);
     return high_water_in_flight_;
   }
-  size_t high_water_bytes() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    size_t hw = 0;
-    for (const auto &c : contexts_) hw = std::max(hw, c->arena.high_water());
-    return hw;
-  }
-
   // R4 item 1. The configured N — what the host asked for. This is the number
   // every consumer should report and assert against, because it is what the
   // user actually selected.
@@ -365,8 +226,7 @@ class DecodeSlotPool {
       if (n == target_) return;
       target_ = n;
       while (contexts_.size() < n) {
-        contexts_.push_back(
-            std::make_unique<DecodeContext>(arena_reserve_bytes_));
+        contexts_.push_back(std::make_unique<DecodeContext>());
         free_.push_back(contexts_.back().get());
       }
       trim_free_surplus_locked();
@@ -374,9 +234,9 @@ class DecodeSlotPool {
     cv_.notify_all();
   }
 
-  // Idle-release the arenas and scratch of FREE contexts in
+  // Idle-release the scratch of FREE contexts in
   // excess of `floor`, keeping the first `floor` entries of free_ warm.
-  // Returns the committed arena bytes released, for the funnel's byte figure.
+  // Returns the scratch bytes released, for the funnel's byte figure.
   //
   // FLOOR SEMANTICS deliberately mirror
   // raw_persistent_device_arena_shrink_to_lane_floor (whose full contract lives
@@ -399,53 +259,12 @@ class DecodeSlotPool {
     size_t released = 0;
     for (size_t i = floor; i < free_.size(); ++i) {
       DecodeContext *ctx = free_[i];
-      released += ctx->arena.committed_bytes();
       released += ctx->handoff.poly3_scratch.capacity() * sizeof(uint16_t);
       ctx->release_idle_state();
     }
     ++decommit_calls_;
     contexts_decommitted_ += free_.size() - floor;
     return released;
-  }
-
-  // Sum of committed arena bytes across every context, checked out or not.
-  // This is the accessor the idle-release check reads; it is an instantaneous
-  // quantity, unlike high_water_bytes() which is monotonic by design.
-  size_t committed_context_bytes() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    size_t total = 0;
-    for (const auto &c : contexts_) total += c->arena.committed_bytes();
-    return total;
-  }
-
-  // DEBUG/TEST INSTRUMENTATION ONLY. Copies out each context's
-  // arena range so a test can measure host residency over EXACTLY those bytes.
-  //
-  // READ-ONLY and side-effect free: it takes the same lock every sibling
-  // accessor takes, touches no arena state, and cannot construct anything. The
-  // caller-side entry point is guarded by dng_decode_slot_pool_exists() for the
-  // same reason that guard exists at all — asking an idle-timer's bookkeeping
-  // question must never mmap 8 x 1.5 GiB on a pure-RAW session.
-  //
-  // `bytes` is high_water(), NOT committed_bytes(): the question is "which
-  // pages could this arena ever have faulted in", and high_water is monotonic
-  // so it stays correct across a decommit that zeroes committed_. Using
-  // committed_bytes() here would collapse the measured range to zero at exactly
-  // the moment the measurement matters.
-  //
-  // Writes at most `cap` entries and returns the TOTAL number of contexts, so a
-  // caller can detect truncation by comparing the return value against cap.
-  size_t debug_arena_ranges(DecodeArenaRange *out, size_t cap) const {
-    std::lock_guard<std::mutex> lock(mu_);
-    size_t n = 0;
-    for (const auto &c : contexts_) {
-      if (out != nullptr && n < cap) {
-        out[n].base = c->arena.base_address();
-        out[n].bytes = c->arena.high_water();
-      }
-      ++n;
-    }
-    return n;
   }
 
   // Process-wide totals since construction, in the same shape as the arena
@@ -480,9 +299,6 @@ class DecodeSlotPool {
   void release(DecodeContext *ctx) {
     {
       std::lock_guard<std::mutex> lock(mu_);
-      // Reset on RELEASE, not acquire: the next decode gets a clean slot, and
-      // the high-water figure stays meaningful across the pool's lifetime.
-      ctx->reset_for_reuse();
       free_.push_back(ctx);
       --in_flight_;
       // A narrowing that could not reclaim this context earlier reclaims it
@@ -506,7 +322,6 @@ class DecodeSlotPool {
   // counter here.
   size_t decommit_calls_ = 0;
   size_t contexts_decommitted_ = 0;
-  const size_t arena_reserve_bytes_;
 };
 
 // Defined in dng_pipeline.cpp (function-local static, thread-safe init).

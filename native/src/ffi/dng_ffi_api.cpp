@@ -400,7 +400,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor,
   //
   // It is a no-op returning 0 when no DNG slot pool has ever been constructed,
   // and asking that question cannot construct one: a pure-RAW session must not
-  // mmap 8 x 1.5 GiB because an idle timer wanted a bookkeeping answer. The
+  // build the pool because an idle timer wanted a bookkeeping answer. The
   // predicate deliberately is NOT "configured slots != 0" — see
   // dng_decode_slot_pool_exists() in dng_pipeline.h for why that one reads 0 on
   // a process that has decoded DNGs, and would silently disable this half
@@ -530,30 +530,26 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_idle_funnel_counters(
 // corpus exists on the development host and DNG-vs-RAW additivity is untested,
 // so nothing read here may be quoted as a measured DNG saving.
 //
-// Four out-parameters, fixed at this first release for the same ABI reason
+// Three out-parameters, fixed at this first release for the same ABI reason
 // ceyx_debug_persistent_device_arena_counters stays at five: widening a released
 // signature silently mismatches every harness already built against the
 // narrower typedef.
 //
 // Null-pointer convention, as elsewhere in this file: any out-pointer may be
-// null and is then skipped; -1 only when all four are null.
+// null and is then skipped; -1 only when all three are null.
 // ---------------------------------------------------------------------------
 
 CEYX_FFI_EXPORT int32_t ceyx_debug_dng_slot_residency_counters(
-    uint64_t *out_committed_context_bytes, uint64_t *out_decommit_calls,
-    uint64_t *out_contexts_decommitted, uint64_t *out_physical_slots) {
-  if (!out_committed_context_bytes && !out_decommit_calls &&
-      !out_contexts_decommitted && !out_physical_slots) {
+    uint64_t *out_decommit_calls, uint64_t *out_contexts_decommitted,
+    uint64_t *out_physical_slots) {
+  if (!out_decommit_calls && !out_contexts_decommitted &&
+      !out_physical_slots) {
     return -1;
   }
   // Every accessor below is itself guarded by dng_decode_slot_pool_exists()
   // and answers 0 without constructing the pool, so this probe is safe to call
   // on a pure-RAW session — including the physical-slot count, which is the one
   // a reader would most expect to force construction.
-  if (out_committed_context_bytes) {
-    *out_committed_context_bytes =
-        static_cast<uint64_t>(dng_decode_committed_context_bytes());
-  }
   if (out_decommit_calls) {
     *out_decommit_calls =
         static_cast<uint64_t>(dng_decode_decommit_call_count());

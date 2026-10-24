@@ -72,7 +72,7 @@ size_t discard_idle_pages(void *base, size_t bytes) {
   if (DiscardVirtualMemory(p, n) != ERROR_SUCCESS) return 0;
   (void)VirtualUnlock(p, n);
 #elif defined(__APPLE__)
-  // The only variant measured to drop phys_footprint at once (virtual_region.h).
+  // The only variant measured to drop phys_footprint at once.
   if (madvise(p, n, MADV_FREE_REUSABLE) != 0) return 0;
 #else
   // Private anonymous pages become zero-fill-on-demand immediately (madvise(2)).
