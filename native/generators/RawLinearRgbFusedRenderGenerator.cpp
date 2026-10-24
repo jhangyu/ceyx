@@ -25,6 +25,7 @@
 // staged producer under the runtime orientation affine has a dynamic extent
 // that Vulkan refuses.
 #include "Halide.h"
+#include "dng_halide_utils.h"
 #include "ceyx_yuv420_write.h"
 #include "dng_render_stage4_expr.h"
 
@@ -150,6 +151,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
@@ -278,6 +280,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, y_plane,
                                      cb_plane, cr_plane);

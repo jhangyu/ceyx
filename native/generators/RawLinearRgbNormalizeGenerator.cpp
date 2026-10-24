@@ -27,6 +27,7 @@
 // gate greps this file for both names and requires zero occurrences, so neither
 // is spelled out even in prose here.
 #include "Halide.h"
+#include "dng_halide_utils.h"
 
 using namespace Halide;
 
@@ -58,6 +59,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
 
         if (get_target().has_gpu_feature()) {

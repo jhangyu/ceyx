@@ -46,6 +46,7 @@ file_summary: |
 */
 
 #include "Halide.h"
+#include "dng_halide_utils.h"
 
 using namespace Halide;
 
@@ -157,6 +158,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
 
         if (using_autoscheduler()) {
