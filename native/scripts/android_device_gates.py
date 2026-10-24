@@ -23,6 +23,10 @@ Cases:
                transfer mode on the device. Judges both modes itself (mode=both).
   throughput   native/tests/run_parallel_bench.py measurement and judging,
                binaries test_concurrent_decode_android / probe_concurrent_raw_android.
+  reference    only with --reference-build-dir (another checkout's Android build):
+               this build and the reference build each decode REFERENCE_SAMPLES
+               once per mode with dng_ffi_harness_android; the pulled outputs
+               and exit codes must be byte-identical (mode=both).
   kernels, stage4-oriented, stage4-yuv420
                the Android builds of ceyx_kernel_tests, test_stage4_oriented
                and test_stage4_yuv420_output, run on the device. stage4-yuv420
@@ -91,8 +95,16 @@ DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/l
 # print the capability line rule 1 checks: they run in every mode. kernels and stage4-oriented never
 # select a device (the override does not reach them), so they run in the default mode only.
 MODE_READING_DEVICE_TESTS = ("stage4-yuv420",)
-CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
-BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
+# The reference case: each sample decoded on the device by this build and by --reference-build-dir.
+REFERENCE_HARNESS = "dng_ffi_harness_android"
+REFERENCE_REMOTE = f"{REMOTE_ROOT}/reference-build"
+REFERENCE_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng",
+                     "image_samples/batch_run_samples/2025-12-07-17-16-07.dng", "image_samples/bayer_conc_a.dng",
+                     "image_samples/bayer_conc_b.dng", "image_samples/raw_sample.arw",
+                     "image_samples/raw_corpus/fuji_xt5.raf")
+CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS, "reference")
+DEFAULT_CASES = tuple(case for case in CASES if case != "reference")  # reference runs when its build dir is given
+BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes", "reference")  # the case runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
            "test_device_handoff_android", "probe_concurrent_raw_android",
            "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
@@ -381,6 +393,42 @@ def case_device_test(device, case, log):
     return rc, (text if case in MODE_READING_DEVICE_TESTS else None)
 
 
+def case_reference(device, args, log):
+    """Pulls every output to <log-dir>/reference/<mode>/<build>/<sample>/ and compares them there."""
+    local_root = ROOT / args.log_dir / "reference"
+    builds = {"current": device.remote(ROOT / args.build_dir), "reference": REFERENCE_REMOTE}
+    rc, forced_text = 0, []
+    for mode in args.modes:
+        for build_name, remote_dir in builds.items():
+            for sample in REFERENCE_SAMPLES:
+                remote_out = f"{REMOTE_ROOT}/artifacts/reference/{mode}/{build_name}/{sample}"
+                forced = f"export {ENV_NAME}=discrete ; " if mode == "discrete" else ""
+                proc = device.shell(
+                    f"rm -rf {shlex.quote(remote_out)} ; mkdir -p {shlex.quote(remote_out)} ; "
+                    f"cd {shlex.quote(remote_dir)} ; export LD_LIBRARY_PATH={shlex.quote(remote_dir)} ; "
+                    f"export {PIPELINE_CACHE} ; {forced}./{REFERENCE_HARNESS} {shlex.quote(device.remote(ROOT / sample))}"
+                    f" 1 --save-raw {shlex.quote(remote_out)} --repo-root {REMOTE_ROOT}", check=False)
+                device.wait_exit(REFERENCE_HARNESS)
+                text = proc.stdout + proc.stderr
+                local_out = local_root / mode / build_name / sample
+                local_out.mkdir(parents=True, exist_ok=True)
+                if proc.returncode == 0:
+                    subprocess.run(device.adb_cmd("pull", f"{remote_out}/.", str(local_out)), capture_output=True,
+                                   check=True, creationflags=NO_WINDOW)
+                (local_out / run_tests.REFERENCE_RC_FILE).write_text(str(proc.returncode))
+                (local_out / "harness.log").write_text(text)
+                log.write(f"DECODE mode={mode} build={build_name} {sample} rc={proc.returncode}\n")
+                if mode == "discrete" and build_name == "current":
+                    forced_text.append(text)
+        mode_rc, report = run_tests.compare_decode_outputs(local_root / mode / "current",
+                                                           local_root / mode / "reference")
+        log.write(report + "\n")
+        print(f"reference mode={mode} rc={mode_rc} {report.splitlines()[-1]}")
+        rc = rc or mode_rc
+    # Rule 1 on the forced-discrete decodes of this build (None when the discrete mode was not requested).
+    return rc, ("\n".join(forced_text) if forced_text else None)
+
+
 def build(args):
     for target in TARGETS:
         argv = [sys.executable, str(ROOT / "native/scripts/build_native_watchdog.py"), "--platform", "android",
@@ -400,18 +448,29 @@ def stage(device, args):
     build_dir = ROOT / args.build_dir
     libcxx = run_decode_matrix._libcxx_path(Path(args.android_ndk), "arm64-v8a")
     # The matrix stages its own binaries and samples under REMOTE_ROOT/matrix.
-    files = [build_dir / t for t in OWN_BINARIES] + sorted(build_dir.glob("*.so"))
+    reference = "reference" in args.cases
+    executables = [*OWN_BINARIES, *([REFERENCE_HARNESS] if reference else [])]
+    files = [build_dir / t for t in executables] + sorted(build_dir.glob("*.so"))
     samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT}
                      | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]}
-                     | {ROOT / f for f in DEVICE_TEST_SAMPLES})
-    missing = [str(f) for f in files + samples if not f.is_file()] + ([] if libcxx else ["libc++_shared.so"])
+                     | {ROOT / f for f in DEVICE_TEST_SAMPLES}
+                     | ({ROOT / f for f in REFERENCE_SAMPLES} if reference else set()))
+    reference_files = ([args.reference_build_dir / REFERENCE_HARNESS, args.reference_build_dir / "libdng_decoder_native.so"]
+                       if reference else [])
+    missing = ([str(f) for f in files + samples + reference_files if not f.is_file()]
+               + ([] if libcxx else ["libc++_shared.so"]))
     if missing:
         raise RuntimeError(f"missing input {missing}")
     for path in files + samples:
         device.push(path)
-    subprocess.run(device.adb_cmd("push", str(libcxx), f"{device.remote(build_dir)}/libc++_shared.so"),
-                   capture_output=True, check=True, creationflags=NO_WINDOW)
-    device.shell(f"chmod 755 {' '.join(shlex.quote(device.remote(build_dir / t)) for t in OWN_BINARIES)}")
+    for local, remote in ([(libcxx, f"{device.remote(build_dir)}/libc++_shared.so")]
+                          + [(f, f"{REFERENCE_REMOTE}/{f.name}") for f in reference_files]
+                          + ([(libcxx, f"{REFERENCE_REMOTE}/libc++_shared.so")] if reference else [])):
+        device.shell(f"mkdir -p {shlex.quote(os.path.dirname(remote))}")
+        subprocess.run(device.adb_cmd("push", str(local), remote),
+                       capture_output=True, check=True, creationflags=NO_WINDOW)
+    device.shell(f"chmod 755 {' '.join(shlex.quote(device.remote(build_dir / t)) for t in executables)}"
+                 + (f" {REFERENCE_REMOTE}/{REFERENCE_HARNESS}" if reference else ""))
 
 
 def resolve_ndk(requested):
@@ -430,11 +489,19 @@ def main(argv=None, announce=print):
     ap.add_argument("--build-dir", default=BUILD_DIR_DEFAULT, help="repo-relative Android build dir")
     ap.add_argument("--build", action="store_true", help="build every needed Android target first")
     ap.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
-    ap.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    ap.add_argument("--cases", nargs="+", choices=CASES, default=list(DEFAULT_CASES))
+    ap.add_argument("--reference-build-dir", type=Path,
+                    help="the reference checkout's Android build dir; adds the reference case")
     ap.add_argument("--baseline", default=str(ROOT / "native/tests/data/throughput_baseline.json"))
     ap.add_argument("--log-dir", default="native/scripts/tmp/android_gates/logs", help="repo-relative")
     ap.add_argument("--keep", action="store_true", help="leave the device directory in place")
     args = ap.parse_args(argv)
+    if args.reference_build_dir is not None:
+        args.reference_build_dir = (ROOT / args.reference_build_dir).resolve()
+        if "reference" not in args.cases:
+            args.cases.append("reference")
+    elif "reference" in args.cases:
+        ap.error("the reference case needs --reference-build-dir")
 
     serials = authorized_serials(args.adb)
     if args.serial:
@@ -482,6 +549,8 @@ def main(argv=None, announce=print):
                         rc, text = case_idle_memory(device, args, log)
                     elif case == "throughput":
                         rc, text = case_throughput(device, args, log, mode)
+                    elif case == "reference":
+                        rc, text = case_reference(device, args, log)
                     else:
                         rc, text = case_matrix(device, args, log, mode)
                 if text is not None:

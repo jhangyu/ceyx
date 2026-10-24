@@ -3,6 +3,8 @@
 
   python3 native/tests/run_tests.py [--group G ...] [--build-dir native/build]
                                     [--adb-serial SERIAL] [--python PYTHON]
+                                    [--exclude-case GROUP:CASE ...]
+                                    [--reference-build DIR] [--reference-android-build DIR]
 
 Groups (default: every group, in this order). Each group prints its
 `[GROUP <name>] setup ...` line exactly once, then one `[CASE <group>/<case>]`
@@ -15,17 +17,32 @@ line per case:
                the GPU decode test binaries, serial on one GPU
   memory       one fresh process per case (the process is the measured object):
                reclaim tests, the GPU gates, colour identity, throughput last
-  phone        one adb device, one Android build, one push (android_device_gates.py)
+  reference    decode outputs of this build byte-identical to a reference
+               build (--reference-build: another checkout's build dir) over the
+               whole sample corpus, one case per GPU memory mode; declared skip
+               without --reference-build
+  phone        one adb device, one Android build, one push (android_device_gates.py);
+               --reference-android-build adds its reference case
   docker       Linux Vulkan in a container (not implemented: declared skip)
   dart-hermetic, dart-dylib
                the Ceyx plugin's Dart tests (flutter_groups.py)
+  tooling      the build/CI tooling's Python tests (run_python_tests.py) and
+               the repo-static guards (ci.py guards)
+
+--exclude-case GROUP:CASE turns a case into a declared skip (for example
+memory:throughput and phone:throughput, the long-run timing gates).
+
+From the command line, every line printed is also written to <artifact-dir>/run_tests.log: one
+`[CASE ...]` line per case with its rc, duration and command, one
+`[GROUP ...] done` line per group with its duration, then the summary.
 
 Case verdict, from the case's own exit code: 0 = pass; 77 = declared skip
 (the reason line is printed and listed); anything else = fail. A test binary
 that exits 0 must also print a `[<X> SUMMARY] executed=<n>` line with n > 0,
 or, for a binary without that line, its own final pass line (PASS_LINES).
-A missing binary fails its case. Last line:
+A missing binary fails its case. Summary line, then (command line only) the run's exit code and wall time:
   [TESTS SUMMARY] executed=<n> skipped=<m> failed=<k>
+  [TESTS RUN] rc=<rc> <seconds>s
 Exit: 1 if a case or a setup failed, else 77 if nothing ran but a declared
 skip, else 0.
 
@@ -92,6 +109,10 @@ class GroupContext:
     judge: Callable = strict_judge
     inner_skips: list = field(default_factory=list)  # (where, name)
     dist_equivalence_args: list = field(default_factory=list)  # library group: run_dist_equivalence.py argv
+    exclude_cases: list = field(default_factory=list)  # "<group>:<case>" items run as declared skips
+    reference_build: Optional[Path] = None  # reference group: the reference checkout's build dir
+    reference_android_build: Optional[Path] = None  # phone group: the reference checkout's Android build dir
+    last_command: str = ""  # the argv of the latest run(), for the case line
 
     def binary(self, name: str) -> Path:
         return self.build_dir / (name + (".exe" if os.name == "nt" else ""))
@@ -102,6 +123,7 @@ class GroupContext:
 
     def run(self, argv, env: Optional[dict] = None) -> tuple:
         """(rc, combined stdout + stderr) of one child, run from the repo root."""
+        self.last_command = " ".join(str(a) for a in argv)
         try:
             proc = subprocess.run([str(a) for a in argv], cwd=self.repo_root, env={**self.env, **(env or {})},
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -383,6 +405,83 @@ def memory_cases(ctx):
 
 
 # ---------------------------------------------------------------------------
+# reference (also used by the phone group's reference case)
+# ---------------------------------------------------------------------------
+MEMORY_MODE_ENV = "CEYX_GPU_MEMORY_MODEL"  # read by native/src/pipeline/gpu_capability.cpp; "" = no override
+MEMORY_MODES = {"default": "", "discrete": "discrete"}
+REFERENCE_HARNESS = "dng_ffi_harness"
+REFERENCE_RC_FILE = "rc"  # each decode's exit code, compared like an output
+
+
+def reference_corpus(repo_root: Path) -> list:
+    """Every sample under image_samples. Inputs a decoder rejects stay in: both builds must reject them alike."""
+    return sorted(p for p in (repo_root / "image_samples").rglob("*")
+                  if p.is_file() and not p.name.startswith(".") and p.suffix not in (".md", ".json"))
+
+
+def compare_decode_outputs(current: Path, reference: Path) -> tuple:
+    """(rc, report) for two output trees: every *_render.raw and every recorded exit code must be
+    byte-identical and present on both sides."""
+    def collect(root):
+        return {p.relative_to(root): p for p in root.rglob("*")
+                if p.name == REFERENCE_RC_FILE or p.name.endswith("_render.raw")}
+    ours, theirs = collect(current), collect(reference)
+    lines, failed = [], 0
+    for key in sorted(set(ours) | set(theirs)):
+        if key not in ours or key not in theirs:
+            lines.append(f"MISSING {key} in {'current' if key not in ours else 'reference'}")
+            failed += 1
+            continue
+        a, b = ours[key].read_bytes(), theirs[key].read_bytes()
+        differing = 0 if a == b else abs(len(a) - len(b)) + sum(x != y for x, y in zip(a, b))
+        lines.append(f"COMPARE {key} bytes={len(a)} differing={differing}")
+        failed += differing != 0
+    outputs = sum(1 for key in ours if key.name != REFERENCE_RC_FILE)
+    lines.append(f"[Reference SUMMARY] executed={outputs} skipped=0 failed={failed}")
+    return (1 if failed or not outputs else 0), "\n".join(lines)
+
+
+def setup_reference(ctx):
+    if ctx.reference_build is None:
+        return SKIP_RC, "no --reference-build given"
+    missing = [str(p) for p in (ctx.binary(REFERENCE_HARNESS), ctx.reference_build / REFERENCE_HARNESS)
+               if not p.is_file()]
+    if missing:
+        return 1, f"harness not built: {missing}"
+    corpus = reference_corpus(ctx.repo_root)
+    if not corpus:
+        return 1, "no sample under image_samples"
+    return 0, (f"{len(corpus)} samples; current={ctx.binary(REFERENCE_HARNESS)} "
+               f"reference={ctx.reference_build / REFERENCE_HARNESS}")
+
+
+def reference_case(mode: str) -> Case:
+    """Decode the corpus once with each build in one memory mode; compare the outputs."""
+    def run(ctx):
+        root = ctx.artifact_dir / "reference" / mode  # the harness's --repo-root; it saves only under <root>/artifacts
+        log = []
+        for build, harness in (("current", ctx.binary(REFERENCE_HARNESS)),
+                               ("reference", ctx.reference_build / REFERENCE_HARNESS)):
+            for sample in reference_corpus(ctx.repo_root):
+                out = root / "artifacts" / build / sample.relative_to(ctx.repo_root)
+                out.mkdir(parents=True, exist_ok=True)
+                rc, text = ctx.run([harness, sample, "1", "--save-raw", out, "--repo-root", root],
+                                   env={MEMORY_MODE_ENV: MEMORY_MODES[mode]})
+                (out / REFERENCE_RC_FILE).write_text(str(rc))
+                (out / "harness.log").write_text(text, encoding="utf-8")
+                log.append(f"DECODE {build} {sample.relative_to(ctx.repo_root)} rc={rc}")
+        rc, report = compare_decode_outputs(root / "artifacts" / "current", root / "artifacts" / "reference")
+        ctx.last_command = (f"{REFERENCE_HARNESS} <sample> 1 --save-raw <dir> --repo-root {root} "
+                            f"({MEMORY_MODE_ENV}={MEMORY_MODES[mode]!r}) per build and sample")
+        return rc, "\n".join(log) + "\n" + report
+    return Case(mode, run, binary=True)
+
+
+def reference_cases(ctx):
+    return [reference_case(mode) for mode in MEMORY_MODES]
+
+
+# ---------------------------------------------------------------------------
 # phone
 # ---------------------------------------------------------------------------
 def phone_group(ctx):
@@ -391,6 +490,13 @@ def phone_group(ctx):
     argv = ["--build", "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
     if ctx.adb_serial:
         argv += ["--serial", ctx.adb_serial]
+    if ctx.reference_android_build is not None:
+        argv += ["--reference-build-dir", str(ctx.reference_android_build)]
+    excluded = [case for case in android_device_gates.CASES if f"phone:{case}" in ctx.exclude_cases]
+    if excluded:
+        for case in excluded:
+            ctx.inner_skips.append((f"phone:{case}", "excluded by --exclude-case"))
+        argv += ["--cases", *(case for case in android_device_gates.DEFAULT_CASES if case not in excluded)]
     return android_device_gates.main(argv, announce=lambda text: ctx.emit(f"[GROUP phone] setup {text}"))
 
 
@@ -413,15 +519,30 @@ def dart_group(function_name: str) -> Callable:
     return run
 
 
+# ---------------------------------------------------------------------------
+# tooling
+# ---------------------------------------------------------------------------
+def setup_tooling(ctx):
+    rc, text = ctx.run([ctx.python, "-m", "pytest", "--version"])
+    return (0 if rc == 0 else 1), f"python={ctx.python} {text.strip() or 'pytest: no output'}"
+
+
+def tooling_cases(ctx):
+    return [script_case("python-tests", "native/scripts/run_python_tests.py"),
+            script_case("ci-guards", "native/scripts/ci.py", "guards")]
+
+
 GROUPS = (
     Group("host", setup_host, host_cases),
     Group("library", setup_library, library_cases),
     Group("gpu-decode", setup_gpu_decode, gpu_decode_cases),
     Group("memory", setup_memory, memory_cases),
+    Group("reference", setup_reference, reference_cases),
     Group("phone", None, whole=phone_group),
     Group("docker", setup_docker),
     Group("dart-hermetic", None, whole=dart_group("run_dart_hermetic")),
     Group("dart-dylib", None, whole=dart_group("run_dart_dylib")),
+    Group("tooling", setup_tooling, tooling_cases),
 )
 GROUP_NAMES = tuple(g.name for g in GROUPS)
 
@@ -452,6 +573,7 @@ def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
 
 def run_group(ctx, group: Group) -> tuple:
     """(executed, skipped, failed) case counts."""
+    group_started = time.monotonic()
     if group.whole is not None:
         try:
             rc = group.whole(ctx)
@@ -461,7 +583,7 @@ def run_group(ctx, group: Group) -> tuple:
         status = "PASS" if rc == 0 else "SKIP" if rc == SKIP_RC else "FAIL"
         if status == "SKIP":
             ctx.inner_skips.append((group.name, "group declared a skip"))
-        ctx.emit(f"[GROUP {group.name}] done rc={rc} -> {status}")
+        ctx.emit(f"[GROUP {group.name}] done rc={rc} {time.monotonic() - group_started:.1f}s -> {status}")
         return (status != "SKIP"), (status == "SKIP"), (status == "FAIL")
     rc, description = group.setup(ctx)
     ctx.emit(f"[GROUP {group.name}] setup {description.splitlines()[0] if description else ''}")
@@ -478,14 +600,21 @@ def run_group(ctx, group: Group) -> tuple:
         log = ctx.artifact_dir / "logs" / f"{group.name}-{case.name}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
-        rc, text = case.run(ctx)
+        ctx.last_command = "-"
+        if item in ctx.exclude_cases:
+            rc, text = SKIP_RC, "SKIP: excluded by --exclude-case"
+        else:
+            rc, text = case.run(ctx)
         log.write_text(text, encoding="utf-8")
         status = verdict(ctx, item, case, rc, text, log)
-        ctx.emit(f"[CASE {item}] rc={rc} {time.monotonic() - started:.1f}s -> {status} log={log}")
+        ctx.emit(f"[CASE {item}] rc={rc} {time.monotonic() - started:.1f}s -> {status} log={log} "
+                 f"cmd={ctx.last_command}")
         if status == "FAIL":
             ctx.emit(text[-4000:])
         counts[("PASS", "SKIP", "FAIL").index(status)] += 1
     executed, skipped, failed = counts[0] + counts[2], counts[1], counts[2]
+    ctx.emit(f"[GROUP {group.name}] done {time.monotonic() - group_started:.1f}s "
+             f"executed={executed} skipped={skipped} failed={failed}")
     return executed, skipped, failed
 
 
@@ -516,6 +645,12 @@ def add_arguments(ap):
     ap.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
                     help="phone group: the device to use (required when more than one is attached)")
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
+    ap.add_argument("--exclude-case", action="append", default=[], metavar="GROUP:CASE",
+                    help="repeatable; the case becomes a declared skip (e.g. memory:throughput, phone:throughput)")
+    ap.add_argument("--reference-build", type=Path,
+                    help="reference group: the reference checkout's host build dir (holds dng_ffi_harness)")
+    ap.add_argument("--reference-android-build", type=Path,
+                    help="phone group: the reference checkout's Android build dir (dng_ffi_harness_android + .so)")
     ap.add_argument("--dist-equivalence-args", nargs=argparse.REMAINDER, default=[],
                     help="library group: run_dist_equivalence.py arguments (prepush seeds the dists)")
 
@@ -527,14 +662,28 @@ def context(args, **overrides) -> GroupContext:
     artifact_dir.mkdir(parents=True)
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
                         env=dict(os.environ), python=args.python, adb_serial=args.adb_serial,
-                        dist_equivalence_args=args.dist_equivalence_args, **overrides)
+                        dist_equivalence_args=args.dist_equivalence_args, exclude_cases=args.exclude_case,
+                        reference_build=args.reference_build and args.reference_build.resolve(),
+                        reference_android_build=args.reference_android_build and args.reference_android_build.resolve(),
+                        **overrides)
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     add_arguments(ap)
     args = ap.parse_args(argv)
-    return run_groups(context(args), args.group or GROUP_NAMES)
+    ctx = context(args)
+    with open(ctx.artifact_dir / "run_tests.log", "w", encoding="utf-8") as log:
+        def emit(line):
+            print(line, flush=True)
+            log.write(line + "\n")
+            log.flush()
+        ctx.emit = emit
+        emit(f"[TESTS RUN] argv={' '.join(sys.argv)} cwd={os.getcwd()}")
+        started = time.monotonic()
+        rc = run_groups(ctx, args.group or GROUP_NAMES)
+        emit(f"[TESTS RUN] rc={rc} {time.monotonic() - started:.1f}s")
+    return rc
 
 
 if __name__ == "__main__":
