@@ -42,12 +42,16 @@
 // made the fused-orientation work lower correctly on Vulkan after two
 // in-kernel formulations mis-lowered.
 //
-// COST NOTE, stated rather than hidden: the colour body is evaluated once for
-// the luma plane and once more per contributing pixel for the chroma planes,
-// i.e. ~2x per output pixel. Staging an intermediate to avoid that is barred
-// on Vulkan (a runtime-affine gather makes the staged extent dynamic, which
-// Vulkan below v1.3 refuses), so this is the price of the
-// no-divergence shape, not an oversight.
+// COST: the colour body runs ONCE per output pixel. build_yuv420_planes
+// routes every plane through one Func, the 2x2 colour block (one packed int32
+// per source pixel of a chroma sample's 2x2 footprint), and
+// schedule_yuv420_planes computes that block per chroma sample and fuses the
+// three plane writes into the same loop nest (compute_with), so the Y plane's
+// four samples and the Cb and Cr box averages all read the same four
+// colour-body results. Before this, each plane was its own kernel and
+// re-evaluated the body (Y once, Cb four times per chroma sample, Cr the same
+// again: 3x per pixel, measured 597 ms vs 110 ms for RGBA8 on Mali for the
+// fused X-Trans kernel).
 
 #include "Halide.h"
 
@@ -89,36 +93,63 @@ inline constexpr int32_t kDbgWideMarker = 0x5A5A5A;
 // not a `Halide::Func` and does not convert to one; it is definable with
 // operator() exactly like a Func, which is all this function needs. One body,
 // every caller.
+//
+// THE COLOUR BLOCK. block(column, row, x, y) is the colour of source pixel
+// (min(2x+column, w-1), min(2y+row, h-1)) for column, row in {0, 1}: the 2x2
+// footprint of chroma sample (x, y), with the odd-extent edge clamp applied
+// once here. R, G and B are packed into ONE int32 (r | g<<8 | b<<16, each in
+// [0,255] -- the bound the luma proof below already relies on) because Halide
+// CSE is per stored expression: three per-channel Funcs would each re-run the
+// shared demosaic+colour body, which is the 3x this file exists to remove.
+// int32 throughout: a per-thread array below 32 bits is the Vulkan miscompile
+// recorded at schedule_yuv420_planes. The generator stores the returned block
+// and hands it to schedule_yuv420_planes; a generator that stages a producer
+// of the colour body (the split scaled box cell sum) computes it at
+// block.packed_rgb's block.column loop, one source pixel per evaluation.
+struct Yuv420ColourBlock {
+    Halide::Func packed_rgb{"yuv420_colour_block"};
+    Halide::Var column{"block_column"};
+    Halide::Var row{"block_row"};
+};
+
 template <typename PlaneOut>
-void build_yuv420_planes(Halide::Var x, Halide::Var y,
-                         Halide::Func rgb8_r,
-                         Halide::Func rgb8_g,
-                         Halide::Func rgb8_b,
-                         Halide::Expr luma_width,
-                         Halide::Expr luma_height,
-                         PlaneOut &y_plane,
-                         PlaneOut &cb_plane,
-                         PlaneOut &cr_plane) {
+Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
+                                      Halide::Func rgb8_r,
+                                      Halide::Func rgb8_g,
+                                      Halide::Func rgb8_b,
+                                      Halide::Expr luma_width,
+                                      Halide::Expr luma_height,
+                                      PlaneOut &y_plane,
+                                      PlaneOut &cb_plane,
+                                      PlaneOut &cr_plane) {
     using namespace Halide;
     namespace o = ceyx::yuv420;
 
+    Yuv420ColourBlock block;
+    {
+        Expr sx = min(2 * x + block.column, luma_width - 1);
+        Expr sy = min(2 * y + block.row, luma_height - 1);
+        block.packed_rgb(block.column, block.row, x, y) =
+            cast<int32_t>(rgb8_r(sx, sy)) |
+            (cast<int32_t>(rgb8_g(sx, sy)) << 8) |
+            (cast<int32_t>(rgb8_b(sx, sy)) << 16);
+    }
+
     // `index` is a C++ int, resolved at generator time -- this selects one of
-    // three Funcs, it does not emit a select() into the pipeline.
-    auto ch = [&](Expr px, Expr py, int index) {
-        Expr v;
-        if (index == 0) {
-            v = rgb8_r(px, py);
-        } else if (index == 1) {
-            v = rgb8_g(px, py);
-        } else {
-            v = rgb8_b(px, py);
-        }
-        return cast<int32_t>(v);
+    // three packed fields, it does not emit a select() into the pipeline.
+    // (column, row, chroma_x, chroma_y) addresses the colour block; see above.
+    auto channel = [&](Expr column, Expr row, Expr chroma_x, Expr chroma_y,
+                       int index) {
+        Expr packed = block.packed_rgb(column, row, chroma_x, chroma_y);
+        return (packed >> (8 * index)) & 0xFF;
     };
 
     // --- luma, one sample per output pixel ---------------------------------
     {
-        Expr r = ch(x, y, 0), g = ch(x, y, 1), b = ch(x, y, 2);
+        Expr column = x % 2, row = y % 2, chroma_x = x / 2, chroma_y = y / 2;
+        Expr r = channel(column, row, chroma_x, chroma_y, 0);
+        Expr g = channel(column, row, chroma_x, chroma_y, 1);
+        Expr b = channel(column, row, chroma_x, chroma_y, 2);
 
         // THE LUMA DOT PRODUCT IS SUMMED IN SPLIT HIGH/LOW HALVES. This is
         // ADOPTED ON MEASUREMENT ALONE (2026-09-20): on device it eliminates
@@ -226,30 +257,28 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
     }
 
     // --- chroma: convert per pixel, then box-average the 2x2 ---------------
-    // Same four source coordinates for Cb and Cr, and the same bias, so a
-    // divergence between the two planes is impossible by construction.
-    Expr sx0 = 2 * x;
-    Expr sx1 = min(2 * x + 1, luma_width - 1);
-    Expr sy0 = 2 * y;
-    Expr sy1 = min(2 * y + 1, luma_height - 1);
+    // Same four colour-block entries for Cb and Cr (the edge clamp is inside
+    // the block), and the same bias, so a divergence between the two planes
+    // is impossible by construction.
     Expr bias = 1 + (x % 2);  // oracle chroma_downsample_bias, as an Expr
 
-    auto chroma_sample = [&](Expr px, Expr py, int32_t r_coeff, int32_t g_coeff,
-                             int32_t b_coeff) {
+    auto chroma_sample = [&](int column, int row, int32_t r_coeff,
+                             int32_t g_coeff, int32_t b_coeff) {
         // Cast to uint8 FIRST, exactly as libjpeg does: jccolor writes 8-bit
         // samples and jcsample averages those, not the wider intermediates.
         return cast<int32_t>(cast<uint8_t>(
-            (r_coeff * ch(px, py, 0) + g_coeff * ch(px, py, 1) +
-             b_coeff * ch(px, py, 2) + o::kChromaRounding) >>
+            (r_coeff * channel(column, row, x, y, 0) +
+             g_coeff * channel(column, row, x, y, 1) +
+             b_coeff * channel(column, row, x, y, 2) + o::kChromaRounding) >>
             o::kScaleBits));
     };
 
     auto box = [&](int32_t r_coeff, int32_t g_coeff, int32_t b_coeff) {
         return cast<uint8_t>(
-            (chroma_sample(sx0, sy0, r_coeff, g_coeff, b_coeff) +
-             chroma_sample(sx1, sy0, r_coeff, g_coeff, b_coeff) +
-             chroma_sample(sx0, sy1, r_coeff, g_coeff, b_coeff) +
-             chroma_sample(sx1, sy1, r_coeff, g_coeff, b_coeff) + bias) >>
+            (chroma_sample(0, 0, r_coeff, g_coeff, b_coeff) +
+             chroma_sample(1, 0, r_coeff, g_coeff, b_coeff) +
+             chroma_sample(0, 1, r_coeff, g_coeff, b_coeff) +
+             chroma_sample(1, 1, r_coeff, g_coeff, b_coeff) + bias) >>
             2);
     };
 
@@ -261,44 +290,97 @@ void build_yuv420_planes(Halide::Var x, Halide::Var y,
     cb_plane(x, y) = box(o::kRToCb, o::kGToCb, o::kBToCb);
     cr_plane(x, y) = box(o::kRToCr, o::kGToCr, o::kBToCr);
 #endif
+    return block;
 }
 
-// The ONE schedule for a yuv420 plane triple, so arm B's two
-// generators (DngRenderGenerator.cpp) and arm A's fused generator
-// (RawBayerFusedRenderGenerator.cpp) cannot drift into per-family or per-arm
-// scheduling. It lived as a file-static in DngRenderGenerator.cpp until arm A
-// landed; moving it here is the same body verbatim, and the move is
-// asserted inert by the unchanged dng_render_stage4_yuv420 /
-// dng_render_stage4_split_yuv420 archives.
+// The ONE schedule for a yuv420 plane triple, used by every yuv420 generator
+// (fused Bayer / X-Trans / linear-RGB and the four Stage-4 yuv420 classes), so
+// no family, arm or backend can drift into its own scheduling.
+//
+// ONE LOOP NEST FOR ALL THREE PLANES: one iteration per CHROMA sample. The
+// luma plane is split 2x2 (both halves unrolled, GuardWithIf for odd
+// extents), so its outer loops have the chroma extents ceil(w/2) x ceil(h/2);
+// all three planes are then tiled identically (16x16, GPU blocks/threads or
+// CPU tiles with parallel tile rows) and Cb and Cr are fused into the luma
+// nest at the innermost tile loop (compute_with). The colour block is
+// computed there: four colour-body evaluations per iteration, feeding four Y
+// samples, one Cb and one Cr.
+//
+// The colour block is a fixed 2x2x1x1 int32 per-thread array whose every index
+// is a constant (the block loops and the luma halves are unrolled), so it
+// never becomes a Workgroup array (miscompiled below 32 bits on the Vulkan
+// driver this project targets) and never has a data-dependent index (wrong on
+// lavapipe while Metal was exact, see the split scaled cell sum).
 //
 // Templated on the output type only because the generators' Output<> types are
 // distinct C++ types; the body is identical for all callers and contains no
 // backend branch beyond has_gpu_feature(), which is the same branch every
 // Stage-4-class generator already makes.
-//
-// Deliberately NO compute_at anywhere: a staged producer becomes a Workgroup
-// array and is miscompiled below 32 bits on the Vulkan driver this project
-// targets, silently.
 template <typename OutputT>
 void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
-                            Halide::Var x, Halide::Var y, OutputT &y_plane,
+                            Halide::Var x, Halide::Var y,
+                            const Yuv420ColourBlock &block, OutputT &y_plane,
                             OutputT &cb_plane, OutputT &cr_plane) {
     using namespace Halide;
-    OutputT *planes[3] = {&y_plane, &cb_plane, &cr_plane};
-    for (OutputT *plane : planes) {
-        if (t.has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            if (guard_tail) {
-                plane->gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                                TailStrategy::GuardWithIf);
-            } else {
-                plane->gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
-        } else {
-            Var yo("yo"), yi("yi");
-            plane->split(y, yo, yi, 32).parallel(yo).vectorize(x, 8);
-        }
+    constexpr int kTileExtent = 16;
+    Var x_pair("x_pair"), y_pair("y_pair"), x_half("x_half"), y_half("y_half");
+    Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+    const TailStrategy tile_tail =
+        guard_tail ? TailStrategy::GuardWithIf : TailStrategy::Auto;
+
+    // The frozen plane contract (raw_ffi_api.h: origin 0, chroma extents
+    // ceil(w/2) x ceil(h/2), exactly what every host binding passes) stated to
+    // Halide, so the three loop nests provably have the same bounds and fuse
+    // without per-plane guards.
+    for (int dim = 0; dim < 2; ++dim) {
+        Expr chroma_extent = (y_plane.dim(dim).extent() + 1) / 2;
+        y_plane.dim(dim).set_min(0);
+        cb_plane.dim(dim).set_min(0).set_extent(chroma_extent);
+        cr_plane.dim(dim).set_min(0).set_extent(chroma_extent);
     }
+
+    y_plane.split(x, x_pair, x_half, 2, TailStrategy::GuardWithIf)
+        .split(y, y_pair, y_half, 2, TailStrategy::GuardWithIf)
+        .reorder(x_half, y_half, x_pair, y_pair)
+        .unroll(x_half)
+        .unroll(y_half);
+
+    auto tile = [&](OutputT &plane, Var column, Var row) {
+        if (t.has_gpu_feature()) {
+            plane.gpu_tile(column, row, xo, yo, xi, yi, kTileExtent,
+                           kTileExtent, tile_tail);
+        } else {
+            plane.tile(column, row, xo, yo, xi, yi, kTileExtent, kTileExtent,
+                       tile_tail)
+                .parallel(yo);
+        }
+    };
+    // compute_with matches loop NAMES, which carry the split chain
+    // (y_plane.s0.x.x_pair.xi): give each chroma plane the same chain with a
+    // trivial unit split, which Halide lowers to no loop at all.
+    for (OutputT *chroma : {&cb_plane, &cr_plane}) {
+        chroma->split(x, x_pair, x_half, 1)
+            .split(y, y_pair, y_half, 1)
+            .reorder(x_half, y_half, x_pair, y_pair);
+    }
+    tile(y_plane, x_pair, y_pair);
+    tile(cb_plane, x_pair, y_pair);
+    tile(cr_plane, x_pair, y_pair);
+
+    // Output<> converts to Func, not to Stage; the luma Func is the parent of
+    // the fused group, so the block is computed at ITS loop level.
+    Func luma = y_plane;
+    cb_plane.compute_with(luma, xi);
+    cr_plane.compute_with(luma, xi);
+
+    Func packed_rgb = block.packed_rgb;
+    packed_rgb.compute_at(luma, xi)
+        .bound(block.column, 0, 2)
+        .bound(block.row, 0, 2)
+        .bound_extent(x, 1)
+        .bound_extent(y, 1)
+        .unroll(block.column)
+        .unroll(block.row);
 }
 
 }  // namespace ceyx

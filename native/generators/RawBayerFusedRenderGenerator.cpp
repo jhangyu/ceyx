@@ -280,10 +280,10 @@ public:
 //       shape the rule forbids. A reasoning-only verification reached the
 //       wrong answer for this reason; the rule is now satisfied structurally.
 //   (b) a Func materialised at a GPU loop level becomes a Workgroup
-//       array and this driver miscompiles it below 32 bits, silently. NOTHING
-//       is staged here on the GPU path (schedule_yuv420_planes has no
-//       compute_at, and `normalized` -- which IS 32-bit by rule (b) already --
-//       is only staged on the CPU path).
+//       array and this driver miscompiles it below 32 bits, silently. The only
+//       Func staged on the GPU path is the shared int32 colour block, at the
+//       thread level (a per-thread array, see schedule_yuv420_planes);
+//       `normalized` stays inline inside it.
 // =============================================================================
 class RawBayerFusedRenderYuv420
     : public Halide::Generator<RawBayerFusedRenderYuv420> {
@@ -338,6 +338,9 @@ public:
     Output<Buffer<uint8_t>> y_plane{"y_plane", 2};
     Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
+
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
 
     Func normalized{"normalized"};
     Func demosaiced{"demosaiced"};
@@ -453,23 +456,21 @@ public:
         // The luma plane's extents ARE the oriented output extents, so the
         // odd-extent edge clamp reads them from there rather than from a
         // separate scalar the host could get wrong.
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        // NOTHING beyond the shared plane schedule. In particular `normalized`
-        // is left INLINE on every target, unlike the rgba8 sibling which stages
-        // it at the CPU dst's row-block: here it feeds THREE outputs (Y, Cb and
-        // Cr), so there is no single loop level to compute it at, and a
-        // per-plane staging would be three different schedules for one Func.
-        // Inline is the only shape that keeps one body for all three planes.
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, y_plane,
-                                     cb_plane, cr_plane);
+        // NOTHING beyond the shared plane schedule. `normalized` stays INLINE
+        // inside the shared colour block on every target (unlike the rgba8
+        // sibling, which stages it at the CPU dst's row-block), so the three
+        // planes keep one body and one schedule.
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
     }
 };
 

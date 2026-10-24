@@ -187,6 +187,9 @@ public:
     Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 
+    // The colour block every plane reads (ceyx_yuv420_write.h).
+    ceyx::Yuv420ColourBlock colour_block;
+
     Func demosaiced{"demosaiced"};
     // Deliberately NO rendered_rgb member (no Tuple Func on this path).
 
@@ -247,18 +250,18 @@ public:
         rgb8_g(x, y) = cast<int32_t>(enc_g);
         rgb8_b(x, y) = cast<int32_t>(enc_b);
 
-        ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                  y_plane.dim(0).extent(),
-                                  y_plane.dim(1).extent(),
-                                  y_plane, cb_plane, cr_plane);
+        colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
+                                                 y_plane.dim(0).extent(),
+                                                 y_plane.dim(1).extent(),
+                                                 y_plane, cb_plane, cr_plane);
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule (same as the Bayer sibling).
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, y_plane,
-                                     cb_plane, cr_plane);
+        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+                                     y_plane, cb_plane, cr_plane);
     }
 };
 
