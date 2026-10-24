@@ -893,20 +893,6 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
             continue;
         }
 
-        std::vector<uint8_t> restored(
-            static_cast<size_t>(reference.w) * reference.h * 4, 0);
-        const int32_t rc =
-            ceyx_yuv420_to_rgba8(yuv.bytes.data(), yuv.bytes.size(),
-                                 restored.data(), restored.size(), yuv.w, yuv.h);
-        if (rc != 0) {
-            snprintf(detail, sizeof(detail), "%s: converter rc=%d", path, rc);
-            verdict("Y4b", route, host_arm(), false, detail);
-            continue;
-        }
-
-        const DeltaStats s = compare_rgb(
-            restored, reference.bytes,
-            static_cast<size_t>(reference.w) * reference.h);
         /* HOST-FORWARD CONTROL, and it is what makes a Y4b failure
          * interpretable rather than merely alarming.
          *
@@ -952,6 +938,29 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
         const bool planes_identical =
             host_yuv.size() == yuv.bytes.size() &&
             memcmp(host_yuv.data(), yuv.bytes.data(), yuv.bytes.size()) == 0;
+
+        /* KERNEL round trip. When the kernel planes are byte-identical to the
+         * control's and the extents match, the kernel round trip IS the
+         * control round trip (same converter, same input bytes), so its
+         * statistics are the control's and the second full-frame conversion
+         * and comparison would only recompute them. */
+        DeltaStats s = hs;
+        if (!planes_identical || !host_ok || yuv.w != reference.w ||
+            yuv.h != reference.h) {
+            std::vector<uint8_t> restored(
+                static_cast<size_t>(reference.w) * reference.h * 4, 0);
+            const int32_t rc = ceyx_yuv420_to_rgba8(
+                yuv.bytes.data(), yuv.bytes.size(), restored.data(),
+                restored.size(), yuv.w, yuv.h);
+            if (rc != 0) {
+                snprintf(detail, sizeof(detail), "%s: converter rc=%d", path,
+                         rc);
+                verdict("Y4b", route, host_arm(), false, detail);
+                continue;
+            }
+            s = compare_rgb(restored, reference.bytes,
+                            static_cast<size_t>(reference.w) * reference.h);
+        }
         size_t first_plane_diff = 0;
         size_t plane_diff_count = 0;
         if (!planes_identical && host_yuv.size() == yuv.bytes.size()) {

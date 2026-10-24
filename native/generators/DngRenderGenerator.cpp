@@ -203,14 +203,14 @@ public:
     }
 };
 
-// The interleaved RGBA8 write and schedule shared by the split family's RGBA8
+// The interleaved RGBA8 write shared by the split family's RGBA8
 // kernels (1:1 and scaled), so the two cannot drift apart.
 //
 // G2: wire the three channel results into the interleaved RGBA8 output.
 // red/green/blue are Exprs over (x, y); dst(x, y, c) selects a channel by c
 // (alpha hard 255). On GPU targets reorder(c,x,y) + vectorize(c) makes the
 // four channels one 4-byte store, so the colour body is evaluated once per
-// pixel (see schedule_split_rgba8).
+// pixel (see schedule_rgba8_output in dng_halide_utils.h).
 template <typename OutputT>
 static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
                               Expr green, Expr blue, Expr output_blue_first) {
@@ -222,39 +222,6 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
     // already clamped in float to [0,255] before quantisation.
     dst(x, y, c) = ceyx::stage4_rgba8_channel(c, cast<uint8_t>(red), cast<uint8_t>(green),
                                               cast<uint8_t>(blue), output_blue_first);
-}
-
-template <typename OutputT>
-static void schedule_split_rgba8(const Target &target, bool guard_tail,
-                                 OutputT &dst) {
-    Var x("x"), y("y"), c("c");
-    // G2: exact Probe-A schedule (the verified-safe configuration). Fully
-    // inlined — NO compute_at producer (see the DngRenderStage4Android class
-    // comment; Probe B fails).
-    if (target.has_gpu_feature()) {
-        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-        dst.bound(c, 0, 4)
-           .reorder(c, x, y);
-        if (guard_tail) {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         TailStrategy::GuardWithIf);
-        } else {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-        }
-        // One 4-byte vector store per pixel: the three channel expressions sit
-        // in ONE stored value, so the colour body is evaluated once per pixel.
-        // unroll(c) emitted one store per channel, each carrying its own copy
-        // of the whole colour body: Halide CSE works per stored expression.
-        dst.vectorize(c);
-    } else {
-        Var yo("yo"), yi("yi");
-        dst.bound(c, 0, 4)
-           .reorder(c, x, y)
-           .split(y, yo, yi, 32)
-           .parallel(yo)
-           .vectorize(x, 8)
-           .unroll(c);
-    }
 }
 
 // =============================================================================
@@ -290,8 +257,8 @@ static void schedule_split_rgba8(const Target &target, bool guard_tail,
 // pixels — so any future materialised producer here needs a mechanical
 // element-width check, not a reviewer's memory.
 // Until such a port is gated, the kernel body stays fully inlined; the
-// one-vector-store-per-pixel schedule (schedule_split_rgba8) keeps inlining
-// free of redundant compute.
+// one-vector-store-per-pixel schedule (schedule_rgba8_output in
+// dng_halide_utils.h) keeps inlining free of redundant compute.
 // LIMITS OF THE ABOVE: one device, one driver build. Windows and Linux compile
 // this same generator on Vulkan and were NOT exercised — no hardware for them
 // here; they are implicated by shared source, not by measurement. The causal
@@ -441,7 +408,7 @@ public:
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
-        schedule_split_rgba8(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), guard_tail, dst);
     }
 };
 
@@ -1048,7 +1015,7 @@ public:
 //     itself is indexed by the destination coordinate.
 //   * the source gather: split_interleaved_source_sample, with the crop offset
 //     added to the cell coordinate.
-//   * the output write: write_split_rgba8 / schedule_split_rgba8 (RGBA8) and
+//   * the output write: write_split_rgba8 / schedule_rgba8_output (RGBA8) and
 //     build_yuv420_planes / schedule_yuv420_planes (yuv420).
 //
 // INPUTS differ from the 1:1 split kernels in two places, both carrying the
@@ -1139,7 +1106,7 @@ public:
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
-        schedule_split_rgba8(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), guard_tail, dst);
         // One box per destination pixel: at the GPU thread loop, outside the
         // unrolled channel loop of dst, instead of once per output channel.
         if (get_target().has_gpu_feature()) {

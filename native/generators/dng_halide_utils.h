@@ -536,4 +536,43 @@ inline Halide::Func define_box_downscale_average(Halide::Func &box_average,
     return cell_sum;
 }
 
+// The ONE schedule of an interleaved RGBA8 output dst(x, y, c), c in [0, 4),
+// shared by every kernel that writes one (the split Stage-4 kernels and the
+// fused Bayer / X-Trans / linear-RGB render kernels), so they cannot drift.
+// Fully inlined -- NO compute_at producer (see the DngRenderStage4Android
+// class comment in DngRenderGenerator.cpp).
+//
+// GPU: one 4-byte vector store per pixel. The three channel expressions sit
+// in ONE stored value, so the colour body (and, in a fused kernel, the
+// demosaic) is evaluated once per pixel. unroll(c) emitted one store per
+// channel, each carrying its own copy of the whole body: Halide CSE works per
+// stored expression, and a GPU shader compiler need not merge the copies
+// (measured on Mali-G925: the fused X-Trans kernel took ~2x the two-stage
+// route with unroll(c); Metal hid it).
+template <typename OutputT>
+inline void schedule_rgba8_output(const Halide::Target &target,
+                                  bool guard_tail, OutputT &dst) {
+    Halide::Var x("x"), y("y"), c("c");
+    if (target.has_gpu_feature()) {
+        Halide::Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y);
+        if (guard_tail) {
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                         Halide::TailStrategy::GuardWithIf);
+        } else {
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+        }
+        dst.vectorize(c);
+    } else {
+        Halide::Var yo("yo"), yi("yi");
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y)
+           .split(y, yo, yi, 32)
+           .parallel(yo)
+           .vectorize(x, 8)
+           .unroll(c);
+    }
+}
+
 }  // namespace

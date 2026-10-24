@@ -1,0 +1,110 @@
+diff --git a/src/librawspeed/decompressors/FujiDecompressor.cpp b/src/librawspeed/decompressors/FujiDecompressor.cpp
+--- a/src/librawspeed/decompressors/FujiDecompressor.cpp
++++ b/src/librawspeed/decompressors/FujiDecompressor.cpp
+@@ -43,12 +43,14 @@
+ #include "metadata/ColorFilterArray.h"
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <bit>
+ #include <cassert>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
+ #include <string>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -786,7 +788,8 @@
+ 
+   const fuji_compressed_params common_info;
+ 
+-  void decompressThread() const noexcept;
++  void decompressBlocks(std::atomic<int>& next_block,
++                        std::vector<std::string>& errors) const noexcept;
+ 
+ public:
+   FujiDecompressorImpl(RawImage mRaw,
+@@ -802,22 +805,29 @@
+     : mRaw(std::move(mRaw_)), strips(strips_), header(h_), common_info(header) {
+ }
+ 
+-void FujiDecompressorImpl::decompressThread() const noexcept {
++// Ceyx project patch 07: one std::thread block-parallel decode on every
++// platform, replacing upstream's `#pragma omp parallel` / `omp for`. With
++// OpenMP compiled out (the Android build) upstream decoded every block on one
++// thread. Blocks are independent strips writing disjoint columns, so the
++// output does not depend on which thread decodes which block. Each worker
++// keeps its own error list: rawspeed::Mutex (and so mRaw->setError) is a
++// no-op without OpenMP, so errors are handed to mRaw only after every worker
++// has been joined.
++void FujiDecompressorImpl::decompressBlocks(
++    std::atomic<int>& next_block,
++    std::vector<std::string>& errors) const noexcept {
+   fuji_compressed_block block_info(mRaw->getU16DataAsUncroppedArray2DRef(),
+                                    header, common_info);
+ 
+-#ifdef HAVE_OPENMP
+-#pragma omp for schedule(static)
+-#endif
+-  for (int block = 0; block < header.blocks_in_row; ++block) {
++  for (int block = next_block.fetch_add(1); block < header.blocks_in_row;
++       block = next_block.fetch_add(1)) {
+     try {
+       FujiStrip strip(header, block, strips(block));
+       block_info.reset();
+       block_info.pump = BitStreamerMSB(strip.input);
+       block_info.fuji_decode_strip(strip);
+     } catch (const RawspeedException& err) {
+-      // Propagate the exception out of OpenMP magic.
+-      mRaw->setError(err.what());
++      errors.emplace_back(err.what());
+     } catch (...) {
+       // We should not get any other exception type here.
+       __builtin_unreachable();
+@@ -826,11 +836,39 @@
+ }
+ 
+ void FujiDecompressorImpl::decompress() {
+-#ifdef HAVE_OPENMP
+-#pragma omp parallel default(none)                                             \
+-    num_threads(rawspeed_get_number_of_processor_cores())
+-#endif
+-  decompressThread();
++  // std::thread::hardware_concurrency(), not
++  // rawspeed_get_number_of_processor_cores(): the latter returns 1 when
++  // OpenMP is compiled out. hardware_concurrency() may report 0 (unknown),
++  // which std::max turns into one thread.
++  const int thread_count = std::max(
++      1, std::min(static_cast<int>(std::thread::hardware_concurrency()),
++                  static_cast<int>(header.blocks_in_row)));
++  std::atomic<int> next_block(0);
++  std::vector<std::vector<std::string>> errors(
++      static_cast<size_t>(thread_count));
++  std::vector<std::thread> workers;
++  workers.reserve(static_cast<size_t>(thread_count - 1));
++  try {
++    for (int worker = 1; worker < thread_count; ++worker) {
++      workers.emplace_back([this, &next_block, &errors, worker] {
++        decompressBlocks(next_block, errors[static_cast<size_t>(worker)]);
++      });
++    }
++  } catch (...) {
++    // A thread that cannot be created fails the decode; the started ones are
++    // joined first, since a joinable std::thread must not be destroyed.
++    for (std::thread& worker : workers)
++      worker.join();
++    throw;
++  }
++  // The calling thread is a worker too.
++  decompressBlocks(next_block, errors[0]);
++  for (std::thread& worker : workers)
++    worker.join();
++  for (const std::vector<std::string>& worker_errors : errors) {
++    for (const std::string& error : worker_errors)
++      mRaw->setError(error);
++  }
+ 
+   std::string firstErr;
+   if (mRaw->isTooManyErrors(1, &firstErr)) {
