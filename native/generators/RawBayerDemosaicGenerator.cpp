@@ -23,9 +23,8 @@
 //    uint32_t at the `normalized` definition below -- see its own comment, and
 //    do not narrow it back.
 //
-// 2. Every staged producer must be at least 32 bits wide. The build enforces
-//    it on every AOT kernel (scripts/check_gpu_producer_width.py, wired in
-//    cmake/halide_aot.cmake).
+// 2. Every staged producer must be at least 32 bits wide; review any new
+//    compute_at against this rule.
 //
 // WHAT THE RULE DOES NOT FORBID, as of the fused kernel: fusing this demosaic into
 // the Stage-4 render so no Stage-3 frame is ever allocated. That is
