@@ -33,12 +33,13 @@ Judging rules (fixed before any number was taken):
      the SoC heats ~15 C during one run, so a hot start lowers every rate;
   3d. the route order rotates between runs (--rotation, default the clock
      minute), so no route is always measured hottest;
-  4. the verdict is refused (exit 1) when a width's robust spread
-     (1.4826 x median absolute deviation / median) exceeds MAX_SPREAD: the
-     device was not quiet; the plain cv is printed too. Robust, because the
-     verdict uses medians: a lone outlier burst (two lanes colliding on the
-     GPU) moves the cv past 5% (gate_record.out, RAW width 2: cv 6.4%) but
-     not the median;
+  4. the verdict is refused (exit 1, "REFUSED") when a width's coefficient
+     of variation (population stdev / median) exceeds MAX_CV: a few slow
+     bursts that leave the median alone (an intermittent stall) still refuse
+     the run. On a phone the refusal lists the system events logged in that
+     route's window (package installs, alarms, process starts), so an outside
+     cause is visible; a refusal with no listed event points at the decoder.
+     A refused run produced no verdict and may be started again;
   5. a failed decode, a non-zero driver exit or a missing BURST line fails;
   6. one verdict per invocation; never re-run until it passes.
 """
@@ -59,7 +60,7 @@ import run_decode_matrix  # noqa: E402  (NDK lookup shared with the phone runner
 
 ROUNDS_DISCARDED = 1
 ROUNDS_TIMED = 8
-MAX_SPREAD = 0.05
+MAX_CV = 0.05
 SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes within 1 s
 SKIP_RC = 77
 # Bursts are sized so every sample stays under 1 s on the Mali phone (each decode <= 500 ms):
@@ -84,6 +85,8 @@ MIN_BASELINE_RATIO = 0.95  # contract: concurrent throughput no worse than 0.95 
 MIN_BASELINE_RUNS = 5
 # Mali-G925 phone: 34-36 C idle, ~51 C after one run, back to idle in ~80 s (ROOT_CAUSE.md 4b).
 START_TEMPERATURE_LIMIT_C = 40.0
+# System events that steal CPU/GPU time from the bursts (logcat -v epoch lines).
+INTERFERENCE_RE = re.compile(r"package\.install|PackageInterceptActivity|AlarmManager|Start proc|dex2oat")
 HAL_TEMPERATURE_RE = re.compile(r"Temperature\{mValue=([0-9.]+), mType=\d+, mName=(CPU|GPU),")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -102,6 +105,12 @@ class Local:
         argv = [str(self.binary), str(self.out_dir), *options, *(str(ROOT / f) for f in files)]
         proc = subprocess.run(argv, capture_output=True, text=True, creationflags=NO_WINDOW)
         return proc.returncode, proc.stdout + proc.stderr
+
+    def clock(self):
+        return None
+
+    def events(self, since, until):
+        return []
 
     def temperature(self):
         return None  # ponytail: no host temperature reading; add an OS adapter when a host baseline drifts
@@ -149,6 +158,22 @@ class Phone:
                    + " ".join(shlex.quote(a) for a in argv) + " 2>&1 ; exit $?")
         proc = subprocess.run([*self.adb, "shell", command], capture_output=True, text=True, creationflags=NO_WINDOW)
         return proc.returncode, proc.stdout + proc.stderr
+
+    def clock(self):
+        """Device clock, epoch seconds."""
+        proc = subprocess.run([*self.adb, "shell", "date +%s"], capture_output=True, text=True, creationflags=NO_WINDOW)
+        if proc.returncode != 0 or not proc.stdout.strip().isdigit():
+            sys.exit(f"GATE throughput FAIL: cannot read the device clock: {proc.stdout}{proc.stderr}")
+        return int(proc.stdout.strip())
+
+    def events(self, since, until):
+        """Interference lines logged between two device clock readings (one second of slack each side)."""
+        proc = subprocess.run([*self.adb, "logcat", "-d", "-v", "epoch", "-T", f"{since - 1}.000"],
+                              capture_output=True, text=True, creationflags=NO_WINDOW)
+        if proc.returncode != 0:
+            sys.exit(f"GATE throughput FAIL: adb logcat rc={proc.returncode}: {proc.stderr}")
+        return [line.strip() for line in proc.stdout.splitlines()
+                if INTERFERENCE_RE.search(line) and float(line.split()[0]) <= until + 1]
 
     def temperature(self):
         """Hottest current HAL CPU/GPU temperature in C (dumpsys thermalservice)."""
@@ -210,11 +235,13 @@ def main(argv=None):
     started = time.monotonic()
     need = key = None
     entry = {}
-    bad = 0
+    bad = refused = 0
     recorded = {}
     with open(log_path, "w") as log:
         for route in order:
+            window_start = runner.clock()
             measured, text = measure(runner, route, log)
+            window_end = runner.clock()
             if key is None:
                 capability = CAPABILITY_RE.search(text)
                 if capability is None:
@@ -230,27 +257,33 @@ def main(argv=None):
             medians = {w: statistics.median(s) for w, s in samples.items()}
             cvs = {w: statistics.pstdev(s) / medians[w] for w, s in samples.items()}
             ratio = medians[2] / medians[1]
-            spreads = {w: 1.4826 * statistics.median(abs(x - medians[w]) for x in s) / medians[w]
-                       for w, s in samples.items()}
-            noisy = [w for w, spread in spreads.items() if spread > MAX_SPREAD]
+            noisy = [w for w, cv in cvs.items() if cv > MAX_CV]
             base = None if args.record else entry.get("routes", {}).get(route)
             below = [w for w in medians if base is not None and medians[w] < MIN_BASELINE_RATIO * base[str(w)]]
-            ok = not noisy and not below and slowest_ms <= SAMPLE_LIMIT_MS and (not need or ratio >= need)
-            bad += not ok
+            failed = bool(below) or slowest_ms > SAMPLE_LIMIT_MS or bool(need and ratio < need)
+            bad += failed
+            refused += bool(noisy) and not failed
+            status = "FAIL" if failed else "REFUSED" if noisy else "ok  "
             recorded[route] = {str(w): round(m, 3) for w, m in medians.items()}
-            print(f"{'ok  ' if ok else 'FAIL'} {route}: width1 median={medians[1]:.3f} img/s cv={cvs[1]:.3f} spread={spreads[1]:.3f} "
+            print(f"{status} {route}: width1 median={medians[1]:.3f} img/s cv={cvs[1]:.3f} "
                   f"samples={[round(x, 3) for x in samples[1]]} | width2 median={medians[2]:.3f} img/s "
-                  f"cv={cvs[2]:.3f} spread={spreads[2]:.3f} samples={[round(x, 3) for x in samples[2]]} | ratio={ratio:.3f} "
+                  f"cv={cvs[2]:.3f} samples={[round(x, 3) for x in samples[2]]} | ratio={ratio:.3f} "
                   f"need>={need if need else 'none'} | slowest sample {slowest_ms:.0f} ms (limit {SAMPLE_LIMIT_MS})"
                   + (f" | baseline {base} floor x{MIN_BASELINE_RATIO}" if base else "")
                   + (f" | below the baseline floor at width {below}" if below else "")
-                  + (f" | spread above {MAX_SPREAD} at width {noisy}: device not quiet" if noisy else ""), flush=True)
+                  + (f" | cv above {MAX_CV} at width {noisy}: not quiet" if noisy else ""), flush=True)
+            if noisy and window_start is not None:
+                events = runner.events(window_start, window_end)
+                print(f"  system events in this route's window: {len(events)}"
+                      + ("" if events else " (none: suspect the decoder)"), flush=True)
+                for line in events[:20]:
+                    print(f"    {line}", flush=True)
     seconds = time.monotonic() - started
     end_temperature = runner.temperature()
     print(f"end temperature {end_temperature if end_temperature is not None else 'not read'} C", flush=True)
     if args.record:
-        if bad:
-            print(f"RECORD REFUSED: a route failed ({seconds:.1f}s, log {args.log})")
+        if bad or refused:
+            print(f"RECORD REFUSED: a route failed or was not quiet ({seconds:.1f}s, log {args.log})")
             return 1
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
         runs = [r for r in baselines.get(key, {}).get("runs", []) if r["commit"] == commit]
@@ -267,6 +300,9 @@ def main(argv=None):
               + (f"; baseline = median of {len(runs)} runs: {entry['routes']}" if "routes" in entry else "")
               + f" ({seconds:.1f}s, log {args.log})")
         return 0
+    if refused and not bad:
+        print(f"GATE throughput REFUSED: no verdict, a route was not quiet; start again ({seconds:.1f}s, log {args.log})")
+        return 1
     if not bad and "routes" not in entry:
         print(f"GATE throughput SKIP: {key} has {len(entry.get('runs', []))} of {MIN_BASELINE_RUNS} baseline runs; "
               f"record them with --record ({seconds:.1f}s, log {args.log})")
