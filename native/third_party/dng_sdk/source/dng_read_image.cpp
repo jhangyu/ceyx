@@ -1090,6 +1090,17 @@ class dng_image_spooler: public dng_spooler
 		virtual void Spool (const void *data,
 							uint32 count);
 							
+		// Rows go straight to the image when no sub-tile blocks need
+		// reordering.
+
+		virtual bool CanSpoolRows () const;
+
+		virtual uint32 RowBytes () const;
+
+		virtual void SpoolRows (const void *data,
+								uint32 firstRow,
+								uint32 rowCount);
+
 	private:
 	
 		// Hidden copy constructor and assignment operator.
@@ -1228,6 +1239,55 @@ void dng_image_spooler::Spool (const void *data,
 			}
 
 		}
+	
+	}
+
+/*****************************************************************************/
+
+bool dng_image_spooler::CanSpoolRows () const
+	{
+	return fIFD.fSubTileBlockRows <= 1;
+	}
+
+/*****************************************************************************/
+
+uint32 dng_image_spooler::RowBytes () const
+	{
+	return fTileArea.W () * fPlanes * (uint32) sizeof (uint16);
+	}
+
+/*****************************************************************************/
+
+void dng_image_spooler::SpoolRows (const void *data,
+								   uint32 firstRow,
+								   uint32 rowCount)
+	{
+
+	if (!CanSpoolRows () || firstRow + rowCount > fTileArea.H ())
+		{
+		ThrowProgramError ("dng_image_spooler::SpoolRows past the tile or with sub-tile blocks");
+		}
+
+	dng_pixel_buffer buffer;
+
+	buffer.fArea = fTileArea;
+
+	buffer.fArea.t = fTileArea.t + (int32) firstRow;
+	buffer.fArea.b = buffer.fArea.t + (int32) rowCount;
+
+	buffer.fPlane  = fPlane;
+	buffer.fPlanes = fPlanes;
+
+	buffer.fRowStep   = fPlanes * fTileArea.W ();
+	buffer.fColStep   = fPlanes;
+	buffer.fPlaneStep = 1;
+
+	buffer.fData = (void *) data;
+
+	buffer.fPixelType = ttShort;
+	buffer.fPixelSize = 2;
+
+	fImage.Put (buffer);
 	
 	}
 
@@ -1940,7 +2000,42 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 	
 	uint64 tileOffset = stream.Position ();
 	
-	DecodeLosslessJPEG (stream,
+	// A stream that is not one memory block (a file) is first read into one
+	// (on the host's threads), as the threaded tile reader does: the decoder
+	// then takes its bits straight from memory instead of byte by byte
+	// through the stream buffer.
+	// The block holds the tile's bytes, or up to the end of the stream when
+	// the byte count runs past it (the decoder reads no further either way).
+
+	if (stream.Data () == NULL)
+		{
+
+		uint32 blockSize = (uint32) Min_uint64 ((uint64) tileByteCount,
+												stream.Length () - tileOffset);
+
+		AutoPtr<dng_memory_block> tileData (host.Allocate (blockSize));
+
+		stream.GetInParallel (host, tileData->Buffer (), blockSize);
+
+		dng_stream tileStream (tileData->Buffer (), blockSize);
+
+		tileStream.SetLittleEndian (stream.LittleEndian ());
+
+		DecodeLosslessJPEG (host,
+							tileStream,
+							spooler,
+							decodedSize,
+							decodedSize,
+							bug16);
+
+		stream.SetReadPosition (tileOffset + tileStream.Position ());
+
+		return true;
+
+		}
+
+	DecodeLosslessJPEG (host,
+					    stream,
 					    spooler,
 					    decodedSize,
 					    decodedSize,

@@ -41,11 +41,26 @@ class dng_spooler
 		virtual void Spool (const void *data,
 							uint32 count) = 0;
 	
+		// Whether SpoolRows can take the output instead of Spool: whole rows
+		// of RowBytes () bytes, any rows, from several threads at once.
+
+		virtual bool CanSpoolRows () const = 0;
+
+		virtual uint32 RowBytes () const = 0;
+
+		virtual void SpoolRows (const void *data,
+								uint32 firstRow,
+								uint32 rowCount) = 0;
+
 	};
 						   
 /*****************************************************************************/
 
-void DecodeLosslessJPEG (dng_stream &stream,
+// The host allocates the decode's buffers and runs a large scan's parallel
+// decode on its area-task threads.
+
+void DecodeLosslessJPEG (dng_host &host,
+						 dng_stream &stream,
 					     dng_spooler &spooler,
 					     uint32 minDecodedSize,
 					     uint32 maxDecodedSize,

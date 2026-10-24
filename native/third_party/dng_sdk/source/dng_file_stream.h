@@ -24,6 +24,8 @@
 
 #include "dng_stream.h"
 
+#include <string>
+
 /*****************************************************************************/
 
 /// \brief A stream to/from a disk file. See dng_stream for read/write interface
@@ -34,6 +36,10 @@ class dng_file_stream: public dng_stream
 	private:
 	
 		FILE *fFile;
+
+		// The path, for the readers GetInParallel opens.
+
+		std::string fFilename;
 	
 	public:
 	
@@ -47,6 +53,13 @@ class dng_file_stream: public dng_stream
 						 uint32 bufferSize = kDefaultBufferSize);
 		
 		virtual ~dng_file_stream ();
+
+		/// Get, in pieces read through their own file handles on the host's
+		/// area-task threads.
+
+		virtual void GetInParallel (dng_host &host,
+									void *data,
+									uint32 count);
 	
 	protected:
 	

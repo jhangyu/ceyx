@@ -234,6 +234,14 @@ class dng_stream
 		
 		void Get (void *data, uint32 count);
 
+		/// Get, the bytes read on the host's area-task threads when the
+		/// stream allows reads from several threads (a file); this base
+		/// stream reads them as Get does.
+
+		virtual void GetInParallel (dng_host &host,
+									void *data,
+									uint32 count);
+
 		/// Seek to a new position in stream for writing.
 		
 		void SetWritePosition (uint64 offset);

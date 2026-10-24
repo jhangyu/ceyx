@@ -326,6 +326,15 @@ void dng_stream::Get (void *data, uint32 count)
 		
 /*****************************************************************************/
 
+void dng_stream::GetInParallel (dng_host & /* host */,
+								void *data,
+								uint32 count)
+	{
+	Get (data, count);
+	}
+		
+/*****************************************************************************/
+
 void dng_stream::SetWritePosition (uint64 offset)
 	{
 	

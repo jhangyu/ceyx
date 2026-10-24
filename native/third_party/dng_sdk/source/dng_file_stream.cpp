@@ -16,6 +16,7 @@
 #include "dng_file_stream.h"
 
 #include "dng_exceptions.h"
+#include "dng_parallel_items.h"
 
 // ceyx patch: paths arrive as UTF-8; see sdk_patches/README.md.
 #include "ceyx_utf8_path.h"
@@ -31,6 +32,8 @@ dng_file_stream::dng_file_stream (const char *filename,
 					0)
 	
 	,	fFile (NULL)
+
+	,	fFilename (filename)
 	
 	{
 	
@@ -66,6 +69,56 @@ dng_file_stream::~dng_file_stream ()
 		fclose (fFile);
 		fFile = NULL;
 		}
+	
+	}
+		
+/*****************************************************************************/
+
+// Bytes per piece of a parallel read.
+
+static const uint32 kParallelReadPieceBytes = 4 << 20;
+
+void dng_file_stream::GetInParallel (dng_host &host,
+									 void *data,
+									 uint32 count)
+	{
+
+	const uint64 offset = Position ();
+
+	if (offset + count > Length ())
+		{
+		ThrowEndOfFile ();
+		}
+
+	const uint32 pieces = (count + kParallelReadPieceBytes - 1) / kParallelReadPieceBytes;
+
+	RunParallelItems (host, pieces, [&] (uint32 piece, uint32 /* thread */)
+		{
+
+		const uint32 start = piece * kParallelReadPieceBytes;
+
+		const uint32 bytes = Min_uint32 (kParallelReadPieceBytes, count - start);
+
+		FILE *file = ceyx_fopen_utf8 (fFilename.c_str (), "rb");
+
+		if (!file)
+			{
+			ThrowOpenFile ();
+			}
+
+		const bool read = fseek (file, (long) (offset + start), SEEK_SET) == 0 &&
+						  fread ((uint8 *) data + start, 1, bytes, file) == bytes;
+
+		fclose (file);
+
+		if (!read)
+			{
+			ThrowReadFile ();
+			}
+
+		});
+
+	SetReadPosition (offset + count);
 	
 	}
 		
