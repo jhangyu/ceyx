@@ -970,7 +970,7 @@ DEFECT_INVENTORY = (
      "lib/Release/Halide.lib, so every Windows CI run re-downloaded the dist (fixed in its own commit)"),
 )
 
-REPROOF_DIR = Path("prepush-reproof")  # not under artifacts/: run_decode_matrix.py wipes that
+REPROOF_DIR = Path("prepush-reproof")  # not under artifacts/: run_decode_matrix.py clears its children there
 
 
 def host_unsupported(host: str) -> dict:

@@ -203,7 +203,8 @@ def case_matrix(device, args, log):
             "--android-test-decode", f"{args.build_dir}/test_decode_android",
             "--android-ffi-harness", f"{args.build_dir}/dng_ffi_harness_android",
             "--android-device-handoff-harness", f"{args.build_dir}/test_device_handoff_android",
-            "--android-include-lossy", "--repeat", "1", "--env", PIPELINE_CACHE]
+            "--android-include-lossy", "--repeat", "1", "--env", PIPELINE_CACHE,
+            "--artifact-dir", str(ROOT / "artifacts" / "android-decode-matrix")]
     proc = subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, creationflags=NO_WINDOW)
     log.write(proc.stdout + proc.stderr)
     summary = [l for l in proc.stdout.splitlines() if l.startswith("[MATRIX")]

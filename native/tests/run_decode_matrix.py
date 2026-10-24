@@ -50,9 +50,9 @@
 #   point at a non-default binary, or --no-ffi-harness/
 #   --no-device-handoff-harness to opt out even if the default binary exists.
 #
-# 注意：--output 只寫 markdown 報告；raw/ppm/pgm 中間產物一律落到 <repo>/artifacts/。
-# artifacts/ 是 ephemeral workspace；每次 matrix run 開始前會清空，避免跨 run 囤積不同版本。
-# 嚴禁透過 --artifact-dir 把 raw 檔導向 docs/logs（會被 .gitignore 阻擋並造成空間污染）。
+# 注意：--output 只寫 markdown 報告；raw/ppm/pgm 中間產物落到 --artifact-dir（預設 DEFAULT_ARTIFACT_DIR，
+# 必須是 <repo>/artifacts 的直接子目錄）。該目錄是 ephemeral workspace；每次 matrix run 開始前會清空，
+# 避免跨 run 囤積不同版本。並行的呼叫者（run_tests.py 各 lane）各自傳入自己的子目錄。
 #
 # auto_diff:
 #   - name: "_auto_diff_on_failure"
@@ -444,6 +444,8 @@ _CFA_COLOR_RE = re.compile(r"^\[CFA COLOR\]\s+(.*)\[(PASS|FAIL)\]\s*$")
 _DEFAULT_SIZED_DECODE_BIN = "native/build/test_sized_decode"
 # ceyx-gpu-orient productionization plan Task 5 / gate G-A.
 _DEFAULT_STAGE4_ORIENTED_BIN = "native/build/test_stage4_oriented"
+# --artifact-dir default; every --artifact-dir is a direct child of <repo>/artifacts.
+DEFAULT_ARTIFACT_DIR = "artifacts/decode-matrix"
 # Decision 4-b (2026-10-02): verify_yuv420_encode.py gates ceyx_encode_harness's
 # dumped JPEG pairs; wired into this LOCAL runner only (CI stays compile-only).
 _DEFAULT_ENCODE_HARNESS = "native/build/ceyx_encode_harness"
@@ -2160,18 +2162,14 @@ def _clear_auto_diff_outputs(artifact_dir: Path) -> None:
 
 
 def _reset_artifact_dir(root: Path, artifact_dir: Path) -> None:
-    """Clear ephemeral matrix artifacts before writing the current run."""
+    """Clear ephemeral matrix artifacts before writing the current run. Only a
+    direct child of <repo>/artifacts is ever cleared, never <repo>/artifacts
+    itself: concurrent callers (run_tests.py lanes) and other tools (CI staging
+    in artifacts/native) own their own children."""
     artifact_dir = artifact_dir.resolve()
-    default_artifact_dir = (root / "artifacts").resolve()
-    try:
-        artifact_dir.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(f"refusing to clean artifact dir outside repo: {artifact_dir}") from exc
-    if artifact_dir.name != "artifacts" and artifact_dir.parent != default_artifact_dir:
-        raise ValueError(
-            "refusing to clean artifact dir outside <repo>/artifacts or its direct children: "
-            f"{artifact_dir}"
-        )
+    if artifact_dir.parent != (root / "artifacts").resolve():
+        raise ValueError(f"refusing to clean artifact dir {artifact_dir}: it must be a direct child of "
+                         f"{(root / 'artifacts').resolve()} (the FFI harness saves raws only under it)")
 
     if artifact_dir.exists():
         for path in artifact_dir.iterdir():
@@ -2697,7 +2695,8 @@ def main() -> int:
         default="",
         help=(
             "Directory for test_decode intermediate raw outputs. "
-            "Defaults to <repo_root>/artifacts."
+            f"Default {DEFAULT_ARTIFACT_DIR}; must be a direct child of "
+            "<repo_root>/artifacts. Cleared at run start."
         ),
     )
     ap.add_argument(
@@ -2861,7 +2860,7 @@ def main() -> int:
         if not artifact_dir.is_absolute():
             artifact_dir = (root / artifact_dir).resolve()
     else:
-        artifact_dir = root / "artifacts"
+        artifact_dir = root / DEFAULT_ARTIFACT_DIR
     try:
         _reset_artifact_dir(root, artifact_dir)
     except ValueError as exc:

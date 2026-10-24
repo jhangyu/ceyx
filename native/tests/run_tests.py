@@ -392,7 +392,8 @@ def decode_matrix(ctx):
     """run_decode_matrix.py on the host; an absent harness binary is passed as
     its opt-out, which the matrix records as a non-declared skip (exit 2 = FAIL)."""
     argv = [ctx.python, TESTS / "run_decode_matrix.py", "--platform", "host", "--repo-root", REPO,
-            "--test-decode", ctx.binary("test_decode"), "--output", ctx.artifact_dir / "decode_matrix.md"]
+            "--test-decode", ctx.binary("test_decode"), "--output", ctx.artifact_dir / "decode_matrix.md",
+            "--artifact-dir", REPO / "artifacts" / "host-decode-matrix"]
     for flag, opt_out, name in DECODE_MATRIX_HARNESSES:
         argv += [flag, ctx.binary(name)] if ctx.binary(name).is_file() else [opt_out]
     return ctx.run(argv)
