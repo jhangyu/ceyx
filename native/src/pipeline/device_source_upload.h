@@ -35,6 +35,8 @@ struct DeviceSourceUpload {
     RawPersistentDeviceArena* arena = nullptr;
     size_t region_bytes = 0;
     double memcpy_ms = 0.0;
+    // The host cache flush after the staging memcpy; upload() reports it.
+    int flush_rc = 0;
 
     DeviceSourceUpload() = default;
     DeviceSourceUpload(const DeviceSourceUpload&) = delete;
@@ -60,6 +62,8 @@ struct DeviceSourceUpload {
                             std::chrono::steady_clock::now() - memcpy_t0)
                             .count();
             gpu_transfer_note(GpuTransferKind::kCpuCopy, pixel_bytes);
+            flush_rc = arena->flush_region_host_writes(RawDeviceArenaRegion::kSourceMosaicRegion,
+                                                       pixel_bytes);
             view_host = region_host;
         }
         host_view = Halide::Runtime::Buffer<const uint16_t>(
@@ -73,6 +77,7 @@ struct DeviceSourceUpload {
 
     // 0 on success, else the Halide error code.
     int upload() {
+        if (flush_rc != 0) return flush_rc;
         if (!host_view_binding) {
             host_view.set_host_dirty();
             const int rc = host_view.copy_to_device(dng_halide_gpu_device_interface());

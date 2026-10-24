@@ -129,15 +129,30 @@ bool gpu_buffer_role_is_host_visible(GpuBufferRole role);
 
 // One device allocation, made through the backend's own API: Metal
 // newBufferWithLength:options: (Shared or Private), Vulkan vkCreateBuffer +
-// vkAllocateMemory (HOST_VISIBLE | HOST_COHERENT, or DEVICE_LOCAL). This is
-// the only per-API code of the arena, the parameter cache and (Vulkan) the
-// GPU-visible pool slots.
+// vkAllocateMemory (HOST_VISIBLE with HOST_CACHED preferred, or DEVICE_LOCAL).
+// This is the only per-API code of the arena, the parameter cache and (Vulkan)
+// the GPU-visible pool slots.
+//
+// HOST MEMORY MODEL, the same on every backend: host-visible memory is CPU
+// cached wherever the device offers a cached type, so CPU reads of decoded
+// pixels run at plain-memory speed. Cached memory need not be coherent with
+// the GPU, so every CPU/GPU handoff on host-visible memory calls one of:
+//   gpu_device_allocation_flush_host_writes      CPU wrote, GPU reads or
+//                                                writes next;
+//   gpu_device_allocation_invalidate_host_cache  GPU wrote (work retired),
+//                                                CPU reads next.
+// Both are no-ops on coherent memory (Metal shared storage; a Vulkan type
+// with HOST_COHERENT).
 struct GpuDeviceAllocation {
   uint64_t buffer = 0;      // id<MTLBuffer> | VkBuffer; 0 = none
   uint64_t memory = 0;      // VkDeviceMemory | 0
   void *host = nullptr;     // CPU address when host-visible, else nullptr
   size_t byte_count = 0;
   bool host_visible = false;
+  // Vulkan host-visible only: false when the memory type lacks HOST_COHERENT.
+  bool host_coherent = true;
+  uint64_t memory_offset = 0;      // where `host` lies in the VkDeviceMemory
+  uint64_t memory_byte_count = 0;  // the VkDeviceMemory's allocationSize
 };
 
 // Allocates `byte_count` bytes on the process GPU device. Returns false, with
@@ -150,6 +165,13 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
 // guarantees no queued GPU work still uses it, or (Metal) relies on a
 // committed command buffer retaining the buffer.
 void gpu_device_allocation_release(GpuDeviceAllocation *allocation);
+// Host-memory handoffs (HOST MEMORY MODEL above) over the first `byte_count`
+// bytes from `allocation.host`. 0 on success (always on coherent memory),
+// else the backend's error code (VkResult).
+int gpu_device_allocation_flush_host_writes(const GpuDeviceAllocation &allocation,
+                                            size_t byte_count);
+int gpu_device_allocation_invalidate_host_cache(const GpuDeviceAllocation &allocation,
+                                                size_t byte_count);
 // Makes `allocation` the device side of `halide_buffer` (device must be 0).
 // 0 on success; on failure `halide_buffer` is left untouched.
 int gpu_device_allocation_wrap(halide_buffer_t *halide_buffer,
@@ -220,6 +242,12 @@ class RawPersistentDeviceArena {
   // capability record.
   void *ensure_region_host_pointer(RawDeviceArenaRegion region,
                                    size_t required_byte_count);
+
+  // CPU writes to the first `byte_count` bytes of the region's host memory
+  // become visible to the device (gpu_device_allocation_flush_host_writes).
+  // Call after writing through ensure_region_host_pointer and before GPU work
+  // reads the region. 0 on success, else the backend's error code.
+  int flush_region_host_writes(RawDeviceArenaRegion region, size_t byte_count);
 
   // True when `halide_buffer` is currently bound to one of this arena's
   // regions. This is what lets the split-build explicit free at
