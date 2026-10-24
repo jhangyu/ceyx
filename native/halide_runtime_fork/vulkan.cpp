@@ -38,13 +38,25 @@
 //      reuses a region). Device memory is uninitialized as on Metal: Halide
 //      writes every intermediate before reading it, and a Stage3 60 MP decode
 //      spent 13 ms on Mali filling its 363 MB demosaic intermediate.
-//   9. Device-to-host copies (halide_vulkan_copy_to_host, the device-to-host
-//      arm of halide_vulkan_buffer_copy) stage through CPU-cached memory and
-//      read it after vkInvalidateMappedMemoryRanges (vulkan_memory.h note 6).
-//      Upstream staged through HOST_COHERENT memory, which is uncached on a
-//      device with no coherent cached type (Mali): the CPU read 146 MB of a
-//      Stage3 readback at ~1.5 GB/s. Host-to-device staging stays coherent
-//      (CPU writes only).
+//   9. Staging memory (both directions) and scalar-argument buffers take
+//      their memory type from the host-visible rule (vulkan_memory.h note 7):
+//      a HOST_CACHED type wherever the device exposes one, on unified and
+//      discrete devices alike. Device-to-host staging is read after
+//      vkInvalidateMappedMemoryRanges (vulkan_memory.h note 6); host-to-device
+//      staging and scalar arguments are flushed after the CPU writes them
+//      (vulkan_memory.h note 8). Upstream staged through HOST_COHERENT memory,
+//      which is uncached on a device with no coherent cached type (Mali): the
+//      CPU read 146 MB of a Stage3 readback at ~1.5 GB/s.
+//  10. Every dispatch and every device copy ends with a SHADER_WRITE or
+//      TRANSFER_WRITE -> HOST_READ memory barrier (vk_record_host_read_barrier,
+//      vulkan_resources.h note 7). Upstream relied on the fence wait alone,
+//      which the Vulkan spec says does not make device writes visible to the
+//      host; the barrier plus the fence wait plus the invalidate does.
+//  11. New extern "C" exports halide_vulkan_set_unified_memory_model (called
+//      by dng_halide_device.cpp when the capability record is published) and
+//      halide_vulkan_host_visible_memory_type_rank (the one host-visible
+//      memory-type rule, vulkan_memory.h note 7, used by
+//      raw_persistent_device_arena.cpp).
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -172,6 +184,25 @@ WEAK bool halide_vulkan_is_initialized() {
     bool is_initialized = (cached_instance != nullptr) && (cached_device != nullptr);
     halide_mutex_unlock(&thread_lock);
     return is_initialized;
+}
+
+// [CEYX-FORK] header note 11. The effective memory model of the selected
+// device; the host-visible memory-type rule matches DEVICE_LOCAL against it.
+WEAK void halide_vulkan_set_unified_memory_model(bool unified_memory) {
+    __atomic_store_n(&vulkan_unified_memory_model, unified_memory ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+// [CEYX-FORK] header note 11. The host-visible memory-type rule
+// (vulkan_memory.h note 7) for allocations made outside this runtime (the
+// decode arena). -1 = not host-visible or the memory model is not set yet.
+WEAK int halide_vulkan_host_visible_memory_type_rank(uint32_t property_flags) {
+    const int unified_memory_model = __atomic_load_n(&vulkan_unified_memory_model, __ATOMIC_ACQUIRE);
+    if (unified_memory_model < 0) {
+        error(nullptr) << "Vulkan: host-visible memory-type rank requested before "
+                       << "halide_vulkan_set_unified_memory_model was called\n";
+        return -1;
+    }
+    return vk_host_visible_memory_type_rank(property_flags, unified_memory_model != 0);
 }
 
 WEAK int halide_vulkan_device_free(void *user_context, halide_buffer_t *halide_buffer) {
@@ -476,7 +507,7 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
     MemoryRequest request = {0};
     request.size = halide_buffer->size_in_bytes();
     request.properties.usage = MemoryUsage::TransferSrc;
-    request.properties.caching = MemoryCaching::UncachedCoherent;
+    request.properties.caching = MemoryCaching::Cached;  // [CEYX-FORK] vulkan_memory.h note 7
     request.properties.visibility = MemoryVisibility::HostToDevice;
 
     // allocate a new region
@@ -493,9 +524,14 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
         return halide_error_code_internal_error;
     }
 
-    // copy to the (host-visible/coherent) staging buffer
+    // copy to the host-visible staging buffer
     copy_helper.dst = (uint64_t)(stage_host_ptr);
     copy_memory(copy_helper, user_context);
+    error_code = ctx.allocator->flush_host_writes(user_context, staging_region);  // [CEYX-FORK] vulkan_memory.h note 8
+    if (error_code != halide_error_code_success) {
+        ctx.allocator->unmap(user_context, staging_region);
+        return error_code;
+    }
 
     // retrieve the buffer from the region
     VkBuffer *staging_buffer = reinterpret_cast<VkBuffer *>(staging_region->handle);
@@ -725,6 +761,8 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
         error(user_context) << "Vulkan: vk_do_multidimensional_copy failed!\n";
         return error_code;
     }
+    vk_record_host_read_barrier(cmds.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_ACCESS_TRANSFER_WRITE_BIT);  // [CEYX-FORK] header note 10
 
     // end the command buffer
     result = vkEndCommandBuffer(cmds.command_buffer);
@@ -872,7 +910,7 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
 
             // NOTE: We may re-use this buffer so enable both src and dst
             request.properties.usage = MemoryUsage::TransferSrcDst;
-            request.properties.caching = MemoryCaching::UncachedCoherent;
+            request.properties.caching = MemoryCaching::Cached;  // [CEYX-FORK] vulkan_memory.h note 7
             request.properties.visibility = MemoryVisibility::HostToDevice;
 
             // allocate a new region
@@ -889,11 +927,16 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
                 return halide_error_code_copy_to_device_failed;
             }
 
-            // copy to the (host-visible/coherent) staging buffer, then restore the dst pointer
+            // copy to the host-visible staging buffer, then restore the dst pointer
             uint64_t copy_dst_ptr = copy_helper.dst;
             copy_helper.dst = (uint64_t)(stage_host_ptr);
             copy_memory(copy_helper, user_context);
             copy_helper.dst = copy_dst_ptr;
+            error_code = ctx.allocator->flush_host_writes(user_context, staging_region);  // [CEYX-FORK] vulkan_memory.h note 8
+            if (error_code != halide_error_code_success) {
+                ctx.allocator->unmap(user_context, staging_region);
+                return error_code;
+            }
 
             // unmap the pointer
             error_code = ctx.allocator->unmap(user_context, staging_region);
@@ -979,6 +1022,10 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
             error(user_context) << "Vulkan: vk_do_multidimensional_copy failed!\n";
             return error_code;
         }
+        // [CEYX-FORK] header note 10: every arm, since a device-to-device
+        // destination can be host-visible memory (a pool slot) the CPU reads.
+        vk_record_host_read_barrier(cmds.command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    VK_ACCESS_TRANSFER_WRITE_BIT);
 
         // end the command buffer
         result = vkEndCommandBuffer(cmds.command_buffer);

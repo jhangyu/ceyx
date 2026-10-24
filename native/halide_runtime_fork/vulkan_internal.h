@@ -15,6 +15,7 @@
 //   4. Names the runtime uses that older Vulkan headers lack (Ubuntu 22.04
 //      libvulkan-dev is 1.3.204), defined with the Khronos
 //      registry values when the header does not provide them.
+//   5. vk_record_host_read_barrier declared (vulkan.cpp header note 10).
 // =============================================================================
 #define HALIDE_RUNTIME_VULKAN_INTERNAL_IS_CEYX_FORK 1
 
@@ -125,6 +126,11 @@ int vk_create_command_buffer(void *user_context, VulkanMemoryAllocator *allocato
 int vk_destroy_command_buffer(void *user_context, VulkanMemoryAllocator *allocator, VkCommandPool command_pool, VkCommandBuffer command_buffer);
 
 struct ScopedVulkanCommandBufferAndPool;
+
+// [CEYX-FORK] note 5: makes the recorded device writes visible to host reads.
+void vk_record_host_read_barrier(VkCommandBuffer command_buffer,
+                                 VkPipelineStageFlags source_stage,
+                                 VkAccessFlags source_access);
 
 int vk_fill_command_buffer_with_dispatch_call(void *user_context,
                                               VkDevice device,

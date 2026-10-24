@@ -42,6 +42,8 @@
 // definition in the Vulkan runtime (halide_runtime_fork/upstream/vulkan_interface.h).
 extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
 extern "C" bool halide_vulkan_is_initialized();
+// The fork's host-visible memory-type rule (halide_runtime_fork/vulkan.cpp note 11).
+extern "C" int halide_vulkan_host_visible_memory_type_rank(uint32_t property_flags);
 #elif defined(__APPLE__)
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -251,33 +253,28 @@ bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
   return true;
 }
 
-// Device-only: the first DEVICE_LOCAL type allowed by `type_bits`.
-// Host-visible: HOST_VISIBLE is required. Preferred, in order: HOST_CACHED
-// (the CPU reads readback buffers and pool slots; uncached memory makes those
-// reads several times slower), then DEVICE_LOCAL matching the memory model
-// (unified: the GPU's own memory, read at device speed; discrete: system
-// memory reached by DMA, keeping staging out of device-local BAR memory), then
-// HOST_COHERENT (no cache maintenance at the handoffs). A cached type that is
-// not coherent is handled by the handoff calls (HOST MEMORY MODEL,
-// raw_persistent_device_arena.h).
+// Device-only: the first DEVICE_LOCAL type allowed by `type_bits` (the Halide
+// runtime's device-only selection gives the same type).
+// Host-visible: the type allowed by `type_bits` with the best rank under the
+// one host-visible rule, halide_vulkan_host_visible_memory_type_rank
+// (halide_runtime_fork/vulkan_memory.h note 7), which the runtime's staging
+// uses too. A cached type that is not coherent is handled by the handoff
+// calls (HOST MEMORY MODEL, raw_persistent_device_arena.h).
 int32_t find_memory_type(const VkPhysicalDeviceMemoryProperties &properties,
-                         uint32_t type_bits, bool host_visible, bool unified_memory) {
-  const VkMemoryPropertyFlags required =
-      host_visible ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+                         uint32_t type_bits, bool host_visible) {
   int32_t best = -1;
-  int best_score = -1;
+  int best_rank = -1;
   for (uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
     const VkMemoryPropertyFlags flags = properties.memoryTypes[index].propertyFlags;
-    if ((type_bits & (1u << index)) == 0 || (flags & required) != required) continue;
-    const bool device_local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-    const int score =
-        host_visible ? ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 4 : 0) +
-                           (device_local == unified_memory ? 2 : 0) +
-                           ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0 ? 1 : 0)
-                     : 0;
-    if (score > best_score) {
+    if ((type_bits & (1u << index)) == 0) continue;
+    if (!host_visible) {
+      if ((flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) return static_cast<int32_t>(index);
+      continue;
+    }
+    const int rank = halide_vulkan_host_visible_memory_type_rank(flags);
+    if (rank > best_rank) {
       best = static_cast<int32_t>(index);
-      best_score = score;
+      best_rank = rank;
     }
   }
   return best;
@@ -304,8 +301,7 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
   functions.get_buffer_memory_requirements(functions.device, buffer, &requirements);
 
   const int32_t memory_type =
-      find_memory_type(functions.memory_properties, requirements.memoryTypeBits, host_visible,
-                       gpu_capability_record().unified_memory);
+      find_memory_type(functions.memory_properties, requirements.memoryTypeBits, host_visible);
   if (memory_type < 0) {
     functions.destroy_buffer(functions.device, buffer, nullptr);
     return false;
