@@ -3,6 +3,11 @@
 
 Subcommands (each exits 0 = pass, 1 = fail, 77 = declared skip with reason):
 
+The forced-discrete child runs only where DISCRETE_MODE_PLATFORMS says a
+discrete GPU can exist (Windows, Linux). On macOS and Android every gate runs
+the natural child only, and bit-exact, which compares the two children,
+declares a skip (in `all` it is left out).
+
   bit-exact     Decodes the sample corpus in two child processes - natural and
                 with CEYX_GPU_MEMORY_MODEL=discrete - and fails if any output
                 byte differs.
@@ -77,6 +82,10 @@ import sys
 
 SKIP_RC = 77
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
+# User ruling R14 2026-10-24 (TEST_SUITE_90S_CONTRACT.md): only Windows and
+# Linux hosts can have a discrete GPU, so only they run the forced-discrete
+# mode; macOS and Android run the natural (default) mode only.
+DISCRETE_MODE_PLATFORMS = frozenset({"Windows", "Linux"})
 TOLERANCE_MIB_DEFAULT = 16
 REPEATS_DEFAULT = 3
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -372,27 +381,35 @@ def transfer_verdict(bad):
     return 1 if bad else 0
 
 
+def forced_modes(system):
+    """The `forced` flag of every child a gate runs on `system` (a platform.system() name, or "Android")."""
+    return (False, True) if system in DISCRETE_MODE_PLATFORMS else (False,)
+
+
 def gate_bit_exact(args):
+    if len(forced_modes(args.system)) == 1:
+        print(f"GATE bit-exact SKIP: no forced-discrete mode on {args.system} (user ruling R14), nothing to compare")
+        return SKIP_RC
     return judge_bit_exact(run_child(args, "hash", forced=False), run_child(args, "hash", forced=True))
 
 
 def gate_idle_memory(args):
     return idle_verdict([judge_idle_memory(run_child(args, "memory", forced=forced), args.tolerance_mib, forced)
-                         for forced in (False, True)])
+                         for forced in forced_modes(args.system)])
 
 
 def gate_transfer_bytes(args):
     return transfer_verdict(sum(judge_transfer(run_child(args, "transfer", forced=forced), forced,
-                                               lambda payload: payload["files"]) for forced in (False, True)))
+                                               lambda payload: payload["files"]) for forced in forced_modes(args.system)))
 
 
 def gate_all(args):
-    natural, forced = run_child(args, "all", forced=False), run_child(args, "all", forced=True)
-    rcs = [judge_bit_exact(natural, forced),
-           transfer_verdict(sum(judge_transfer(run, is_forced, lambda payload: payload["transfer"])
-                                for run, is_forced in ((natural, False), (forced, True)))),
-           idle_verdict([judge_idle_memory(natural, args.tolerance_mib, False),
-                         judge_idle_memory(forced, args.tolerance_mib, True)])]
+    runs = {forced: run_child(args, "all", forced=forced) for forced in forced_modes(args.system)}
+    rcs = [transfer_verdict(sum(judge_transfer(run, forced, lambda payload: payload["transfer"])
+                                for forced, run in runs.items())),
+           idle_verdict([judge_idle_memory(run, args.tolerance_mib, forced) for forced, run in runs.items()])]
+    if True in runs:
+        rcs.append(judge_bit_exact(runs[False], runs[True]))
     return 1 if any(rc not in (0, SKIP_RC) for rc in rcs) else (SKIP_RC if SKIP_RC in rcs else 0)
 
 
@@ -410,6 +427,7 @@ def main():
     ap.add_argument("--repeats", type=int, default=REPEATS_DEFAULT)
     ap.add_argument("--tolerance-mib", type=float, default=TOLERANCE_MIB_DEFAULT)
     args = ap.parse_args()
+    args.system = platform.system()
     if args.worker:
         sys.exit(worker(args))
     if not args.gate:

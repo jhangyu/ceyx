@@ -403,7 +403,7 @@ endif() # NOT DNG_CROSS_BUILD (test targets)
 # Links the shipped dng_decoder_native .so, so the device runs the same
 # library code the app ships.
 if(ANDROID AND DNG_CROSS_BUILD)
-    # bit-exact and idle-memory child (run_gpu_gates.py judging).
+    # idle-memory and transfer-bytes child (run_gpu_gates.py judging).
     add_executable(gpu_gate_device_driver_android tests/gpu_gate_device_driver.cpp)
     target_include_directories(gpu_gate_device_driver_android PRIVATE ${INC_DIR})
     target_link_libraries(gpu_gate_device_driver_android PRIVATE dng_decoder_native)

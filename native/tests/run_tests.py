@@ -16,7 +16,8 @@ line exactly once, then one `[CASE <group>:<case>]` line per case:
                reclaim tests, the GPU gates, colour identity
   phone        the first authorized adb device (or --adb-serial), the prebuilt
                Android build (android_device_gates.py; a missing or stale build
-               fails and names its build command), one push
+               fails and names its build command), a push of only the files
+               that differ from the device's persistent staging directory
   dart-hermetic, dart-dylib
                the Ceyx plugin's Dart tests (flutter_groups.py)
   tooling      the build/CI tooling's Python tests (run_python_tests.py) and
@@ -111,25 +112,28 @@ SLOWEST_SHOWN = 10
 # Each is one process whose setup (GPU device, library, corpus load) is paid
 # once and shared by every check inside it; a full-resolution decode is one
 # check. Phone cases are named <case>/<mode>. Limits sit about 25% above the
-# times measured on an M3 Ultra after the 2026-10-24 test cleanup.
+# times measured on an M3 Ultra after the 2026-10-24 test cleanup; phone limits
+# about 25% above the slower of a cold (empty Vulkan pipeline cache, right after
+# android_device_gates.py --clean-device) and a warm run on the vivo V2507A.
 CASE_LIMITS = {
     "gpu-decode:ceyx_decode_tests": (26.0, "six decode test sources in one process: 5-7 corpus files each, "
                                            "one full-resolution decode per check"),
     "gpu-decode:decode-matrix": (17.0, "14 sub-cases, one process per sub-case: one full decode + compare each"),
     "gpu-decode:test_stage4_yuv420_output": (7.0, "30+ checks on one GPU device, 0.2-0.6 s each"),
-    "memory:gpu-gates": (5.0, "two processes (natural + forced discrete) x four gates over the decode corpus"),
+    "memory:gpu-gates": (5.0, "one process per memory mode (forced discrete on Windows and Linux only, "
+                              "ruling R14) x the gates over the decode corpus"),
     "memory:test_concurrent_raw_decode_wrapped": (3.5, "4 lanes x 2 files x 2 phases of concurrent RAW decodes"),
     "library:test_raw_render_params": (2.5, "one Adobe SDK DNG parse + decode shared by every colour check"),
     "memory:colour-identity": (2.0, "two processes decoding the same files serially and in parallel"),
     "tooling:python-tests": (4.0, "one interpreter: ci selftest + ~270 pytest tests (slowest 0.23 s) + manifest"),
     "tooling:ci-guards": (4.0, "twelve repo-static guards over the whole tree in one process"),
     "phone:matrix/default": (24.0, "the decode matrix on the device: 6 sub-cases, each a full decode + compare"),
-    "phone:matrix/discrete": (24.0, "the decode matrix on the device in forced-discrete mode"),
-    "phone:bit-exact/both": (10.0, "two driver processes on the device over the gate corpus"),
-    "phone:idle-memory/both": (16.0, "two driver processes measuring device memory after the corpus decodes"),
-    "phone:transfer-bytes/both": (16.0, "two driver processes counting transfer bytes over the routes"),
-    "phone:stage4-oriented/default": (18.0, "one process: Stage1-3 decode once, then 32 orientation checks"),
+    "phone:idle-memory/default": (8.0, "one driver process measuring device memory after the corpus decodes"),
+    "phone:transfer-bytes/default": (11.0, "one driver process counting transfer bytes over the routes"),
+    "phone:stage4-oriented/default": (3.0, "one process: a downscaled Stage1-3 decode once, then 32 orientation checks"),
     "phone:kernels/default": (2.0, "one process: four kernel test sources on the device"),
+    "phone:stage4-yuv420/default": (55.0, "one process: 27 checks on one GPU device; a cold Vulkan pipeline "
+                                          "cache compiles every pipeline on the CPU (~44 s cold, ~24 s warm)"),
 }
 
 REQUIREMENTS = "native/tests/requirements.txt"

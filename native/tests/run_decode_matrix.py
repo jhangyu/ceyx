@@ -610,35 +610,50 @@ def _adb_stage_binaries(
     lossy_local: Path,
     remote_dir: str,
 ) -> None:
-    """Push all required files to Android device in one batch.
-
-    Steps:
-    1. adb shell rm -rf <remote_dir> && mkdir -p <remote_dir>/artifacts <remote_dir>/samples
-    2. adb push test_decode_android -> <remote_dir>/
-    3. adb push shared libs -> <remote_dir>/ (if any)
-    4. adb push lossless.dng -> <remote_dir>/samples/
-    5. adb push lossy.dng -> <remote_dir>/samples/
-    """
-    remote_artifacts = f"{remote_dir}/artifacts"
-    remote_samples = f"{remote_dir}/samples"
+    """Stage test_decode_android, the sidecar .so files and the two DNG
+    samples under <remote_dir> (pushing only what changed, see
+    adb_push_changed), and create <remote_dir>/artifacts."""
     remote_bin = f"{remote_dir}/test_decode_android"
+    _adb_cmd(adb, serial, "shell", f"mkdir -p {shlex.quote(remote_dir + '/artifacts')}")
+    adb_push_changed(adb, serial,
+                     [(test_decode_local, remote_bin)]
+                     + [(lib, f"{remote_dir}/{lib.name}") for lib in shared_libs]
+                     + [(sample, f"{remote_dir}/samples/{sample.name}") for sample in (lossless_local, lossy_local)],
+                     executables=(remote_bin,))
 
-    # Clean and create directories
-    _adb_cmd(adb, serial, "shell",
-             f"rm -rf {shlex.quote(remote_dir)} && "
-             f"mkdir -p {shlex.quote(remote_artifacts)} {shlex.quote(remote_samples)}")
 
-    # Push test binary
-    _adb_cmd(adb, serial, "push", str(test_decode_local), remote_bin)
-    _adb_cmd(adb, serial, "shell", f"chmod 755 {shlex.quote(remote_bin)}")
+def _local_sha256(path: Path) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
-    # Push shared libraries if this build needs any sidecar .so files.
-    for lib in shared_libs:
-        _adb_cmd(adb, serial, "push", str(lib), f"{remote_dir}/{lib.name}")
 
-    # Push DNG samples
-    _adb_cmd(adb, serial, "push", str(lossless_local), f"{remote_samples}/{lossless_local.name}")
-    _adb_cmd(adb, serial, "push", str(lossy_local), f"{remote_samples}/{lossy_local.name}")
+def adb_push_changed(adb: str, serial: str, pairs: list, executables: tuple = ()) -> int:
+    """Push each (local file, remote path) pair whose SHA-256 differs from the
+    file already on the device (or that is absent there), then chmod 755 the
+    `executables` remote paths. The device staging directory persists across
+    runs (user ruling R13 2026-10-24, TEST_SUITE_90S_CONTRACT.md), so an
+    unchanged file is never pushed again. Returns the number of files pushed."""
+    remote_paths = [remote for _local, remote in pairs]
+    if not remote_paths:
+        raise ValueError("adb_push_changed: no files to stage (sha256sum without arguments reads stdin)")
+    # Absent files make sha256sum exit non-zero; they are simply not listed.
+    listing = _adb_cmd(adb, serial, "shell",
+                       "sha256sum " + " ".join(shlex.quote(r) for r in remote_paths) + " 2>/dev/null",
+                       check=False).stdout
+    on_device = {}
+    for line in listing.splitlines():
+        digest, _separator, remote = line.partition("  ")
+        on_device[remote.strip()] = digest
+    changed = [(local, remote) for local, remote in pairs if on_device.get(remote) != _local_sha256(Path(local))]
+    if changed:
+        directories = sorted({os.path.dirname(remote) for _local, remote in changed})
+        _adb_cmd(adb, serial, "shell", "mkdir -p " + " ".join(shlex.quote(d) for d in directories))
+    for local, remote in changed:
+        _adb_cmd(adb, serial, "push", str(local), remote)
+    if executables:
+        _adb_cmd(adb, serial, "shell", "chmod 755 " + " ".join(shlex.quote(e) for e in executables))
+    print(f"[STAGE] pushed {len(changed)} of {len(pairs)} files ({len(pairs) - len(changed)} already staged)")
+    return len(changed)
 
 
 def _build_android_cases(
@@ -1007,11 +1022,10 @@ def _shell_export_prefix(env: dict[str, str]) -> str:
 def _adb_push_extra_binary(
     adb: str, serial: str, local_path: Path, remote_dir: str
 ) -> str:
-    """Push one extra standalone binary into remote_dir, chmod +x, return its
-    remote path."""
+    """Stage one extra standalone binary into remote_dir (only when changed,
+    see adb_push_changed), chmod +x, return its remote path."""
     remote_path = f"{remote_dir}/{local_path.name}"
-    _adb_cmd(adb, serial, "push", str(local_path), remote_path)
-    _adb_cmd(adb, serial, "shell", f"chmod 755 {shlex.quote(remote_path)}")
+    adb_push_changed(adb, serial, [(local_path, remote_path)], executables=(remote_path,))
     return remote_path
 
 

@@ -12,7 +12,8 @@
  *   assert fused == ref byte-for-byte, for o in 1..8.
  *
  * Cases (exactly 4, 8 orientations each = 32/run):
- *   1. full-resolution real DNG decode           kernel=full-resolution Stage4
+ *   1. real DNG decode, SDK-downscaled to about kRealSourceLongEdge on the
+ *      long edge (multi-tile, real content)      kernel=full-resolution Stage4
  *   2. 8x4 synthetic sub-tile (sub-16 case)       kernel=full-resolution Stage4
  *   3. 33x17 synthetic non-tile-aligned           kernel=full-resolution Stage4
  *   4. 1024x768 crop of the real decode -> 8x6   kernel=scaled Stage4
@@ -90,6 +91,9 @@ using std::cout;
 using std::string;
 using std::vector;
 
+// Long edge, in pixels, of the real Stage3 decode (at least this, the SDK
+// picks the nearest safe cell downscale).
+constexpr uint32_t kRealSourceLongEdge = 1024;
 // Source extent of the "thumb" case: a centred crop of the real decode.
 constexpr int kThumbSourceWidth = 1024;
 constexpr int kThumbSourceHeight = 768;
@@ -522,8 +526,13 @@ int main(int argc, char** argv) {
     // (the real camera colour profile every case uses).
     // -----------------------------------------------------------------
     dng_host host;
-    host.SetPreferredSize(0);
-    host.SetMinimumSize(0);
+    // The SDK's own downscaled interpolation (dng_mosaic_info::DownScale)
+    // builds a Stage3 of about kRealSourceLongEdge pixels on the long edge:
+    // the CPU preamble and the CPU reference stay small on every platform,
+    // and the source keeps real camera content (user ruling R12 2026-10-24,
+    // TEST_SUITE_90S_CONTRACT.md: no CPU orientation of full-size frames).
+    host.SetPreferredSize(kRealSourceLongEdge);
+    host.SetMinimumSize(kRealSourceLongEdge);
     host.SetMaximumSize(0);
     AutoPtr<dng_negative> negative;
     try {
@@ -555,13 +564,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // The render size = the downscaled Stage3 crop, so Stage4 does not resample.
+    const dng_rect cropArea = negative->DefaultCropArea();
     dng_render renderer(host, *negative);
-    renderer.SetMaximumSize(std::max(negative->DefaultCropSizeH().As_real64(),
-                                     negative->DefaultCropSizeV().As_real64()));
+    renderer.SetMaximumSize(static_cast<uint32_t>(std::max(cropArea.W(), cropArea.H())));
     renderer.SetFinalPixelType(ttByte);
     renderer.SetFinalSpace(dng_space_sRGB::Get());
 
-    const dng_rect cropArea = negative->DefaultCropArea();
     uint32_t out_w = 0, out_h = 0;
     dng_render_stage4_output_size(*negative, renderer, out_w, out_h);
     if (out_w != static_cast<uint32_t>(cropArea.W()) ||

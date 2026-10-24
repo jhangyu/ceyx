@@ -1,14 +1,12 @@
-// gpu_gate_device_driver.cpp - on-device child for the bit-exact, transfer-bytes
-// and idle-memory gates of native/tests/run_gpu_gates.py, for hosts that have no
+// gpu_gate_device_driver.cpp - on-device child for the transfer-bytes and
+// idle-memory gates of native/tests/run_gpu_gates.py, for hosts that have no
 // Python (Android). android_device_gates.py runs it over adb and hands its
 // WORKER_JSON line to the judging code of run_gpu_gates.py, so the judging
-// rules live in one place.
+// rules live in one place. Android has no forced-discrete mode (user ruling
+// R14 2026-10-24), so the bit-exact gate, which compares the two modes, has
+// no on-device child.
 //
 // Usage:
-//   gpu_gate_device_driver hash <out_dir> <file>...
-//       Decodes each file through the production C ABI and writes the output
-//       bytes to <out_dir>/output_<index>.rgba (the runner hashes them on the
-//       device). JSON: {"files": {path: {"rc": rc, "output": path_or_null}}}
 //   gpu_gate_device_driver memory <repeats> <file>...
 //       Device memory in use once the GPU device exists, before the first
 //       decode, after <repeats> passes
@@ -109,31 +107,6 @@ class DeviceMemoryInUse {
 
   const char *unavailable_ = nullptr;
 };
-
-int run_hash(const std::string &out_dir, int file_count, char **files) {
-  std::string json = "{\"files\": {";
-  std::vector<uint8_t> output;
-  for (int index = 0; index < file_count; ++index) {
-    const int32_t rc = decode_file(files[index], output);
-    std::string written = "null";
-    if (rc == 0) {
-      const std::string path = out_dir + "/output_" + std::to_string(index) + ".rgba";
-      FILE *file = std::fopen(path.c_str(), "wb");
-      const bool ok = file != nullptr &&
-                      std::fwrite(output.data(), 1, output.size(), file) == output.size();
-      if (file != nullptr) std::fclose(file);
-      if (!ok) {
-        std::fprintf(stderr, "write failed %s\n", path.c_str());
-        return 1;
-      }
-      written = json_string(path);
-    }
-    json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " +
-            std::to_string(rc) + ", \"output\": " + written + "}";
-  }
-  std::printf("WORKER_JSON=%s}}\n", json.c_str());
-  return 0;
-}
 
 // The driver reports freed GPU memory asynchronously (measured on Mali:
 // 844 MiB right after the release, 18.5 MiB two seconds later), so the
@@ -246,15 +219,13 @@ int run_memory(int repeats, int file_count, char **files) {
 int main(int argc, char **argv) {
   if (argc < 3) {
     std::fprintf(stderr,
-                 "usage: %s hash <out_dir> <file>... | memory <repeats> <file>... | transfer <file>...\n",
+                 "usage: %s memory <repeats> <file>... | transfer <file>...\n",
                  argv[0]);
     return 2;
   }
   const std::string mode = argv[1];
   int rc = 2;
-  if (mode == "hash") {
-    rc = run_hash(argv[2], argc - 3, argv + 3);
-  } else if (mode == "memory") {
+  if (mode == "memory") {
     rc = run_memory(std::atoi(argv[2]), argc - 3, argv + 3);
   } else if (mode == "transfer") {
     rc = run_transfer(argc - 2, argv + 2);
