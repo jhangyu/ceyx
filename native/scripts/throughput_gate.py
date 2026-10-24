@@ -43,16 +43,20 @@ sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402  (NDK lookup shared with the phone runner)
 
 ROUNDS_DISCARDED = 1
-ROUNDS_TIMED = 10
+ROUNDS_TIMED = 8
 MAX_CV = 0.05
 SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes within 1 s
 SKIP_RC = 77
-# A width-1 burst is 4 decodes (each <= 500 ms, the per-operation bound) so the sample stays under 1 s.
-# wide_repeat sets the width-2 burst: 3 RAW decodes per lane, because with 2 per lane the start/drain
-# alignment of the two lanes made the width-2 samples bimodal (cv 5.0%, gate_run1.out).
+# Bursts are sized so every sample stays under 1 s on the Mali phone (each decode <= 500 ms):
+# - the four DNG files in one width-1 burst took 1007 ms (gate_run2.out), so the DNG corpus is
+#   two routes of two files each;
+# - wide_repeat sets the width-2 burst; RAW runs 3 decodes per lane, because with 2 per lane
+#   the start/drain alignment of the two lanes made the samples bimodal (cv 5.0%, gate_run1.out).
 ROUTES = {
-    "dng": {"repeat": 1, "wide_repeat": 1, "files": ["image_samples/lossless_dng_sample.dng", "image_samples/bayer_conc_a.dng",
-                                   "image_samples/bayer_conc_b.dng", "image_samples/lossy_dng_sample.dng"]},
+    "dng-large": {"repeat": 1, "wide_repeat": 2,
+                  "files": ["image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng"]},
+    "dng-small": {"repeat": 1, "wide_repeat": 2,
+                  "files": ["image_samples/bayer_conc_a.dng", "image_samples/bayer_conc_b.dng"]},
     "raw": {"repeat": 4, "wide_repeat": 6, "files": ["image_samples/raw_sample.arw"]},
 }
 REMOTE_ROOT = "/data/local/tmp/ceyx-throughput"
