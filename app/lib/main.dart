@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -42,7 +43,11 @@ class DngHomePage extends StatefulWidget {
 class _DngHomePageState extends State<DngHomePage> {
   final DngDecoderService _decoder = DngDecoderService();
 
-  DngImage? _image;
+  // The full-resolution frame: decoded on the GPU straight into this native
+  // display surface (no host copy). Created on the first decode, reused after.
+  CeyxDisplaySurface? _surface;
+  bool _hasFrame = false;
+  final GlobalKey _frameKey = GlobalKey();
   Uint8List? _previewBytes;
   bool _showingPreview = false;
   String? _filePath;
@@ -52,9 +57,8 @@ class _DngHomePageState extends State<DngHomePage> {
   // the image-area overlay or the Open-file button.
   bool _saving = false;
 
-  // Timing info
-  double _decodeMs = 0;
-  double _processMs = 0;
+  // Wall time of the last decode into the surface, including present.
+  int _totalMs = 0;
 
   @override
   void initState() {
@@ -71,7 +75,7 @@ class _DngHomePageState extends State<DngHomePage> {
 
   @override
   void dispose() {
-    _image?.releaseToPool();
+    _surface?.dispose();
     super.dispose();
   }
 
@@ -126,12 +130,10 @@ class _DngHomePageState extends State<DngHomePage> {
     final path = result.files.single.path;
     if (path == null) return;
 
-    // The previous frame's pool slot goes back before the next decode starts.
-    _image?.releaseToPool();
     setState(() {
       _decoding = true;
       _error = null;
-      _image = null;
+      _hasFrame = false;
       _previewBytes = null;
       _showingPreview = false;
       _filePath = path;
@@ -162,17 +164,15 @@ class _DngHomePageState extends State<DngHomePage> {
       // Use Future.microtask or Future.delayed to allow the UI to render the preview first
       await Future.delayed(const Duration(milliseconds: 16));
 
-      // Pool worker decode: the pixels land in a native pool slot and only an
-      // address crosses the isolate boundary (no Dart-heap copy).
-      final image = await CeyxDecodePool.shared.decode(path);
-      if (!mounted) {
-        image.releaseToPool();
-        return;
-      }
+      // GPU decode straight into the display surface: the pixels never
+      // leave GPU memory.
+      final stopwatch = Stopwatch()..start();
+      final surface = _surface ??= await CeyxDisplaySurface.create(1, 1);
+      await surface.decodeFile(path);
+      if (!mounted) return;
       setState(() {
-        _image = image;
-        _decodeMs = image.decodeMs;
-        _processMs = image.processMs;
+        _hasFrame = true;
+        _totalMs = stopwatch.elapsedMilliseconds;
         _decoding = false;
         _showingPreview = false;
       });
@@ -194,14 +194,18 @@ class _DngHomePageState extends State<DngHomePage> {
   }
 
   Future<void> _saveScreenshot() async {
-    if (_image == null) return;
+    if (!_hasFrame) return;
 
     // Use _saving (not _decoding) so the full-image display stays visible
     // and the Open-file button is not disabled during the save operation.
     setState(() => _saving = true);
     try {
-      final uiImage = await dngImageToUiImage(_image!);
+      // The shown frame at the surface's own resolution.
+      final boundary =
+          _frameKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final ui.Image uiImage = await boundary.toImage();
       final byteData = await uiImage.toByteData(format: ui.ImageByteFormat.png);
+      uiImage.dispose();
       if (byteData != null) {
         final bytes = byteData.buffer.asUint8List();
         final dir = await getApplicationDocumentsDirectory();
@@ -233,7 +237,7 @@ class _DngHomePageState extends State<DngHomePage> {
         title: const Text('DNG Processor'),
         centerTitle: true,
         actions: [
-          if (_image != null)
+          if (_hasFrame)
             IconButton(
               icon: const Icon(Icons.save_alt),
               tooltip: 'Save Screenshot',
@@ -281,28 +285,16 @@ class _DngHomePageState extends State<DngHomePage> {
               overflow: TextOverflow.ellipsis,
             ),
           ),
-          if (_image != null) ...[
+          if (_hasFrame) ...[
             const SizedBox(width: 16),
             // Image dimensions
             _infoChip(
               Icons.photo_size_select_actual,
-              '${_image!.width}×${_image!.height}',
+              '${_surface!.width}×${_surface!.height}',
             ),
-            const SizedBox(width: 8),
-            // Decode time
-            _infoChip(
-              Icons.timer_outlined,
-              'Decode: ${_decodeMs.toStringAsFixed(0)}ms',
-            ),
-            const SizedBox(width: 8),
-            // Halide time
-            _infoChip(Icons.bolt, 'Halide: ${_processMs.toStringAsFixed(0)}ms'),
             const SizedBox(width: 8),
             // Total time
-            _infoChip(
-              Icons.schedule,
-              'Total: ${_image!.totalMs.toStringAsFixed(0)}ms',
-            ),
+            _infoChip(Icons.schedule, 'Total: ${_totalMs}ms'),
           ],
         ],
       ),
@@ -418,12 +410,16 @@ class _DngHomePageState extends State<DngHomePage> {
           ),
         ),
       );
-    } else if (_image != null) {
+    } else if (_hasFrame) {
       content = InteractiveViewer(
         key: const ValueKey('full_image'),
         maxScale: 10.0,
         child: Center(
-          child: DngImageWidget(dngImage: _image!, fit: BoxFit.contain),
+          child: CeyxDisplaySurfaceView(
+            surface: _surface!,
+            frameKey: _frameKey,
+            filterQuality: FilterQuality.medium,
+          ),
         ),
       );
     } else {

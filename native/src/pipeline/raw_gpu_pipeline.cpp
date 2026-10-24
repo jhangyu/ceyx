@@ -140,7 +140,8 @@ bool extentWithinCeiling(uint64_t width, uint64_t height, const char* what) {
 // refusal actionable rather than merely safe.
 RawErrorCode makeRgbaCheckout(RawPipelineResult& out, size_t bytes,
                               std::optional<RgbaCheckoutGuard>* guard,
-                              uint32_t out_w, uint32_t out_h) {
+                              uint32_t out_w, uint32_t out_h,
+                              const Stage4DeviceFrameConsumer* device_frame_consumer) {
     // Publish the real extent FIRST, so every exit carries it — including the
     // kRawErrDstTooSmall early return below.
     //
@@ -160,6 +161,18 @@ RawErrorCode makeRgbaCheckout(RawPipelineResult& out, size_t bytes,
     out.width = out_w;
     out.height = out_h;
 
+    // A device-frame consumer (the display surface) is the destination: no
+    // caller memory; the Stage4 runner checks the consumer's extent.
+    if (device_frame_consumer != nullptr) {
+        if (out.caller_dst) {
+            std::fprintf(stderr,
+                         "[RawPipeline] caller buffer and device-frame consumer "
+                         "both given; exactly one destination is allowed\n");
+            return kRawErrAllocationFailed;
+        }
+        guard->emplace(nullptr, bytes);
+        return kRawSuccess;
+    }
     if (out.caller_dst) {
         if (out.caller_dst_capacity < bytes) {
             std::fprintf(stderr,
@@ -427,7 +440,8 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
     // against -- the caller's buffer was sized against the (oriented) probe.
     std::optional<RgbaCheckoutGuard> rgba;
     if (const RawErrorCode grc =
-            makeRgbaCheckout(out, rgba_bytes, &rgba, oriented_w, oriented_h);
+            makeRgbaCheckout(out, rgba_bytes, &rgba, oriented_w, oriented_h,
+                             develop.device_frame_consumer);
         grc != kRawSuccess) {
         return grc;
     }
@@ -449,7 +463,8 @@ RawErrorCode runSharedStage4Tail(const RawGpuInput& input,
                                             arena,
                                             fused_mosaic_source,
                                             develop.output_format,
-                                            fused_linear_rgb_source)) {
+                                            fused_linear_rgb_source,
+                                            develop.device_frame_consumer)) {
         return kRawErrKernelFailed;
     }
 
@@ -642,7 +657,8 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // against -- the caller's buffer was sized against the (oriented) probe.
     std::optional<RgbaCheckoutGuard> rgba;
     if (const RawErrorCode grc =
-            makeRgbaCheckout(out, rgba_bytes, &rgba, oriented_w, oriented_h);
+            makeRgbaCheckout(out, rgba_bytes, &rgba, oriented_w, oriented_h,
+                             develop.device_frame_consumer);
         grc != kRawSuccess) {
         return grc;
     }
@@ -689,7 +705,9 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
                                             // format, threaded through to the
                                             // one place that chooses which AOT
                                             // entry to dispatch.
-                                            develop.output_format)) {
+                                            develop.output_format,
+                                            /*fused_linear_rgb_source=*/nullptr,
+                                            develop.device_frame_consumer)) {
         return kRawErrKernelFailed;
     }
 
@@ -1270,15 +1288,15 @@ RawErrorCode decodeFileImpl(const char* file_path,
     // orientation historically, caller_destination_is_page_aligned this
     // round) with no structural guard between them; this assert is that
     // guard.
-    static_assert(sizeof(RawDevelopParams) == 40 &&
-                      offsetof(RawDevelopParams, output_format) == 36,
+    static_assert(sizeof(RawDevelopParams) == 48 &&
+                      offsetof(RawDevelopParams, device_frame_consumer) == 40,
                   "RawDevelopParams changed size or its last field moved: a "
                   "field was added, removed, or reordered. Update the "
                   "caller-knob restoration list at raw_gpu_pipeline.cpp "
                   "(this block) to include the new field, then update both "
                   "the sizeof literal and the offsetof literal above. A "
                   "same-size field appended after the CURRENT last field "
-                  "(output_format) would land in tail padding and stay silent "
+                  "(device_frame_consumer) would land in tail padding and stay silent "
                   "under the sizeof check alone -- that is exactly the failure "
                   "this offsetof check closes.");
     effective.max_output_long_edge = develop.max_output_long_edge;
@@ -1292,6 +1310,8 @@ RawErrorCode decodeFileImpl(const char* file_path,
     // otherwise reset it to rgba8 and every yuv420 request through this entry
     // would silently decode rgba8 into a 1.5 B/px-sized destination.
     effective.output_format = develop.output_format;
+    // The display-surface destination is a caller knob too.
+    effective.device_frame_consumer = develop.device_frame_consumer;
     if (build_rc != kRawSuccess) {
         std::fprintf(stderr, "[RawPipeline] contract FAIL (%s: %s)\n",
                      raw_error_name(build_rc), reason);

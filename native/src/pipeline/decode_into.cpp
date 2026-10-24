@@ -174,7 +174,8 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  int32_t exif_orientation,
                                  bool destination_is_page_aligned,
                                  int32_t output_format,
-                                 DngResult *result) {
+                                 DngResult *result,
+                                 const Stage4DeviceFrameConsumer *device_frame_consumer) {
   // Admission, both routes: reserve the device footprint of the probed output
   // extent first (waits while the device memory budget is full), then the DNG
   // route takes its decode slot inside dng_pipeline and the RAW route takes
@@ -201,13 +202,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     DngPipelineResult pipeline;
     if (!dng_pipeline_decode_to_rgb_into_oriented(
             file_path, max_dim, dst, dst_capacity, exif_orientation,
-            pipeline, output_format)) {
+            pipeline, output_format, device_frame_consumer)) {
       result->error_code = pipeline.error_code;
       result->decode_ms = pipeline.decode_ms;
       result->process_ms = pipeline.process_ms;
       return;
     }
-    if (!pipeline.rgba_ptr) {
+    if (!pipeline.rgba_ptr && device_frame_consumer == nullptr) {
       // fuse_rgba_output=false leaves RGB8 in the buffer, which is not the
       // layout this entry advertises. Refuse loudly rather than hand back
       // pixels in a shape the caller will misread.
@@ -246,6 +247,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // it reaches the three Stage-4 call sites and, through them, the one place
   // that chooses which AOT entry to dispatch.
   develop.output_format = output_format;
+  develop.device_frame_consumer = device_frame_consumer;
 
   RawPipelineResult out;
   const RawErrorCode rc =
@@ -328,6 +330,33 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
                        /*exif_orientation=*/1, destination_is_page_aligned,
                        /*output_format=*/kCeyxOutputFormatRgba8, result);
   return result;
+}
+
+// Blocker B-1 fix (round reviewer): §1.6 promises -402/-403 out of the fused
+// oriented path, but every runner refusal site returns a lossy `bool`, so the
+// caller only ever sees the generic code the pipeline layer already reports
+// (e.g. kDngErrStage4Failed / kRawErrKernelFailed). dngRenderStage4LastFailureReason()
+// (dng_render_params.h) is the per-call-thread-local channel the bridge owner
+// added to recover the reason: valid to read ONLY directly after a runner/
+// pipeline call returned failure, and always kNone after a success.
+//
+// CRITICAL: kNone on failure is LEGITIMATE (bad args, scratch allocation, a
+// non-orientation SDK refusal) — the existing generic error_code must be kept
+// as-is in that case. Mapping kNone to -402/-403 would re-introduce exactly
+// the over-claiming bug this channel exists to prevent.
+void mapStage4FailureReason(DngResult *result) {
+  if (result->error_code == 0) return;   // success: nothing to override
+  switch (dngRenderStage4LastFailureReason()) {
+    case Stage4FailureReason::kOverlap:
+      result->error_code = kCeyxOrientErrOverlap;   // -402
+      return;
+    case Stage4FailureReason::kKernel:
+      result->error_code = kCeyxOrientErrKernel;    // -403
+      return;
+    case Stage4FailureReason::kNone:
+    default:
+      return;   // keep the existing generic code
+  }
 }
 
 }  // namespace ceyx

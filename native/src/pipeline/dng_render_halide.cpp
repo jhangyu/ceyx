@@ -962,14 +962,33 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
 // declared before the arena binding, so the binding detaches first; the slot
 // binding is dropped in the destructor body, before any Buffer destructs (a
 // Buffer must never see a device handle it does not own).
+//
+// A device-frame consumer (the display surface) replaces the caller memory:
+// the kernel writes the device output (the lane's destination region, or a
+// Halide allocation) in the consumer's pixel order on every device, and the
+// consumer's one GPU copy takes it. No host memory is involved.
 class Stage4Destination {
  public:
     Stage4Destination(uint8_t* caller, int32_t output_format, int width, int height,
-                      ceyx::RawPersistentDeviceArena* arena)
-        : caller_(caller), yuv420_(output_format == 1) {
+                      ceyx::RawPersistentDeviceArena* arena,
+                      const Stage4DeviceFrameConsumer* consumer)
+        : caller_(caller), yuv420_(output_format == 1), consumer_(consumer) {
         const int64_t byte_count = ceyx::output_format_byte_count(output_format, width, height);
         if (byte_count <= 0) return;
         byte_count_ = static_cast<size_t>(byte_count);
+        if (consumer_ != nullptr) {
+            if (yuv420_ || caller != nullptr || consumer_->take_frame == nullptr ||
+                consumer_->width != width || consumer_->height != height) {
+                fprintf(stderr,
+                        "[Stage4] device-frame consumer refused: wants %dx%d rgba8 with no "
+                        "caller memory, decode is %dx%d format %d\n",
+                        consumer_->width, consumer_->height, width, height, output_format);
+                return;
+            }
+            output_blue_first_ = consumer_->output_blue_first != 0 ? 1 : 0;
+            ready_ = bind_device_output(arena, width, height);
+            return;
+        }
         ceyx::GpuHostAllocation found{};
         size_t offset = 1;
         uint8_t* slot = caller;
@@ -985,17 +1004,9 @@ class Stage4Destination {
             return;
         }
         slot_is_bound_ = true;
-        if (!ceyx::gpu_capability_record().unified_memory) {
-            uses_device_output_ = true;
-            device_output_ = frame_view(nullptr, width, height);
-            device_output_binding_.emplace(arena, device_output_.raw_buffer(),
-                                           ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
-                                           byte_count_);
-            // No lane arena: Halide allocates the device output for this decode.
-            if (!*device_output_binding_ &&
-                device_output_.device_malloc(dng_halide_gpu_device_interface()) != 0) {
-                return;
-            }
+        if (!ceyx::gpu_capability_record().unified_memory &&
+            !bind_device_output(arena, width, height)) {
+            return;
         }
         ready_ = !yuv420_ || crop_planes(width, height);
     }
@@ -1003,6 +1014,9 @@ class Stage4Destination {
     ~Stage4Destination() {
         if (slot_is_bound_ && !gpu_work_retired_) {
             (void)halide_device_sync(nullptr, slot_view_.raw_buffer());
+        }
+        if (consumer_ != nullptr && uses_device_output_ && !gpu_work_retired_) {
+            (void)halide_device_sync(nullptr, device_output_.raw_buffer());
         }
         for (Buffer<uint8_t>& plane : planes_) {
             (void)halide_device_release_crop(nullptr, plane.raw_buffer());
@@ -1037,12 +1051,29 @@ class Stage4Destination {
 
     // True when the kernel wrote the caller's own pages.
     bool kernel_writes_caller_pages() const {
-        return !uses_device_output_ && temporary_.host == nullptr;
+        return consumer_ == nullptr && !uses_device_output_ && temporary_.host == nullptr;
     }
 
+    // True when delivery copies the frame towards host-visible caller memory
+    // (the copy the device-to-host bracket times).
+    bool delivery_copies_to_caller() const {
+        return consumer_ == nullptr && !kernel_writes_caller_pages();
+    }
+
+    // The rgba8 kernels' pixel-order input (stage4_rgba8_channel).
+    int32_t output_blue_first() const { return output_blue_first_; }
+
     // After a successful kernel: the copy into the slot (discrete), the wait
-    // for the GPU, and the memcpy into non-slot caller memory. 0 on success.
+    // for the GPU, and the memcpy into non-slot caller memory; or the
+    // consumer's GPU copy. 0 on success.
     int deliver() {
+        if (consumer_ != nullptr) {
+            const int32_t take_rc =
+                consumer_->take_frame(consumer_->context, device_output_.raw_buffer());
+            if (take_rc != 0) return take_rc;
+            gpu_work_retired_ = true;
+            return 0;
+        }
         if (uses_device_output_) {
             const int copy_rc = ceyx::raw_device_arena_copy(device_output_.raw_buffer(),
                                                              slot_view_.raw_buffer());
@@ -1086,6 +1117,18 @@ class Stage4Destination {
         return uses_device_output_ ? device_output_.raw_buffer() : slot_view_.raw_buffer();
     }
 
+    // The frame in device memory: the lane's destination region, or (no lane
+    // arena) a Halide allocation for this decode.
+    bool bind_device_output(ceyx::RawPersistentDeviceArena* arena, int width, int height) {
+        uses_device_output_ = true;
+        device_output_ = frame_view(nullptr, width, height);
+        device_output_binding_.emplace(arena, device_output_.raw_buffer(),
+                                       ceyx::RawDeviceArenaRegion::kDestinationRgba8Region,
+                                       byte_count_);
+        return *device_output_binding_ ||
+               device_output_.device_malloc(dng_halide_gpu_device_interface()) == 0;
+    }
+
     // Three plane views sharing the block's device memory at the layout's
     // byte offsets. halide_device_crop derives the byte offset from the
     // dimension minima ((plane min - block min) * block stride, summed over
@@ -1109,6 +1152,8 @@ class Stage4Destination {
 
     uint8_t* caller_ = nullptr;
     bool yuv420_ = false;
+    const Stage4DeviceFrameConsumer* consumer_ = nullptr;
+    int32_t output_blue_first_ = 0;
     size_t byte_count_ = 0;
     ceyx::GpuHostAllocation temporary_{};
     Buffer<uint8_t> slot_view_;
@@ -1148,7 +1193,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          ceyx::RawPersistentDeviceArena* persistent_device_arena,
                                          const FusedMosaicSource* fused_mosaic_source,
                                          int32_t output_format,
-                                         const FusedLinearRgbSource* fused_linear_rgb_source) {
+                                         const FusedLinearRgbSource* fused_linear_rgb_source,
+                                         const Stage4DeviceFrameConsumer* device_frame_consumer) {
     // Plan section 1.6: reset before any validation or early return, so a
     // direct caller of this runner sees kNone rather than a reason inherited
     // from an earlier call on this thread.
@@ -1191,7 +1237,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         fused_mosaic_source ? 2 : fused_linear_rgb_source ? 1 : 3;
     if (!stage3_device_buf ||
         stage3_device_buf->dimensions < minimum_source_dimensions ||
-        !dst || dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) {
+        // Exactly one destination: caller memory or a device-frame consumer.
+        (dst == nullptr) == (device_frame_consumer == nullptr) || dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) {
         return false;
     }
     if (fused_mosaic_source && !fused_mosaic_source->black_values) {
@@ -1251,7 +1298,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // hole: with no host mirror there is no host memory for dst to alias, so
     // there is nothing to refuse. A G-8 overlap proof therefore passes a
     // host-backed source (the OpcodeList3 host step's shape).
-    if (stage3_device_buf->host != nullptr) {
+    if (stage3_device_buf->host != nullptr && dst != nullptr) {
         const uint8_t* s = stage3_device_buf->host;
         const size_t src_bytes = stage3_device_buf->size_in_bytes();
         // The destination extent this check reasons about is FORMAT-
@@ -1500,13 +1547,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // dim(0).set_stride(1) asserts on the kernel side.
     (void)ctx;
     Stage4Destination destination(dst, output_format, out_w_oriented, out_h_oriented,
-                                  persistent_device_arena);
+                                  persistent_device_arena, device_frame_consumer);
     if (!destination.ready()) {
         fprintf(stderr, "[Stage4] destination could not be bound\n");
         g_stage4_failure_reason = Stage4FailureReason::kKernel;
         return false;
     }
     halide_buffer_t* rgba_kernel_output = destination.kernel_output();
+    const int32_t output_blue_first = destination.output_blue_first();
     Buffer<uint8_t>& y_plane_buf = destination.plane(0);
     Buffer<uint8_t>& cb_plane_buf = destination.plane(1);
     Buffer<uint8_t>& cr_plane_buf = destination.plane(2);
@@ -1836,7 +1884,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  rgba_kernel_output)
+                                  output_blue_first, rgba_kernel_output)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
               &src_flat,
@@ -1870,7 +1918,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              rgba_kernel_output)
+              output_blue_first, rgba_kernel_output)
         : fused_mosaic_source
         ? raw_bayer_fused_render(&src_flat,
                                  fused_mosaic_source->red_x,
@@ -1907,7 +1955,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  params.look_val_div,
                                  params.look_has_table,
                                  params.look_has_encoding,
-                                 rgba_kernel_output)
+                                 output_blue_first, rgba_kernel_output)
         // Scaled RGBA8: same geometry as the scaled yuv420 arm above.
         : scaled
         ? dng_render_stage4_split_scaled(
@@ -1946,7 +1994,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              rgba_kernel_output)
+              output_blue_first, rgba_kernel_output)
         : dng_render_stage4_split(
         &src_flat,
         sw,
@@ -1983,7 +2031,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         params.look_val_div,
         params.look_has_table,
         params.look_has_encoding,
-        rgba_kernel_output);
+        output_blue_first, rgba_kernel_output);
     auto t2_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
 #else
@@ -2251,7 +2299,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  rgba_kernel_output)
+                                  output_blue_first, rgba_kernel_output)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
               src_buf.raw_buffer(),
@@ -2285,7 +2333,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              rgba_kernel_output)
+              output_blue_first, rgba_kernel_output)
         : fused_mosaic_source
         ? raw_bayer_fused_render(src_buf.raw_buffer(),
                                          fused_mosaic_source->red_x,
@@ -2322,7 +2370,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         rgba_kernel_output)
+                                         output_blue_first, rgba_kernel_output)
         : scaled
         ? dng_render_stage4_scaled_preavg(src_buf.raw_buffer(),
                                          src_scale,
@@ -2358,7 +2406,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         rgba_kernel_output)
+                                         output_blue_first, rgba_kernel_output)
         : dng_render_stage4(src_buf.raw_buffer(),
                                          src_scale,
                                          // Six affine coefficients
@@ -2388,7 +2436,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         rgba_kernel_output);
+                                         output_blue_first, rgba_kernel_output);
 #endif
     // Test-only, disarmed in every production configuration.
     // Placed HERE — after the dispatch above has already committed a Metal
@@ -2413,7 +2461,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // a discrete device). The device-to-host bracket covers the copies only,
     // never a bare wait.
     {
-        const bool copies = !destination.kernel_writes_caller_pages();
+        const bool copies = destination.delivery_copies_to_caller();
         const double copy_t0 = nowMsForDeviceToHostCopyBracket();
         const int deliver_rc = destination.deliver();
         if (copies) {
@@ -2531,7 +2579,8 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               uint32_t& out_w,
                                               uint32_t& out_h,
                                               int32_t exif_orientation,
-                                              int32_t output_format) {
+                                              int32_t output_format,
+                                              const Stage4DeviceFrameConsumer* device_frame_consumer) {
     if (!stage3_device_buf) {
         return false;
     }
@@ -2553,7 +2602,9 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         return false;
     }
     const size_t needed = static_cast<size_t>(needed_signed);
-    if (out_rgb_size < needed || !out_rgb_ptr) {
+    if (device_frame_consumer != nullptr) {
+        out_rgb_ptr = nullptr;  // the consumer is the destination
+    } else if (out_rgb_size < needed || !out_rgb_ptr) {
         return false;
     }
 
@@ -2572,7 +2623,8 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         // The lane arena serves the destination region on a discrete device;
         // no fused source on the DNG route.
         ceyx::raw_persistent_device_arena_for_current_lane(),
-        /*fused_mosaic_source=*/nullptr, output_format);
+        /*fused_mosaic_source=*/nullptr, output_format,
+        /*fused_linear_rgb_source=*/nullptr, device_frame_consumer);
     if (ok && ceyx_orientation_transposes_inline(exif_orientation)) {
         // Plan section 1.3: report the ORIENTED extent back to the caller.
         std::swap(out_w, out_h);
@@ -2589,7 +2641,8 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
                                             uint32_t& out_w,
                                             uint32_t& out_h,
                                             int32_t exif_orientation,
-                                            int32_t output_format) {
+                                            int32_t output_format,
+                                            const Stage4DeviceFrameConsumer* device_frame_consumer) {
     dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
     if (!stage3 || stage3->Planes() < 3 || stage3->PixelType() != ttShort ||
@@ -2633,5 +2686,6 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
     return render_stage4_halide_from_device_buffer(
         host, negative, renderer, source.raw_buffer(),
         1.0f / static_cast<float>(stage3->PixelRange()), config,
-        out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format);
+        out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format,
+        device_frame_consumer);
 }

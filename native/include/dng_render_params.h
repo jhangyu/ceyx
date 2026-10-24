@@ -174,6 +174,23 @@ struct FusedLinearRgbSource {
     int32_t src_row_stride_elements = 0;   // decoder pitch in U16 ELEMENTS
 };
 
+// A destination that takes the finished RGBA8 frame as a GPU device buffer
+// instead of host memory: the display surface (decode_into.cpp hands one to
+// the routes). The runner renders into a device buffer of width x height in
+// the consumer's pixel order and passes it to take_frame, which copies it on
+// the GPU. Declared here and implemented by the decode layer, so the Stage4
+// runner links without the display code (test executables compile the runner
+// without it). rgba8 only.
+struct Stage4DeviceFrameConsumer {
+    int32_t width = 0;               // the ORIENTED extent the consumer accepts
+    int32_t height = 0;
+    int32_t output_blue_first = 0;   // 0 = RGBA bytes, non-zero = BGRA bytes
+    void* context = nullptr;
+    // Takes the frame: uint8, interleaved x/y/c (stride 4, width*4, 1), device
+    // side current, a whole device allocation. Returns 0 when taken.
+    int32_t (*take_frame)(void* context, halide_buffer_t* rgba_device_frame) = nullptr;
+};
+
 // THE shared Stage4 core, the only Stage4 runner: every route (DNG and RAW)
 // hands it a device-resident (or host-backed, uploaded) source.
 bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
@@ -233,7 +250,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         // FusedLinearRgbSource). nullptr keeps
                                         // every existing caller bit-identical.
                                         const FusedLinearRgbSource*
-                                            fused_linear_rgb_source = nullptr);
+                                            fused_linear_rgb_source = nullptr,
+                                        // Non-null: the frame goes to this
+                                        // consumer as a device buffer instead
+                                        // of into `dst`, which must then be
+                                        // nullptr (Stage4DeviceFrameConsumer).
+                                        const Stage4DeviceFrameConsumer*
+                                            device_frame_consumer = nullptr);
 
 // Device->host copy bracket. Written only by
 // dng_render_halide.cpp's runRenderStage4HalideAotFromDevice, which is the

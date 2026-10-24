@@ -57,32 +57,9 @@ CEYX_FFI_EXPORT int32_t ceyx_probe_output_size(const char *file_path,
 
 }  // extern "C"
 
-// Blocker B-1 fix (round reviewer): §1.6 promises -402/-403 out of the fused
-// oriented path, but every runner refusal site returns a lossy `bool`, so the
-// caller only ever sees the generic code the pipeline layer already reports
-// (e.g. kDngErrStage4Failed / kRawErrKernelFailed). dngRenderStage4LastFailureReason()
-// (dng_render_params.h) is the per-call-thread-local channel the bridge owner
-// added to recover the reason: valid to read ONLY directly after a runner/
-// pipeline call returned failure, and always kNone after a success.
-//
-// CRITICAL: kNone on failure is LEGITIMATE (bad args, scratch allocation, a
-// non-orientation SDK refusal) — the existing generic error_code must be kept
-// as-is in that case. Mapping kNone to -402/-403 would re-introduce exactly
-// the over-claiming bug this channel exists to prevent.
-static void ceyxMapStage4FailureReason(DngResult *result) {
-  if (result->error_code == 0) return;   // success: nothing to override
-  switch (dngRenderStage4LastFailureReason()) {
-    case Stage4FailureReason::kOverlap:
-      result->error_code = kCeyxOrientErrOverlap;   // -402
-      return;
-    case Stage4FailureReason::kKernel:
-      result->error_code = kCeyxOrientErrKernel;    // -403
-      return;
-    case Stage4FailureReason::kNone:
-    default:
-      return;   // keep the existing generic code
-  }
-}
+// The oriented entries report -402/-403 through ceyx::mapStage4FailureReason
+// (decode_into.h).
+using ceyx::mapStage4FailureReason;
 
 // The scratch-failure test hook and its flag are DELETED. The degradation arm they existed to exercise no longer exists -- the
 // fused kernel writes oriented pixels straight into the caller's buffer, so no
@@ -147,7 +124,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
     // explicit reset here this read could observe a STALE reason left by an
     // earlier decode on this thread and overwrite a correct generic error
     // (e.g. kCeyxErrDstTooSmall) with a wrong -402/-403 (B-2).
-    ceyxMapStage4FailureReason(result);
+    mapStage4FailureReason(result);
     return result;
   }
   result->rgba_data = dst;   // pipeline already reported the ORIENTED extent
@@ -265,7 +242,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
                        exif_orientation, destination_is_page_aligned,
                        output_format, result);
   if (result->error_code != 0) {
-    ceyxMapStage4FailureReason(result);
+    mapStage4FailureReason(result);
     return result;
   }
   result->rgba_data = dst;

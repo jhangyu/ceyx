@@ -323,6 +323,16 @@ typedef struct RawDevelopParams {
      * `RawDevelopParams{}` / memset(0) call site keeps decoding rgba8
      * byte-for-byte as before this field existed. */
     int32_t output_format = 0;
+
+    /* Contract version 8. Appended at the end on purpose: no existing field's
+     * offset changes.
+     *
+     * Non-null: Stage4 hands the finished rgba8 frame to this consumer as a
+     * GPU device buffer (the display surface, decode_into.cpp) instead of
+     * writing a caller buffer; the decode entry then takes no `dst`. The type
+     * is declared in dng_render_params.h. Default nullptr: every existing call
+     * site decodes into its caller buffer as before. */
+    const struct Stage4DeviceFrameConsumer *device_frame_consumer = nullptr;
 } RawDevelopParams;
 
 /* Every field the contract log line requires. */

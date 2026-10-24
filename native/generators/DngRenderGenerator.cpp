@@ -77,6 +77,8 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
 
@@ -159,10 +161,9 @@ public:
                                           rendered_rgb(x, y)[2]);
         } else {
             // W7 (M-11): RGBA8 output with alpha=255 in-kernel.
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                  c == 2, rendered_rgb(x, y)[2],
-                                          cast<uint8_t>(255));
+            dst(x, y, c) = ceyx::stage4_rgba8_channel(
+                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
+                output_blue_first);
         }
     }
 
@@ -212,17 +213,15 @@ public:
 // pixel (see schedule_split_rgba8).
 template <typename OutputT>
 static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
-                              Expr green, Expr blue) {
+                              Expr green, Expr blue, Expr output_blue_first) {
     Var c("c");
     // The channels are int32-valued in [0,255] (the colour body no
     // longer BIRTHS an 8-bit type; see dng_render_stage4_split_expr.h).
     // This store is where the bytes are formed and is the only narrow
     // conversion left on this path; it is exact, because the value was
     // already clamped in float to [0,255] before quantisation.
-    dst(x, y, c) = select(c == 0, cast<uint8_t>(red),
-                          c == 1, cast<uint8_t>(green),
-                          c == 2, cast<uint8_t>(blue),
-                                  cast<uint8_t>(255));
+    dst(x, y, c) = ceyx::stage4_rgba8_channel(c, cast<uint8_t>(red), cast<uint8_t>(green),
+                                              cast<uint8_t>(blue), output_blue_first);
 }
 
 template <typename OutputT>
@@ -376,6 +375,8 @@ public:
     //   under split+gpu_tile (~8 dB border/coverage corruption).
     // - 2D planar dst(i, c) — correct but needed a full-frame host
     //   repack pass per decode (~8-12 ms MT) plus a 3-plane D2H.
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};  // x, y, c
 
     // Per-channel 8-bit results, set by emit_rgb8 (possibly from a diag stage),
@@ -435,7 +436,7 @@ public:
     }
 
     void finalize(Var x, Var y) {
-        write_split_rgba8(dst, x, y, out8_r, out8_g, out8_b);
+        write_split_rgba8(dst, x, y, out8_r, out8_g, out8_b, output_blue_first);
     }
 
     void schedule() {
@@ -614,6 +615,8 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
     Func box_avg{"box_avg"};
@@ -697,10 +700,9 @@ public:
                                   c == 1, rendered_rgb(x, y)[1],
                                           rendered_rgb(x, y)[2]);
         } else {
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                  c == 2, rendered_rgb(x, y)[2],
-                                          cast<uint8_t>(255));
+            dst(x, y, c) = ceyx::stage4_rgba8_channel(
+                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
+                output_blue_first);
         }
     }
 
@@ -1106,6 +1108,8 @@ public:
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
 
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    Input<int32_t> output_blue_first{"output_blue_first"};
     // Interleaved RGBA8, the same layout as dng_render_stage4_split.
     Output<Buffer<uint8_t>> dst{"dst", 3};  // x, y, c
 
@@ -1130,7 +1134,7 @@ public:
         Expr red, green, blue;
         cell_sum = build_split_scaled_rgb8(*this, x, y, diag_stage,
                                            box_average, red, green, blue);
-        write_split_rgba8(dst, x, y, red, green, blue);
+        write_split_rgba8(dst, x, y, red, green, blue, output_blue_first);
     }
 
     void schedule() {

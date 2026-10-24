@@ -12,6 +12,8 @@
 #include "dng_ffi_api.h"      // DngResult
 #include "raw_file_router.h"  // RawRoute
 
+struct Stage4DeviceFrameConsumer;  // dng_render_params.h
+
 namespace ceyx {
 
 // Body of ceyx_probe_output_size: metadata-only output extent on whichever
@@ -27,15 +29,26 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
                        DngResult *result,
                        bool *out_destination_is_page_aligned);
 
-// Phase 3: decode into dst through the route's caller-buffer sibling.
+// Phase 3: decode into dst through the route's caller-buffer sibling, or,
+// with a device-frame consumer (dst nullptr), hand the frame to it.
 void decodeIntoPhase3(const char *file_path, int32_t max_dim, RawRoute route,
                       uint8_t *dst, size_t dst_capacity,
                       int32_t exif_orientation,
                       bool destination_is_page_aligned,
-                      int32_t output_format, DngResult *result);
+                      int32_t output_format, DngResult *result,
+                      const Stage4DeviceFrameConsumer *device_frame_consumer = nullptr);
 
 // Body of ceyx_decode_into_buffer (rgba8, orientation 1).
 DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
                             uint8_t *dst, size_t dst_capacity);
+
+// Body of ceyx_decode_into_display_surface (include/ceyx_decode_into.h), in
+// decode_into_display_surface.cpp.
+DngResult *decodeIntoDisplaySurface(const char *file_path,
+                                    int32_t exif_orientation, void *surface);
+
+// After a failed decode-into on this thread: replaces the generic code with
+// the orientation code (-402/-403) the Stage4 runner recorded, if any.
+void mapStage4FailureReason(DngResult *result);
 
 }  // namespace ceyx
