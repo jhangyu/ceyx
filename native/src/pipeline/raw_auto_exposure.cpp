@@ -177,34 +177,92 @@ RawAutoExposureResult raw_auto_exposure_estimate(const uint16_t* samples,
             }
         }
     } else {
-        // Interleaved arm (Foveon / linear RGB): UNCHANGED by T-V3. With >= 4
-        // components, ch = 0 and ch = 3 fold into class 0 under DIFFERENT
-        // black[ch], so two affine maps feed one class and a single
-        // raw-indexed histogram cannot reproduce the order statistic (§6.4).
-        std::vector<float> values[3];
-        for (int c = 0; c < 3; ++c) values[c].reserve(static_cast<size_t>(num_sampled) / 2 + 1);
+        // Interleaved arm (Foveon / linear RGB): exact integer histogram PER
+        // CHANNEL, because black[] is per channel. With >= 4 components,
+        // ch = 0 and ch = 3 fold into class 0 under DIFFERENT black[ch], so
+        // one raw-indexed histogram per class cannot reproduce the order
+        // statistic (§6.4). Each channel's map raw -> max(0, (raw - black_ch)
+        // / denom_ch) is non-decreasing in the raw sample, so walking a
+        // class's channel histograms as a merge in increasing mapped value
+        // visits the class's values in sorted order: the walk selects the
+        // value std::nth_element placed at quantile_idx, computed by the SAME
+        // expression on the SAME operands, so it is bit-identical.
+        constexpr size_t kHistogramBins = 65536;
+        constexpr uint32_t kChannelCount = 4;  // black[]/wb_gain[] range
+        std::vector<uint32_t> counts(kChannelCount * kHistogramBins, 0u);
+        // col % components_per_pixel, advanced incrementally: col steps by
+        // sx, so the component steps by sx % components_per_pixel and wraps
+        // at most once per step.
+        const uint32_t component_step = sx % components_per_pixel;
         for (uint64_t row = 0; row < height; row += sy) {
             const uint16_t* row_ptr = samples + static_cast<size_t>(row) * row_pitch_samples;
+            uint32_t component = 0;
             for (uint64_t col = 0; col < width; col += sx) {
-                uint32_t ch;
-                ch = static_cast<uint32_t>(col) % components_per_pixel;
-                if (ch >= 4) ch = ch % 4;  // clamp into the black[]/wb_gain[] range
-                const float black_ch = black[ch];
-                const float denom = white_level - black_ch;
-                float v = (static_cast<float>(row_ptr[col]) - black_ch) / denom;
-                v = std::max(0.0f, v);
-                const uint32_t colour_class = ch < 3 ? ch : (ch % 3);
-                values[colour_class].push_back(v);
+                const uint32_t ch = component < kChannelCount ? component : component % kChannelCount;
+                ++counts[static_cast<size_t>(ch) * kHistogramBins +
+                         static_cast<size_t>(row_ptr[col])];
+                component += component_step;
+                if (component >= components_per_pixel) component -= components_per_pixel;
             }
         }
+        const auto mapped_value = [&](uint32_t ch, size_t bin) {
+            const float black_ch = black[ch];
+            const float denom = white_level - black_ch;
+            float v = (static_cast<float>(bin) - black_ch) / denom;
+            return std::max(0.0f, v);
+        };
+        uint64_t class_count[3] = {0, 0, 0};
         for (int c = 0; c < 3; ++c) {
-            if (values[c].empty()) continue;  // a class this layout never emits
-            size_t quantile_idx = static_cast<size_t>(std::min<double>(
-                values[c].size() - 1,
-                std::max<double>(0.0, keep_fraction * static_cast<double>(values[c].size()))));
-            std::nth_element(values[c].begin(), values[c].begin() + static_cast<long>(quantile_idx),
-                              values[c].end());
-            h[c] = values[c][quantile_idx];
+            uint32_t class_channels[kChannelCount];
+            uint32_t class_channel_count = 0;
+            for (uint32_t ch = 0; ch < kChannelCount; ++ch) {
+                if ((ch < 3 ? ch : (ch % 3)) != static_cast<uint32_t>(c)) continue;
+                class_channels[class_channel_count++] = ch;
+                const uint32_t* channel_counts = counts.data() + static_cast<size_t>(ch) * kHistogramBins;
+                for (size_t bin = 0; bin < kHistogramBins; ++bin) class_count[c] += channel_counts[bin];
+            }
+            if (class_count[c] == 0) continue;  // a class this layout never emits
+            // IDENTICAL expression to the former vector path's quantile index,
+            // with values[c].size() replaced by this class's sample count.
+            const size_t quantile_idx = static_cast<size_t>(std::min<double>(
+                static_cast<double>(class_count[c] - 1),
+                std::max<double>(0.0, keep_fraction * static_cast<double>(class_count[c]))));
+            size_t next_bin[kChannelCount] = {0, 0, 0, 0};
+            uint64_t cumulative = 0;
+            for (;;) {
+                // The channel whose next non-empty bin maps to the smallest value.
+                uint32_t pick = kChannelCount;
+                float pick_value = 0.0f;
+                for (uint32_t k = 0; k < class_channel_count; ++k) {
+                    const uint32_t ch = class_channels[k];
+                    const uint32_t* channel_counts = counts.data() + static_cast<size_t>(ch) * kHistogramBins;
+                    while (next_bin[k] < kHistogramBins && channel_counts[next_bin[k]] == 0) ++next_bin[k];
+                    if (next_bin[k] == kHistogramBins) continue;
+                    const float value = mapped_value(ch, next_bin[k]);
+                    if (pick == kChannelCount || value < pick_value) {
+                        pick = k;
+                        pick_value = value;
+                    }
+                }
+                // cumulative reaches class_count[c] > quantile_idx before every
+                // channel is exhausted, so a pick always exists here.
+                const uint32_t ch = class_channels[pick];
+                cumulative += counts[static_cast<size_t>(ch) * kHistogramBins + next_bin[pick]];
+                ++next_bin[pick];
+                if (cumulative > quantile_idx) {
+                    h[c] = pick_value;
+                    break;
+                }
+            }
+        }
+        if (const char* trace = std::getenv("CEYX_AE_HISTOGRAM_TRACE")) {
+            if (trace[0] == '1') {
+                std::fprintf(stderr,
+                             "[CEYX_AE_HISTOGRAM] arm=interleaved n0=%llu n1=%llu n2=%llu\n",
+                             static_cast<unsigned long long>(class_count[0]),
+                             static_cast<unsigned long long>(class_count[1]),
+                             static_cast<unsigned long long>(class_count[2]));
+            }
         }
     }
 
