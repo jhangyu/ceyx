@@ -225,8 +225,9 @@ bool decode_yuv420(const char *path, Yuv *out, int32_t *err) {
 /* per process, on first use, and every fused-dispatch counter is read    */
 /* immediately around it, so a case's per-arm counter delta is the delta  */
 /* of exactly that decode. Each case still decodes on its own when run    */
-/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11,   */
-/* Y12's B legs) and Y5's scratch-counter decodes are never shared.       */
+/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11's  */
+/* yuv420 leg, Y12's B legs) and Y5's scratch-counter decodes are never   */
+/* shared; Y11's reference (default route) is.                            */
 /* ---------------------------------------------------------------------- */
 struct FusedCounterDeltas {
     uint64_t bayer = 0;
@@ -1268,6 +1269,22 @@ void run_y11() {
     const char *path = "image_samples/lossless_dng_sample.dng";
     char detail[768];
 
+    /* The reference is the DEFAULT-route rgba8 decode of the sample and its
+     * host-forward control, both shared per process (the host-source route
+     * produces byte-identical rgba8 for this sample, so the control is the
+     * same, and the shared decode is paid once per process). They are taken
+     * BEFORE the route override below, which applies to the yuv420 decode
+     * under test only. */
+    SharedRgba &shared_reference = shared_rgba8_default(path);
+    const Rgba &reference = shared_reference.rgba;
+    if (!shared_reference.ok) {
+        snprintf(detail, sizeof(detail),
+                 "%s: rgba8 reference decode failed err=%d", path,
+                 shared_reference.err);
+        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
+        return;
+    }
+
     /* RAII: the three route flags are cleared on EVERY exit path below,
      * including the early returns. */
     struct RouteOverride {
@@ -1283,16 +1300,8 @@ void run_y11() {
         }
     } route_override;
 
-    Rgba reference;
     Yuv yuv;
-    int32_t e1 = 0, e2 = 0;
-    if (!decode_rgba8_default(path, &reference, &e1)) {
-        snprintf(detail, sizeof(detail),
-                 "%s: rgba8 decode failed err=%d on the host-source route", path,
-                 e1);
-        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
-        return;
-    }
+    int32_t e2 = 0;
     if (!decode_yuv420(path, &yuv, &e2)) {
         snprintf(detail, sizeof(detail),
                  "%s: yuv420 decode failed err=%d on the host-source route",
@@ -1308,15 +1317,13 @@ void run_y11() {
         return;
     }
 
-    const size_t pixels = static_cast<size_t>(reference.w) * reference.h;
-    std::vector<uint8_t> host_yuv;
-    oracle_forward_yuv420(reference.bytes.data(), reference.w, reference.h,
-                          &host_yuv);
+    const std::vector<uint8_t> &host_yuv = shared_host_forward(shared_reference);
 
     size_t plane_diff_count = 0;
     size_t first_plane_diff = 0;
     bool planes_identical = (host_yuv.size() == yuv.bytes.size());
-    if (planes_identical) {
+    if (planes_identical &&
+        memcmp(host_yuv.data(), yuv.bytes.data(), host_yuv.size()) != 0) {
         for (size_t i = 0; i < host_yuv.size(); ++i) {
             if (host_yuv[i] != yuv.bytes[i]) {
                 if (plane_diff_count == 0) first_plane_diff = i;
