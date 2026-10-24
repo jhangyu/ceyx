@@ -19,13 +19,8 @@
 // hash must equal step 1's, steps 3 and 4 must differ from the immediately
 // preceding step.
 //
-// NULL-LANE / NOT-YET-INTEGRATED HANDLING: as of this writing (R1-T5, written
-// against R1-T1's landed header before R1-T2 wires ensure_buffer_uploaded()
-// into dng_render_halide.cpp), NO call site invokes ensure_buffer_uploaded()
-// yet, so both counters read 0 for every step -- the EXPECTED RED this task's
-// acceptance criterion #2 anticipates. This binary still compiles and runs
-// against the pre-cache binary; it reports a clearly labelled RED (not a
-// crash, not a false PASS) until R1-T2 lands.
+// A binary whose counters read 0 for every step reports a clearly labelled RED
+// (not a crash, not a false PASS).
 //
 // Style follows test_raw_auto_exposure.cpp's report()/CHECK() convention.
 

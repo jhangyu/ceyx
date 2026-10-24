@@ -335,17 +335,6 @@ target_include_directories(test_persistent_device_arena_shrink PRIVATE
     ${HALIDE_DIR}/include)
 target_link_libraries(test_persistent_device_arena_shrink PRIVATE dng_decoder_native)
 
-# DNG-route DecodeContext idle decommit, cases D1-D6. Needs ${SRC_DIR}/pipeline for decode_context.h and
-# ${HALIDE_DIR}/include for the HalideBuffer.h that header pulls in.
-# It constructs its OWN small DecodeSlotPool and never calls decodeSlotPool():
-# touching the process-wide accessor would mmap 8 x 1.5 GiB just to run a test.
-add_executable(test_dng_slot_decommit tests/test_dng_slot_decommit.cpp)
-target_include_directories(test_dng_slot_decommit PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}/pipeline
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_dng_slot_decommit PRIVATE dng_decoder_native)
-
 # The idle funnel's shared telemetry on every
 # leg. The first case needs no GPU/file; the rest take one decodable RAW as argv[1].
 # The last case calls the adapter's prepare_slot_reuse directly (an internal

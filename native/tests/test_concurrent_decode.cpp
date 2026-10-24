@@ -654,11 +654,9 @@ int main(int argc, char **argv) {
               slots, dng_decode_physical_slot_count(), bodyHighWater);
 
   std::printf("SLOTS slots=%zu max_in_flight_body=%zu context_alias_events=%zu "
-              "max_in_flight_pool=%zu max_in_flight_sampled=%zu "
-              "arena_high_water_bytes=%zu\n",
+              "max_in_flight_pool=%zu max_in_flight_sampled=%zu\n",
               slots, bodyHighWater, bodyAliases, poolHighWater,
-              maxObservedInFlight.load(),
-              dng_decode_arena_high_water_bytes());
+              maxObservedInFlight.load());
 
   std::printf("CONCURRENT threads=%d files=%zu repeat=%d warmup=%d "
               "failures=%d\n",

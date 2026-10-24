@@ -348,9 +348,6 @@ int32_t ceyx_debug_idle_funnel_counters(
 /* and DNG-vs-RAW additivity is UNTESTED, so no value read here    */
 /* may be quoted as a measured DNG saving.                                */
 /*                                                                        */
-/* out_committed_context_bytes — instantaneous committed arena bytes      */
-/*   across every decode context. DISTINCT from the monotonic high-water  */
-/*   disclosure, which a decommit deliberately does NOT move.             */
 /* out_decommit_calls / out_contexts_decommitted — a call count that      */
 /*   moves with zero contexts touched is the degenerate floor case and is */
 /*   SUCCESS; a call count that never moves means the DNG half of         */
@@ -358,15 +355,14 @@ int32_t ceyx_debug_idle_funnel_counters(
 /* out_physical_slots — contexts that physically exist right now.         */
 /*                                                                        */
 /* SAFE ON A PURE-RAW SESSION: every value answers 0 without constructing */
-/* the slot pool, so calling this probe can never cost 8 x 1.5 GiB of     */
-/* mmap. Four out-parameters are FINAL at this first release, for the     */
+/* the slot pool, so calling this probe can never build it.                    */
+/* Three out-parameters are FINAL at this first release, for the          */
 /* same ABI reason the probe above shipped with six.                      */
 /*                                                                        */
 /* Null-pointer convention, as above: individual out-pointers may be null */
 /* and are then skipped; -1 only when ALL are null.                       */
 /* ===================================================================== */
 int32_t ceyx_debug_dng_slot_residency_counters(
-    uint64_t *out_committed_context_bytes,
     uint64_t *out_decommit_calls,
     uint64_t *out_contexts_decommitted,
     uint64_t *out_physical_slots);

@@ -51,9 +51,6 @@ struct DngPipelineResult {
 //                                nested fan-out; never cached.
 // dng_decode_max_in_flight_observed() — high-water of the above, for the gate
 //                                that asserts the bound was never exceeded.
-// dng_decode_arena_high_water_bytes() — largest bump-arena offset any slot has
-//                                reached; the RESIDENT figure the memory
-//                                disclosure needs, as opposed to the reserve.
 //
 // These are internal instrumentation. (R4 item 1 note: dng_ffi_api.h is no
 // longer "unchanged" — it now carries the C ABI the host uses to CONFIGURE the
@@ -61,7 +58,6 @@ struct DngPipelineResult {
 size_t dng_decode_slot_count();
 CEYX_FFI_EXPORT size_t dng_decode_in_flight_count();
 size_t dng_decode_max_in_flight_observed();
-CEYX_FFI_EXPORT size_t dng_decode_arena_high_water_bytes();
 
 // --- R4 item 1: configurable slot pool -----------------------------------
 
@@ -97,13 +93,13 @@ size_t dng_decode_slot_count_relaxed();
 // SCOPE HONESTY, binding on anything that reports these numbers: the saving
 // here is STRUCTURAL and CONDITIONAL. No DNG corpus exists on the development
 // host and DNG-vs-RAW additivity is UNTESTED. These entries are covered
-// by mechanism-level gates driving the arena synthetically, not by a measured
+// by mechanism-level gates, not by a measured
 // decode. Do not quote a DNG saving from them.
 
 // True once the decode slot pool has ACTUALLY been constructed. Reading it can
 // never construct one, which is why the idle funnel asks this rather than
-// dng_decode_slot_count(): a pure-RAW session must not mmap 8 x 1.5 GiB to
-// answer an idle timer's bookkeeping question.
+// dng_decode_slot_count(): a pure-RAW session must not construct the
+// pool to answer an idle timer's bookkeeping question.
 //
 // NOT interchangeable with "g_configured_slots != 0". That atomic is written by
 // only two of the pool accessor's callers; the decode path constructs the pool
@@ -118,32 +114,7 @@ CEYX_FFI_EXPORT bool dng_decode_slot_pool_exists();
 // non-publishing path and pins this to 0 while the accessor above reads true.
 CEYX_FFI_EXPORT size_t dng_decode_published_slot_count_raw();
 
-// DEBUG/TEST INSTRUMENTATION ONLY: each decode arena's mapped
-// range, so a test can ask the kernel how many of EXACTLY those pages are
-// host-resident. Read-only, side-effect free, and — like
-// dng_decode_slot_pool_exists() above — it CANNOT CONSTRUCT THE POOL: on a
-// process that has never decoded a DNG it returns 0 and writes nothing, rather
-// than mmap'ing 8 x 1.5 GiB to answer an instrumentation question.
-//
-// Why a production accessor exists for a test's benefit: host residency cannot
-// be attributed to the arenas by scanning VM regions. Three heuristics were
-// tried and all three failed SILENTLY, each returning a plausible number —
-// most dangerously "any region >= 1 GiB", which is UNFALSIFIABLE because the
-// kernel splits a reservation at the touched/untouched boundary, leaving the
-// untouched tail as the only large region and reading zero whether the arena
-// is empty or full. Only the arena knows its own range.
-//
-// `out` may be nullptr to query the count. Writes at most `cap` entries and
-// returns the TOTAL context count, so truncation is detectable by comparing the
-// return value with cap. Never dereference a returned base: it is an address to
-// MEASURE, and after a decommit its contents are undefined by construction.
-struct DngDebugArenaRange {
-  const void *base;
-  size_t bytes;
-};
-CEYX_FFI_EXPORT size_t dng_debug_arena_ranges(DngDebugArenaRange *out, size_t cap);
-
-// Idle-release arenas and scratch of FREE contexts in excess of `floor`,
+// Idle-release the scratch of FREE contexts in excess of `floor`,
 // keeping the first `floor` warm. Returns bytes released.
 //
 // floor == 0 is legal (release every free context). Fewer free contexts than
@@ -159,12 +130,6 @@ CEYX_FFI_EXPORT size_t dng_debug_arena_ranges(DngDebugArenaRange *out, size_t ca
 // changes no target_, admits nothing and erases no context.
 // dng_decode_resize_slots remains the single width funnel.
 size_t dng_decode_decommit_free_slots_to_floor(size_t floor);
-
-// Instantaneous committed arena bytes across every context. DISTINCT from
-// dng_decode_arena_high_water_bytes(), which is monotonic and is the existing
-// disclosure figure — D-P1-4 pins high-water to stay UNCHANGED across a
-// decommit so that disclosure does not silently change meaning.
-CEYX_FFI_EXPORT size_t dng_decode_committed_context_bytes();
 
 // Decommit bookkeeping. A call count that moves with zero contexts touched is
 // the degenerate floor case (success); a call count that never moves means the

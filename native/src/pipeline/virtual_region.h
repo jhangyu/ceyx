@@ -1,7 +1,6 @@
 #pragma once
 // virtual_region.h -- one reserve / commit-on-grow / decommit adapter for every
-// leg (PARITY.md clause 1); the only home of these OS calls for DecodeArena and
-// ZeroCoordBuffer.
+// leg (PARITY.md clause 1); the only home of these OS calls.
 //
 // Observable contract, identical on every platform:
 //   VirtualRegion(n)       reserves n bytes of address space: no pages, no
@@ -33,8 +32,7 @@
 
 class VirtualRegion {
  public:
-  // Commit step: bounds the number of commit calls per decode (24 for a
-  // 1.5 GiB arena) while keeping the charge within one granule of use.
+  // Commit step: bounds the number of commit calls while keeping the charge within one granule of use.
   static constexpr size_t kCommitGranuleBytes = size_t{64} * 1024 * 1024;
 
   VirtualRegion() = default;

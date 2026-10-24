@@ -90,33 +90,13 @@ struct PipelineConfig {
   // cores never over-provision std::async workers per decode.
   static constexpr uint32_t kDefaultAreaThreads = 20;
 
-  // Address space reserved per DecodeContext for
-  // its bump arena (decode_context.h). RESERVED, not resident — pages arrive
-  // on first touch (MAP_ANON / MEM_RESERVE|MEM_COMMIT), so an over-generous
-  // reserve costs nothing at rest.
-  //
-  // Arithmetic (recorded here because the slot count and the memory
-  // disclosure both consume it). Sizing frame = 12000 x 9000 = 108,000,000 px,
-  // chosen to cover the largest still formats we intend to support (100 MP
-  // medium format is 11656 x 8742) with margin:
-  //   Stage-3 workspace  W*H*3 uint16 = 108e6 * 6 = 648,000,000 B
-  //   Stage-4 RGBA strip W*H*4 uint8  = 108e6 * 4 = 432,000,000 B
-  //   subtotal                                   = 1,080,000,000 B
-  //   + 64-byte alignment padding and headroom
-  //   round up to 1.5 GiB                        = 1,610,612,736 B
-  // A decode whose frame exceeds this gets nullptr from arena.allocate() and
-  // takes its existing allocation-failure path; the arena never grows, because
-  // a growing arena would move memory a caller is still holding.
-  static constexpr size_t kDecodeArenaReserveBytes =
-      static_cast<size_t>(1536) * 1024 * 1024;
-
-  // Non-arena state that a DecodeContext owns
+  // State that a DecodeContext owns
   // and that therefore multiplies with the slot count:
   //   stage2_device_dst    W*H uint16   Metal DEVICE memory = 48 MB @6000x4000
   //   handoff.poly3_scratch W*H*3 uint16 host, zero-filled  = 144 MB @6000x4000
-  // Unlike the arena these are resident the moment they are sized, not reserved
-  // address space, so they belong in the ceiling arithmetic below.
-  static constexpr size_t kDecodePerSlotNonArenaBytes =
+  // These are resident the moment they are sized, so they belong in the
+  // recommendation arithmetic below.
+  static constexpr size_t kDecodePerSlotScratchBytes =
       static_cast<size_t>(192) * 1024 * 1024;
 
   // --- Slot-count derivation ------------------------------------------------
@@ -129,14 +109,8 @@ struct PipelineConfig {
   // WHAT WAS HERE BEFORE, AND WHY IT WENT. The old arithmetic was
   //   N = min(hardware_concurrency(), kDecodeMemoryCeilingBytes / perSlot)
   //       clamped to [1, <a hardcoded policy maximum of 4>]
-  // with a flat 8 GiB (POSIX) / 4 GiB (Windows) budget and a per-slot cost of
-  // `kDecodeArenaReserveBytes (1.5 GiB) + kDecodePerSlotNonArenaBytes
-  // (192 MiB)` = 1,761,607,680 B. That yields exactly 4 on POSIX and 2 on
-  // Windows, so that policy clamp was not even the binding
-  // constraint — the ceiling was. Both are gone. Note the category error in the
-  // old figure: the 1.5 GiB arena is RESERVED address space (MAP_ANON /
-  // MEM_RESERVE), not resident memory, so charging it against a RAM budget
-  // over-counted a slot's true residency by roughly 3x.
+  // with a flat 8 GiB (POSIX) / 4 GiB (Windows) budget. The ceiling, not the
+  // policy clamp, was the binding constraint. Both are gone.
 
   // Allocation-sanity bound, NOT a parallelism policy and NOT a memory policy.
   // Its only job is to stop a typo'd or hostile request (10^9) from attempting
@@ -147,10 +121,10 @@ struct PipelineConfig {
 
   // ---- Advisory recommendation inputs -------------------------------------
 
-  // Bytes of RESIDENT arena a single decode touches, per pixel of the frame:
+  // Bytes of RESIDENT working set a single decode touches, per pixel of the frame:
   //   Stage-3 workspace  W*H*3 uint16 = 6 B/px
   //   Stage-4 RGBA strip W*H*4 uint8  = 4 B/px
-  static constexpr size_t kDecodeArenaResidentBytesPerPixel = 10;
+  static constexpr size_t kDecodeResidentBytesPerPixel = 10;
 
   // Recommendation granularity. Per-slot budgets are rounded UP to a multiple
   // of this so the three published resolution classes land on round figures
@@ -161,31 +135,30 @@ struct PipelineConfig {
   // The three resolution classes the host settings UI displays, in pixels.
   // 24 MP  =  6000 x 4000  (full-frame 24MP: A7 III, R6, Z6)
   // 61 MP  =  9504 x 6336  (A7R V / A7R IV) — the DEFAULT sizing frame (r-6)
-  // 108 MP = 12000 x 9000  (100MP medium format with margin; the frame
-  //                         kDecodeArenaReserveBytes was originally sized for)
+  // 108 MP = 12000 x 9000  (100MP medium format with margin)
   static constexpr size_t kDecodePixels24MP = static_cast<size_t>(6000) * 4000;
   static constexpr size_t kDecodePixels61MP = static_cast<size_t>(9504) * 6336;
   static constexpr size_t kDecodePixels108MP =
       static_cast<size_t>(12000) * 9000;
 
   // Ruling r-6: the default sizing frame for the headline recommendation is
-  // 61 MP, not the 108 MP worst case the arena reserve is built for. A 108 MP
+  // 61 MP, not the 108 MP worst case. A 108 MP
   // frame is a medium-format outlier; sizing every recommendation against it
   // understated the honest answer for the cameras people actually shoot.
   static constexpr size_t kDecodeDefaultSizingPixels = kDecodePixels61MP;
 
   // Resident bytes one slot occupies while decoding a frame of `pixels`:
-  // the rounded-up arena working set plus the non-arena state (Metal device
+  // the rounded-up working set plus the per-slot scratch (Metal device
   // dst, poly3 scratch) that is resident the moment it is sized.
   //   24 MP  ->  256 MiB + 192 MiB =  448 MiB
   //   61 MP  ->  640 MiB + 192 MiB =  832 MiB   (the default)
   //  108 MP  -> 1152 MiB + 192 MiB = 1344 MiB
   static constexpr size_t residentBytesPerSlotForPixels(size_t pixels) {
-    return (((pixels * kDecodeArenaResidentBytesPerPixel +
+    return (((pixels * kDecodeResidentBytesPerPixel +
               kDecodeResidentRoundingBytes - 1) /
              kDecodeResidentRoundingBytes) *
             kDecodeResidentRoundingBytes) +
-           kDecodePerSlotNonArenaBytes;
+           kDecodePerSlotScratchBytes;
   }
 
   // Total physical RAM in bytes, or 0 when it cannot be read.
