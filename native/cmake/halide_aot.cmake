@@ -608,3 +608,44 @@ set(DNG_STAGE4_SPLIT_AOT_TARGETS
     dng_render_split_yuv420_aot_target
     dng_render_split_scaled_aot_target
     dng_render_split_scaled_yuv420_aot_target)
+
+# Metal backend: every AOT kernel module ships precompiled. The build compiles
+# each linked archive's Metal source to a metallib with the offline Metal
+# toolchain (`xcrun metal` / `xcrun metallib`, required on every macOS build
+# host) and embeds them in the `halide_runtime` library;
+# src/pipeline/metal_kernel_library_loader.cpp replaces the runtime's
+# source compilation with a lookup in that table. The loader is an INTERFACE
+# source, so every image that links `halide_runtime` compiles it in directly
+# (a static-archive member would only be loaded if something referenced it,
+# and the runtime's own weak definition already satisfies the reference).
+# Cross builds read the prebuilt archives the same way.
+if(AOT_TARGET MATCHES "metal" AND NOT DNG_HOST_GENERATORS_ONLY)
+    set(DNG_METAL_KERNEL_ARCHIVES ${DNG_PIPELINE_AOT_LIBS} ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
+    list(REMOVE_ITEM DNG_METAL_KERNEL_ARCHIVES halide_runtime)
+    set(DNG_METAL_KERNEL_DIR ${CMAKE_CURRENT_BINARY_DIR}/metal_kernel_libraries)
+    set(DNG_METAL_KERNEL_TABLE ${DNG_METAL_KERNEL_DIR}/metal_kernel_libraries.cpp)
+    add_custom_command(
+        OUTPUT ${DNG_METAL_KERNEL_TABLE}
+        COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_metal_kernel_libraries.py
+                --output ${DNG_METAL_KERNEL_TABLE} --work-dir ${DNG_METAL_KERNEL_DIR}
+                --deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}
+                ${DNG_METAL_KERNEL_ARCHIVES}
+        DEPENDS ${DNG_METAL_KERNEL_ARCHIVES}
+                ${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_metal_kernel_libraries.py
+        COMMENT "Precompiling the Halide AOT Metal kernels to metallibs..."
+    )
+    target_sources(halide_runtime PRIVATE ${DNG_METAL_KERNEL_TABLE})
+    target_include_directories(halide_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline)
+    # The persisted MTLBinaryArchive (src/pipeline/metal_pipeline_archive.cpp),
+    # the Metal counterpart of the Vulkan fork's pipeline cache, rides the
+    # same INTERFACE route; consumers call it only on this backend.
+    target_sources(halide_runtime INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/metal_kernel_library_loader.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/metal_pipeline_archive.cpp)
+    target_compile_definitions(halide_runtime INTERFACE CEYX_HALIDE_METAL_BACKEND=1)
+    if(NOT DNG_CROSS_BUILD)
+        # Archives are finished before halide_runtime builds, so its copy of
+        # their generation rules never runs a second time.
+        add_dependencies(halide_runtime ${DNG_PIPELINE_AOT_TARGETS} ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
+    endif()
+endif()

@@ -49,9 +49,9 @@ typedef DngDecoderWarmupForSizeNative =
     ffi.Int32 Function(ffi.Int32 width, ffi.Int32 height);
 typedef DngDecoderWarmupForSizeDart = int Function(int width, int height);
 
-// VkPipelineCache persistence (Android/Vulkan only; native returns -1
-// "unsupported" on other platforms/builds — see dng_ffi_api.h). Saving is
-// native-internal (after warmup and after each decode).
+// GPU pipeline cache persistence (VkPipelineCache on Vulkan, MTLBinaryArchive
+// on Metal; see dng_ffi_api.h). Saving is native-internal (after warmup and
+// when the GPU device objects are released, including process exit).
 typedef DngDecoderSetPipelineCachePathNative =
     ffi.Int32 Function(ffi.Pointer<Utf8> path);
 typedef DngDecoderSetPipelineCachePathDart =

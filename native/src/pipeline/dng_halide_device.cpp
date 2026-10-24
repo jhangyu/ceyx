@@ -37,6 +37,10 @@ extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
 // VkPhysicalDeviceIDProperties::deviceUUID (no match = context creation fails).
 extern "C" void halide_vulkan_set_device_uuid(const uint8_t *uuid);
 #endif
+#if defined(CEYX_HALIDE_METAL_BACKEND)
+// src/pipeline/metal_pipeline_archive.cpp (the Metal pipeline cache).
+extern "C" int dng_metal_pipeline_cache_save(void);
+#endif
 
 namespace {
 
@@ -414,6 +418,13 @@ namespace {
 void release_ceyx_device_objects() {
     ceyx::raw_persistent_device_arena_release_all_lanes();
     ceyx::render_parameter_cache_release_all_lanes();
+#if defined(CEYX_HALIDE_METAL_BACKEND)
+    // Device-release save point of the pipeline cache. The Vulkan fork saves
+    // its VkPipelineCache inside halide_vulkan_device_release; the Metal
+    // runtime has no such hook, so the Metal archive saves here, on the same
+    // two paths (explicit release and process exit).
+    (void)dng_metal_pipeline_cache_save();
+#endif
 }
 
 bool select_backend_device() {

@@ -79,16 +79,16 @@ class _DngHomePageState extends State<DngHomePage> {
     super.dispose();
   }
 
-  /// Startup warmup with VkPipelineCache persistence. Called on every
-  /// platform; the native side answers -1 ("unsupported") where there is no
-  /// Vulkan pipeline cache. The cache path MUST be set before warmup so the
-  /// warmup's pipeline compilation hits the persisted cache from the second
-  /// launch onward (and its results are saved for the next launch).
+  /// Startup warmup with GPU pipeline cache persistence (VkPipelineCache on
+  /// Vulkan, MTLBinaryArchive on Metal). The cache path MUST be set before
+  /// warmup so the warmup's pipeline compilation hits the persisted cache
+  /// from the second launch onward (and its results are saved for the next
+  /// launch).
   Future<void> _startupWarmup() async {
     try {
       final cacheDir = await getApplicationCacheDirectory();
       final rc = _decoder.setPipelineCachePath(
-        '${cacheDir.path}/dng_vk_pipeline.cache',
+        '${cacheDir.path}/dng_pipeline.cache',
       );
       debugPrint(
         'DNG pipeline cache path set rc=$rc '
