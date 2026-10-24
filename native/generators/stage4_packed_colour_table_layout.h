@@ -93,12 +93,47 @@ inline std::vector<uint64_t> pack_hue_saturation_map(const std::vector<float>& c
 namespace ceyx {
 namespace stage4_colour_table_layout {
 
-inline Halide::Expr packed_low_float(const Halide::Expr& word) {
-    return Halide::reinterpret<float>(Halide::cast<uint32_t>(word));
+// THE ONE READ-WIDTH CHOICE. A kernel binds every table either as 64-bit
+// words or, on a target without 64-bit integers (Halide's Metal backend
+// refuses them), as float32 elements over the SAME bytes: element 2w is the
+// low half of word w and element 2w + 1 the high half (little-endian). The
+// host packs identically for both; only the kernel's element type differs,
+// and it is chosen here from the target's capability, nowhere else.
+inline Halide::Type table_element_type(const Halide::Target& target) {
+    return target.supports_type(Halide::UInt(64)) ? Halide::UInt(64) : Halide::Float(32);
 }
 
-inline Halide::Expr packed_high_float(const Halide::Expr& word) {
-    return Halide::reinterpret<float>(Halide::cast<uint32_t>(word >> 32));
+// For a generator's configure(): table Inputs are declared without an
+// element type (Input<Buffer<void, 1>>) and receive it here.
+template <typename... PackedTables>
+void set_table_element_types(const Halide::Target& target, PackedTables&... tables) {
+    const Halide::Type type = table_element_type(target);
+    (tables.set_type(type), ...);
+}
+
+template <typename PackedTable>
+bool table_reads_words(const PackedTable& table) {
+    return table.type() == Halide::UInt(64);
+}
+
+// Number of 64-bit words in a bound table.
+template <typename PackedTable>
+Halide::Expr table_word_count(const PackedTable& table) {
+    return table_reads_words(table) ? table.dim(0).extent() : table.dim(0).extent() / 2;
+}
+
+// The two floats of word `word_index`: one 64-bit load, or two float loads.
+template <typename PackedTable>
+void read_table_word(const PackedTable& table, Halide::Expr word_index,
+                     Halide::Expr& low, Halide::Expr& high) {
+    if (table_reads_words(table)) {
+        Halide::Expr word = table(word_index);
+        low = Halide::reinterpret<float>(Halide::cast<uint32_t>(word));
+        high = Halide::reinterpret<float>(Halide::cast<uint32_t>(word >> 32));
+    } else {
+        low = table(word_index * 2);
+        high = table(word_index * 2 + 1);
+    }
 }
 
 // Linear interpolation of a packed curve at v, v clamped to [0, 1].
@@ -107,12 +142,19 @@ Halide::Expr interpolate_packed_curve(const PackedCurve& curve, Halide::Expr v) 
     using Halide::cast;
     using Halide::clamp;
     Halide::Expr clamped = clamp(v, 0.0f, 1.0f);
-    Halide::Expr max_index = curve.dim(0).extent() - 2;
+    Halide::Expr max_index = table_word_count(curve) - 2;
     Halide::Expr position = clamped * cast<float>(max_index);
     Halide::Expr index = clamp(cast<int>(Halide::floor(position)), 0, max_index);
     Halide::Expr fraction = position - cast<float>(index);
-    Halide::Expr pair = curve(index);
-    return packed_low_float(pair) * (1.0f - fraction) + packed_high_float(pair) * fraction;
+    Halide::Expr first, second;
+    read_table_word(curve, index, first, second);
+    return first * (1.0f - fraction) + second * fraction;
+}
+
+// Number of nodes in a bound hue/saturation map.
+template <typename PackedMap>
+Halide::Expr hue_saturation_node_count(const PackedMap& map) {
+    return table_word_count(map) / kWordsPerHueSaturationNode;
 }
 
 // Component of hue/saturation map node `node` (already clamped to the node
@@ -121,9 +163,10 @@ Halide::Expr interpolate_packed_curve(const PackedCurve& curve, Halide::Expr v) 
 template <typename PackedMap>
 Halide::Expr hue_saturation_node_component(const PackedMap& map, Halide::Expr node,
                                            int component) {
-    Halide::Expr word =
-        map(node * kWordsPerHueSaturationNode + (component == 2 ? 1 : 0));
-    return component == 1 ? packed_high_float(word) : packed_low_float(word);
+    Halide::Expr low, high;
+    read_table_word(map, node * kWordsPerHueSaturationNode + (component == 2 ? 1 : 0),
+                    low, high);
+    return component == 1 ? high : low;
 }
 
 }  // namespace stage4_colour_table_layout

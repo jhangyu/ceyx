@@ -2,6 +2,7 @@
 #include "dng_halide_utils.h"
 #include "dng_render_stage4_expr.h"
 #include "dng_render_stage4_split_expr.h"
+#include "stage4_packed_colour_table_layout.h"
 #include "ceyx_yuv420_write.h"
 
 using namespace Halide;
@@ -196,10 +197,9 @@ public:
 //
 // G2: wire the three channel results into the interleaved RGBA8 output.
 // red/green/blue are Exprs over (x, y); dst(x, y, c) selects a channel by c
-// (alpha hard 255). reorder(c,x,y) + unroll(c) folds c to a constant per
-// copy so select() prunes to one channel while the pipeline body
-// (independent of c) is CSE-shared — same compute-1x property the planar
-// kernel had, now with coalesced 4-byte interleaved stores.
+// (alpha hard 255). On GPU targets reorder(c,x,y) + vectorize(c) makes the
+// four channels one 4-byte store, so the colour body is evaluated once per
+// pixel (see schedule_split_rgba8).
 template <typename OutputT>
 static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
                               Expr green, Expr blue) {
@@ -232,7 +232,11 @@ static void schedule_split_rgba8(const Target &target, bool guard_tail,
         } else {
             dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         }
-        dst.unroll(c);
+        // One 4-byte vector store per pixel: the three channel expressions sit
+        // in ONE stored value, so the colour body is evaluated once per pixel.
+        // unroll(c) emitted one store per channel, each carrying its own copy
+        // of the whole colour body: Halide CSE works per stored expression.
+        dst.vectorize(c);
     } else {
         Var yo("yo"), yi("yi");
         dst.bound(c, 0, 4)
@@ -276,9 +280,9 @@ static void schedule_split_rgba8(const Target &target, bool guard_tail,
 // The failure is SILENT — kernel_rc=0, no crash, no error code, just wrong
 // pixels — so any future materialised producer here needs a mechanical
 // element-width check, not a reviewer's memory.
-// Until such a port is gated, the kernel body stays fully inlined; unroll(c) +
-// select folds c per copy and CSE shares the c-independent pipeline body, so
-// inlining costs no redundant compute.
+// Until such a port is gated, the kernel body stays fully inlined; the
+// one-vector-store-per-pixel schedule (schedule_split_rgba8) keeps inlining
+// free of redundant compute.
 // LIMITS OF THE ABOVE: one device, one driver build. Windows and Linux compile
 // this same generator on Vulkan and were NOT exercised — no hardware for them
 // here; they are implicated by shared source, not by measurement. The causal
@@ -326,24 +330,24 @@ public:
     Input<int32_t> orient_a_y{"orient_a_y"};
     Input<int32_t> orient_b_y{"orient_b_y"};
     Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
-    Input<Buffer<float>> tone_curve{"tone_curve", 1};
-    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"};
+    Input<Buffer<void, 1>> tone_curve{"tone_curve"};
+    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"};
     Input<Buffer<float>> camera_white{"camera_white", 1};
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
-    Input<Buffer<float>> huesat_table{"huesat_table", 1};
-    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
-    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<Buffer<void, 1>> huesat_table{"huesat_table"};
+    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"};
+    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"};
     Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float>> look_table{"look_table", 1};
-    Input<Buffer<float>> look_encode{"look_encode", 1};
-    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<Buffer<void, 1>> look_table{"look_table"};
+    Input<Buffer<void, 1>> look_encode{"look_encode"};
+    Input<Buffer<void, 1>> look_decode{"look_decode"};
     Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
@@ -367,6 +371,15 @@ public:
     // Per-channel 8-bit results, set by emit_rgb8 (possibly from a diag stage),
     // consumed once at the end of generate() to build dst.
     Expr out8_r, out8_g, out8_b;
+
+    // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
+    // their element type follows the target's 64-bit integer support.
+    void configure() {
+        ceyx::stage4_colour_table_layout::set_table_element_types(
+            get_target(), exp_ramp, tone_curve, encode_gamma,
+            huesat_table, huesat_encode, huesat_decode,
+            look_table, look_encode, look_decode);
+    }
 
     void generate() {
         Var x("x"), y("y");
@@ -1227,24 +1240,24 @@ public:
     Input<int32_t> orient_a_y{"orient_a_y"};
     Input<int32_t> orient_b_y{"orient_b_y"};
     Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
-    Input<Buffer<float>> tone_curve{"tone_curve", 1};
-    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"};
+    Input<Buffer<void, 1>> tone_curve{"tone_curve"};
+    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"};
     Input<Buffer<float>> camera_white{"camera_white", 1};
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
-    Input<Buffer<float>> huesat_table{"huesat_table", 1};
-    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
-    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<Buffer<void, 1>> huesat_table{"huesat_table"};
+    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"};
+    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"};
     Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float>> look_table{"look_table", 1};
-    Input<Buffer<float>> look_encode{"look_encode", 1};
-    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<Buffer<void, 1>> look_table{"look_table"};
+    Input<Buffer<void, 1>> look_encode{"look_encode"};
+    Input<Buffer<void, 1>> look_decode{"look_decode"};
     Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
@@ -1261,6 +1274,15 @@ public:
     Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
     Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 #endif
+
+    // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
+    // their element type follows the target's 64-bit integer support.
+    void configure() {
+        ceyx::stage4_colour_table_layout::set_table_element_types(
+            get_target(), exp_ramp, tone_curve, encode_gamma,
+            huesat_table, huesat_encode, huesat_decode,
+            look_table, look_encode, look_decode);
+    }
 
     void generate() {
         Var x("x"), y("y");
@@ -1378,24 +1400,24 @@ public:
     Input<int32_t> orient_c_y{"orient_c_y"};
     Input<int32_t> output_width{"output_width"};
     Input<int32_t> output_height{"output_height"};
-    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
-    Input<Buffer<float>> tone_curve{"tone_curve", 1};
-    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"};
+    Input<Buffer<void, 1>> tone_curve{"tone_curve"};
+    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"};
     Input<Buffer<float>> camera_white{"camera_white", 1};
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
-    Input<Buffer<float>> huesat_table{"huesat_table", 1};
-    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
-    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<Buffer<void, 1>> huesat_table{"huesat_table"};
+    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"};
+    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"};
     Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float>> look_table{"look_table", 1};
-    Input<Buffer<float>> look_encode{"look_encode", 1};
-    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<Buffer<void, 1>> look_table{"look_table"};
+    Input<Buffer<void, 1>> look_encode{"look_encode"};
+    Input<Buffer<void, 1>> look_decode{"look_decode"};
     Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
@@ -1408,6 +1430,15 @@ public:
 
     Func box_average{"box_average"};
     Func cell_sum;
+
+    // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
+    // their element type follows the target's 64-bit integer support.
+    void configure() {
+        ceyx::stage4_colour_table_layout::set_table_element_types(
+            get_target(), exp_ramp, tone_curve, encode_gamma,
+            huesat_table, huesat_encode, huesat_decode,
+            look_table, look_encode, look_decode);
+    }
 
     void generate() {
         Var x("x"), y("y");
@@ -1539,24 +1570,24 @@ public:
     Input<int32_t> orient_c_y{"orient_c_y"};
     Input<int32_t> output_width{"output_width"};
     Input<int32_t> output_height{"output_height"};
-    Input<Buffer<float>> exp_ramp{"exp_ramp", 1};
-    Input<Buffer<float>> tone_curve{"tone_curve", 1};
-    Input<Buffer<float>> encode_gamma{"encode_gamma", 1};
+    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"};
+    Input<Buffer<void, 1>> tone_curve{"tone_curve"};
+    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"};
     Input<Buffer<float>> camera_white{"camera_white", 1};
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 1};
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 1};
-    Input<Buffer<float>> huesat_table{"huesat_table", 1};
-    Input<Buffer<float>> huesat_encode{"huesat_encode", 1};
-    Input<Buffer<float>> huesat_decode{"huesat_decode", 1};
+    Input<Buffer<void, 1>> huesat_table{"huesat_table"};
+    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"};
+    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"};
     Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float>> look_table{"look_table", 1};
-    Input<Buffer<float>> look_encode{"look_encode", 1};
-    Input<Buffer<float>> look_decode{"look_decode", 1};
+    Input<Buffer<void, 1>> look_table{"look_table"};
+    Input<Buffer<void, 1>> look_encode{"look_encode"};
+    Input<Buffer<void, 1>> look_decode{"look_decode"};
     Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
@@ -1581,6 +1612,15 @@ public:
     Func y_box_average{"y_box_average"}, cb_box_average{"cb_box_average"},
         cr_box_average{"cr_box_average"};
     Func y_cell_sum, cb_cell_sum, cr_cell_sum;
+
+    // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
+    // their element type follows the target's 64-bit integer support.
+    void configure() {
+        ceyx::stage4_colour_table_layout::set_table_element_types(
+            get_target(), exp_ramp, tone_curve, encode_gamma,
+            huesat_table, huesat_encode, huesat_decode,
+            look_table, look_encode, look_decode);
+    }
 
     void generate() {
         Var x("x"), y("y");

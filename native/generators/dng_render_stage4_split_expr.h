@@ -58,6 +58,7 @@
 // get_target() call and no layout decision.
 
 #include "Halide.h"
+#include "stage4_packed_colour_table_layout.h"
 
 namespace ceyx {
 
@@ -82,8 +83,8 @@ Halide::Expr split_interleaved_source_sample(SrcInput1D& src_rgb,
 // required wrapping the Inputs, and that wrapping would itself perturb the
 // emitted code -- which the SHA gate would then report as a failure
 // indistinguishable from a real extraction defect.
-template <typename SampleFn, typename BufferInput1D, typename IntScalar,
-          typename FloatScalar>
+template <typename SampleFn, typename BufferInput1D, typename PackedInput1D,
+          typename IntScalar, typename FloatScalar>
 void build_dng_render_stage4_split_rgb8(
     Halide::Var x, Halide::Var y,
     int diag_stage,
@@ -95,24 +96,24 @@ void build_dng_render_stage4_split_rgb8(
     FloatScalar& src_scale,
     IntScalar& orient_a_x, IntScalar& orient_b_x, IntScalar& orient_c_x,
     IntScalar& orient_a_y, IntScalar& orient_b_y, IntScalar& orient_c_y,
-    BufferInput1D& exp_ramp,
-    BufferInput1D& tone_curve,
-    BufferInput1D& encode_gamma,
+    PackedInput1D& exp_ramp,
+    PackedInput1D& tone_curve,
+    PackedInput1D& encode_gamma,
     BufferInput1D& camera_white,
     BufferInput1D& camera_to_rgb,
     BufferInput1D& rgb_to_final,
-    BufferInput1D& huesat_table,
-    BufferInput1D& huesat_encode,
-    BufferInput1D& huesat_decode,
+    PackedInput1D& huesat_table,
+    PackedInput1D& huesat_encode,
+    PackedInput1D& huesat_decode,
     IntScalar& huesat_entry_count,
     IntScalar& huesat_hue_div,
     IntScalar& huesat_sat_div,
     IntScalar& huesat_val_div,
     IntScalar& huesat_has_table,
     IntScalar& huesat_has_encoding,
-    BufferInput1D& look_table,
-    BufferInput1D& look_encode,
-    BufferInput1D& look_decode,
+    PackedInput1D& look_table,
+    PackedInput1D& look_encode,
+    PackedInput1D& look_decode,
     IntScalar& look_entry_count,
     IntScalar& look_hue_div,
     IntScalar& look_sat_div,
@@ -227,15 +228,10 @@ void build_dng_render_stage4_split_rgb8(
         Expr abc_g = p_g0;
         Expr abc_b = p_b0;
 
+        // Every table is in the packed layout (stage4_packed_colour_table_layout.h):
+        // one curve read returns both interpolation neighbours.
         auto table_interp = [&](const auto& table, Expr v) {
-            Expr xv = clamp(v, 0.0f, 1.0f);
-            Expr max_idx = table.dim(0).extent() - 2;
-            Expr yv = xv * cast<float>(max_idx);
-            Expr idx = clamp(cast<int>(floor(yv)), 0, max_idx);
-            Expr frac = yv - cast<float>(idx);
-            Expr a = table(idx);
-            Expr b = table(idx + 1);
-            return a * (1.0f - frac) + b * frac;
+            return stage4_colour_table_layout::interpolate_packed_curve(table, v);
         };
 
         auto rgb_to_hsv = [&](Expr r, Expr g, Expr b, Expr& h, Expr& s, Expr& v) {
@@ -313,7 +309,7 @@ void build_dng_render_stage4_split_rgb8(
             Expr v_fract0 = 1.0f - v_fract1;
             auto tval = [&](Expr idx, int comp) {
                 Expr entry = clamp(cast<int>(idx), 0, entry_count - 1);
-                return table(comp * entry_count + entry);
+                return stage4_colour_table_layout::hue_saturation_node_component(table, entry, comp);
             };
             Expr base3d00 = v_index0 * val_step + h_index0 * hue_step + s_index0;
             Expr base3d01 = v_index0 * val_step + h_index1 * hue_step + s_index0;
