@@ -333,15 +333,22 @@ class DngDecoderService {
   /// Call BEFORE [warmupForSize] / the first decode with a writable per-app
   /// path (e.g. `<cacheDir>/dng_pipeline.cache`). Native state is
   /// process-global, so setting it here is visible to worker isolates.
-  /// Returns 0 when applied, -1 on a build without a GPU backend.
-  /// Never throws: cache problems must never break decoding.
-  int setPipelineCachePath(String path) {
+  /// Throws a [StateError] naming the path and the code when the native side
+  /// answers anything but 0 (-1 = a build without a GPU backend).
+  void setPipelineCachePath(String path) {
     if (!_initialized) initialize();
     final nativePath = path.toNativeUtf8();
+    final int code;
     try {
-      return _bindings.dngDecoderSetPipelineCachePath(nativePath);
+      code = _bindings.dngDecoderSetPipelineCachePath(nativePath);
     } finally {
       malloc.free(nativePath);
+    }
+    if (code != 0) {
+      throw StateError(
+        'dng_decoder_set_pipeline_cache_path expected 0 but returned $code '
+        'for path "$path"',
+      );
     }
   }
 
