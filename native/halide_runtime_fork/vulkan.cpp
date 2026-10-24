@@ -38,6 +38,13 @@
 //      reuses a region). Device memory is uninitialized as on Metal: Halide
 //      writes every intermediate before reading it, and a Stage3 60 MP decode
 //      spent 13 ms on Mali filling its 363 MB demosaic intermediate.
+//   9. Device-to-host copies (halide_vulkan_copy_to_host, the device-to-host
+//      arm of halide_vulkan_buffer_copy) stage through CPU-cached memory and
+//      read it after vkInvalidateMappedMemoryRanges (vulkan_memory.h note 6).
+//      Upstream staged through HOST_COHERENT memory, which is uncached on a
+//      device with no coherent cached type (Mali): the CPU read 146 MB of a
+//      Stage3 readback at ~1.5 GB/s. Host-to-device staging stays coherent
+//      (CPU writes only).
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -634,7 +641,7 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
     MemoryRequest request = {0};
     request.size = halide_buffer->size_in_bytes();
     request.properties.usage = MemoryUsage::TransferDst;
-    request.properties.caching = MemoryCaching::UncachedCoherent;
+    request.properties.caching = MemoryCaching::Cached;  // [CEYX-FORK] header note 9
     request.properties.visibility = MemoryVisibility::DeviceToHost;
 
     // allocate a new region for staging the transfer
@@ -733,7 +740,7 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
     }
 
     // map the staging region to a host ptr
-    uint8_t *stage_host_ptr = (uint8_t *)ctx.allocator->map(user_context, staging_region);
+    uint8_t *stage_host_ptr = (uint8_t *)ctx.allocator->map_for_host_read(user_context, staging_region);
     if (stage_host_ptr == nullptr) {
         error(user_context) << "Vulkan: Failed to map host pointer to device memory!\n";
         return halide_error_code_copy_to_device_failed;
@@ -841,7 +848,7 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
 
             // NOTE: We may re-use this buffer so enable both src and dst
             request.properties.usage = MemoryUsage::TransferSrcDst;
-            request.properties.caching = MemoryCaching::UncachedCoherent;
+            request.properties.caching = MemoryCaching::Cached;  // [CEYX-FORK] header note 9
             request.properties.visibility = MemoryVisibility::DeviceToHost;
 
             // allocate a new region
@@ -996,7 +1003,7 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
 
         if (!from_host && to_host) {
             // map the staging region to a host ptr
-            uint8_t *stage_host_ptr = (uint8_t *)ctx.allocator->map(user_context, staging_region);
+            uint8_t *stage_host_ptr = (uint8_t *)ctx.allocator->map_for_host_read(user_context, staging_region);
             if (stage_host_ptr == nullptr) {
                 error(user_context) << "Vulkan: Failed to map host pointer to device memory!\n";
                 return halide_error_code_internal_error;

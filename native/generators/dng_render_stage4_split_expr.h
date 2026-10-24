@@ -292,7 +292,11 @@ void build_dng_render_stage4_split_rgb8(
             Expr val_step = hue_div_safe * sat_div_safe;
             Expr v_encoded0 = v;
             Expr use_encode = (has_encoding != 0) && (val_div_safe >= 2);
-            Expr v_encoded = select(use_encode, table_interp(encode_table, clamp(v, 0.0f, 1.0f)), v_encoded0);
+            // select() evaluates both arms, so an unused encode or decode curve
+            // would still be read at each pixel's own value: scattered GPU reads
+            // (about 50 ms of a 60 MP Stage4 on Mali). Its index is pinned to 0
+            // when the curve is unused; when it is used, the index is unchanged.
+            Expr v_encoded = select(use_encode, table_interp(encode_table, select(use_encode, clamp(v, 0.0f, 1.0f), 0.0f)), v_encoded0);
             Expr h_scaled = h * hue_scale;
             Expr s_scaled = s * sat_scale;
             Expr v_scaled = v_encoded * val_scale;
@@ -325,7 +329,7 @@ void build_dng_render_stage4_split_rgb8(
             Expr hh = h + hue_shift * (6.0f / 360.0f);
             Expr ss = min(s * sat_mult, 1.0f);
             Expr ve = clamp(v_encoded * val_mult, 0.0f, 1.0f);
-            Expr vv = select(use_encode, table_interp(decode_table, ve), ve);
+            Expr vv = select(use_encode, table_interp(decode_table, select(use_encode, ve, 0.0f)), ve);
             Expr rr, gg, bb;
             hsv_to_rgb(hh, ss, vv, rr, gg, bb);
             out_r = rr;

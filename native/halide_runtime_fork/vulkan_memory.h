@@ -20,6 +20,9 @@
 //   5. Block and region sizes are rounded up to the driver memory alignment
 //      (conform_block_request, conform), so every split-off region starts aligned
 //      and fits its block.
+//   6. map_for_host_read: map() plus vkInvalidateMappedMemoryRanges over the
+//      region, for device-to-host staging on a CPU-cached memory type
+//      (vulkan.cpp header note 9).
 // =============================================================================
 
 #include "internal/block_allocator.h"
@@ -89,6 +92,8 @@ public:
     int destroy(void *user_context);
 
     void *map(void *user_context, MemoryRegion *region);
+    // [CEYX-FORK] map() for a CPU read of GPU-written memory (header note 6).
+    void *map_for_host_read(void *user_context, MemoryRegion *region);
     int unmap(void *user_context, MemoryRegion *region);
     MemoryRegion *create_crop(void *user_context, MemoryRegion *region, uint64_t offset);
     int destroy_crop(void *user_context, MemoryRegion *region);
@@ -375,6 +380,43 @@ void *VulkanMemoryAllocator::map(void *user_context, MemoryRegion *region) {
     }
     device_memory->map_count++;
     return device_memory->mapped_base + memory_offset;
+}
+
+// [CEYX-FORK] header note 6. The GPU work that wrote the region has retired
+// (every submit waits for its fence), so invalidating the mapped range makes
+// the CPU read the GPU's bytes on a cached, non-coherent memory type. On a
+// coherent type the invalidate is not required and changes nothing.
+void *VulkanMemoryAllocator::map_for_host_read(void *user_context, MemoryRegion *region) {
+    uint8_t *mapped = reinterpret_cast<uint8_t *>(map(user_context, region));
+    if (mapped == nullptr) {
+        return nullptr;
+    }
+    VkResult result = VK_SUCCESS;
+    {
+        ScopedMutexLock lock(&mutex);
+        MemoryRegion *owner = owner_of(user_context, region);
+        BlockResource *block_resource = RegionAllocator::find_allocator(user_context, owner)->block_resource();
+        VulkanBlockMemory *device_memory = reinterpret_cast<VulkanBlockMemory *>(block_resource->memory.handle);
+        const VkDeviceSize atom = physical_device_limits.nonCoherentAtomSize > 0 ? physical_device_limits.nonCoherentAtomSize : 1;
+        const VkDeviceSize begin = region->offset + region->range.head_offset;
+        const VkDeviceSize end = region->offset + region->size - region->range.tail_offset;
+        const VkDeviceSize aligned_begin = (begin / atom) * atom;
+        const VkDeviceSize aligned_end = ((end + atom - 1) / atom) * atom;
+        VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, device_memory->memory, aligned_begin,
+                                     aligned_end > block_resource->memory.size ? VK_WHOLE_SIZE : aligned_end - aligned_begin};
+        result = vkInvalidateMappedMemoryRanges(device, 1, &range);
+        if (result != VK_SUCCESS) {
+            error(user_context) << "VulkanMemoryAllocator: vkInvalidateMappedMemoryRanges returned "
+                                << vk_get_error_name(result) << " (expected VK_SUCCESS) for bytes ["
+                                << (uint64_t)aligned_begin << ", " << (uint64_t)aligned_end << ") of a block of "
+                                << (uint64_t)block_resource->memory.size << " bytes\n";
+        }
+    }
+    if (result != VK_SUCCESS) {
+        unmap(user_context, region);
+        return nullptr;
+    }
+    return mapped;
 }
 
 int VulkanMemoryAllocator::unmap(void *user_context, MemoryRegion *region) {
