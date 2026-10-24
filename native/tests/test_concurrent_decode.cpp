@@ -16,8 +16,10 @@
 // decodes only (a dump is a full-resolution file write that overlaps the
 // other lanes' decodes when threads > 1). --alternate-rounds K runs K rounds
 // of one burst at width 1 and one at <threads> in this process, order flipped
-// each round (the throughput gate's samples). Each burst prints
-// "BURST index=<b> threads=<N> decodes=<M> wall_ms=<W>" (join of the last lane).
+// each round (the throughput gate's segments). Each burst prints
+// "COMPLETIONS index=<b> threads=<N> ms=<t1>,<t2>,..." -- the sorted times,
+// from the burst start, at which each decode returned; the gate cuts them
+// into windows of consecutive completions (a continuous stream).
 // Exit 0 iff every decode succeeded AND every pool is fully checked in.
 
 #include <atomic>
@@ -26,6 +28,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -497,6 +501,8 @@ int main(int argc, char **argv) {
       width > 1 && wideRepeat > 0 ? wideRepeat : repeat);
   next.store(0);
   std::vector<std::thread> pool;
+  std::mutex completionsMutex;
+  std::vector<double> completionsMs;
   const auto burstStart = std::chrono::steady_clock::now();
   for (int t = 0; t < width; ++t) {
     pool.emplace_back([&]() {
@@ -512,6 +518,12 @@ int main(int argc, char **argv) {
           failures.fetch_add(1);
           releaseResult(r, callerBuf);
           continue;
+        }
+        {
+          const double doneMs = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - burstStart).count();
+          std::lock_guard<std::mutex> lock(completionsMutex);
+          completionsMs.push_back(doneMs);
         }
         {
           const size_t now = dng_decode_in_flight_count();
@@ -548,9 +560,14 @@ int main(int argc, char **argv) {
     });
   }
   for (auto &th : pool) th.join();
-  std::fprintf(stderr, "BURST index=%zu threads=%d decodes=%zu wall_ms=%.1f\n", burst, width, total,
-               std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - burstStart).count());
+  std::sort(completionsMs.begin(), completionsMs.end());
+  std::string line = "COMPLETIONS index=" + std::to_string(burst) + " threads=" + std::to_string(width) + " ms=";
+  for (size_t k = 0; k < completionsMs.size(); ++k) {
+    char value[32];
+    std::snprintf(value, sizeof(value), k == 0 ? "%.1f" : ",%.1f", completionsMs[k]);
+    line += value;
+  }
+  std::fprintf(stderr, "%s\n", line.c_str());
   }
   decodesDone.store(true, std::memory_order_release);
   if (warmer.joinable()) warmer.join();

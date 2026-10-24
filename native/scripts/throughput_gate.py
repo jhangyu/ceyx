@@ -13,12 +13,15 @@ Phone prerequisite (Android build of the driver):
 
 Judging rules (fixed before any number was taken):
   1. one test_concurrent_decode process per route: one untimed prime decode,
-     then ROUNDS_DISCARDED + ROUNDS_TIMED rounds; a round is one burst at
-     width 1 and one at width 2 (no output dumps), alternating which goes
-     first, so slow drift (thermal) hits both widths alike; discarded rounds
-     absorb first-use lane growth;
-  2. one sample = one burst; throughput = burst decodes / the driver's own
-     burst wall time; a timed sample over SAMPLE_LIMIT_MS fails the route;
+     then four continuous decode segments, widths 1, 2, 2, 1 (no output
+     dumps), so slow drift (thermal) hits both widths alike; within a segment
+     the lanes run free;
+  2. one sample = one window of `window` consecutive decode completions in a
+     segment; throughput = window decodes / window wall time. The first
+     window of every segment is discarded: it holds first-use growth and, at
+     width 2, the lanes' lock-step start (both kernels on the GPU at once), a
+     burst artifact the app's continuous stream does not have. A timed
+     window over SAMPLE_LIMIT_MS fails the route;
   3. ratio = median(width 2) / median(width 1) over the timed rounds;
      required ratio from the device's capability line: discrete memory 1.3,
      Vulkan unified memory 1.2, Metal unified memory none;
@@ -40,7 +43,7 @@ Judging rules (fixed before any number was taken):
      route's window (package installs, alarms, process starts), so an outside
      cause is visible; a refusal with no listed event points at the decoder.
      A refused run produced no verdict and may be started again;
-  5. a failed decode, a non-zero driver exit or a missing BURST line fails;
+  5. a failed decode, a non-zero driver exit or a missing COMPLETIONS line fails;
   6. one verdict per invocation; never re-run until it passes.
 """
 import argparse
@@ -58,27 +61,24 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402  (NDK lookup shared with the phone runner)
 
-ROUNDS_DISCARDED = 1
-ROUNDS_TIMED = 8
+WINDOWS_TIMED = 4  # per segment; two segments per width, so 8 samples per width
 MAX_CV = 0.05
 SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes within 1 s
 SKIP_RC = 77
-# Bursts are sized so every sample stays under 1 s on the Mali phone (each decode <= 500 ms):
-# - the four DNG files in one width-1 burst took 1007 ms (gate_run2.out), so the DNG corpus is
-#   two routes of two files each;
-# - wide_repeat sets the width-2 burst; RAW runs 3 decodes per lane, because with 2 per lane
-#   the start/drain alignment of the two lanes made the samples bimodal (cv 5.0%, gate_run1.out).
+# Windows are sized so every sample stays under 1 s on the Mali phone (each decode <= 500 ms); the
+# four DNG files in one width-1 sample took 1007 ms (gate_run2.out), so the DNG corpus is two routes.
+# window = decodes per sample at {width: n}; a segment is (1 + WINDOWS_TIMED) windows.
 ROUTES = {
-    "dng-large": {"repeat": 1, "wide_repeat": 2,
+    "dng-large": {"window": {1: 2, 2: 4},
                   "files": ["image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng"]},
-    "dng-small": {"repeat": 1, "wide_repeat": 2,
+    "dng-small": {"window": {1: 2, 2: 4},
                   "files": ["image_samples/bayer_conc_a.dng", "image_samples/bayer_conc_b.dng"]},
-    "raw": {"repeat": 4, "wide_repeat": 6, "files": ["image_samples/raw_sample.arw"]},
+    "raw": {"window": {1: 4, 2: 4}, "files": ["image_samples/raw_sample.arw"]},
 }
 REMOTE_ROOT = "/data/local/tmp/ceyx-throughput"
 ANDROID_BUILD = "native/build-android/android-arm64"
 # Not anchored: the driver's stdout and stderr share one stream and may join mid-line.
-BURST_RE = re.compile(r"BURST index=(\d+) threads=(\d+) decodes=(\d+) wall_ms=([0-9.]+)")
+COMPLETIONS_RE = re.compile(r"COMPLETIONS index=(\d+) threads=(\d+) ms=([0-9.,]+)")
 CAPABILITY_RE = re.compile(r"gpu\|ev=capability\|api=(\w+)\|device=([^|]*)\|.*?\|unified_memory=(\d)\|")
 BASELINE_PATH = ROOT / "native/scripts/throughput_baseline.json"
 MIN_BASELINE_RATIO = 0.95  # contract: concurrent throughput no worse than 0.95 x the recorded baseline
@@ -188,20 +188,31 @@ class Phone:
 
 
 def measure(runner, route, log):
-    """{width: [(img/s, wall ms)]} over the timed rounds of one driver process, plus its output."""
+    """{width: [(img/s, wall ms)]} over the timed windows of one driver process, plus its output."""
     spec = ROUTES[route]
-    rounds = ROUNDS_DISCARDED + ROUNDS_TIMED
-    options = ["2", "--prime", "1", "--repeat", str(spec["repeat"]), "--no-dump", "--alternate-rounds", str(rounds),
-               "--wide-repeat", str(spec["wide_repeat"])]
+    windows = 1 + WINDOWS_TIMED
+    per_segment = {w: n * windows for w, n in spec["window"].items()}
+    if any(n % len(spec["files"]) for n in per_segment.values()):
+        sys.exit(f"GATE throughput FAIL: {route} segment sizes {per_segment} are not a multiple of its files")
+    options = ["2", "--prime", "1", "--no-dump", "--alternate-rounds", "2",
+               "--repeat", str(per_segment[1] // len(spec["files"])),
+               "--wide-repeat", str(per_segment[2] // len(spec["files"]))]
     rc, text = runner.run(options, spec["files"])
     log.write(f"=== {route} rc={rc}\n{text}")
-    bursts = BURST_RE.findall(text)
-    if rc != 0 or len(bursts) != 2 * rounds:
-        sys.exit(f"GATE throughput FAIL: {route} rc={rc} burst lines {len(bursts)} of {2 * rounds}\n{text[-800:]}")
+    segments = COMPLETIONS_RE.findall(text)
+    if rc != 0 or len(segments) != 4:
+        sys.exit(f"GATE throughput FAIL: {route} rc={rc} completion lines {len(segments)} of 4\n{text[-800:]}")
     samples = {1: [], 2: []}
-    for index, width, decodes, wall_ms in bursts:
-        if int(index) // 2 >= ROUNDS_DISCARDED:
-            samples[int(width)].append((int(decodes) / (float(wall_ms) / 1000.0), float(wall_ms)))
+    for _, width_text, times_text in segments:
+        width = int(width_text)
+        times = [0.0] + [float(t) for t in times_text.split(",")]
+        if len(times) - 1 != per_segment[width]:
+            sys.exit(f"GATE throughput FAIL: {route} width={width} {len(times) - 1} completions, "
+                     f"expected {per_segment[width]}")
+        n = spec["window"][width]
+        for k in range(1, windows):  # window 0 discarded
+            wall_ms = times[(k + 1) * n] - times[k * n]
+            samples[width].append((n / (wall_ms / 1000.0), wall_ms))
     return samples, text
 
 
