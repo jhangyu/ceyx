@@ -636,8 +636,13 @@ if(AOT_TARGET MATCHES "metal" AND NOT DNG_HOST_GENERATORS_ONLY)
     )
     target_sources(halide_runtime PRIVATE ${DNG_METAL_KERNEL_TABLE})
     target_include_directories(halide_runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline)
+    # The persisted MTLBinaryArchive (src/pipeline/metal_pipeline_archive.cpp),
+    # the Metal counterpart of the Vulkan fork's pipeline cache, rides the
+    # same INTERFACE route; consumers call it only on this backend.
     target_sources(halide_runtime INTERFACE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/metal_kernel_library_loader.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/metal_kernel_library_loader.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/pipeline/metal_pipeline_archive.cpp)
+    target_compile_definitions(halide_runtime INTERFACE CEYX_HALIDE_METAL_BACKEND=1)
     if(NOT DNG_CROSS_BUILD)
         # Archives are finished before halide_runtime builds, so its copy of
         # their generation rules never runs a second time.

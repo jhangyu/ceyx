@@ -114,17 +114,18 @@ int32_t ceyx_gpu_set_device_preference(int32_t preference);
 /// for host apps.
 int64_t ceyx_physical_memory_bytes(void);
 
-/// Set the VkPipelineCache persistence file path (Vulkan backend only).
-/// Call BEFORE the first warmup/decode with a writable per-app path (e.g.
-/// <cacheDir>/dng_vk_pipeline.cache). Pass NULL or "" to disable.
-/// No-op (returns -1) on the Metal backend (macOS). Never fails a decode:
-/// invalid paths or I/O errors silently fall back to uncached compilation.
-/// Returns 0 when the setting was applied.
+/// Set the GPU pipeline cache persistence file path: the VkPipelineCache on
+/// Vulkan, the MTLBinaryArchive on Metal. Call BEFORE the first warmup/decode
+/// with a writable per-app path (e.g. <cacheDir>/dng_pipeline.cache). Pass
+/// NULL or "" to disable. Never fails a decode: invalid paths or I/O errors
+/// fall back to uncached compilation (Vulkan logs them only with
+/// DNG_PIPELINE_VERBOSE=1; Metal always logs them to stderr).
+/// Returns 0 when the setting was applied, -1 on a build without a GPU backend.
 int32_t dng_decoder_set_pipeline_cache_path(const char *path);
 
 /// Observability for cache-hit evidence. Bitmask:
 ///   1 = feature enabled (path set, not disabled by env)
-///   2 = VkPipelineCache object exists this session
+///   2 = pipeline cache object exists this session
 ///   4 = cache file was loaded & validated at startup (cross-launch HIT)
 ///   8 = unsaved pipeline data pending
 /// Returns -1 when unsupported on this build.

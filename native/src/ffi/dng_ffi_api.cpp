@@ -42,11 +42,11 @@
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// VkPipelineCache persistence bridge (Vulkan backend only).
-// The implementation lives in the Halide Vulkan runtime fork
-// (native/halide_runtime_fork/), linked into every Vulkan build, which
-// defines CEYX_HALIDE_VULKAN_BACKEND. On Metal the wrappers below are
-// "unsupported" no-ops.
+// GPU pipeline cache persistence bridge, one contract on both GPU backends.
+// Vulkan: the VkPipelineCache of the Halide Vulkan runtime fork
+// (native/halide_runtime_fork/), which defines CEYX_HALIDE_VULKAN_BACKEND.
+// Metal: the MTLBinaryArchive of src/pipeline/metal_pipeline_archive.cpp,
+// whose backend defines CEYX_HALIDE_METAL_BACKEND.
 // ---------------------------------------------------------------------------
 #if defined(CEYX_HALIDE_VULKAN_BACKEND)
 extern "C" {
@@ -54,14 +54,26 @@ int dng_vk_pipeline_cache_set_path(const char *path);
 int dng_vk_pipeline_cache_save(void);
 int dng_vk_pipeline_cache_status(void);
 }
+#define DNG_PIPELINE_CACHE_SET_PATH dng_vk_pipeline_cache_set_path
+#define DNG_PIPELINE_CACHE_SAVE dng_vk_pipeline_cache_save
+#define DNG_PIPELINE_CACHE_STATUS dng_vk_pipeline_cache_status
+#elif defined(CEYX_HALIDE_METAL_BACKEND)
+extern "C" {
+int dng_metal_pipeline_cache_set_path(const char *path);
+int dng_metal_pipeline_cache_save(void);
+int dng_metal_pipeline_cache_status(void);
+}
+#define DNG_PIPELINE_CACHE_SET_PATH dng_metal_pipeline_cache_set_path
+#define DNG_PIPELINE_CACHE_SAVE dng_metal_pipeline_cache_save
+#define DNG_PIPELINE_CACHE_STATUS dng_metal_pipeline_cache_status
 #endif
 
 namespace {
 // Best-effort flush; must never affect the caller's result (red line:
 // cache I/O failure on any path must never fail a decode).
-inline void dngAutoSaveVkPipelineCache() {
-#if defined(CEYX_HALIDE_VULKAN_BACKEND)
-  (void)dng_vk_pipeline_cache_save();
+inline void dngAutoSavePipelineCache() {
+#if defined(DNG_PIPELINE_CACHE_SAVE)
+  (void)DNG_PIPELINE_CACHE_SAVE();
 #endif
 }
 }  // namespace
@@ -117,8 +129,8 @@ const char *cold_handoff_label(ceyx::ColdHandoff outcome) {
 extern "C" {
 
 CEYX_FFI_EXPORT int32_t dng_decoder_set_pipeline_cache_path(const char *path) {
-#if defined(CEYX_HALIDE_VULKAN_BACKEND)
-  return static_cast<int32_t>(dng_vk_pipeline_cache_set_path(path));
+#if defined(DNG_PIPELINE_CACHE_SET_PATH)
+  return static_cast<int32_t>(DNG_PIPELINE_CACHE_SET_PATH(path));
 #else
   (void)path;
   return -1;  // unsupported on this build
@@ -126,8 +138,8 @@ CEYX_FFI_EXPORT int32_t dng_decoder_set_pipeline_cache_path(const char *path) {
 }
 
 CEYX_FFI_EXPORT int32_t dng_decoder_pipeline_cache_status(void) {
-#if defined(CEYX_HALIDE_VULKAN_BACKEND)
-  return static_cast<int32_t>(dng_vk_pipeline_cache_status());
+#if defined(DNG_PIPELINE_CACHE_STATUS)
+  return static_cast<int32_t>(DNG_PIPELINE_CACHE_STATUS());
 #else
   return -1;  // unsupported on this build
 #endif
@@ -145,7 +157,7 @@ CEYX_FFI_EXPORT int32_t dng_decoder_warmup_for_size(int32_t width, int32_t heigh
   const int32_t rc = dng_pipeline_warmup_for_size(width, height) ? 0 : -2;
   // Warmup compiles all production pipelines — persist them so the
   // NEXT launch skips compilation. Save failure never fails the warmup.
-  dngAutoSaveVkPipelineCache();
+  dngAutoSavePipelineCache();
   return rc;
 }
 
