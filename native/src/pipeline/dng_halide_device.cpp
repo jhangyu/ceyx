@@ -301,10 +301,9 @@ bool select_vulkan_device_and_publish() {
 }
 
 // Live VK_EXT_memory_budget reading of the device the Halide runtime opened:
-// heapBudget of the largest device-local heap and heapUsage summed over the
-// device-local heaps. False when the runtime has no context yet (never creates
-// one) or the device cannot report a budget.
-bool query_vulkan_device_local_memory(uint64_t *budget_of_largest_heap, uint64_t *usage_sum) {
+// heapUsage summed over the device-local heaps. False when the runtime has no
+// context yet (never creates one) or the device cannot report a budget.
+bool query_vulkan_device_local_memory(uint64_t *usage_sum) {
     if (!halide_vulkan_is_initialized()) return false;
     struct halide_vulkan_memory_allocator *allocator = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
@@ -354,23 +353,15 @@ bool query_vulkan_device_local_memory(uint64_t *budget_of_largest_heap, uint64_t
             memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
             memory.pNext = &budget;
             get_memory_properties_2(physical_device, &memory);
-            uint32_t largest_heap = memory.memoryProperties.memoryHeapCount;
             uint64_t usage = 0;
             for (uint32_t heap_index = 0; heap_index < memory.memoryProperties.memoryHeapCount;
                  ++heap_index) {
                 const VkMemoryHeap &heap = memory.memoryProperties.memoryHeaps[heap_index];
                 if ((heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0) continue;
                 usage += budget.heapUsage[heap_index];
-                if (largest_heap == memory.memoryProperties.memoryHeapCount ||
-                    heap.size > memory.memoryProperties.memoryHeaps[largest_heap].size) {
-                    largest_heap = heap_index;
-                }
-            }
-            if (largest_heap < memory.memoryProperties.memoryHeapCount) {
-                *budget_of_largest_heap = budget.heapBudget[largest_heap];
-                *usage_sum = usage;
                 answered = true;
             }
+            if (answered) *usage_sum = usage;
         }
     }
     halide_vulkan_release_context(nullptr, instance, device, queue, messenger);
@@ -472,23 +463,18 @@ GpuCapabilityRecord gpu_capability_record() {
 
 namespace {
 
-// The backend's live device-memory answer: budget and bytes in use. Returns
-// false when the backend cannot report usage (no device, or Vulkan without
-// VK_EXT_memory_budget); *budget_bytes then keeps the record's value.
-bool read_device_memory_now(uint64_t *budget_bytes, uint64_t *used_bytes) {
-    *budget_bytes = ceyx::gpu_capability_record().device_memory_budget_bytes;
+// The backend's live answer of device bytes in use. Returns false when the
+// backend cannot report usage (no device, or Vulkan without
+// VK_EXT_memory_budget).
+bool read_device_memory_now(uint64_t *used_bytes) {
     switch (cached_backend()) {
 #if defined(__APPLE__)
     case GpuBackend::kMetal:
         return ceyx::metal_device_allocated_bytes(used_bytes);
 #endif
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
-    case GpuBackend::kVulkan: {
-        uint64_t live_budget = 0;
-        if (!query_vulkan_device_local_memory(&live_budget, used_bytes)) return false;
-        *budget_bytes = live_budget;
-        return true;
-    }
+    case GpuBackend::kVulkan:
+        return query_vulkan_device_local_memory(used_bytes);
 #endif
     default:
         return false;
@@ -497,22 +483,9 @@ bool read_device_memory_now(uint64_t *budget_bytes, uint64_t *used_bytes) {
 
 }  // namespace
 
-namespace ceyx {
-
-uint64_t gpu_device_memory_budget_bytes_now() {
-    uint64_t budget_bytes = 0;
-    uint64_t used_bytes = 0;
-    if (!gpu_capability_record().device_selected) return 0;
-    read_device_memory_now(&budget_bytes, &used_bytes);
-    return budget_bytes;
-}
-
-}  // namespace ceyx
-
 extern "C" CEYX_FFI_EXPORT int32_t ceyx_debug_gpu_device_allocated_bytes(uint64_t *out) {
-    uint64_t budget_bytes = 0;
     if (out == nullptr || !ceyx::gpu_capability_record().device_selected) return -1;
-    return read_device_memory_now(&budget_bytes, out) ? 0 : -1;
+    return read_device_memory_now(out) ? 0 : -1;
 }
 
 bool dng_halide_gpu_available() {

@@ -68,6 +68,7 @@ public:
     Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
+    Func staged_rgb{"staged_rgb"};
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
     // their element type follows the target's 64-bit integer support.
@@ -140,16 +141,23 @@ public:
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
             rendered_rgb);
+        // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
+        // rule 2, enforced at build time by scripts/check_gpu_producer_width.py);
+        // the uint8 values widen and narrow back losslessly.
+        staged_rgb(x, y) = Tuple(cast<uint32_t>(rendered_rgb(x, y)[0]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[1]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[2]));
 
 
         if (uses_vulkan_planar_layout(get_target())) {
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                          rendered_rgb(x, y)[2]);
+            dst(x, y, c) = select(c == 0, cast<uint8_t>(staged_rgb(x, y)[0]),
+                                  c == 1, cast<uint8_t>(staged_rgb(x, y)[1]),
+                                          cast<uint8_t>(staged_rgb(x, y)[2]));
         } else {
             // W7 (M-11): RGBA8 output with alpha=255 in-kernel.
             dst(x, y, c) = ceyx::stage4_rgba8_channel(
-                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
+                c, cast<uint8_t>(staged_rgb(x, y)[0]), cast<uint8_t>(staged_rgb(x, y)[1]),
+                cast<uint8_t>(staged_rgb(x, y)[2]),
                 output_blue_first);
         }
     }
@@ -174,7 +182,7 @@ public:
                 dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
             }
             dst.unroll(c);
-            rendered_rgb.compute_at(dst, xo)
+            staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
         } else {
             Var yo("yo"), yi("yi");
@@ -184,7 +192,7 @@ public:
                .parallel(yo)
                .vectorize(x, 8)
                .unroll(c);
-            rendered_rgb.compute_at(dst, yo)
+            staged_rgb.compute_at(dst, yo)
                         .vectorize(x, 8);
         }
     }
@@ -573,6 +581,7 @@ public:
     Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
+    Func staged_rgb{"staged_rgb"};
     Func box_avg{"box_avg"};
 
     // The nine colour tables are packed words (stage4_packed_colour_table_layout.h);
@@ -648,14 +657,21 @@ public:
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
             rendered_rgb);
+        // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
+        // rule 2, enforced at build time by scripts/check_gpu_producer_width.py);
+        // the uint8 values widen and narrow back losslessly.
+        staged_rgb(x, y) = Tuple(cast<uint32_t>(rendered_rgb(x, y)[0]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[1]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[2]));
 
         if (uses_vulkan_planar_layout(get_target())) {
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                          rendered_rgb(x, y)[2]);
+            dst(x, y, c) = select(c == 0, cast<uint8_t>(staged_rgb(x, y)[0]),
+                                  c == 1, cast<uint8_t>(staged_rgb(x, y)[1]),
+                                          cast<uint8_t>(staged_rgb(x, y)[2]));
         } else {
             dst(x, y, c) = ceyx::stage4_rgba8_channel(
-                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
+                c, cast<uint8_t>(staged_rgb(x, y)[0]), cast<uint8_t>(staged_rgb(x, y)[1]),
+                cast<uint8_t>(staged_rgb(x, y)[2]),
                 output_blue_first);
         }
     }
@@ -674,7 +690,7 @@ public:
                 dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
             }
             dst.unroll(c);
-            rendered_rgb.compute_at(dst, xo)
+            staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
         } else {
             Var yo("yo"), yi("yi");
@@ -683,7 +699,7 @@ public:
                .split(y, yo, yi, 32)
                .parallel(yo)
                .unroll(c);
-            rendered_rgb.compute_at(dst, yo);
+            staged_rgb.compute_at(dst, yo);
         }
     }
 };

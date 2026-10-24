@@ -159,6 +159,11 @@ if(NOT DNG_CROSS_BUILD)
 # Deriving the list removes the class of bug, not just this instance.
 set(DNG_AOT_DECLARED_OUTPUTS "")
 
+# Every AOT generator command emits Halide's default outputs plus the lowered
+# statement (stmt), which the GPU producer-width check below reads. A generator
+# command without ${DNG_AOT_EMIT} has no .stmt and fails that check by name.
+set(DNG_AOT_EMIT -e c_header,static_library,registration,stmt)
+
 # W6 M-4: Standalone Halide runtime replaces legacy dng_pipeline.a runtime anchor.
 # Any generator binary can emit the runtime via `-r`; we use dng_demosaic_generator.
 # Emitted as an object (DNG_HALIDE_RUNTIME_OBJECT) for the runtime target
@@ -174,8 +179,8 @@ add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h
-    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h ${HALIDE_OUTPUT_DIR}/rectilinear_warp.stmt
+    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS rectilinear_warp_generator
     COMMENT "Generating Halide AOT Rectilinear Warp..."
 )
@@ -183,8 +188,8 @@ add_custom_target(dng_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/rectilinear_w
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
-    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.stmt
+    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS dng_demosaic_generator
     COMMENT "Generating Halide AOT Stage3 Demosaic..."
 )
@@ -193,9 +198,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear$
 
 # Generic-RAW fused normalize + Bayer demosaic AOT kernel.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.h ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.stmt
     COMMAND raw_bayer_demosaic_generator -g raw_bayer_demosaic -f raw_bayer_demosaic
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS raw_bayer_demosaic_generator
     COMMENT "Generating Halide AOT generic Bayer normalize+demosaic..."
 )
@@ -207,9 +212,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DN
 # DNG_RENDER_STAGE4_AOT_TARGET (not AOT_TARGET) because the fused kernel
 # emits the final RGBA8 and must match Stage-4's strict_float form.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render.h ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render.stmt
     COMMAND raw_bayer_fused_render_generator -g raw_bayer_fused_render -f raw_bayer_fused_render
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_bayer_fused_render_generator
     COMMENT "Generating Halide AOT fused Bayer demosaic+render..."
 )
@@ -224,9 +229,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render
 # rgba8 sibling: which FORMAT a decode uses is the host choosing an entry, never
 # a kernel branch and never a platform test.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420.h ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420.stmt
     COMMAND raw_bayer_fused_render_generator -g raw_bayer_fused_render_yuv420 -f raw_bayer_fused_render_yuv420
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_bayer_fused_render_generator
     COMMENT "Generating Halide AOT fused Bayer demosaic+render (yuv420 planes)..."
 )
@@ -239,9 +244,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render
 # (not AOT_TARGET) for the same reason as the Bayer pair above: it emits the
 # final output and must match Stage-4's strict_float form.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render.h ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render.stmt
     COMMAND raw_xtrans_fused_render_generator -g raw_xtrans_fused_render -f raw_xtrans_fused_render
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_xtrans_fused_render_generator
     COMMENT "Generating Halide AOT fused X-Trans demosaic+render..."
 )
@@ -250,9 +255,9 @@ add_custom_target(raw_xtrans_fused_render_aot_target
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420.h ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420.stmt
     COMMAND raw_xtrans_fused_render_generator -g raw_xtrans_fused_render_yuv420 -f raw_xtrans_fused_render_yuv420
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_xtrans_fused_render_generator
     COMMENT "Generating Halide AOT fused X-Trans demosaic+render (yuv420 planes)..."
 )
@@ -264,9 +269,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_rende
 # DNG_RENDER_STAGE4_AOT_TARGET for the same reason as the Bayer-fused kernel:
 # it emits the final pixels and must match Stage-4's strict_float form.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render.h ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render.stmt
     COMMAND raw_linear_rgb_fused_render_generator -g raw_linear_rgb_fused_render -f raw_linear_rgb_fused_render
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_linear_rgb_fused_render_generator
     COMMENT "Generating Halide AOT fused linear-RGB (X3F) normalize+render..."
 )
@@ -275,9 +280,9 @@ add_custom_target(raw_linear_rgb_fused_render_aot_target
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420.h ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420.stmt
     COMMAND raw_linear_rgb_fused_render_generator -g raw_linear_rgb_fused_render_yuv420 -f raw_linear_rgb_fused_render_yuv420
-            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_linear_rgb_fused_render_generator
     COMMENT "Generating Halide AOT fused linear-RGB (X3F) normalize+render (yuv420 planes)..."
 )
@@ -314,9 +319,9 @@ set(DNG_FUSED_BAYER_AOT_TARGETS
 
 # Generic-RAW fused normalize + X-Trans demosaic AOT kernel.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic.h ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic.stmt
     COMMAND raw_xtrans_demosaic_generator -g raw_xtrans_demosaic -f raw_xtrans_demosaic
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS raw_xtrans_demosaic_generator
     COMMENT "Generating Halide AOT generic X-Trans normalize+demosaic..."
 )
@@ -326,9 +331,9 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${D
 
 # Generic-RAW linear-RGB normalize-only AOT kernel (no demosaic).
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize.h ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize.stmt
     COMMAND raw_linear_rgb_normalize_generator -g raw_linear_rgb_normalize -f raw_linear_rgb_normalize
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS raw_linear_rgb_normalize_generator
     COMMENT "Generating Halide AOT generic linear-RGB normalize..."
 )
@@ -337,8 +342,8 @@ add_custom_target(raw_linear_rgb_normalize_aot_target
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp.h
-    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp.h ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp.stmt
+    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
     DEPENDS dng_demosaic_warp_generator
     COMMENT "Generating Halide AOT Stage3 Demosaic+Warp..."
 )
@@ -346,8 +351,8 @@ add_custom_target(dng_demosaic_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4.h
-    COMMAND dng_render_generator -g dng_render_stage4 -f dng_render_stage4 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4.stmt
+    COMMAND dng_render_generator -g dng_render_stage4 -f dng_render_stage4 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_render_generator
     COMMENT "Generating Halide AOT Stage4 Render..."
 )
@@ -359,8 +364,8 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG
 # generator binary via -g/-f, so dng_render_stage4 itself stays byte-identical
 # (its output SHAs are pinned gate artifacts).
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.h
-    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg -f dng_render_stage4_scaled_preavg -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.stmt
+    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg -f dng_render_stage4_scaled_preavg ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_render_generator
     COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average)..."
 )
@@ -377,8 +382,8 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scal
 # Declared unconditionally, matching its RGBA8 sibling above; which family a
 # build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL at link time.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420.h
-    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg_yuv420 -f dng_render_stage4_scaled_preavg_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420.stmt
+    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg_yuv420 -f dng_render_stage4_scaled_preavg_yuv420 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_render_generator
     COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average, yuv420 planes)..."
 )
@@ -393,8 +398,8 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scal
 # families a build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL, and the
 # format is decided by which entry the host calls — never by a kernel branch.
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420.h
-    COMMAND dng_render_generator -g dng_render_stage4_yuv420 -f dng_render_stage4_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420.stmt
+    COMMAND dng_render_generator -g dng_render_stage4_yuv420 -f dng_render_stage4_yuv420 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_render_generator
     COMMENT "Generating Halide AOT Stage4 Render (yuv420 planes)..."
 )
@@ -406,8 +411,8 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv4
 # Eliminates Tuple + dim(2) codegen that triggers Halide v21 SPIR-V R==G bug.
 if(DNG_STAGE4_SPLIT_KERNEL)
     add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split.h
-        COMMAND dng_render_generator -g dng_render_stage4_split -f dng_render_stage4_split -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split.stmt
+        COMMAND dng_render_generator -g dng_render_stage4_split -f dng_render_stage4_split ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (Android 3-channel split)..."
     )
@@ -417,8 +422,8 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # P14-W4-4 GO/NO-GO probe: isolated interleaved flat-1D src-read AOT.
     # Separate kernel/signature; does not touch the production Stage4 kernel.
     add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_probe -f dng_render_stage4_split_probe -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe.stmt
+        COMMAND dng_render_generator -g dng_render_stage4_split_probe -f dng_render_stage4_split_probe ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render PROBE (Android interleaved-src go/no-go)..."
     )
@@ -430,8 +435,8 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # helper as the non-split variant above; the two differ only in where the
     # RGB comes from, which is the whole point of the shared helper.
     add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_yuv420 -f dng_render_stage4_split_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420.stmt
+        COMMAND dng_render_generator -g dng_render_stage4_split_yuv420 -f dng_render_stage4_split_yuv420 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, yuv420 planes)..."
     )
@@ -443,8 +448,8 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # built on the same box-filter definition, so a sized request stays on the
     # device route on Vulkan instead of being refused.
     add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_scaled -f dng_render_stage4_split_scaled -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled.stmt
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled -f dng_render_stage4_split_scaled ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled)..."
     )
@@ -452,8 +457,8 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT})
 
     add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_scaled_yuv420 -f dng_render_stage4_split_scaled_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420.h ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420.stmt
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled_yuv420 -f dng_render_stage4_split_scaled_yuv420 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled, yuv420 planes)..."
     )
@@ -463,9 +468,9 @@ endif()
 
 # MapPolynomial AOT (Stage 2 OpcodeList2 GPU).
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.h ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.stmt
     COMMAND dng_opcode_polynomial_generator -g dng_opcode_polynomial
-        -f dng_opcode_polynomial -o ${HALIDE_OUTPUT_DIR}
+        -f dng_opcode_polynomial ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR}
         target=${AOT_TARGET}-no_runtime
     DEPENDS dng_opcode_polynomial_generator
     COMMENT "Generating Halide AOT Stage2 OpcodeList2 MapPolynomial..."
@@ -475,9 +480,9 @@ add_custom_target(dng_opcode_polynomial_aot_target
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3.h
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3.h ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3.stmt
     COMMAND dng_opcode_polynomial3_generator -g dng_opcode_polynomial3
-        -f dng_opcode_polynomial3 -o ${HALIDE_OUTPUT_DIR}
+        -f dng_opcode_polynomial3 ${DNG_AOT_EMIT} -o ${HALIDE_OUTPUT_DIR}
         target=${AOT_TARGET}-no_runtime
     DEPENDS dng_opcode_polynomial3_generator
     COMMENT "Generating Halide AOT Stage2 OpcodeList2 batched MapPolynomial..."
@@ -486,12 +491,36 @@ add_custom_target(dng_opcode_polynomial3_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 
+# GPU producer-width rule (RawBayerDemosaicGenerator.cpp rule 2): every
+# GPU-shared (Workgroup) producer of every declared AOT kernel is >= 32 bits
+# wide, read from the lowered statements (scripts/check_gpu_producer_width.py).
+# Derived from DNG_AOT_DECLARED_OUTPUTS, so a future kernel is covered by
+# declaring it. The runtime object has no pipeline and is skipped.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(DNG_AOT_STATEMENTS "")
+foreach(declared_output IN LISTS DNG_AOT_DECLARED_OUTPUTS)
+    if(NOT declared_output STREQUAL DNG_HALIDE_RUNTIME_OBJECT)
+        get_filename_component(declared_name ${declared_output} NAME_WE)
+        list(APPEND DNG_AOT_STATEMENTS ${HALIDE_OUTPUT_DIR}/${declared_name}.stmt)
+    endif()
+endforeach()
+set(DNG_GPU_PRODUCER_WIDTH_STAMP ${CMAKE_CURRENT_BINARY_DIR}/gpu_producer_width.stamp)
+add_custom_command(
+    OUTPUT ${DNG_GPU_PRODUCER_WIDTH_STAMP}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gpu_producer_width.py
+            --stamp ${DNG_GPU_PRODUCER_WIDTH_STAMP} ${DNG_AOT_STATEMENTS}
+    DEPENDS ${DNG_AOT_STATEMENTS} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_gpu_producer_width.py
+    COMMENT "Checking GPU-shared producer widths (>= 32 bits)"
+)
+add_custom_target(gpu_producer_width_check DEPENDS ${DNG_GPU_PRODUCER_WIDTH_STAMP})
+
 # When building host generators only (Stage 1), pull AOT targets into ALL
 # so `cmake --build` actually runs the generators.
 if(DNG_HOST_GENERATORS_ONLY)
     # Complete by construction: this is exactly the set of AOT archives this
     # configure declared, so stage 1 cannot omit something stage 2 links.
     add_custom_target(dng_all_aot ALL DEPENDS ${DNG_AOT_DECLARED_OUTPUTS})
+    add_dependencies(dng_all_aot gpu_producer_width_check)
     message(STATUS "Stage-1 AOT set (${DNG_AOT_DECLARED_OUTPUTS})")
 endif()
 
@@ -527,7 +556,9 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
     set_source_files_properties(${DNG_HALIDE_RUNTIME_OBJECT} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
     set_target_properties(halide_runtime PROPERTIES LINKER_LANGUAGE CXX)
     if(NOT DNG_CROSS_BUILD)
-        add_dependencies(halide_runtime halide_runtime_target)
+        # Every AOT consumer links halide_runtime, so no kernel ships without
+        # the producer-width check having passed.
+        add_dependencies(halide_runtime halide_runtime_target gpu_producer_width_check)
     endif()
     if(AOT_TARGET MATCHES "vulkan")
         set(DNG_VULKAN_FORK_DIR ${CMAKE_CURRENT_SOURCE_DIR}/halide_runtime_fork)

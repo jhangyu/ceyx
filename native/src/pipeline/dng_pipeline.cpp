@@ -43,6 +43,9 @@
 #include "dng_halide_device.h"
 #include "gpu_host_memory.h"
 #include "raw_persistent_device_arena.h"
+#if defined(CEYX_HALIDE_METAL_BACKEND)
+#include "dng_metal_context.h"
+#endif
 
 namespace {
 
@@ -496,11 +499,9 @@ uint32_t stage4MaximumSize(uint32_t inputWidth, uint32_t inputHeight,
 // deleted it means the caller supplied no destination, which is a hard refusal
 // rather than a silent fallback -- falling back would be the library allocating
 // full-resolution RGBA output, the precise thing this campaign removed.
-bool acquireStage4OutputBuffer(const PipelineConfig &config,
-                               uint32_t width, uint32_t height,
+bool acquireStage4OutputBuffer(uint32_t width, uint32_t height,
                                uint8_t *&ptr, size_t &size,
                                int32_t output_format) {
-  (void)config;
   // The floor is the FORMAT's byte count, from the one sizing oracle --
   // w*h*4 for rgba8 exactly as before, the yuv420 layout byte count for yuv420.
   // Keeping the *4 here would refuse every yuv420 decode with a buffer that is
@@ -950,7 +951,7 @@ bool decodeStages(ConcurrentDngHost &host,
   dng_render_stage4_output_size(negative, renderer, plannedW, plannedH);
   // A device-frame consumer is the destination itself: no host buffer.
   if (device_frame_consumer == nullptr &&
-      !acquireStage4OutputBuffer(config, plannedW, plannedH, result.rgba_ptr,
+      !acquireStage4OutputBuffer(plannedW, plannedH, result.rgba_ptr,
                                  result.rgba_size, output_format)) {
     result.error_code = kDngErrStage4Failed;
     return false;
@@ -1073,13 +1074,23 @@ static std::atomic<int> &pendingDecodeCount() {
   return count;
 }
 
+// Persistent GPU pipeline cache, one contract on both backends: prepare
+// eagerly creates the device and the cache object and returns the status
+// bitmask (bit 4 = the cache file was loaded AND accepted this launch; a
+// rejected or corrupted file does NOT set it).
+// Vulkan: the VkPipelineCache of the Halide Vulkan runtime fork
+// (native/halide_runtime_fork/README.md). Metal: the MTLBinaryArchive of
+// metal_pipeline_archive.cpp, against the process Metal device.
 #if defined(CEYX_HALIDE_VULKAN_BACKEND)
-// VkPipelineCache persistence bridge, implemented by the Halide Vulkan
-// runtime fork (native/halide_runtime_fork/README.md). prepare() eagerly
-// creates the context + cache object and returns the status bitmask (bit 4 =
-// the cache file was loaded AND validated this launch — a rejected/corrupted
-// envelope does NOT set it).
 extern "C" int dng_vk_pipeline_cache_prepare(void);
+static int preparePersistentPipelineCache() { return dng_vk_pipeline_cache_prepare(); }
+#elif defined(CEYX_HALIDE_METAL_BACKEND)
+extern "C" int dng_metal_pipeline_cache_prepare(void *device);
+static int preparePersistentPipelineCache() {
+  return dng_metal_pipeline_cache_prepare(ceyx::metal_shared_device_handle_ensure_created());
+}
+#else
+#error "dng_pipeline.cpp needs a GPU backend (CEYX_HALIDE_VULKAN_BACKEND or CEYX_HALIDE_METAL_BACKEND)"
 #endif
 
 // One Stage3 + Stage4 prewarm dispatch pair at (width, height): the fused
@@ -1141,37 +1152,36 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // a Dart-side CeyxNativeBufferPool buffer, so the pre-commit belongs there
   // too. Steps 1 and 3+ are unaffected.
 
-#if defined(CEYX_HALIDE_VULKAN_BACKEND)
-  // User-approved trade-off: when the persistent
-  // VkPipelineCache was loaded from disk this launch (cross-launch HIT,
-  // status bit 4), skip the full-size S3/S4 prewarm dispatches below —
-  // pipeline compilation, their main purpose, is already served from the
-  // cache at first decode. Measured effect (cc5bf709): second-launch warmup
-  // ~1500 → ~200-300ms; app-cold first decode inherits the buffer-alloc/D2H
-  // staging cold cost (~560ms vs 428ms with full prewarm) — a KNOWN,
-  // user-approved limitation; launch→first-image total improves ~1550→~810ms.
-  // Keyed off bit 4 only: control (no cache path), corrupted or
-  // driver-mismatched cache files all keep the full prewarm. Defeatable via
-  // DNG_VK_SKIP_PREWARM_ON_HIT=0 (and env DNG_VK_PIPELINE_CACHE=0 disables
-  // the whole feature). Compiled out on the Metal backend.
+  // User-approved trade-off, same on every backend: when the persistent
+  // pipeline cache (VkPipelineCache / MTLBinaryArchive) was loaded from disk
+  // this launch (cross-launch HIT, status bit 4), skip the full-size S3/S4
+  // prewarm dispatches below — pipeline compilation, their main purpose, is
+  // already served from the cache at first decode. Measured effect on Vulkan
+  // (cc5bf709): second-launch warmup ~1500 → ~200-300ms; app-cold first
+  // decode inherits the buffer-alloc/D2H staging cold cost (~560ms vs 428ms
+  // with full prewarm) — a KNOWN, user-approved limitation; launch→first-image
+  // total improves ~1550→~810ms. Keyed off bit 4 only: control (no cache
+  // path), corrupted or driver-mismatched cache files all keep the full
+  // prewarm. Defeatable via DNG_VK_SKIP_PREWARM_ON_HIT=0 on both backends (the
+  // name predates the Metal archive; it is documented in
+  // halide_runtime_fork/README.md).
   {
     const char *defeat = std::getenv("DNG_VK_SKIP_PREWARM_ON_HIT");
     const bool allowSkip = !(defeat && defeat[0] == '0' && defeat[1] == '\0');
     if (allowSkip) {
-      const int cacheStatus = dng_vk_pipeline_cache_prepare();
+      const int cacheStatus = preparePersistentPipelineCache();
       if (pipelineVerbose()) {
         std::fprintf(stderr,
-                     "[Warmup] VkPipelineCache prepare status=%d skip_prewarm=%d\n",
+                     "[Warmup] pipeline cache prepare status=%d skip_prewarm=%d\n",
                      cacheStatus, (cacheStatus & 4) ? 1 : 0);
         std::fflush(stderr);
       }
       if (cacheStatus & 4) {
-        // Pools are touched (Step 2); pipelines come from the cache.
+        // Pipelines come from the cache.
         return true;
       }
     }
   }
-#endif
 
   // Step 3: Stage3 (fused demosaic + WarpRectilinear) and Stage4 GPU pipeline
   // prewarm at the actual size, so the first decode of that resolution skips
