@@ -1,0 +1,145 @@
+{
+  "vulkan|Mali-G925-Immortalis MC12|unified": {
+    "routes": {
+      "dng-large": {
+        "1": 3.937,
+        "2": 5.575
+      },
+      "dng-small": {
+        "1": 4.892,
+        "2": 7.35
+      },
+      "raw": {
+        "1": 6.469,
+        "2": 9.449
+      }
+    },
+    "runs": [
+      {
+        "commit": "32560c41169efe0b8ce4a0148a991dd5660427fb",
+        "end_temperature_c": 52.626,
+        "recorded_utc": "2026-10-24T15:55:44Z",
+        "route_order": [
+          "dng-large",
+          "dng-small",
+          "raw"
+        ],
+        "routes": {
+          "dng-large": {
+            "1": 3.937,
+            "2": 5.454
+          },
+          "dng-small": {
+            "1": 4.846,
+            "2": 7.346
+          },
+          "raw": {
+            "1": 6.469,
+            "2": 9.513
+          }
+        },
+        "start_temperature_c": 33.368
+      },
+      {
+        "commit": "32560c41169efe0b8ce4a0148a991dd5660427fb",
+        "end_temperature_c": 48.278,
+        "recorded_utc": "2026-10-24T15:56:26Z",
+        "route_order": [
+          "dng-small",
+          "raw",
+          "dng-large"
+        ],
+        "routes": {
+          "dng-large": {
+            "1": 4.121,
+            "2": 5.738
+          },
+          "dng-small": {
+            "1": 4.903,
+            "2": 7.35
+          },
+          "raw": {
+            "1": 6.465,
+            "2": 9.443
+          }
+        },
+        "start_temperature_c": 38.099
+      },
+      {
+        "commit": "32560c41169efe0b8ce4a0148a991dd5660427fb",
+        "end_temperature_c": 51.264,
+        "recorded_utc": "2026-10-24T15:57:03Z",
+        "route_order": [
+          "raw",
+          "dng-large",
+          "dng-small"
+        ],
+        "routes": {
+          "dng-large": {
+            "1": 4.165,
+            "2": 5.575
+          },
+          "dng-small": {
+            "1": 4.991,
+            "2": 7.534
+          },
+          "raw": {
+            "1": 6.567,
+            "2": 9.486
+          }
+        },
+        "start_temperature_c": 39.843
+      },
+      {
+        "commit": "32560c41169efe0b8ce4a0148a991dd5660427fb",
+        "end_temperature_c": 51.407,
+        "recorded_utc": "2026-10-24T15:58:28Z",
+        "route_order": [
+          "dng-large",
+          "dng-small",
+          "raw"
+        ],
+        "routes": {
+          "dng-large": {
+            "1": 3.796,
+            "2": 5.588
+          },
+          "dng-small": {
+            "1": 4.892,
+            "2": 7.412
+          },
+          "raw": {
+            "1": 6.459,
+            "2": 9.449
+          }
+        },
+        "start_temperature_c": 34.874
+      },
+      {
+        "commit": "32560c41169efe0b8ce4a0148a991dd5660427fb",
+        "end_temperature_c": 48.97,
+        "recorded_utc": "2026-10-24T15:59:10Z",
+        "route_order": [
+          "dng-small",
+          "raw",
+          "dng-large"
+        ],
+        "routes": {
+          "dng-large": {
+            "1": 3.792,
+            "2": 5.476
+          },
+          "dng-small": {
+            "1": 4.883,
+            "2": 7.343
+          },
+          "raw": {
+            "1": 6.511,
+            "2": 9.255
+          }
+        },
+        "start_temperature_c": 38.768
+      }
+    ]
+  }
+}
