@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -473,6 +474,15 @@ const FormatSample kFormatSamples[] = {
 }  // namespace
 
 int main() {
+    // The DNG SDK side of dng-equivalence (parse plus the SDK's own Stage 1-3
+    // build of a full-size DNG) is the slowest step in this binary and shares
+    // nothing with the other checks, so it runs on its own thread while they
+    // run; dng-equivalence and the curve checks read it at the end.
+    RenderParams dng_params;
+    std::future<bool> dng_params_ready = std::async(std::launch::async, [&dng_params] {
+        return dng_render_params_for_test("image_samples/lossless_dng_sample.dng", dng_params);
+    });
+
     {
         RenderParams params;
         const RawGpuInput in = makeInput(true);
@@ -517,85 +527,6 @@ int main() {
         report("matrix-absent-rejected", rejected, "camera_to_pcs.valid==0");
     }
 
-    {
-        // Cross-check against the DNG builder on a real file: the same white
-        // balance and camera matrix must produce the same Stage4 inputs, or the
-        // two routes would render the same sensor differently.
-        RenderParams dng_params;
-        const bool have_dng = dng_render_params_for_test(
-            "image_samples/lossless_dng_sample.dng", dng_params);
-        if (!have_dng) {
-            report("dng-equivalence", false,
-                   "sample unavailable; the dng-equivalence gate is mandatory");
-        } else {
-            RawGpuInput in = makeInput(true);
-            for (int i = 0; i < 3; ++i) in.as_shot_neutral[i] = dng_params.camera_white[i];
-            RenderParams raw_params;
-            const bool ok = raw_build_render_params(in, makeDevelop(), raw_params);
-            bool same = ok;
-            for (int i = 0; same && i < 3; ++i) {
-                same = std::fabs(raw_params.camera_white[i] - dng_params.camera_white[i]) < 1e-5f;
-            }
-            // rgb_to_final is derived from the same SDK colour-space singletons
-            // on both sides, so this agrees exactly, not merely within 1e-5.
-            for (int i = 0; same && i < 9; ++i) {
-                same = std::fabs(raw_params.rgb_to_final[i] - dng_params.rgb_to_final[i]) < 1e-5f;
-            }
-            report("dng-equivalence", same, "camera_white and rgb_to_final agree");
-
-            // Curve tables: turn "correct by construction" into a gated fact.
-            // Shapes must match unconditionally -- the Stage4 kernel indexes
-            // these, so a size mismatch is a hard defect on either route.
-            const bool shapes_ok =
-                ok &&
-                raw_params.exp_ramp.size() == dng_params.exp_ramp.size() &&
-                raw_params.tone_curve.size() == dng_params.tone_curve.size() &&
-                raw_params.encode_gamma.size() == dng_params.encode_gamma.size();
-            report("curve-shapes", shapes_ok, "exp_ramp/tone_curve/encode_gamma sizes match the DNG path");
-
-            // encode_gamma IS shared: both routes take the sRGB transfer
-            // function from the same colour space, so this is gated at 1e-5
-            // and in practice agrees to 0.0.
-            reportCurve("curve-encode-gamma", shapes_ok, raw_params.encode_gamma,
-                        dng_params.encode_gamma);
-
-            // exp_ramp and tone_curve are NOT shared, and must not be gated on
-            // equality. Production folds in DNG-only metadata that the plain-C
-            // contract does not carry (measured on this very sample by
-            // scripts/tmp/t8_curve_cause_probe.cpp):
-            //   TotalBaselineExposure = 0.35   -> generic route has no equivalent
-            //   renderer.Shadows()    = 5.0    -> production black = 0.005
-            //   renderer.ToneCurve()  deviates from identity by 0.31684
-            // That last figure alone accounts for the entire observed tone
-            // divergence. Forcing equality would mean inventing a baseline
-            // exposure and a camera-profile tone curve for non-DNG files, which
-            // is exactly what spec 4.1.9 forbids. So these two are gated on what
-            // the Stage4 kernel actually requires, and their divergence from the
-            // DNG path is PRINTED every run rather than hidden.
-            reportCurveSanity("curve-exp-ramp", shapes_ok, raw_params.exp_ramp,
-                              dng_params.exp_ramp);
-            reportCurveSanity("curve-tone", shapes_ok, raw_params.tone_curve,
-                              dng_params.tone_curve);
-
-            // AC-1b.1 (Stage 1b): the tone curve must now MATCH the DNG path
-            // elementwise within 1e-6, not merely be well-shaped. Before Stage 1b
-            // this diverged by 0.3168465 because the LibRaw path had no contrast
-            // curve at all; with acr3(exposureTone(x)) concatenated it agrees at
-            // 0.0000000.
-            //
-            // WHAT THIS DOES AND DOES NOT PROVE. It is gated on ONE file. The two
-            // curves coincide exactly here because this sample's
-            // TotalBaselineExposure and -log2(Stage3Gain) cancel, leaving the DNG
-            // path's effective exposure at 0 -- the same value the LibRaw path
-            // uses. On a file where they did not cancel, the exposure_tone halves
-            // would differ and this case would fail for a legitimate reason: the
-            // LibRaw path cannot see BaselineExposure at all (it is -999/absent in
-            // LibRaw for vendor raws). If a future sample trips this, the answer is
-            // to compare at MATCHED exposure, not to loosen the bound.
-            reportCurve("ac-1b.1-tone-curve-matches-dng", shapes_ok,
-                        raw_params.tone_curve, dng_params.tone_curve);
-        }
-    }
 
     // ----------------------------------------------------------------------
     // Stage 1 colour-correctness gates.
@@ -903,6 +834,85 @@ int main() {
                       "0.05 <= 0.99*white=%.7f (cap)",
                       ok, first_mismatch, p_clamped.exp_ramp.size(), 0.99 * white);
         report("shadows-clamped", same && under_cap, detail);
+    }
+
+    {
+        // Cross-check against the DNG builder on a real file: the same white
+        // balance and camera matrix must produce the same Stage4 inputs, or the
+        // two routes would render the same sensor differently. The DNG side
+        // was built on its own thread, started at the top of main().
+        const bool have_dng = dng_params_ready.get();
+        if (!have_dng) {
+            report("dng-equivalence", false,
+                   "sample unavailable; the dng-equivalence gate is mandatory");
+        } else {
+            RawGpuInput in = makeInput(true);
+            for (int i = 0; i < 3; ++i) in.as_shot_neutral[i] = dng_params.camera_white[i];
+            RenderParams raw_params;
+            const bool ok = raw_build_render_params(in, makeDevelop(), raw_params);
+            bool same = ok;
+            for (int i = 0; same && i < 3; ++i) {
+                same = std::fabs(raw_params.camera_white[i] - dng_params.camera_white[i]) < 1e-5f;
+            }
+            // rgb_to_final is derived from the same SDK colour-space singletons
+            // on both sides, so this agrees exactly, not merely within 1e-5.
+            for (int i = 0; same && i < 9; ++i) {
+                same = std::fabs(raw_params.rgb_to_final[i] - dng_params.rgb_to_final[i]) < 1e-5f;
+            }
+            report("dng-equivalence", same, "camera_white and rgb_to_final agree");
+
+            // Curve tables: turn "correct by construction" into a gated fact.
+            // Shapes must match unconditionally -- the Stage4 kernel indexes
+            // these, so a size mismatch is a hard defect on either route.
+            const bool shapes_ok =
+                ok &&
+                raw_params.exp_ramp.size() == dng_params.exp_ramp.size() &&
+                raw_params.tone_curve.size() == dng_params.tone_curve.size() &&
+                raw_params.encode_gamma.size() == dng_params.encode_gamma.size();
+            report("curve-shapes", shapes_ok, "exp_ramp/tone_curve/encode_gamma sizes match the DNG path");
+
+            // encode_gamma IS shared: both routes take the sRGB transfer
+            // function from the same colour space, so this is gated at 1e-5
+            // and in practice agrees to 0.0.
+            reportCurve("curve-encode-gamma", shapes_ok, raw_params.encode_gamma,
+                        dng_params.encode_gamma);
+
+            // exp_ramp and tone_curve are NOT shared, and must not be gated on
+            // equality. Production folds in DNG-only metadata that the plain-C
+            // contract does not carry (measured on this very sample by
+            // scripts/tmp/t8_curve_cause_probe.cpp):
+            //   TotalBaselineExposure = 0.35   -> generic route has no equivalent
+            //   renderer.Shadows()    = 5.0    -> production black = 0.005
+            //   renderer.ToneCurve()  deviates from identity by 0.31684
+            // That last figure alone accounts for the entire observed tone
+            // divergence. Forcing equality would mean inventing a baseline
+            // exposure and a camera-profile tone curve for non-DNG files, which
+            // is exactly what spec 4.1.9 forbids. So these two are gated on what
+            // the Stage4 kernel actually requires, and their divergence from the
+            // DNG path is PRINTED every run rather than hidden.
+            reportCurveSanity("curve-exp-ramp", shapes_ok, raw_params.exp_ramp,
+                              dng_params.exp_ramp);
+            reportCurveSanity("curve-tone", shapes_ok, raw_params.tone_curve,
+                              dng_params.tone_curve);
+
+            // AC-1b.1 (Stage 1b): the tone curve must now MATCH the DNG path
+            // elementwise within 1e-6, not merely be well-shaped. Before Stage 1b
+            // this diverged by 0.3168465 because the LibRaw path had no contrast
+            // curve at all; with acr3(exposureTone(x)) concatenated it agrees at
+            // 0.0000000.
+            //
+            // WHAT THIS DOES AND DOES NOT PROVE. It is gated on ONE file. The two
+            // curves coincide exactly here because this sample's
+            // TotalBaselineExposure and -log2(Stage3Gain) cancel, leaving the DNG
+            // path's effective exposure at 0 -- the same value the LibRaw path
+            // uses. On a file where they did not cancel, the exposure_tone halves
+            // would differ and this case would fail for a legitimate reason: the
+            // LibRaw path cannot see BaselineExposure at all (it is -999/absent in
+            // LibRaw for vendor raws). If a future sample trips this, the answer is
+            // to compare at MATCHED exposure, not to loosen the bound.
+            reportCurve("ac-1b.1-tone-curve-matches-dng", shapes_ok,
+                        raw_params.tone_curve, dng_params.tone_curve);
+        }
     }
 
     return test_report::finish("RawRenderParams");

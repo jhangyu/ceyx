@@ -59,38 +59,40 @@ std::vector<Sample> loadManifest(const char* path) {
     return raw_test_support::loadRawManifest(path);
 }
 
-// Round 2 Task 2.1 (diagnostic only): dump-only case. Iterates the FULL
-// manifest, including malformed_* ids that the assertion loop below skips by
-// name, and prints the camera-matrix route raw_camera_to_pcs_from_libraw
-// actually chose for every entry present on disk. Calls that function
-// directly (same one AC-1.2's checkRouteTable() pins with synthetic data) so
-// the printed route is not re-derived from a second predicate. No
-// assertions -- this function cannot fail the run; native/scripts/tmp/
-// captures its stdout into route_census.md together with RC=$? and the HEAD
-// hash at capture time.
-void dumpRouteCensus(const std::vector<Sample>& samples) {
-    for (const Sample& s : samples) {
-        if (!fileExists(s.path)) {
-            test_report::reportSkip("RouteCensus", s.id.c_str(), "missing-file");
-            continue;
-        }
-        LibRawFrontendContext ctx;
-        if (ctx.open_and_unpack(s.path.c_str()) != kRawSuccess) {
-            std::printf("[RouteCensus] %s ROUTE=open-failed\n", s.id.c_str());
-            continue;
-        }
-        const LibRawRawView& v = ctx.raw_view();
-        RawColorTransform xf{};
-        char reason[256] = {0};
-        const int route = raw_camera_to_pcs_from_libraw(
-            v.rgb_cam, v.cam_xyz, v.raw_color, v.colors, &xf, reason, sizeof(reason));
-        const char* label =
-            route == 1 ? "rgb_cam" : route == 2 ? "cam_xyz" : "none";
-        std::printf(
-            "[RouteCensus] %s ROUTE=%s raw_color=%u colors=%u reason=\"%s\"\n",
-            s.id.c_str(), label, v.raw_color, v.colors, reason);
-    }
+// Round 2 Task 2.1 (diagnostic only): dump-only case. Called by the manifest
+// loop for EVERY entry present on disk, including malformed_* ids that the
+// assertion part of that loop skips by name (an entry that fails to open
+// prints ROUTE=open-failed there), and prints the camera-matrix route
+// raw_camera_to_pcs_from_libraw actually chose. Calls that function directly
+// (same one AC-1.2's checkRouteTable() pins with synthetic data) so the
+// printed route is not re-derived from a second predicate. No assertions --
+// this function cannot fail the run; native/scripts/tmp/ captures its stdout
+// into route_census.md together with RC=$? and the HEAD hash at capture time.
+void printRouteCensus(const Sample& s, const LibRawFrontendContext& ctx) {
+    const LibRawRawView& v = ctx.raw_view();
+    RawColorTransform xf{};
+    char reason[256] = {0};
+    const int route = raw_camera_to_pcs_from_libraw(
+        v.rgb_cam, v.cam_xyz, v.raw_color, v.colors, &xf, reason, sizeof(reason));
+    const char* label =
+        route == 1 ? "rgb_cam" : route == 2 ? "cam_xyz" : "none";
+    std::printf(
+        "[RouteCensus] %s ROUTE=%s raw_color=%u colors=%u reason=\"%s\"\n",
+        s.id.c_str(), label, v.raw_color, v.colors, reason);
 }
+
+// One auto-exposure ON/OFF pair (auto-ev-populated-on/-off), built from the
+// manifest loop's unpacked context of the first sample of a format.
+struct AutoExposurePair {
+    bool measured = false;
+    std::string id;
+    bool ok_on = false;
+    RawDevelopParams dev_on{};
+    char reason_on[256] = {0};
+    bool ok_off = false;
+    RawDevelopParams dev_off{};
+    char reason_off[256] = {0};
+};
 
 // Everything in RawGpuInput except the borrowed pixel pointer: this is what
 // must not move when the unpack backend changes.
@@ -750,26 +752,29 @@ int test_libraw_adapter_main(int argc, char** argv) {
     checkWhiteBalanceChain();
 
     const std::vector<Sample> samples = loadManifest(manifest);
-    dumpRouteCensus(samples);
     std::vector<std::string> bayer_paths;
     std::vector<std::string> bayer_ids;
-    std::vector<std::string> xtrans_paths;
-    std::vector<std::string> xtrans_ids;
-    std::vector<std::string> foveon_paths;
-    std::vector<std::string> foveon_ids;
+    // component-black-zero-for-cfa and the auto-exposure pairs read the
+    // adapter output this loop already built from each file's single unpack.
+    bool any_cfa_checked = false;
+    AutoExposurePair auto_exposure_bayer, auto_exposure_xtrans, auto_exposure_foveon;
 
     for (const Sample& s : samples) {
-        if (s.id.rfind("malformed_", 0) == 0) continue;
+        const bool malformed = s.id.rfind("malformed_", 0) == 0;
         if (!fileExists(s.path)) {
-            test_report::reportSkip("LibRawAdapter", s.id.c_str(), "missing-file");
+            test_report::reportSkip("RouteCensus", s.id.c_str(), "missing-file");
+            if (!malformed) test_report::reportSkip("LibRawAdapter", s.id.c_str(), "missing-file");
             continue;
         }
 
         LibRawFrontendContext ctx;
         if (ctx.open_and_unpack(s.path.c_str()) != kRawSuccess) {
-            report("unpack", s.id.c_str(), false, "open_and_unpack failed");
+            std::printf("[RouteCensus] %s ROUTE=open-failed\n", s.id.c_str());
+            if (!malformed) report("unpack", s.id.c_str(), false, "open_and_unpack failed");
             continue;
         }
+        printRouteCensus(s, ctx);
+        if (malformed) continue;
 
         LibRawGpuInputAdapter adapter;
         RawGpuInput input{};
@@ -780,6 +785,53 @@ int test_libraw_adapter_main(int argc, char** argv) {
 
         raw_contract_print("RawInput", &input, rc, reason, stdout);
         ++checked;
+
+        // F-R5-01 (part 2): also exercise the surrounding adapter code that
+        // WRITES component_black into a real, adapter-built descriptor. This
+        // pins the OTHER half of libraw_gpu_input_adapter.cpp's logic for
+        // every CFA corpus sample (sample_model == CFA): the unconditional
+        // zero-init and the linear_rgb gate that must NOT fire for a CFA
+        // layout. The direct seam-function calls below carry the arithmetic
+        // correctness gate.
+        if ((s.expect_layout == "bayer2x2" || s.expect_layout == "xtrans6x6") &&
+            rc == kRawSuccess) {
+            char cb_detail[192];
+            std::snprintf(cb_detail, sizeof(cb_detail),
+                          "sample_model=%d cb=[%.1f,%.1f,%.1f,%.1f]",
+                          static_cast<int>(input.layout.sample_model),
+                          input.component_black[0], input.component_black[1],
+                          input.component_black[2], input.component_black[3]);
+            report("component-black-zero-for-cfa", s.id.c_str(),
+                   input.layout.sample_model == kRawSampleModelCfa &&
+                       input.component_black[0] == 0.0f &&
+                       input.component_black[1] == 0.0f &&
+                       input.component_black[2] == 0.0f &&
+                       input.component_black[3] == 0.0f,
+                   cb_detail);
+            any_cfa_checked = true;
+        }
+
+        // Round 1 Task 1.3 / 1.6 (reported after this loop): on the first
+        // corpus file of each format, the mode-on build is the one above
+        // (default develop parameters); the mode-off build runs on the same
+        // unpacked context.
+        AutoExposurePair* pair =
+            s.expect_layout == "bayer2x2" ? &auto_exposure_bayer
+            : s.expect_layout == "xtrans6x6" ? &auto_exposure_xtrans
+            : s.expect_layout == "linear_rgb" ? &auto_exposure_foveon
+                                              : nullptr;
+        if (pair && !pair->measured) {
+            pair->measured = true;
+            pair->id = s.id;
+            pair->ok_on = rc == kRawSuccess;
+            pair->dev_on = develop;
+            std::snprintf(pair->reason_on, sizeof(pair->reason_on), "%s", reason);
+            LibRawGpuInputAdapter adapter_off;
+            RawGpuInput input_off{};
+            pair->dev_off.auto_exposure_mode = kRawAutoExposureOff;
+            pair->ok_off = adapter_off.build(ctx, &input_off, &pair->dev_off, pair->reason_off,
+                                             sizeof(pair->reason_off)) == kRawSuccess;
+        }
 
         // AC-1.2 on every real file. The route label is recomputed from the view
         // with the SAME predicate the adapter uses, so the printed route is a
@@ -844,8 +896,6 @@ int test_libraw_adapter_main(int argc, char** argv) {
                        input.layout.cfa_pattern_count == 36 &&
                        greens == 20 && reds == 8 && blues == 8,
                    detail);
-            xtrans_paths.push_back(s.path);
-            xtrans_ids.push_back(s.id);
         } else if (s.expect_layout == "linear_rgb") {
             // P19 T8 erratum: this manifest loop predates the linear-RGB
             // route (Phase 17 assumed every non-CFA layout must fail), so the
@@ -863,8 +913,6 @@ int test_libraw_adapter_main(int argc, char** argv) {
                        input.layout.components_per_pixel == 3 &&
                        input.layout.plane_count == 1,
                    detail);
-            foveon_paths.push_back(s.path);
-            foveon_ids.push_back(s.id);
         } else {
             std::snprintf(detail, sizeof(detail), "class=%s rc=%s want=%s",
                           raw_layout_class_name(cls), raw_error_name(rc),
@@ -886,11 +934,18 @@ int test_libraw_adapter_main(int argc, char** argv) {
         LibRawFrontendContext rs_ctx, nat_ctx;
         rs_ctx.set_forced_backend(RawForcedBackend::kRawSpeed3);
         nat_ctx.set_forced_backend(RawForcedBackend::kLibRawNative);
-        if (rs_ctx.open_and_unpack(bayer_paths[i].c_str()) != kRawSuccess ||
-            nat_ctx.open_and_unpack(bayer_paths[i].c_str()) != kRawSuccess) {
+        if (rs_ctx.open_and_unpack(bayer_paths[i].c_str()) != kRawSuccess) continue;
+        const RawDecoderBackend rs_b = rs_ctx.diagnostics().unpack_backend;
+        // A forced-native context always unpacks with libraw_native (asserted
+        // by test_raw_end_to_end's forced-fallback cases), so when the
+        // RawSpeed3-forced context also fell back to libraw_native the pair is
+        // same-backend without unpacking the file a second time.
+        if (rs_b == kRawDecoderBackendLibRawNative) {
+            test_report::reportSkip("LibRawAdapter", ("backend-invariant " + bayer_ids[i]).c_str(),
+                                    "same-backend-both-contexts", raw_backend_name(rs_b));
             continue;
         }
-        const RawDecoderBackend rs_b = rs_ctx.diagnostics().unpack_backend;
+        if (nat_ctx.open_and_unpack(bayer_paths[i].c_str()) != kRawSuccess) continue;
         const RawDecoderBackend nat_b = nat_ctx.diagnostics().unpack_backend;
         if (rs_b == nat_b) {
             test_report::reportSkip("LibRawAdapter", ("backend-invariant " + bayer_ids[i]).c_str(),
@@ -982,94 +1037,39 @@ int test_libraw_adapter_main(int argc, char** argv) {
                detail2);
     }
 
-    {
-        // F-R5-01 (part 2): also exercise the surrounding adapter code that
-        // WRITES component_black into a real, adapter-built descriptor. Every
-        // corpus sample today is Bayer or X-Trans (sample_model == CFA), so
-        // this pins the OTHER half of libraw_gpu_input_adapter.cpp's new
-        // logic: the unconditional zero-init and the linear_rgb gate that
-        // must NOT fire for a CFA layout. It cannot reach the linear_rgb
-        // branch itself without a real .x3f file (none exists in this
-        // checkout; SKIP-by-name), which is why the direct seam-function
-        // calls above carry the arithmetic correctness gate.
-        bool any_cfa_checked = false;
-        for (const Sample& s : samples) {
-            if (s.id.rfind("malformed_", 0) == 0) continue;
-            if (!fileExists(s.path)) continue;
-            if (s.expect_layout != "bayer2x2" && s.expect_layout != "xtrans6x6") continue;
-
-            LibRawFrontendContext ctx;
-            if (ctx.open_and_unpack(s.path.c_str()) != kRawSuccess) continue;
-
-            LibRawGpuInputAdapter adapter;
-            RawGpuInput input{};
-            RawDevelopParams develop{};
-            char reason[256] = {0};
-            if (adapter.build(ctx, &input, &develop, reason, sizeof(reason)) !=
-                kRawSuccess) {
-                continue;
-            }
-
-            char detail[192];
-            std::snprintf(detail, sizeof(detail),
-                          "sample_model=%d cb=[%.1f,%.1f,%.1f,%.1f]",
-                          static_cast<int>(input.layout.sample_model),
-                          input.component_black[0], input.component_black[1],
-                          input.component_black[2], input.component_black[3]);
-            report("component-black-zero-for-cfa", s.id.c_str(),
-                   input.layout.sample_model == kRawSampleModelCfa &&
-                       input.component_black[0] == 0.0f &&
-                       input.component_black[1] == 0.0f &&
-                       input.component_black[2] == 0.0f &&
-                       input.component_black[3] == 0.0f,
-                   detail);
-            any_cfa_checked = true;
-        }
-        if (!any_cfa_checked) {
-            test_report::reportSkip("LibRawAdapter", "component-black-zero-for-cfa", "no-cfa-sample-built");
-        }
+    if (!any_cfa_checked) {
+        test_report::reportSkip("LibRawAdapter", "component-black-zero-for-cfa", "no-cfa-sample-built");
     }
 
     // Round 1 Task 1.3 acceptance, promoted per-format by Task 1.6: on one
     // corpus file per format (Bayer, X-Trans, Foveon), the adapter returns
     // auto_exposure_ev finite and in [0,2] with the mode on (default), and
-    // exactly 0.0f with the mode off. X-Trans additionally asserts auto_ev
-    // > 0 on the real corpus file -- the whole point of generalising past
-    // Bayer; if it computed exactly 0.0 that would need investigating before
-    // being accepted as a passing case, not asserted around.
-    struct FormatCase { const char* label; const std::vector<std::string>* paths;
-                        const std::vector<std::string>* ids; };
+    // exactly 0.0f with the mode off. Both builds were made in the manifest
+    // loop from that file's unpacked context.
+    struct FormatCase { const char* label; const AutoExposurePair* pair; };
     const FormatCase format_cases[] = {
-        {"bayer", &bayer_paths, &bayer_ids},
-        {"xtrans", &xtrans_paths, &xtrans_ids},
-        {"foveon", &foveon_paths, &foveon_ids},
+        {"bayer", &auto_exposure_bayer},
+        {"xtrans", &auto_exposure_xtrans},
+        {"foveon", &auto_exposure_foveon},
     };
     for (const FormatCase& fc : format_cases) {
-        if (fc.paths->empty()) {
+        const AutoExposurePair& pair = *fc.pair;
+        if (!pair.measured) {
             test_report::reportSkip("LibRawAdapter", (std::string("auto-ev-populated-") + fc.label).c_str(), "no-sample-built");
             continue;
         }
-        const std::string& path = fc.paths->front();
-        const std::string& id = fc.ids->front();
+        const char* id = pair.id.c_str();
 
-        LibRawFrontendContext ctx_on;
-        LibRawGpuInputAdapter adapter_on;
-        RawGpuInput input_on{};
-        RawDevelopParams dev_on{};
-        char reason_on[256] = {0};
-        const bool ok_on =
-            ctx_on.open_and_unpack(path.c_str()) == kRawSuccess &&
-            adapter_on.build(ctx_on, &input_on, &dev_on, reason_on, sizeof(reason_on)) ==
-                kRawSuccess;
         char detail_on[200];
         std::snprintf(detail_on, sizeof(detail_on),
                       "ok=%d auto_exposure_mode=%d auto_exposure_ev=%.7f (%s)",
-                      ok_on, dev_on.auto_exposure_mode, dev_on.auto_exposure_ev, reason_on);
+                      pair.ok_on, pair.dev_on.auto_exposure_mode, pair.dev_on.auto_exposure_ev,
+                      pair.reason_on);
         std::string name_on = std::string("auto-ev-populated-on-") + fc.label;
-        report(name_on.c_str(), id.c_str(),
-               ok_on && dev_on.auto_exposure_mode == kRawAutoExposureOn &&
-                   std::isfinite(dev_on.auto_exposure_ev) &&
-                   dev_on.auto_exposure_ev >= 0.0f && dev_on.auto_exposure_ev <= 2.0f,
+        report(name_on.c_str(), id,
+               pair.ok_on && pair.dev_on.auto_exposure_mode == kRawAutoExposureOn &&
+                   std::isfinite(pair.dev_on.auto_exposure_ev) &&
+                   pair.dev_on.auto_exposure_ev >= 0.0f && pair.dev_on.auto_exposure_ev <= 2.0f,
                detail_on);
 
         // Prior to Task 1.7 (b5e90a2) this block additionally asserted
@@ -1082,7 +1082,7 @@ int test_libraw_adapter_main(int argc, char** argv) {
         // directly (auto_exposure_ev is output-only by design, see the
         // header), so what "the X-Trans path executed and classified rather
         // than being silently skipped" reduces to observably is exactly the
-        // auto-ev-populated-on/-off pair below: ok_on true, a finite value
+        // auto-ev-populated-on/-off pair: ok_on true, a finite value
         // in [0,2] with the mode on, and exactly 0.0f with the mode off --
         // kUnsupportedLayout is in any case structurally unreachable for a
         // real corpus file here, since this adapter's colour_of_site
@@ -1091,24 +1091,15 @@ int test_libraw_adapter_main(int argc, char** argv) {
         // adapter always passes the non-null production raw_render_eval
         // callback.
 
-        LibRawFrontendContext ctx_off;
-        LibRawGpuInputAdapter adapter_off;
-        RawGpuInput input_off{};
-        RawDevelopParams dev_off{};
-        dev_off.auto_exposure_mode = kRawAutoExposureOff;
-        char reason_off[256] = {0};
-        const bool ok_off =
-            ctx_off.open_and_unpack(path.c_str()) == kRawSuccess &&
-            adapter_off.build(ctx_off, &input_off, &dev_off, reason_off, sizeof(reason_off)) ==
-                kRawSuccess;
         char detail_off[200];
         std::snprintf(detail_off, sizeof(detail_off),
                       "ok=%d auto_exposure_mode=%d auto_exposure_ev=%.7f (%s)",
-                      ok_off, dev_off.auto_exposure_mode, dev_off.auto_exposure_ev, reason_off);
+                      pair.ok_off, pair.dev_off.auto_exposure_mode, pair.dev_off.auto_exposure_ev,
+                      pair.reason_off);
         std::string name_off = std::string("auto-ev-populated-off-") + fc.label;
-        report(name_off.c_str(), id.c_str(),
-               ok_off && dev_off.auto_exposure_mode == kRawAutoExposureOff &&
-                   dev_off.auto_exposure_ev == 0.0f,
+        report(name_off.c_str(), id,
+               pair.ok_off && pair.dev_off.auto_exposure_mode == kRawAutoExposureOff &&
+                   pair.dev_off.auto_exposure_ev == 0.0f,
                detail_off);
     }
 

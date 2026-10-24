@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <map>
 #include <string>
 #include <utility>
@@ -220,13 +221,12 @@ bool writeHashes(const char* path, const std::map<std::string, std::string>& has
 // hash-baseline line and does NOT fail, a present entry is reported and
 // counted. Returns true iff a comparison was performed and matched (used by
 // per-layout aggregate verdicts); a skipped/absent baseline returns false.
-bool recordAndCompareHash(const std::string& id, const uint8_t* rgba,
-                          size_t rgba_size, bool record_hashes,
+// `digest` is the SHA-256 of the sample's RGBA output (see PendingHash).
+bool recordAndCompareHash(const std::string& id, const std::string& digest,
+                          bool record_hashes,
                           const std::map<std::string, std::string>& baseline,
                           std::map<std::string, std::string>& recorded,
                           int& compared, bool& all_match) {
-    if (!rgba || rgba_size == 0) return false;
-    const std::string digest = sha256Hex(rgba, rgba_size);
     recorded[id] = digest;
     const auto it = baseline.find(id);
     if (record_hashes) {
@@ -315,6 +315,29 @@ LinearRgbDecodeArm decodeLinearRgbArm(const std::string& path,
     }
     return arm;
 }
+
+// One manifest-loop decode (default route, the develop parameters every
+// default-route check below uses), kept so the later checks that need exactly
+// this decode read it instead of decoding the same file again. The buffer is
+// kept only for the X-Trans samples, whose fused A/B compares the bytes.
+struct ManifestDecode {
+    RawErrorCode rc = kRawErrKernelFailed;
+    RawPipelineResult result;
+    TestRgbaBuffer buffer{0};
+    double central_luma = -1.0;   // valid only when rc == kRawSuccess with pixels
+    uint64_t fused_xtrans_delta = 0;
+};
+
+// The no-drift SHA-256 of one manifest-loop output, computed on its own thread
+// while the loop decodes the next file (the digest is CPU work, the decode is
+// mostly GPU work). The output buffer stays owned by its ManifestDecode until
+// the digest is joined; the counters it feeds are the sample's layout's.
+struct PendingHash {
+    std::string id;
+    std::future<std::string> digest;
+    int* compared;
+    bool* all_match;
+};
 
 // RAII: the two-stage control flag is cleared on EVERY exit path. A leaked
 // flag would silently de-fuse every later linear-RGB case in this process.
@@ -643,6 +666,20 @@ int test_raw_end_to_end_main(int argc, char** argv) {
     int linear_hash_compared = 0;
     bool linear_hash_all_match = true;
     std::string first_linear_path, first_linear_id;
+    // Manifest-loop decodes by file path, read by the fused A/B, mid-grey pin
+    // and underexposure checks below.
+    std::map<std::string, ManifestDecode> manifest_decodes;
+    LinearRgbDecodeArm first_linear_default_arm;
+    std::vector<PendingHash> pending_hashes;
+    const auto queueHash = [&pending_hashes](const std::string& id,
+                                             const RawPipelineResult& decoded,
+                                             int& compared, bool& all_match) {
+        const uint8_t* rgba = decoded.rgba_ptr;
+        const size_t rgba_size = decoded.rgba_size;
+        pending_hashes.push_back(PendingHash{
+            id, std::async(std::launch::async, [rgba, rgba_size] { return sha256Hex(rgba, rgba_size); }),
+            &compared, &all_match});
+    };
 
     for (const Sample& s : samples) {
         if (s.id.rfind("malformed_", 0) == 0) continue;   // test_raw_hardening (malformed_x3f etc.) owns these
@@ -667,10 +704,13 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         RawPipelineResult result;
         TestRgbaBuffer buf = probeSizedBuffer(s.path.c_str());
         const uint64_t linear_fused_before = raw_fused_linear_rgb_render_count();
+        const uint64_t xtrans_fused_before = raw_fused_xtrans_render_count();
         const RawErrorCode rc = raw_pipeline_decode_file_into(
             s.path.c_str(), develop, buf.ptr(), buf.size(), result);
         const uint64_t linear_fused_delta =
             raw_fused_linear_rgb_render_count() - linear_fused_before;
+        const uint64_t xtrans_fused_delta =
+            raw_fused_xtrans_render_count() - xtrans_fused_before;
         ++checked;
         char detail[320];
 
@@ -712,9 +752,7 @@ int test_raw_end_to_end_main(int argc, char** argv) {
 
             // Byte-level no-drift record for the X-Trans wiring.
             if (rc == kRawSuccess && result.rgba_ptr && result.rgba_size > 0) {
-                recordAndCompareHash(s.id, result.rgba_ptr, result.rgba_size,
-                                     record_hashes, baseline, recorded,
-                                     bayer_hash_compared, bayer_hash_all_match);
+                queueHash(s.id, result, bayer_hash_compared, bayer_hash_all_match);
             }
 
             if (first_bayer.empty()) first_bayer = s.path;
@@ -738,10 +776,7 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             // the safety net R1/R2 rely on. Same mechanism/convention as the
             // Bayer branch above.
             if (rc == kRawSuccess && result.rgba_ptr && result.rgba_size > 0) {
-                recordAndCompareHash(s.id, result.rgba_ptr, result.rgba_size,
-                                     record_hashes, baseline, recorded,
-                                     xtrans_hash_compared,
-                                     xtrans_hash_all_match);
+                queueHash(s.id, result, xtrans_hash_compared, xtrans_hash_all_match);
             }
 
             if (first_xtrans.empty()) first_xtrans = s.path;
@@ -776,10 +811,7 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             // safety net R4 relies on. Same mechanism/convention as the Bayer
             // branch above.
             if (rc == kRawSuccess && result.rgba_ptr && result.rgba_size > 0) {
-                recordAndCompareHash(s.id, result.rgba_ptr, result.rgba_size,
-                                     record_hashes, baseline, recorded,
-                                     linear_hash_compared,
-                                     linear_hash_all_match);
+                queueHash(s.id, result, linear_hash_compared, linear_hash_all_match);
             }
             // N1 (Foveon fusion): an unscaled linear-RGB decode took the fused
             // route exactly once. Exact, not >= 1: a second dispatch or a
@@ -792,6 +824,11 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             if (first_linear_path.empty()) {
                 first_linear_path = s.path;
                 first_linear_id = s.id;
+                // The fused-ON arm of linear-rgb-fused-ab below: this decode,
+                // with the arm's own counter delta and digest.
+                first_linear_default_arm.rc = rc;
+                first_linear_default_arm.fused_delta = linear_fused_delta;
+                // Its digest is the one queued above, read once joined.
             }
         } else if (s.expect_layout == "xtrans6x6") {
             std::snprintf(detail, sizeof(detail), "error=%s want=%s rgba=%s",
@@ -806,12 +843,40 @@ int test_raw_end_to_end_main(int argc, char** argv) {
                    rc != kRawSuccess && result.rgba_ptr == nullptr, detail);
         }
 
+        ManifestDecode kept;
+        kept.rc = rc;
+        kept.result = result;
+        kept.fused_xtrans_delta = xtrans_fused_delta;
+        if (rc == kRawSuccess && result.rgba_ptr && result.width > 0 && result.height > 0) {
+            kept.central_luma =
+                centralCropMeanLumaRgba(result.rgba_ptr, result.width, result.height);
+        }
+        // Moving the vector keeps result.rgba_ptr (and a queued digest's
+        // pointer) valid.
+        kept.buffer = std::move(buf);
+        manifest_decodes[s.path] = std::move(kept);
+
         // coverage: the release call proved this loop returned every
-        // checkout it took. Under caller ownership `buf` is freed by its own
-        // destructor at the end of each iteration, and the success branches
-        // above already assert result.rgba_ptr is non-null while the failure
-        // branches assert it is null — so "no output escapes" is still checked,
-        // per case rather than by a shared counter.
+        // checkout it took. Under caller ownership each `buf` is freed by its
+        // own destructor (after the digests are joined below), and the success
+        // branches above already assert result.rgba_ptr is non-null while the
+        // failure branches assert it is null — so "no output escapes" is still
+        // checked, per case rather than by a shared counter.
+    }
+
+    for (PendingHash& pending : pending_hashes) {
+        recordAndCompareHash(pending.id, pending.digest.get(), record_hashes, baseline,
+                             recorded, *pending.compared, *pending.all_match);
+    }
+    if (!first_linear_id.empty() && recorded.count(first_linear_id) != 0) {
+        first_linear_default_arm.sha = recorded[first_linear_id];
+    }
+    // Only the X-Trans outputs are read again (xtrans-fused-ab); release the rest.
+    for (const Sample& s : samples) {
+        const auto kept = manifest_decodes.find(s.path);
+        if (kept == manifest_decodes.end() || s.expect_layout == "xtrans6x6") continue;
+        kept->second.buffer = TestRgbaBuffer(0);
+        kept->second.result.rgba_ptr = nullptr;
     }
 
     // Forced native fallback still completes end to end.
@@ -890,16 +955,22 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         report("dng-delegation", nullptr, ok, detail);
     }
 
-    // Forced native fallback on X-Trans too.
+    // Forced native fallback on X-Trans too. The decode is kept: it is also the
+    // native side of xtrans-cross-backend for this file.
+    RawErrorCode forced_native_xtrans_rc = kRawErrKernelFailed;
+    RawPipelineResult forced_native_xtrans;
+    TestRgbaBuffer forced_native_xtrans_buffer(0);
     if (!first_xtrans.empty()) {
         RawDevelopParams develop{};
         develop.tone_curve_strength = 1.0f;
         develop.output_space = kRawOutputColorSpaceSrgb;
-        RawPipelineResult forced;
-        TestRgbaBuffer buf = probeSizedBuffer(first_xtrans.c_str());
+        RawPipelineResult& forced = forced_native_xtrans;
+        forced_native_xtrans_buffer = probeSizedBuffer(first_xtrans.c_str());
+        TestRgbaBuffer& buf = forced_native_xtrans_buffer;
         const RawErrorCode rc = raw_pipeline_decode_file_forced_into(
             first_xtrans.c_str(), develop, RawForcedBackend::kLibRawNative,
             buf.ptr(), buf.size(), forced);
+        forced_native_xtrans_rc = rc;
         char detail[200];
         std::snprintf(detail, sizeof(detail), "backend=%s size=%ux%u rc=%s",
                       raw_backend_name(forced.diag.unpack_backend),
@@ -1176,7 +1247,9 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         std::printf("[RawE2E] SKIP linear-rgb-fused-ab (no linear-RGB sample "
                     "present)\n");
     } else {
-        const LinearRgbDecodeArm on = decodeLinearRgbArm(first_linear_path, 0);
+        // The fused-ON arm is the manifest-loop decode of this file: same entry,
+        // same develop parameters, counter delta taken around that decode.
+        const LinearRgbDecodeArm& on = first_linear_default_arm;
         LinearRgbDecodeArm off;
         {
             LinearRgbFusionOff guard;
@@ -1335,15 +1408,19 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             RawDevelopParams develop{};
             develop.tone_curve_strength = 1.0f;
             develop.output_space = kRawOutputColorSpaceSrgb;
-            TestRgbaBuffer fused_buffer = probeSizedBuffer(s.path.c_str());
+            // Arm A (fused, default route) is the manifest-loop decode of this
+            // file, its counter delta taken around that decode alone.
+            const auto kept = manifest_decodes.find(s.path);
+            const bool have_fused = kept != manifest_decodes.end();
+            const RawErrorCode fused_rc = have_fused ? kept->second.rc : kRawErrKernelFailed;
+            RawPipelineResult fused_result;
+            if (have_fused) fused_result = kept->second.result;
+            const uint64_t fused_delta = have_fused ? kept->second.fused_xtrans_delta : 0;
             TestRgbaBuffer two_stage_buffer = probeSizedBuffer(s.path.c_str());
-            RawPipelineResult fused_result, two_stage_result;
-            const uint64_t count_before = raw_fused_xtrans_render_count();
-            const RawErrorCode fused_rc = raw_pipeline_decode_file_into(
-                s.path.c_str(), develop, fused_buffer.ptr(), fused_buffer.size(), fused_result);
-            const uint64_t count_after_fused = raw_fused_xtrans_render_count();
+            RawPipelineResult two_stage_result;
+            const uint64_t count_before_two_stage = raw_fused_xtrans_render_count();
             RawErrorCode two_stage_rc = kRawErrKernelFailed;
-            uint64_t count_after_two_stage = count_after_fused;
+            uint64_t count_after_two_stage = count_before_two_stage;
             {
                 XTransFusionOff fusion_off;
                 two_stage_rc = raw_pipeline_decode_file_into(
@@ -1351,8 +1428,7 @@ int test_raw_end_to_end_main(int argc, char** argv) {
                     two_stage_buffer.size(), two_stage_result);
                 count_after_two_stage = raw_fused_xtrans_render_count();
             }
-            const uint64_t fused_delta = count_after_fused - count_before;
-            const uint64_t two_stage_delta = count_after_two_stage - count_after_fused;
+            const uint64_t two_stage_delta = count_after_two_stage - count_before_two_stage;
             const AbByteComparison cmp = compareAbBytes(
                 fused_result.rgba_ptr, fused_rc == kRawSuccess ? fused_result.rgba_size : 0,
                 two_stage_result.rgba_ptr,
@@ -1566,28 +1642,22 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         develop.output_space = kRawOutputColorSpaceSrgb;
         develop.max_output_long_edge = 0;
 
-        RawPipelineResult rs{}, nat{};
+        RawPipelineResult rs{};
         // two SEPARATE caller buffers — the whole point of this case is to
         // compare two decodes byte for byte, so they must never share storage.
         TestRgbaBuffer rs_buf = probeSizedBuffer(s.path.c_str());
-        TestRgbaBuffer nat_buf = probeSizedBuffer(s.path.c_str());
         const RawErrorCode rs_rc = raw_pipeline_decode_file_forced_into(
             s.path.c_str(), develop, RawForcedBackend::kRawSpeed3,
             rs_buf.ptr(), rs_buf.size(), rs);
-        const RawErrorCode nat_rc = raw_pipeline_decode_file_forced_into(
-            s.path.c_str(), develop, RawForcedBackend::kLibRawNative,
-            nat_buf.ptr(), nat_buf.size(), nat);
 
-        if (rs_rc != kRawSuccess || nat_rc != kRawSuccess) {
+        if (rs_rc != kRawSuccess) {
             // Not a pass. A body RawSpeed3 declines is a legitimate outcome,
             // but it is named, with its error code, so it can never be read
             // as a green cell.
             char skip_detail[160];
-            std::snprintf(skip_detail, sizeof(skip_detail), "rs=%s nat=%s",
-                          raw_error_name(rs_rc), raw_error_name(nat_rc));
+            std::snprintf(skip_detail, sizeof(skip_detail), "rs=%s", raw_error_name(rs_rc));
             test_report::reportSkip("RawE2E", ("xtrans-cross-backend " + s.id).c_str(),
-                                    rs_rc != kRawSuccess ? "rawspeed3-declined" : "native-failed",
-                                    skip_detail);
+                                    "rawspeed3-declined", skip_detail);
             continue;
         }
 
@@ -1610,6 +1680,29 @@ int test_raw_end_to_end_main(int argc, char** argv) {
                           rs.diag.rawspeed_warning_bits);
             test_report::reportSkip("RawE2E", ("xtrans-cross-backend " + s.id).c_str(),
                                     "rawspeed3-declined", skip_detail);
+            continue;
+        }
+
+        // The native side. For the first X-Trans file it is the forced-native
+        // decode xtrans-forced-fallback already made with these parameters.
+        RawPipelineResult nat{};
+        RawErrorCode nat_rc = kRawErrKernelFailed;
+        TestRgbaBuffer nat_buf(0);
+        if (s.path == first_xtrans) {
+            nat = forced_native_xtrans;
+            nat_rc = forced_native_xtrans_rc;
+        } else {
+            nat_buf = probeSizedBuffer(s.path.c_str());
+            nat_rc = raw_pipeline_decode_file_forced_into(
+                s.path.c_str(), develop, RawForcedBackend::kLibRawNative,
+                nat_buf.ptr(), nat_buf.size(), nat);
+        }
+        if (nat_rc != kRawSuccess) {
+            char skip_detail[160];
+            std::snprintf(skip_detail, sizeof(skip_detail), "rs=%s nat=%s",
+                          raw_error_name(rs_rc), raw_error_name(nat_rc));
+            test_report::reportSkip("RawE2E", ("xtrans-cross-backend " + s.id).c_str(),
+                                    "native-failed", skip_detail);
             continue;
         }
 
@@ -1704,20 +1797,17 @@ int test_raw_end_to_end_main(int argc, char** argv) {
                 test_report::reportSkip("RawE2E", (std::string("midgray_pins ") + t.id).c_str(), "missing-file");
                 continue;
             }
-            RawDevelopParams develop{};
-            develop.tone_curve_strength = 1.0f;
-            develop.output_space = kRawOutputColorSpaceSrgb;
-            // auto_exposure_mode left at its zero-init default, kRawAutoExposureOn --
-            // ON is the user-approved default (decision D-10).
-            RawPipelineResult result{};
-            TestRgbaBuffer buf = probeSizedBuffer(t.path);
-            const RawErrorCode rc = raw_pipeline_decode_file_into(
-                t.path, develop, buf.ptr(), buf.size(), result);
+            // The manifest-loop decode of this file: same entry, same develop
+            // parameters (tone_curve_strength 1, sRGB, auto_exposure_mode left
+            // at its zero-init default, kRawAutoExposureOn -- ON is the
+            // user-approved default, decision D-10).
+            const auto kept = manifest_decodes.find(t.path);
+            const RawErrorCode rc =
+                kept != manifest_decodes.end() ? kept->second.rc : kRawErrKernelFailed;
             bool ok = false;
             char detail[320];
-            if (rc == kRawSuccess && result.rgba_ptr && result.width > 0 && result.height > 0) {
-                const double luma =
-                    centralCropMeanLumaRgba(result.rgba_ptr, result.width, result.height);
+            if (rc == kRawSuccess && kept->second.central_luma >= 0.0) {
+                const double luma = kept->second.central_luma;
                 const double reldiff = std::fabs(luma - t.pinned_value) / t.pinned_value;
                 ok = reldiff <= 0.02;
                 std::snprintf(detail, sizeof(detail),
@@ -1791,14 +1881,12 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         if (!fileExists(path)) {
             test_report::reportSkip("RawE2E", "synthetic_underexposure_recovers", "missing-file");
         } else {
-            RawDevelopParams baseline_develop{};
-            baseline_develop.tone_curve_strength = 1.0f;
-            baseline_develop.output_space = kRawOutputColorSpaceSrgb;
-            RawPipelineResult baseline_result{};
-            TestRgbaBuffer baseline_buf = probeSizedBuffer(path);
-            const RawErrorCode brc = raw_pipeline_decode_file_into(
-                path, baseline_develop, baseline_buf.ptr(), baseline_buf.size(),
-                baseline_result);
+            // The baseline render is the manifest-loop decode of this file
+            // (same entry, tone_curve_strength 1, sRGB); its central luma was
+            // taken from that decode.
+            const auto kept = manifest_decodes.find(path);
+            const RawErrorCode brc =
+                kept != manifest_decodes.end() ? kept->second.rc : kRawErrKernelFailed;
 
             LibRawFrontendContext ctx;
             const RawErrorCode orc = ctx.open_and_unpack(path);
@@ -1806,12 +1894,9 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             bool ok = false;
             char detail[500];
             RawPipelineResult scaled_result{};
-            // a SECOND buffer — the baseline render above is still being
-            // read for its luma when the scaled render runs.
             TestRgbaBuffer scaled_buf = probeSizedBuffer(path);
-            if (brc == kRawSuccess && baseline_result.rgba_ptr && orc == kRawSuccess) {
-                const double baseline_luma = centralCropMeanLumaRgba(
-                    baseline_result.rgba_ptr, baseline_result.width, baseline_result.height);
+            if (brc == kRawSuccess && kept->second.central_luma >= 0.0 && orc == kRawSuccess) {
+                const double baseline_luma = kept->second.central_luma;
 
                 // Baseline (unscaled) adapter build, to measure the
                 // baseline auto_exposure_ev in the SAME run/chain (delta

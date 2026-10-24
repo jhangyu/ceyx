@@ -8,17 +8,17 @@
 //
 // PROCEDURE
 //   Phase 1 (serial reference): decode every corpus file once on the main
-//     thread into a plain heap buffer, hash the output. These are the
-//     single-lane reference hashes -- the slot decodes must reproduce them
-//     bit-for-bit.
+//     thread into a plain heap buffer and keep the frame (its hash is
+//     printed). These are the single-lane reference frames -- the slot
+//     decodes must reproduce them bit-for-bit.
 //   Phase 3 (concurrent): N threads (>= 4), each decoding every corpus file
-//     `repeat` times into its OWN pool slot, hashing each output and
-//     comparing to the phase-1 reference. A missing/ineffective
-//     halide_device_sync shows up here as a hash mismatch (a torn frame),
-//     not as a crash -- so the hash comparison IS the fence test.
+//     `repeat` times into its OWN pool slot, comparing each output byte for
+//     byte with the phase-1 reference frame. A missing/ineffective
+//     halide_device_sync shows up here as a mismatch (a torn frame), not as
+//     a crash -- so the frame comparison IS the fence test.
 //
 // ASSERTIONS (all mandatory)
-//   (a) every concurrent decode succeeded and its hash equals the
+//   (a) every concurrent decode succeeded and its bytes equal the
 //       single-threaded reference for that file -- THE fence test;
 //   (b) every concurrent decode took the same destination arm
 //       (RawTimingDiagnostics.unified_memory_path_active: 1 = the kernel wrote
@@ -42,16 +42,16 @@
 //     post-submission position. N concurrent lanes each run one injected
 //     decode into their own pool slot and, the instant the call
 //     returns, (i) snapshot the destination and (ii) after a settling delay
-//     hash it again.
+//     compare it with the snapshot again.
 //
 //     ASSERTIONS (d) every injected decode returned an ERROR -- proves the
 //     injection is actually armed, so (e)/(f) are not passing vacuously;
 //     (e) in-place arm only: the snapshot taken immediately after the failing
-//     return hashes equal to the phase-1 reference -- i.e. the frame was already fully written at
+//     return is byte-identical to the phase-1 reference -- i.e. the frame was already fully written at
 //     return, which is only true if the GPU was retired before returning (an
 //     unretired command buffer yields a torn/partial frame, exactly the
 //     signature phase 3's fence mutation produced);
-//     (f) the post-settling hash equals the immediate snapshot -- no bytes
+//     (f) the post-settling slot is byte-identical to the immediate snapshot -- no bytes
 //     were written into the caller's pages AFTER the call returned, the
 //     direct use-after-release signal.
 //
@@ -106,10 +106,15 @@ RawDevelopParams develop_params() {
   return develop;
 }
 
+// A frame's bytes are compared with memcmp against the single-threaded
+// reference frame (exact, and a fraction of the cost of hashing every frame);
+// the FNV-1a hash is computed for the reference lines and for the report of a
+// mismatching frame.
 struct DecodeOutcome {
   bool ok = false;
   bool kernel_wrote_slot = false;
-  uint64_t hash = 0;
+  bool matches_reference = false;
+  uint64_t hash = 0;  // computed only when the frame does not match
   uint32_t width = 0;
   uint32_t height = 0;
 };
@@ -121,8 +126,9 @@ size_t probe_output_bytes(const char* path) {
   return static_cast<size_t>(width) * height * 4u;
 }
 
-// One decode into `destination` (capacity bytes), hashed.
-DecodeOutcome decode_and_hash(const char* path, uint8_t* destination, size_t capacity) {
+// One decode into `destination` (capacity bytes), compared with `reference`.
+DecodeOutcome decode_and_compare(const char* path, uint8_t* destination, size_t capacity,
+                                 const std::vector<uint8_t>& reference) {
   DecodeOutcome outcome;
   RawPipelineResult result{};
   const RawErrorCode rc =
@@ -131,27 +137,42 @@ DecodeOutcome decode_and_hash(const char* path, uint8_t* destination, size_t cap
   outcome.width = result.width;
   outcome.height = result.height;
   outcome.kernel_wrote_slot = result.timing.unified_memory_path_active == 1u;
-  outcome.hash =
-      hash_bytes(destination, static_cast<size_t>(result.width) * result.height * 4u);
+  const size_t frame_bytes = static_cast<size_t>(result.width) * result.height * 4u;
+  outcome.matches_reference =
+      frame_bytes == reference.size() &&
+      std::memcmp(destination, reference.data(), frame_bytes) == 0;
+  if (!outcome.matches_reference) outcome.hash = hash_bytes(destination, frame_bytes);
   outcome.ok = true;
   return outcome;
 }
 
-// Phase 1 reference: plain heap memory, which is not a pool slot.
-DecodeOutcome decode_and_hash_reference(const char* path) {
+// Phase 1 reference: plain heap memory, which is not a pool slot. On success
+// `frame` holds exactly the decoded bytes.
+DecodeOutcome decode_reference(const char* path, std::vector<uint8_t>& frame) {
+  DecodeOutcome outcome;
   const size_t capacity = probe_output_bytes(path);
-  if (capacity == 0) return DecodeOutcome{};
-  std::vector<uint8_t> destination(capacity);
-  return decode_and_hash(path, destination.data(), destination.size());
+  if (capacity == 0) return outcome;
+  frame.assign(capacity, 0u);
+  RawPipelineResult result{};
+  const RawErrorCode rc =
+      raw_pipeline_decode_file_into(path, develop_params(), frame.data(), frame.size(), result);
+  if (rc != kRawSuccess || result.rgba_ptr == nullptr) return outcome;
+  outcome.width = result.width;
+  outcome.height = result.height;
+  frame.resize(static_cast<size_t>(result.width) * result.height * 4u);
+  outcome.hash = hash_bytes(frame.data(), frame.size());
+  outcome.ok = true;
+  return outcome;
 }
 
 // Phase 3: a pool slot, the production destination.
-DecodeOutcome decode_and_hash_into_slot(const char* path) {
+DecodeOutcome decode_into_slot_and_compare(const char* path,
+                                           const std::vector<uint8_t>& reference) {
   const size_t capacity = probe_output_bytes(path);
   if (capacity == 0) return DecodeOutcome{};
   uint8_t* const slot = static_cast<uint8_t*>(ceyx_pool_aligned_alloc(capacity));
   if (slot == nullptr) return DecodeOutcome{};
-  const DecodeOutcome outcome = decode_and_hash(path, slot, capacity);
+  const DecodeOutcome outcome = decode_and_compare(path, slot, capacity, reference);
   ceyx_pool_aligned_free(slot);
   return outcome;
 }
@@ -169,13 +190,13 @@ struct InjectedFailureOutcome {
   bool decode_returned_error = false;
   bool snapshot_matches_reference = false;
   bool no_bytes_written_after_return = false;
-  uint64_t snapshot_hash = 0;
-  uint64_t settled_hash = 0;
+  uint64_t snapshot_hash = 0;  // computed only when a comparison fails
+  uint64_t settled_hash = 0;   // computed only when a comparison fails
 };
 
 // One slot decode with the post-submission kernel failure ARMED.
 InjectedFailureOutcome decode_with_injected_kernel_failure(
-    const char* path, uint64_t reference_hash) {
+    const char* path, const std::vector<uint8_t>& reference) {
   InjectedFailureOutcome outcome;
   const size_t pixel_bytes = probe_output_bytes(path);
   if (pixel_bytes == 0) return outcome;
@@ -195,8 +216,9 @@ InjectedFailureOutcome decode_with_injected_kernel_failure(
   std::memcpy(snapshot.data(), slot, pixel_bytes);
 
   outcome.decode_returned_error = (rc != kRawSuccess);
-  outcome.snapshot_hash = hash_bytes(snapshot.data(), pixel_bytes);
-  outcome.snapshot_matches_reference = (outcome.snapshot_hash == reference_hash);
+  outcome.snapshot_matches_reference =
+      pixel_bytes == reference.size() &&
+      std::memcmp(snapshot.data(), reference.data(), pixel_bytes) == 0;
 
   // Settling window: generous relative to a single Stage4 dispatch, so a
   // command buffer that was still in flight at return has certainly landed by
@@ -204,9 +226,12 @@ InjectedFailureOutcome decode_with_injected_kernel_failure(
   // already owns again -- the use-after-release itself, not a proxy for it.
   // Recorded exception to the no-fixed-wait test rule: user ruling R5 2026-10-24, TEST_SUITE_90S_CONTRACT.md.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  outcome.settled_hash = hash_bytes(slot, pixel_bytes);
   outcome.no_bytes_written_after_return =
-      (outcome.settled_hash == outcome.snapshot_hash);
+      std::memcmp(slot, snapshot.data(), pixel_bytes) == 0;
+  if (!outcome.snapshot_matches_reference || !outcome.no_bytes_written_after_return) {
+    outcome.snapshot_hash = hash_bytes(snapshot.data(), pixel_bytes);
+    outcome.settled_hash = hash_bytes(slot, pixel_bytes);
+  }
 
   ceyx_pool_aligned_free(slot);
   return outcome;
@@ -257,9 +282,10 @@ int main(int argc, char** argv) {
 
   // Phase 1: single-lane reference.
   std::vector<uint64_t> reference_hashes(corpus.size(), 0);
+  std::vector<std::vector<uint8_t>> reference_frames(corpus.size());
   bool reference_ok = true;
   for (size_t i = 0; i < corpus.size(); ++i) {
-    const DecodeOutcome outcome = decode_and_hash_reference(corpus[i].c_str());
+    const DecodeOutcome outcome = decode_reference(corpus[i].c_str(), reference_frames[i]);
     if (!outcome.ok) {
       std::printf("[ConcurrentRawDecodeWrapped] reference decode FAILED (%s)\n",
                   corpus[i].c_str());
@@ -297,8 +323,8 @@ int main(int argc, char** argv) {
           // instant make a cross-lane fence/ordering defect show up as a wrong
           // hash rather than being hidden by lockstep identical writes.
           const size_t index = (i + static_cast<size_t>(t)) % corpus.size();
-          const DecodeOutcome outcome =
-              decode_and_hash_into_slot(corpus[index].c_str());
+          const DecodeOutcome outcome = decode_into_slot_and_compare(
+              corpus[index].c_str(), reference_frames[index]);
           if (!outcome.ok) {
             std::printf(
                 "[ConcurrentRawDecodeWrapped] thread %d pass %d decode "
@@ -311,7 +337,7 @@ int main(int argc, char** argv) {
           if (outcome.kernel_wrote_slot) {
             in_place_decodes.fetch_add(1, std::memory_order_relaxed);
           }
-          if (outcome.hash != reference_hashes[index]) {
+          if (!outcome.matches_reference) {
             std::printf(
                 "[ConcurrentRawDecodeWrapped] thread %d pass %d HASH "
                 "MISMATCH (%s) got=%016llx want=%016llx -- a torn frame is "
@@ -383,7 +409,7 @@ int main(int argc, char** argv) {
         const size_t index = (i + static_cast<size_t>(t)) % corpus.size();
         const InjectedFailureOutcome outcome =
             decode_with_injected_kernel_failure(corpus[index].c_str(),
-                                                reference_hashes[index]);
+                                                reference_frames[index]);
         if (!outcome.setup_ok) {
           injected_setup_failures.fetch_add(1, std::memory_order_relaxed);
           continue;

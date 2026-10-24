@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -112,11 +113,20 @@ void verdict_na(const char *ycase, const char *route, const char *arm,
     ++g_na;
 }
 
-/* FNV-1a 64. Used only to compare two byte arrays produced in the SAME run,
- * and to publish a value the on-device run can be compared against. */
-uint64_t fnv1a64(const uint8_t *p, size_t n) {
+/* 64-bit content hash: FNV-1a's xor-multiply step applied to 8-byte words
+ * (then the tail bytes), one multiply per word instead of per byte. Used only
+ * to publish a value the on-device run of this same binary can be compared
+ * against; every assertion compares the bytes themselves. */
+uint64_t content_hash64(const uint8_t *p, size_t n) {
     uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; ++i) {
+    size_t i = 0;
+    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, p + i, sizeof(word));
+        h ^= word;
+        h *= 1099511628211ULL;
+    }
+    for (; i < n; ++i) {
         h ^= p[i];
         h *= 1099511628211ULL;
     }
@@ -206,6 +216,74 @@ bool decode_yuv420(const char *path, Yuv *out, int32_t *err) {
     return ok;
 }
 
+/* ---------------------------------------------------------------------- */
+/* Shared default-route decodes                                            */
+/*                                                                        */
+/* Several cases read the SAME default-route decode of the same file (no  */
+/* route flag set, fusion on): Y4b's rgba8 reference and yuv420 output,    */
+/* Y7/Y13/Y14's arm A, Y8, Y9, Y12's A legs. Each such decode runs once   */
+/* per process, on first use, and every fused-dispatch counter is read    */
+/* immediately around it, so a case's per-arm counter delta is the delta  */
+/* of exactly that decode. Each case still decodes on its own when run    */
+/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11,   */
+/* Y12's B legs) and Y5's scratch-counter decodes are never shared.       */
+/* ---------------------------------------------------------------------- */
+struct FusedCounterDeltas {
+    uint64_t bayer = 0;
+    uint64_t xtrans = 0;
+    uint64_t linear_rgb = 0;
+};
+
+struct FusedCounters {
+    uint64_t bayer = raw_fused_bayer_render_count();
+    uint64_t xtrans = raw_fused_xtrans_render_count();
+    uint64_t linear_rgb = raw_fused_linear_rgb_render_count();
+
+    FusedCounterDeltas since() const {
+        const FusedCounters now;
+        return {now.bayer - bayer, now.xtrans - xtrans,
+                now.linear_rgb - linear_rgb};
+    }
+};
+
+struct SharedRgba {
+    bool ok = false;
+    int32_t err = 0;
+    Rgba rgba;
+    FusedCounterDeltas deltas;
+    bool host_forward_built = false;
+    std::vector<uint8_t> host_forward_yuv; /* oracle_forward_yuv420(rgba) */
+};
+
+struct SharedYuv {
+    bool ok = false;
+    int32_t err = 0;
+    Yuv yuv;
+    FusedCounterDeltas deltas;
+};
+
+SharedRgba &shared_rgba8_default(const char *path) {
+    static std::map<std::string, SharedRgba> decodes;
+    const auto found = decodes.find(path);
+    if (found != decodes.end()) return found->second;
+    SharedRgba &entry = decodes[path];
+    const FusedCounters before;
+    entry.ok = decode_rgba8_default(path, &entry.rgba, &entry.err);
+    entry.deltas = before.since();
+    return entry;
+}
+
+const SharedYuv &shared_yuv420(const char *path) {
+    static std::map<std::string, SharedYuv> decodes;
+    const auto found = decodes.find(path);
+    if (found != decodes.end()) return found->second;
+    SharedYuv &entry = decodes[path];
+    const FusedCounters before;
+    entry.ok = decode_yuv420(path, &entry.yuv, &entry.err);
+    entry.deltas = before.since();
+    return entry;
+}
+
 /* Delta statistics between two same-extent RGBA8 images, alpha ignored. */
 struct DeltaStats {
     double mean[3] = {0, 0, 0};
@@ -286,6 +364,16 @@ void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
     }
 }
 
+/* The host-forward control of a shared rgba8 decode, built once. */
+const std::vector<uint8_t> &shared_host_forward(SharedRgba &entry) {
+    if (!entry.host_forward_built) {
+        oracle_forward_yuv420(entry.rgba.bytes.data(), entry.rgba.w,
+                              entry.rgba.h, &entry.host_forward_yuv);
+        entry.host_forward_built = true;
+    }
+    return entry.host_forward_yuv;
+}
+
 /* ====================================================================== */
 /* Y1 — DEFAULT-PATH INVARIANCE                                           */
 /*                                                                        */
@@ -303,16 +391,19 @@ void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
 /* test_raw_end_to_end's sha256 gate (raw_bayer_output_hashes.json).        */
 /* ====================================================================== */
 void run_y1(const char *path, const char *route) {
-    Rgba via_default, via_format;
+    const SharedRgba &shared_default = shared_rgba8_default(path);
+    const Rgba &via_default = shared_default.rgba;
+    Rgba via_format;
     CeyxYuv420PlaneDescriptor planes{};
     memset(&planes, 0, sizeof(planes));
     planes.struct_size = static_cast<uint32_t>(sizeof(planes));
-    int32_t e1 = 0, e2 = 0;
+    int32_t e2 = 0;
     char detail[1024];
 
-    if (!decode_rgba8_default(path, &via_default, &e1)) {
+    if (!shared_default.ok) {
         snprintf(detail, sizeof(detail),
-                 "%s: default rgba8 decode failed err=%d", path, e1);
+                 "%s: default rgba8 decode failed err=%d", path,
+                 shared_default.err);
         verdict("Y1", route, host_arm(), false, detail);
         return;
     }
@@ -783,20 +874,21 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
     for (const auto &entry : corpus) {
         const char *path = entry.first.c_str();
         const char *route = entry.second.c_str();
-        Rgba reference;
-        Yuv yuv;
-        int32_t e1 = 0, e2 = 0;
+        SharedRgba &shared_reference = shared_rgba8_default(path);
+        const Rgba &reference = shared_reference.rgba;
+        const SharedYuv &shared_output = shared_yuv420(path);
+        const Yuv &yuv = shared_output.yuv;
         char detail[1024];
 
-        if (!decode_rgba8_default(path, &reference, &e1)) {
+        if (!shared_reference.ok) {
             snprintf(detail, sizeof(detail), "%s: rgba8 decode failed err=%d",
-                     path, e1);
+                     path, shared_reference.err);
             verdict("Y4b", route, host_arm(), false, detail);
             continue;
         }
-        if (!decode_yuv420(path, &yuv, &e2)) {
+        if (!shared_output.ok) {
             snprintf(detail, sizeof(detail), "%s: yuv420 decode failed err=%d",
-                     path, e2);
+                     path, shared_output.err);
             verdict("Y4b", route, host_arm(), false, detail);
             continue;
         }
@@ -836,9 +928,8 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
          *                     the gap is the size of the defect.
          * Reported on EVERY route, pass or fail, so the comparison is on the
          * record rather than reconstructed after a surprise. */
-        std::vector<uint8_t> host_yuv;
-        oracle_forward_yuv420(reference.bytes.data(), reference.w, reference.h,
-                              &host_yuv);
+        const std::vector<uint8_t> &host_yuv =
+            shared_host_forward(shared_reference);
         std::vector<uint8_t> host_restored(
             static_cast<size_t>(reference.w) * reference.h * 4, 0);
         DeltaStats hs;
@@ -889,7 +980,7 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
                  "mean=(%.4f,%.4f,%.4f) within16=%.5f max=%d | CONTROL "
                  "mean=(%.4f,%.4f,%.4f) within16=%.5f max=%d ok=%d | "
                  "ORIGINAL PRE-REGISTERED BOUND (mean<=%.1f within16>=%.3f "
-                 "max<=%d) -> %s | yuv_fnv1a64=%016" PRIx64,
+                 "max<=%d) -> %s | yuv_hash64=%016" PRIx64,
                  path, yuv.w, yuv.h, planes_identical ? 1 : 0,
                  plane_diff_count, first_plane_diff, s.mean[0], s.mean[1],
                  s.mean[2], s.fraction_within_16, s.max_abs, hs.mean[0],
@@ -905,7 +996,7 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
                                          "host-forward control proved kernel "
                                          "== ideal to four decimals with "
                                          "diff_bytes=0)",
-                 fnv1a64(yuv.bytes.data(), yuv.bytes.size()));
+                 content_hash64(yuv.bytes.data(), yuv.bytes.size()));
         verdict("Y4b", route, host_arm(), ok, detail);
     }
 }
@@ -1030,16 +1121,16 @@ void run_y6() {
             yuv.planes.plane_row_stride[2] == yuv.planes.plane_width[2];
 
         snprintf(detail, sizeof(detail),
-                 "%s rgba8_ok=%d/%d identical=%d rgba8_fnv1a64=%016" PRIx64
+                 "%s rgba8_ok=%d/%d identical=%d rgba8_hash64=%016" PRIx64
                  " | yuv420 decode ok=%d err=%d %dx%d chroma=%dx%d "
                  "bytes=%zu (expect %zu) size_ok=%d planes_ok=%d "
-                 "yuv_fnv1a64=%016" PRIx64,
+                 "yuv_hash64=%016" PRIx64,
                  path, d1 ? 1 : 0, d2 ? 1 : 0, identical ? 1 : 0,
-                 d1 ? fnv1a64(via_default.bytes.data(), via_default.bytes.size())
+                 d1 ? content_hash64(via_default.bytes.data(), via_default.bytes.size())
                     : 0,
                  yuv_ok ? 1 : 0, e3, yuv.w, yuv.h, cw, ch, yuv.bytes.size(),
                  spans.total, size_ok ? 1 : 0, planes_ok ? 1 : 0,
-                 yuv_ok ? fnv1a64(yuv.bytes.data(), yuv.bytes.size()) : 0);
+                 yuv_ok ? content_hash64(yuv.bytes.data(), yuv.bytes.size()) : 0);
         verdict("Y6", "dng", host_arm(),
                 identical && yuv_ok && size_ok && planes_ok, detail);
     }
@@ -1230,10 +1321,10 @@ void run_y11() {
              "%s %dx%d HOST-SOURCE Stage-4 route (device handoff + fusion "
              "disabled via the pipeline's own route config) ASSERTION "
              "kernel_planes==host_forward_control=%d (diff_bytes=%zu "
-             "first@%zu) sizes=%zu/%zu yuv_fnv1a64=%016" PRIx64,
+             "first@%zu) sizes=%zu/%zu yuv_hash64=%016" PRIx64,
              path, reference.w, reference.h, planes_identical ? 1 : 0,
              plane_diff_count, first_plane_diff, yuv.bytes.size(),
-             host_yuv.size(), fnv1a64(yuv.bytes.data(), yuv.bytes.size()));
+             host_yuv.size(), content_hash64(yuv.bytes.data(), yuv.bytes.size()));
     verdict("Y11", "dng-hostsrc-fallback", host_arm(), planes_identical,
             detail);
 }
@@ -1286,14 +1377,16 @@ void run_y7() {
         ~FusionOff() { unsetenv("DNG_RAW_FUSED_BAYER_RENDER"); }
     };
 
-    Yuv fused;
+    /* Arm A: the shared default-route decode, its counter delta taken
+     * around that decode alone. */
+    const SharedYuv &arm_a = shared_yuv420(path);
+    const Yuv &fused = arm_a.yuv;
     Yuv two_stage;
-    int32_t e_a = 0, e_b = 0;
-
-    const uint64_t c0 = raw_fused_bayer_render_count();
-    const bool ok_a = decode_yuv420(path, &fused, &e_a);
-    const uint64_t c1 = raw_fused_bayer_render_count();
+    const int32_t e_a = arm_a.err;
+    int32_t e_b = 0;
+    const bool ok_a = arm_a.ok;
     bool ok_b = false;
+    const uint64_t c1 = raw_fused_bayer_render_count();
     uint64_t c2 = c1;
     {
         FusionOff off;
@@ -1311,7 +1404,7 @@ void run_y7() {
 
     /* B0 — the arm-A decode really fused, and the arm-B decode really did
      * not. */
-    const uint64_t fused_delta_a = c1 - c0;
+    const uint64_t fused_delta_a = arm_a.deltas.bayer;
     const uint64_t fused_delta_b = c2 - c1;
     const bool b0 = (fused_delta_a == 1u) && (fused_delta_b == 0u);
 
@@ -1392,7 +1485,7 @@ void run_y7() {
              "max_abs=[Y:%d Cb:%d Cr:%d] bound=1 "
              "B5' diff_fraction=[Y:%.6f Cb:%.6f Cr:%.6f] bound=0.01 pass=%d "
              "diff_bytes=[Y:%zu/%zu Cb:%zu/%zu Cr:%zu/%zu] "
-             "fusedA_fnv1a64=%016" PRIx64 " twostageB_fnv1a64=%016" PRIx64
+             "fusedA_hash64=%016" PRIx64 " twostageB_hash64=%016" PRIx64
              " prereg=native/tests/tmp/t126-00-y7-prereg.txt",
              path, fused.w, fused.h,
              static_cast<unsigned long long>(fused_delta_a),
@@ -1401,8 +1494,8 @@ void run_y7() {
              diff_fraction[0], diff_fraction[1], diff_fraction[2], b5 ? 1 : 0,
              diff_count[0], plane_bytes[0], diff_count[1], plane_bytes[1],
              diff_count[2], plane_bytes[2],
-             fnv1a64(fused.bytes.data(), fused.bytes.size()),
-             fnv1a64(two_stage.bytes.data(), two_stage.bytes.size()));
+             content_hash64(fused.bytes.data(), fused.bytes.size()),
+             content_hash64(two_stage.bytes.data(), two_stage.bytes.size()));
     verdict("Y7", "bayer-arw", "A-fused-vs-B-two-stage", ok, detail);
 }
 
@@ -1421,12 +1514,14 @@ void run_y13() {
         ~XTransFusionOff() { unsetenv("DNG_RAW_FUSED_XTRANS_RENDER"); }
     };
 
-    Yuv fused;
+    /* Arm A: the shared default-route decode, its counter delta taken
+     * around that decode alone. */
+    const SharedYuv &arm_a = shared_yuv420(path);
+    const Yuv &fused = arm_a.yuv;
     Yuv two_stage;
-    int32_t e_a = 0, e_b = 0;
-
-    const uint64_t c0 = raw_fused_xtrans_render_count();
-    const bool ok_a = decode_yuv420(path, &fused, &e_a);
+    const int32_t e_a = arm_a.err;
+    int32_t e_b = 0;
+    const bool ok_a = arm_a.ok;
     const uint64_t c1 = raw_fused_xtrans_render_count();
     bool ok_b = false;
     uint64_t c2 = c1;
@@ -1446,7 +1541,7 @@ void run_y13() {
 
     /* B0 — the arm-A decode really fused, and the arm-B decode really did
      * not. */
-    const uint64_t fused_delta_a = c1 - c0;
+    const uint64_t fused_delta_a = arm_a.deltas.xtrans;
     const uint64_t fused_delta_b = c2 - c1;
     const bool b0 = (fused_delta_a == 1u) && (fused_delta_b == 0u);
 
@@ -1527,7 +1622,7 @@ void run_y13() {
              "max_abs=[Y:%d Cb:%d Cr:%d] bound=1 "
              "B5' diff_fraction=[Y:%.6f Cb:%.6f Cr:%.6f] bound=0.01 pass=%d "
              "diff_bytes=[Y:%zu/%zu Cb:%zu/%zu Cr:%zu/%zu] "
-             "fusedA_fnv1a64=%016" PRIx64 " twostageB_fnv1a64=%016" PRIx64
+             "fusedA_hash64=%016" PRIx64 " twostageB_hash64=%016" PRIx64
              " prereg=docs/logs/2026-10-02/plan-xtrans-fusion.md#XT-5",
              path, fused.w, fused.h,
              static_cast<unsigned long long>(fused_delta_a),
@@ -1536,8 +1631,8 @@ void run_y13() {
              diff_fraction[0], diff_fraction[1], diff_fraction[2], b5 ? 1 : 0,
              diff_count[0], plane_bytes[0], diff_count[1], plane_bytes[1],
              diff_count[2], plane_bytes[2],
-             fnv1a64(fused.bytes.data(), fused.bytes.size()),
-             fnv1a64(two_stage.bytes.data(), two_stage.bytes.size()));
+             content_hash64(fused.bytes.data(), fused.bytes.size()),
+             content_hash64(two_stage.bytes.data(), two_stage.bytes.size()));
     verdict("Y13", "xtrans-raf", "A-fused-vs-B-two-stage", ok, detail);
 }
 
@@ -1561,12 +1656,14 @@ void run_y14() {
         ~LinearRgbFusionOff() { unsetenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER"); }
     };
 
-    Yuv fused;
+    /* Arm A: the shared default-route decode, its counter delta taken
+     * around that decode alone. */
+    const SharedYuv &arm_a = shared_yuv420(path);
+    const Yuv &fused = arm_a.yuv;
     Yuv two_stage;
-    int32_t e_a = 0, e_b = 0;
-
-    const uint64_t c0 = raw_fused_linear_rgb_render_count();
-    const bool ok_a = decode_yuv420(path, &fused, &e_a);
+    const int32_t e_a = arm_a.err;
+    int32_t e_b = 0;
+    const bool ok_a = arm_a.ok;
     const uint64_t c1 = raw_fused_linear_rgb_render_count();
     bool ok_b = false;
     uint64_t c2 = c1;
@@ -1583,7 +1680,7 @@ void run_y14() {
         return;
     }
 
-    const uint64_t fused_delta_a = c1 - c0;
+    const uint64_t fused_delta_a = arm_a.deltas.linear_rgb;
     const uint64_t fused_delta_b = c2 - c1;
     const bool b0 = (fused_delta_a == 1u) && (fused_delta_b == 0u);
 
@@ -1634,8 +1731,8 @@ void run_y14() {
              "%s %dx%d B0 fused_delta=[A:%llu expect 1, B:%llu expect 0]=%d "
              "B1 sizes/descriptor=%d spans=%d max_abs=[Y:%d Cb:%d Cr:%d] bound=1 "
              "diff_fraction=[Y:%.6f Cb:%.6f Cr:%.6f] bound=0.01 "
-             "byte_identical=%d fusedA_fnv1a64=%016" PRIx64
-             " twostageB_fnv1a64=%016" PRIx64
+             "byte_identical=%d fusedA_hash64=%016" PRIx64
+             " twostageB_hash64=%016" PRIx64
              " prereg=tmp/verify/foveon-fused/prereg-f5.txt",
              path, fused.w, fused.h,
              static_cast<unsigned long long>(fused_delta_a),
@@ -1643,8 +1740,8 @@ void run_y14() {
              b1 ? 1 : 0, spans_ok ? 1 : 0, max_abs[0], max_abs[1], max_abs[2],
              diff_fraction[0], diff_fraction[1], diff_fraction[2],
              byte_identical ? 1 : 0,
-             fnv1a64(fused.bytes.data(), fused.bytes.size()),
-             fnv1a64(two_stage.bytes.data(), two_stage.bytes.size()));
+             content_hash64(fused.bytes.data(), fused.bytes.size()),
+             content_hash64(two_stage.bytes.data(), two_stage.bytes.size()));
     verdict("Y14", "linearrgb-x3f", "A-fused-vs-B-two-stage", ok, detail);
 }
 
@@ -1672,12 +1769,12 @@ void run_y8() {
          6208, 4160, 38737920},
     };
     for (const R &r : rows) {
-        Yuv yuv;
-        int32_t e = 0;
+        const SharedYuv &shared = shared_yuv420(r.path);
+        const Yuv &yuv = shared.yuv;
         char detail[448];
-        if (!decode_yuv420(r.path, &yuv, &e)) {
+        if (!shared.ok) {
             snprintf(detail, sizeof(detail), "%s: yuv420 decode failed err=%d",
-                     r.path, e);
+                     r.path, shared.err);
             verdict("Y8", r.route, host_arm(), false, detail);
             continue;
         }
@@ -1693,10 +1790,10 @@ void run_y8() {
             yuv.planes.plane_height[0] == r.h;
         snprintf(detail, sizeof(detail),
                  "%s %dx%d bytes=%zu (expect %" PRId64
-                 ") sized=%d described=%d yuv_fnv1a64=%016" PRIx64,
+                 ") sized=%d described=%d yuv_hash64=%016" PRIx64,
                  r.path, yuv.w, yuv.h, yuv.bytes.size(), r.expect_bytes,
                  sized ? 1 : 0, described ? 1 : 0,
-                 fnv1a64(yuv.bytes.data(), yuv.bytes.size()));
+                 content_hash64(yuv.bytes.data(), yuv.bytes.size()));
         verdict("Y8", r.route, host_arm(), sized && described, detail);
     }
 }
@@ -1730,11 +1827,12 @@ void run_y9() {
     const size_t kCrOffset = 30300928u;
     const size_t kTotal = 36361216u;
 
-    Yuv yuv;
-    int32_t e = 0;
+    const SharedYuv &shared = shared_yuv420("image_samples/raw_sample.arw");
+    const Yuv &yuv = shared.yuv;
     char detail[1024];
-    if (!decode_yuv420("image_samples/raw_sample.arw", &yuv, &e)) {
-        snprintf(detail, sizeof(detail), "yuv420 decode failed err=%d", e);
+    if (!shared.ok) {
+        snprintf(detail, sizeof(detail), "yuv420 decode failed err=%d",
+                 shared.err);
         verdict("Y9", "bayer-arw", host_arm(), false, detail);
         return;
     }
@@ -1842,25 +1940,31 @@ void run_y12() {
         ~FusionOff() { unsetenv("DNG_RAW_FUSED_BAYER_RENDER"); }
     };
 
-    Rgba a_rgba, b_rgba;
-    Yuv a_yuv, b_yuv;
-    int32_t e1 = 0, e2 = 0, e3 = 0, e4 = 0;
-    bool ok1, ok2, ok3, ok4;
+    /* The A legs (fusion on) are the shared default-route decodes. */
+    SharedRgba &a_rgba_shared = shared_rgba8_default(path);
+    const SharedYuv &a_yuv_shared = shared_yuv420(path);
+    const Rgba &a_rgba = a_rgba_shared.rgba;
+    const Yuv &a_yuv = a_yuv_shared.yuv;
+    Rgba b_rgba;
+    Yuv b_yuv;
+    const int32_t e1 = a_rgba_shared.err, e3 = a_yuv_shared.err;
+    int32_t e2 = 0, e4 = 0;
+    const bool ok1 = a_rgba_shared.ok, ok3 = a_yuv_shared.ok;
+    bool ok2, ok4;
 
     /* G1 — each leg's fused-dispatch delta is captured around that leg only,
      * so "fusion never engaged anywhere" cannot masquerade as agreement. */
-    const uint64_t c0 = raw_fused_bayer_render_count();
-    ok1 = decode_rgba8_default(path, &a_rgba, &e1);
-    const uint64_t c1 = raw_fused_bayer_render_count();
-    ok3 = decode_yuv420(path, &a_yuv, &e3);
-    const uint64_t c2 = raw_fused_bayer_render_count();
-    uint64_t c3 = c2, c4 = c2;
+    const uint64_t a_rgba_delta = a_rgba_shared.deltas.bayer;
+    const uint64_t a_yuv_delta = a_yuv_shared.deltas.bayer;
+    const uint64_t b_before = raw_fused_bayer_render_count();
+    uint64_t b_rgba_delta = 0, b_yuv_delta = 0;
     {
         FusionOff off;
         ok2 = decode_rgba8_default(path, &b_rgba, &e2);
-        c3 = raw_fused_bayer_render_count();
+        const uint64_t after_b_rgba = raw_fused_bayer_render_count();
+        b_rgba_delta = after_b_rgba - b_before;
         ok4 = decode_yuv420(path, &b_yuv, &e4);
-        c4 = raw_fused_bayer_render_count();
+        b_yuv_delta = raw_fused_bayer_render_count() - after_b_rgba;
     }
 
     if (!ok1 || !ok2 || !ok3 || !ok4) {
@@ -1873,8 +1977,8 @@ void run_y12() {
         return;
     }
 
-    const bool g1 = (c1 - c0 == 1u) && (c2 - c1 == 1u) && (c3 - c2 == 0u) &&
-                    (c4 - c3 == 0u);
+    const bool g1 = (a_rgba_delta == 1u) && (a_yuv_delta == 1u) &&
+                    (b_rgba_delta == 0u) && (b_yuv_delta == 0u);
 
     /* G2 — extents agree across all four legs, and the two yuv420 legs agree
      * with each other in size, so every comparison below spans real data. */
@@ -1937,11 +2041,11 @@ void run_y12() {
         return r;
     };
 
-    std::vector<uint8_t> host_from_a, host_from_b;
+    std::vector<uint8_t> host_from_b;
     PlaneCmp m_a, m_b, m_x;
     if (g2) {
-        oracle_forward_yuv420(a_rgba.bytes.data(), a_rgba.w, a_rgba.h,
-                              &host_from_a);
+        const std::vector<uint8_t> &host_from_a =
+            shared_host_forward(a_rgba_shared);
         oracle_forward_yuv420(b_rgba.bytes.data(), b_rgba.w, b_rgba.h,
                               &host_from_b);
         m_a = compare_planes(a_yuv.bytes, host_from_a, a_yuv.planes);
@@ -1970,12 +2074,12 @@ void run_y12() {
         "fused_yuv_vs_hostctl(fused_rgba8) diff_bytes=[%zu,%zu,%zu] "
         "max_abs=[%d,%d,%d] REPORTED-NOT-ASSERTED | M_X "
         "fused_yuv_vs_hostctl(twostage_rgba8) diff_bytes=[%zu,%zu,%zu] "
-        "max_abs=[%d,%d,%d] | fnv A_rgba8=%016" PRIx64 " B_rgba8=%016" PRIx64
+        "max_abs=[%d,%d,%d] | hash64 A_rgba8=%016" PRIx64 " B_rgba8=%016" PRIx64
         " A_yuv=%016" PRIx64 " B_yuv=%016" PRIx64
         " | prereg=native/tests/tmp/t126/t128-00-y12-prereg.txt",
-        path, a_rgba.w, a_rgba.h, (unsigned long long)(c1 - c0),
-        (unsigned long long)(c2 - c1), (unsigned long long)(c3 - c2),
-        (unsigned long long)(c4 - c3), g1 ? 1 : 0, g2 ? 1 : 0, rgb_max[0],
+        path, a_rgba.w, a_rgba.h, (unsigned long long)a_rgba_delta,
+        (unsigned long long)a_yuv_delta, (unsigned long long)b_rgba_delta,
+        (unsigned long long)b_yuv_delta, g1 ? 1 : 0, g2 ? 1 : 0, rgb_max[0],
         rgb_max[1], rgb_max[2],
         pixels ? (double)rgb_diff[0] / (double)pixels : 0.0,
         pixels ? (double)rgb_diff[1] / (double)pixels : 0.0,
@@ -1985,10 +2089,10 @@ void run_y12() {
         m_a.diff_bytes[1], m_a.diff_bytes[2], m_a.max_abs[0], m_a.max_abs[1],
         m_a.max_abs[2], m_x.diff_bytes[0], m_x.diff_bytes[1],
         m_x.diff_bytes[2], m_x.max_abs[0], m_x.max_abs[1], m_x.max_abs[2],
-        fnv1a64(a_rgba.bytes.data(), a_rgba.bytes.size()),
-        fnv1a64(b_rgba.bytes.data(), b_rgba.bytes.size()),
-        fnv1a64(a_yuv.bytes.data(), a_yuv.bytes.size()),
-        fnv1a64(b_yuv.bytes.data(), b_yuv.bytes.size()));
+        content_hash64(a_rgba.bytes.data(), a_rgba.bytes.size()),
+        content_hash64(b_rgba.bytes.data(), b_rgba.bytes.size()),
+        content_hash64(a_yuv.bytes.data(), a_yuv.bytes.size()),
+        content_hash64(b_yuv.bytes.data(), b_yuv.bytes.size()));
     verdict("Y12", "bayer-arw", "fused-rgb-provenance", ok, detail);
 }
 

@@ -7,9 +7,11 @@
 //                              <xtrans.raf> <linear.x3f>
 // Any argument may be omitted; each omission prints [GAP] and must be reported.
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "ceyx_decode_into.h"
@@ -29,7 +31,9 @@ static bool runStage4OnHostSource(uint16_t *src, uint8_t *dst,
                                             4, 4, params, dst, nullptr, 1);
 }
 
-static int g_failures = 0;
+// Atomic: the per-sample case sequences run on their own threads (see
+// test_ceyx_decode_into_main).
+static std::atomic<int> g_failures{0};
 #define CHECK(cond, ...)                                                      \
   do {                                                                        \
     if (!(cond)) {                                                            \
@@ -79,6 +83,9 @@ static void caseRefusals(const char *path, const char *label) {
 // AC15.4 / AC15.5 — pointer identity, no ownership taken, failure leaves the
 // caller's bytes alone. Run per route: this is where BOTH checkout guards are
 // exercised, the DNG one on a .dng and the RAW one on an .arw/.raf.
+// The same full-size decode also carries AC15.6 at maxDim 0 (see
+// caseAgreement): the buffer is sized from the probe and the decoded extent
+// must equal the probed one.
 static void caseOwnership(const char *path, const char *label) {
   int32_t w = 0, h = 0;
   if (!probe(path, 0, &w, &h)) return;
@@ -92,6 +99,9 @@ static void caseOwnership(const char *path, const char *label) {
   CHECK(r->rgba_data == buf.data(),
         "[%s] rgba_data must BE the caller buffer (%p vs %p)", label,
         static_cast<void *>(r->rgba_data), static_cast<void *>(buf.data()));
+  CHECK(r->width == w && r->height == h,
+        "PROBE/DECODE DISAGREE [%s] maxDim=0 probe=%dx%d decode=%dx%d", label,
+        w, h, r->width, r->height);
   // WP5: "no pool buffer was checked out" is now expressed by the pointer
   // identity above -- if the decode had allocated its own output, rgba_data
   // would not BE buf.data(). That is a stronger statement than the old counter
@@ -157,53 +167,27 @@ static void caseAgreement(const char *path, int32_t maxDim, const char *label) {
 // pointers and pool bookkeeping, none of which depend on the decode size.
 static const int32_t kOrientMaxDim = 512;
 
-// AC-2.1 — orientation 1 through the oriented entry is byte-identical to the
-// unoriented entry on the same fixture. This is the one case where the two
-// entries must agree on PIXELS, and it is what proves the extracted phases 1-2
-// helper did not change the plain entry's behaviour either.
-static void caseOrientedIdentity(const char *path, const char *label) {
-  int32_t w = 0, h = 0;
-  if (!probe(path, kOrientMaxDim, &w, &h)) return;
-  const size_t need = static_cast<size_t>(w) * h * 4;
-  std::vector<uint8_t> plain(need, 0x11), oriented(need, 0x22);
-
-  DngResult *a = ceyx_decode_into_buffer(path, kOrientMaxDim, plain.data(), need);
-  DngResult *b = ceyx_decode_into_buffer_oriented(path, kOrientMaxDim,
-                                                  oriented.data(), need, 1);
-  CHECK(a && b, "[%s] null result", label);
-  if (!a || !b) { if (a) dng_free_result(a); if (b) dng_free_result(b); return; }
-  CHECK(a->error_code == 0 && b->error_code == 0,
-        "[%s] AC-2.1 errors plain=%d oriented=%d", label, a->error_code,
-        b->error_code);
-  CHECK(a->width == b->width && a->height == b->height,
-        "[%s] AC-2.1 extent %dx%d vs %dx%d", label, a->width, a->height,
-        b->width, b->height);
-  if (a->error_code == 0 && b->error_code == 0) {
-    const size_t bytes = static_cast<size_t>(a->width) * a->height * 4;
-    CHECK(std::memcmp(plain.data(), oriented.data(), bytes) == 0,
-          "[%s] AC-2.1 orientation 1 is not byte-identical to the unoriented "
-          "entry", label);
-  }
-  a->rgba_data = nullptr; b->rgba_data = nullptr;
-  dng_free_result(a);
-  dng_free_result(b);
-}
-
-// AC-2.2 (extent swap at 6), AC-2.3 (pointer identity on all 8) and AC-2.4
-// (byte-count invariance on all 8) in one pass over the eight orientations,
-// because they assert three properties of the same eight calls.
+// AC-2.1 (orientation 1 through the oriented entry is byte-identical to the
+// unoriented entry on the same fixture), AC-2.2 (extent swap at 6), AC-2.3
+// (pointer identity on all 8) and AC-2.4 (byte-count invariance on all 8) in
+// one pass over the eight orientations, because they assert properties of the
+// same calls: the unoriented decode is both AC-2.1's plain side and the
+// reference extent, and the o=1 call is AC-2.1's oriented side. AC-2.1 is the
+// one case where the two entries must agree on PIXELS, and it is what proves
+// the extracted phases 1-2 helper did not change the plain entry's behaviour
+// either.
 static void caseOrientedExtents(const char *path, const char *label) {
   int32_t pw = 0, ph = 0;
   if (!probe(path, kOrientMaxDim, &pw, &ph)) return;
   const size_t need = static_cast<size_t>(pw) * ph * 4;
-  std::vector<uint8_t> buf(need);
+  std::vector<uint8_t> plain(need, 0x11), buf(need, 0x22);
 
   // Reference extent from the UNORIENTED entry: the probe's extent and the
   // decoded extent can legitimately differ (post-unpack correction), and it is
   // the DECODED one the swap must be measured against.
   int32_t uw = 0, uh = 0;
   {
-    DngResult *u = ceyx_decode_into_buffer(path, kOrientMaxDim, buf.data(), need);
+    DngResult *u = ceyx_decode_into_buffer(path, kOrientMaxDim, plain.data(), need);
     CHECK(u && u->error_code == 0, "[%s] AC-2.2 baseline decode failed", label);
     if (!u || u->error_code != 0) { if (u) dng_free_result(u); return; }
     uw = u->width; uh = u->height;
@@ -217,6 +201,17 @@ static void caseOrientedExtents(const char *path, const char *label) {
     CHECK(r != nullptr, "[%s] o=%d null result", label, o);
     if (!r) continue;
     CHECK(r->error_code == 0, "[%s] o=%d error=%d", label, o, r->error_code);
+    if (o == 1) {
+      CHECK(r->width == uw && r->height == uh,
+            "[%s] AC-2.1 extent %dx%d vs %dx%d", label, uw, uh, r->width,
+            r->height);
+      if (r->error_code == 0) {
+        const size_t bytes = static_cast<size_t>(uw) * uh * 4;
+        CHECK(std::memcmp(plain.data(), buf.data(), bytes) == 0,
+              "[%s] AC-2.1 orientation 1 is not byte-identical to the "
+              "unoriented entry", label);
+      }
+    }
     if (r->error_code == 0) {
       // AC-2.3 — pointer identity on EVERY success path, all 8 orientations.
       // This is the assertion that catches the scratch escaping to the caller.
@@ -564,6 +559,12 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
                                     "b1-redstate");
   }
 
+  // One thread per sample class: the classes share no buffers or state (every
+  // assertion is about one call's result and the caller's own buffer), the
+  // library serves concurrent decodes, and the slowest class (the linear-RGB
+  // file, whose every call unpacks a full X3F) then sets the wall time
+  // instead of the sum of all five.
+  std::vector<std::thread> sample_threads;
   for (const auto &s : samples) {
     if (!s.path) {
       // A GAP is a FAILURE, not a note. AC15.6 says a partial pass is not
@@ -578,15 +579,16 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
       ++g_failures;
       continue;
     }
-    caseRefusals(s.path, s.label);
-    caseOwnership(s.path, s.label);
-    caseFailureLeavesBufferAlone(s.path, s.label);
-    caseAgreement(s.path, 0, s.label);
-    caseAgreement(s.path, 2800, s.label);
-    caseOrientedIdentity(s.path, s.label);
-    caseOrientedExtents(s.path, s.label);
-    caseOrientedRefusals(s.path, s.label);
+    sample_threads.emplace_back([s]() {
+      caseRefusals(s.path, s.label);
+      caseOwnership(s.path, s.label);   // also AC15.6 at maxDim 0
+      caseFailureLeavesBufferAlone(s.path, s.label);
+      caseAgreement(s.path, 2800, s.label);
+      caseOrientedExtents(s.path, s.label);   // also AC-2.1
+      caseOrientedRefusals(s.path, s.label);
+    });
   }
-  std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures);
+  for (std::thread &t : sample_threads) t.join();
+  std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures.load());
   return g_failures == 0 ? 0 : 1;
 }
