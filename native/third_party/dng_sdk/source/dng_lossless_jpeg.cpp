@@ -79,6 +79,12 @@
 
 /*****************************************************************************/
 
+// Bits the one-lookup difference decode reads (see HuffmanTable).
+
+static const int32 kDifferenceLookupBits = 12;
+
+/*****************************************************************************/
+
 /*
  * One of the following structures is created for each huffman coding
  * table.  We use the same structure for encoding and decoding, so there
@@ -107,7 +113,15 @@ struct HuffmanTable
     int16 valptr[17];
     int32 numbits[256];
     int32 value[256];
-    
+
+    // Indexed by the next kDifferenceLookupBits bits of the stream: the bit
+    // count of a Huffman code plus its difference bits, and the extended
+    // difference they decode to. A zero length means the code and its
+    // difference bits do not both fit in the lookup bits (or the symbol is
+    // 16): the decoder then takes the bit-by-bit path.
+    uint8 differenceLength[1 << kDifferenceLookupBits];
+    int16 differenceValue[1 << kDifferenceLookupBits];
+
     uint16 ehufco[256];
     int8 ehufsi[256];
     
@@ -255,7 +269,61 @@ static void FixHuffTbl (HuffmanTable *htbl)
                 htbl->numbits [i] = size;
                 htbl->value   [i] = value;
            		}
-           		
+
+			}
+
+		}
+
+	// Build the one-lookup difference table: every stream prefix that starts
+	// with a complete code of symbol s followed by its s difference bits,
+	// within kDifferenceLookupBits bits. Symbols of 16 or more keep the
+	// bit-by-bit path, as do codes outside their length (malformed tables).
+
+	memset (htbl->differenceLength, 0, sizeof (htbl->differenceLength));
+
+	for (p = 0; p < lastp; p++)
+		{
+
+		const int32 size   = huffsize [p];
+		const int32 symbol = htbl->huffval [p];
+		const int32 length = size + symbol;
+
+		if (symbol >= 16 ||
+			length > kDifferenceLookupBits ||
+			(huffcode [p] >> size) != 0)
+			{
+			continue;
+			}
+
+		const int32 freeBits = kDifferenceLookupBits - length;
+
+		for (int32 bitsValue = 0; bitsValue < (1 << symbol); bitsValue++)
+			{
+
+			int32 difference = 0;
+
+			if (symbol)
+				{
+
+				// HuffExtend.
+
+				difference = bitsValue;
+
+				if (difference < (0x08000 >> (16 - symbol)))
+					{
+					difference += 1 - (1 << symbol);
+					}
+
+				}
+
+			const int32 first = ((huffcode [p] << symbol) | bitsValue) << freeBits;
+
+			for (i = first; i < first + (1 << freeBits); i++)
+				{
+				htbl->differenceLength [i] = (uint8) length;
+				htbl->differenceValue  [i] = (int16) difference;
+				}
+
 			}
 
 		}
@@ -372,6 +440,15 @@ class dng_lossless_decoder
 	private:
 	
 		dng_stream *fStream;		// Input data.
+
+		// The whole input when the stream is one memory block (Data ()), else
+		// NULL; the bit buffer then reads it directly, at fDataPosition, which
+		// stands for the stream position from the start of the scan to its end
+		// (FinishRead) except inside ProcessRestart.
+
+		const uint8 *fData;
+		uint64 fDataLength;
+		uint64 fDataPosition;
 		
 		dng_spooler *fSpooler;		// Output data.
 				
@@ -471,6 +548,10 @@ class dng_lossless_decoder
 
 		void HuffExtend (int32 &x, int32 s);
 
+		int32 DecodeDifference (HuffmanTable *htbl);
+
+		int32 DecodeDifferenceBitwise (HuffmanTable *htbl);
+
 		void PmPutRow (MCU *buf,
 					   int32 numComp,
 					   int32 numCol,
@@ -495,6 +576,9 @@ dng_lossless_decoder::dng_lossless_decoder (dng_stream *stream,
 									        bool bug16)
 									
 	:	fStream  (stream )
+	,	fData    ((const uint8 *) stream->Data ())
+	,	fDataLength (stream->Length ())
+	,	fDataPosition (0)
 	,	fSpooler (spooler)
 	,	fBug16   (bug16  )
 	
@@ -1320,8 +1404,13 @@ void dng_lossless_decoder::HuffDecoderInit ()
 void dng_lossless_decoder::ProcessRestart ()
 	{
 	
+	if (fData)
+		{
+		fStream->SetReadPosition (fDataPosition);
+		}
+
 	// Throw away and unused odd bits in the bit buffer.
-	
+
 	fStream->SetReadPosition (fStream->Position () - bitsLeft / 8);
 	
 	bitsLeft  = 0;
@@ -1364,7 +1453,9 @@ void dng_lossless_decoder::ProcessRestart ()
 
     info.restartRowsToGo = info.restartInRows;
     info.nextRestartNum  = (info.nextRestartNum + 1) & 7;
-    
+
+	fDataPosition = fStream->Position ();
+
 	}
 
 /*****************************************************************************/
@@ -1488,7 +1579,103 @@ inline void dng_lossless_decoder::FillBitBuffer (int32 nbits)
 		}
 	
 	#endif
-	
+
+	if (fData)
+		{
+
+		// The byte loop below on the memory block itself: the same bytes,
+		// stuffed-zero and marker handling, end-of-data error and final
+		// position.
+
+		uint64 position = fDataPosition;
+
+		while (bitsLeft < kMinGetBits)
+			{
+
+			// The whole bytes still needed, when none is 0xFF: no stuffed
+			// zero or marker among them, so they append as they are.
+
+			const int32 needed = (kMinGetBits - bitsLeft + 7) >> 3;
+
+			if (position + (uint64) needed <= fDataLength)
+				{
+
+				bool plain = true;
+
+				for (int32 k = 0; k < needed; k++)
+					{
+					plain = plain && fData [position + k] != 0xFF;
+					}
+
+				if (plain)
+					{
+
+					for (int32 k = 0; k < needed; k++)
+						{
+						getBuffer = (getBuffer << 8) | fData [position + k];
+						}
+
+					position += (uint64) needed;
+
+					bitsLeft += needed * 8;
+
+					break;
+
+					}
+
+				}
+
+			if (position >= fDataLength)
+				{
+				ThrowEndOfFile ();
+				}
+
+			int32 c = fData [position];
+
+			if (c == 0xFF)
+				{
+
+				if (position + 1 >= fDataLength)
+					{
+					ThrowEndOfFile ();
+					}
+
+				if (fData [position + 1] != 0)
+					{
+
+					// A marker: the stream stays on it.
+
+					if (bitsLeft >= nbits)
+						break;
+
+					c = 0;
+
+					}
+
+				else
+					{
+					position += 2;
+					}
+
+				}
+
+			else
+				{
+				position += 1;
+				}
+
+			getBuffer = (getBuffer << 8) | c;
+
+			bitsLeft += 8;
+
+			}
+
+		fDataPosition = position;
+
+		return;
+
+		}
+
     while (bitsLeft < kMinGetBits)
     	{
     	
@@ -1676,6 +1863,70 @@ inline void dng_lossless_decoder::HuffExtend (int32 &x, int32 s)
 
 /*****************************************************************************/
 
+// Section F.2.2.1: the next difference, with the bit reader in exactly the
+// states the bit-by-bit decode (DecodeDifferenceBitwise) leaves it in: the same
+// refills at the same points, so the same bytes read and the same errors. The
+// refill below is the one show_bits8 makes. A code and its difference bits
+// already buffered are then one lookup: the bit-by-bit decode would read no
+// byte for them. Otherwise the bit-by-bit decode runs from this same state.
+
+inline int32 dng_lossless_decoder::DecodeDifference (HuffmanTable *htbl)
+	{
+
+	if (bitsLeft < 8)
+		FillBitBuffer (8);
+
+	// The next kDifferenceLookupBits bits; past the buffered ones zero, which
+	// no entry of a length within bitsLeft depends on.
+
+	const uint32 index = (uint32) (bitsLeft >= kDifferenceLookupBits
+								   ? getBuffer >> (bitsLeft - kDifferenceLookupBits)
+								   : getBuffer << (kDifferenceLookupBits - bitsLeft)) &
+						 ((1u << kDifferenceLookupBits) - 1);
+
+	const int32 length = htbl->differenceLength [index];
+
+	if (length && length <= bitsLeft)
+		{
+		bitsLeft -= length;
+		return htbl->differenceValue [index];
+		}
+
+	return DecodeDifferenceBitwise (htbl);
+
+	}
+
+/*****************************************************************************/
+
+int32 dng_lossless_decoder::DecodeDifferenceBitwise (HuffmanTable *htbl)
+	{
+
+	int32 d = 0;
+
+	int32 s = HuffDecode (htbl);
+
+	if (s)
+		{
+
+		if (s == 16 && !fBug16)
+			{
+			d = -32768;
+			}
+
+		else
+			{
+			d = get_bits (s);
+			HuffExtend (d, s);
+			}
+
+		}
+
+	return d;
+
+	}
+
+/*****************************************************************************/
+
 // Called from DecodeImage () to write one row.
  
 void dng_lossless_decoder::PmPutRow (MCU *buf,
@@ -1731,25 +1982,7 @@ void dng_lossless_decoder::DecodeFirstRow (MCU *curRowBuf)
 
         // Section F.2.2.1: decode the difference
 
-  		int32 d = 0;
-	
-        int32 s = HuffDecode (dctbl);
-        
-      	if (s)
-      		{
-      		
-      		if (s == 16 && !fBug16)
-      			{
-      			d = -32768;
-      			}
-      		
-      		else
-      			{
-				d = get_bits (s);
-            	HuffExtend (d, s);
-            	}
-
-            }
+  		int32 d = DecodeDifference (dctbl);
 
 		// Add the predictor to the difference.
 
@@ -1778,25 +2011,7 @@ void dng_lossless_decoder::DecodeFirstRow (MCU *curRowBuf)
 
 			// Section F.2.2.1: decode the difference
 
-	  		int32 d = 0;
-		
-	        int32 s = HuffDecode (dctbl);
-	        
-	      	if (s)
-	      		{
-
-	      		if (s == 16 && !fBug16)
-	      			{
-	      			d = -32768;
-	      			}
-	      		
-	      		else
-	      			{
-					d = get_bits (s);
-	            	HuffExtend (d, s);
-	            	}
-
-	            }
+	  		int32 d = DecodeDifference (dctbl);
 	            
 			// Add the predictor to the difference.
 
@@ -2369,25 +2584,7 @@ void dng_lossless_decoder::DecodeImage ()
         	
 	        // Section F.2.2.1: decode the difference
 
-	  		int32 d = 0;
-		
-	        int32 s = HuffDecode (ht [curComp]);
-	        
-	      	if (s)
-	      		{
-
-	      		if (s == 16 && !fBug16)
-	      			{
-	      			d = -32768;
-	      			}
-	      		
-	      		else
-	      			{
-					d = get_bits (s);
-	            	HuffExtend (d, s);
-	            	}
-
-	            }
+	  		int32 d = DecodeDifference (ht [curComp]);
 	            
 	        // First column of row above is predictor for first column.
 
@@ -2412,50 +2609,10 @@ void dng_lossless_decoder::DecodeImage ()
 			for (int32 col = 1; col < numCOL; col++)
 	        	{
 	        	
-		        int32 s = HuffDecode (ht [0]);
-		        
-		      	if (s)
-		      		{
-		      		
-		      		int32 d;
+		        prev0 += DecodeDifference (ht [0]);
 
-		      		if (s == 16 && !fBug16)
-		      			{
-		      			d = -32768;
-		      			}
-		      		
-		      		else
-		      			{
-						d = get_bits (s);
-		            	HuffExtend (d, s);
-		            	}
+		        prev1 += DecodeDifference (ht [1]);
 
-		        	prev0 += d;
-		        	
-		            }
-		            
-		        s = HuffDecode (ht [1]);
-		        
-		      	if (s)
-		      		{
-		      		
-		      		int32 d;
-
-		      		if (s == 16 && !fBug16)
-		      			{
-		      			d = -32768;
-		      			}
-		      		
-		      		else
-		      			{
-						d = get_bits (s);
-		            	HuffExtend (d, s);
-		            	}
-
-					prev1 += d;
-					
-		            }
-		        
 				dPtr [0] = (uint16) prev0;
 				dPtr [1] = (uint16) prev1;
 				
@@ -2476,25 +2633,7 @@ void dng_lossless_decoder::DecodeImage ()
 	            	
 		 	        // Section F.2.2.1: decode the difference
 
-			  		int32 d = 0;
-				
-			        int32 s = HuffDecode (ht [curComp]);
-			        
-			      	if (s)
-			      		{
-			      		
-			      		if (s == 16 && !fBug16)
-			      			{
-			      			d = -32768;
-			      			}
-			      		
-			      		else
-			      			{
-							d = get_bits (s);
-			            	HuffExtend (d, s);
-			            	}
-
-			            }
+			  		int32 d = DecodeDifference (ht [curComp]);
 			            
 			        // Predict the pixel value.
 		            
@@ -2545,9 +2684,16 @@ void dng_lossless_decoder::StartRead (uint32 &imageWidth,
 
 void dng_lossless_decoder::FinishRead ()
 	{
-	
+
+	fDataPosition = fStream->Position ();
+
 	DecodeImage ();
-		
+
+	if (fData)
+		{
+		fStream->SetReadPosition (fDataPosition);
+		}
+
 	}
 
 /*****************************************************************************/
