@@ -51,6 +51,7 @@
 // families without a platform branch.
 
 #include "Halide.h"
+#include "stage4_packed_colour_table_layout.h"
 
 namespace ceyx {
 
@@ -79,8 +80,11 @@ namespace ceyx {
 // entry points differ only in how they hand back the last three values.
 //
 // Templated for the same reason the wrapper is -- see its comment.
+// The colour tables (curves and hue/saturation maps) arrive in the packed
+// 64-bit layout of stage4_packed_colour_table_layout.h, the one layout every
+// Stage-4 kernel reads.
 template <typename SampleFn, typename BufferInput1D, typename BufferInput2D,
-          typename ScalarInput>
+          typename PackedInput1D, typename ScalarInput>
 void build_dng_render_stage4_rgb8_exprs(
     Halide::Var x, Halide::Var y,
     SampleFn sample,
@@ -89,23 +93,23 @@ void build_dng_render_stage4_rgb8_exprs(
     Halide::Expr src_scale,
     Halide::Expr orient_a_x, Halide::Expr orient_b_x, Halide::Expr orient_c_x,
     Halide::Expr orient_a_y, Halide::Expr orient_b_y, Halide::Expr orient_c_y,
-    BufferInput1D& exp_ramp,
-    BufferInput1D& tone_curve,
-    BufferInput1D& encode_gamma,
+    PackedInput1D& exp_ramp,
+    PackedInput1D& tone_curve,
+    PackedInput1D& encode_gamma,
     BufferInput1D& camera_white,
     BufferInput2D& camera_to_rgb,
     BufferInput2D& rgb_to_final,
-    BufferInput2D& huesat_table,
-    BufferInput1D& huesat_encode,
-    BufferInput1D& huesat_decode,
+    PackedInput1D& huesat_table,
+    PackedInput1D& huesat_encode,
+    PackedInput1D& huesat_decode,
     ScalarInput& huesat_hue_div,
     ScalarInput& huesat_sat_div,
     ScalarInput& huesat_val_div,
     ScalarInput& huesat_has_table,
     ScalarInput& huesat_has_encoding,
-    BufferInput2D& look_table,
-    BufferInput1D& look_encode,
-    BufferInput1D& look_decode,
+    PackedInput1D& look_table,
+    PackedInput1D& look_encode,
+    PackedInput1D& look_decode,
     ScalarInput& look_hue_div,
     ScalarInput& look_sat_div,
     ScalarInput& look_val_div,
@@ -175,14 +179,7 @@ void build_dng_render_stage4_rgb8_exprs(
         Expr abc_b = p_b0;
 
         auto table_interp = [&](const auto& table, Expr v) {
-            Expr xv = clamp(v, 0.0f, 1.0f);
-            Expr max_idx = table.dim(0).extent() - 2;
-            Expr yv = xv * cast<float>(max_idx);
-            Expr idx = clamp(cast<int>(floor(yv)), 0, max_idx);
-            Expr frac = yv - cast<float>(idx);
-            Expr a = table(idx);
-            Expr b = table(idx + 1);
-            return a * (1.0f - frac) + b * frac;
+            return stage4_colour_table_layout::interpolate_packed_curve(table, v);
         };
 
         auto rgb_to_hsv = [&](Expr r, Expr g, Expr b, Expr& h, Expr& s, Expr& v) {
@@ -293,24 +290,11 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr s_fract0 = 1.0f - s_fract1;
             Expr v_fract0 = 1.0f - v_fract1;
 
+            Expr node_count = stage4_colour_table_layout::hue_saturation_node_count(table);
             auto tval = [&](Expr idx, int comp) {
-                return table(clamp(cast<int>(idx), 0, table.dim(0).extent() - 1), comp);
+                return stage4_colour_table_layout::hue_saturation_node_component(
+                    table, clamp(cast<int>(idx), 0, node_count - 1), comp);
             };
-
-            Expr base2d0 = h_index0 * hue_step + s_index0;
-            Expr base2d1 = h_index1 * hue_step + s_index0;
-
-            Expr hs_hue0 = h_fract0 * tval(base2d0, 0) + h_fract1 * tval(base2d1, 0);
-            Expr hs_sat0 = h_fract0 * tval(base2d0, 1) + h_fract1 * tval(base2d1, 1);
-            Expr hs_val0 = h_fract0 * tval(base2d0, 2) + h_fract1 * tval(base2d1, 2);
-
-            Expr hs_hue1 = h_fract0 * tval(base2d0 + 1, 0) + h_fract1 * tval(base2d1 + 1, 0);
-            Expr hs_sat1 = h_fract0 * tval(base2d0 + 1, 1) + h_fract1 * tval(base2d1 + 1, 1);
-            Expr hs_val1 = h_fract0 * tval(base2d0 + 1, 2) + h_fract1 * tval(base2d1 + 1, 2);
-
-            Expr hue_shift_2d = s_fract0 * hs_hue0 + s_fract1 * hs_hue1;
-            Expr sat_scale_2d = s_fract0 * hs_sat0 + s_fract1 * hs_sat1;
-            Expr val_scale_2d = s_fract0 * hs_val0 + s_fract1 * hs_val1;
 
             Expr base3d00 = v_index0 * val_step + h_index0 * hue_step + s_index0;
             Expr base3d01 = v_index0 * val_step + h_index1 * hue_step + s_index0;
@@ -333,7 +317,6 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr sat_scale_3d = s_fract0 * sat_scale0_3d + s_fract1 * sat_scale1_3d;
             Expr val_scale_3d = s_fract0 * val_scale0_3d + s_fract1 * val_scale1_3d;
 
-            Expr use_2d = val_div_safe < 2;
             Expr hue_shift = hue_shift_3d;
             Expr sat_mult = sat_scale_3d;
             Expr val_mult = val_scale_3d;
@@ -551,7 +534,7 @@ void build_dng_render_stage4_rgb8_exprs(
 // itself perturb the emitted code -- which the SHA gate would then report as a
 // failure indistinguishable from a real extraction defect.
 template <typename SampleFn, typename BufferInput1D, typename BufferInput2D,
-          typename ScalarInput>
+          typename PackedInput1D, typename ScalarInput>
 void build_dng_render_stage4_rgb(
     Halide::Var x, Halide::Var y,
     SampleFn sample,
@@ -560,23 +543,23 @@ void build_dng_render_stage4_rgb(
     Halide::Expr src_scale,
     Halide::Expr orient_a_x, Halide::Expr orient_b_x, Halide::Expr orient_c_x,
     Halide::Expr orient_a_y, Halide::Expr orient_b_y, Halide::Expr orient_c_y,
-    BufferInput1D& exp_ramp,
-    BufferInput1D& tone_curve,
-    BufferInput1D& encode_gamma,
+    PackedInput1D& exp_ramp,
+    PackedInput1D& tone_curve,
+    PackedInput1D& encode_gamma,
     BufferInput1D& camera_white,
     BufferInput2D& camera_to_rgb,
     BufferInput2D& rgb_to_final,
-    BufferInput2D& huesat_table,
-    BufferInput1D& huesat_encode,
-    BufferInput1D& huesat_decode,
+    PackedInput1D& huesat_table,
+    PackedInput1D& huesat_encode,
+    PackedInput1D& huesat_decode,
     ScalarInput& huesat_hue_div,
     ScalarInput& huesat_sat_div,
     ScalarInput& huesat_val_div,
     ScalarInput& huesat_has_table,
     ScalarInput& huesat_has_encoding,
-    BufferInput2D& look_table,
-    BufferInput1D& look_encode,
-    BufferInput1D& look_decode,
+    PackedInput1D& look_table,
+    PackedInput1D& look_encode,
+    PackedInput1D& look_decode,
     ScalarInput& look_hue_div,
     ScalarInput& look_sat_div,
     ScalarInput& look_val_div,
