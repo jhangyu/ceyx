@@ -46,16 +46,19 @@
 // build_yuv420_planes evaluates the body into one Func, the colour pixel (one
 // packed int32 per output pixel), and routes every plane through the 2x2
 // colour block that reads it. schedule_yuv420_planes computes the colour
-// pixel as its own pass over the frame (the RGBA8 kernels' shape: one pixel
-// per thread), then writes the three planes in one loop nest (compute_with),
+// pixels of one plane tile (32x32 luma pixels) first, one pixel per GPU
+// thread in four steps, into a fixed 4 KiB int32 GPU shared array per
+// workgroup, then writes the three planes in one loop nest (compute_with),
 // one iteration per chroma sample: the Y plane's four samples and the Cb and
-// Cr box averages read the same four colour pixels.
+// Cr box averages read the same four colour pixels. No frame-sized buffer.
 // History, measured on Mali-G925 (fused X-Trans kernel, RGBA8 = 110-130 ms):
 // one kernel per plane re-evaluated the body 3x per pixel (597 ms); one
 // kernel evaluating the body for the whole 2x2 block per thread ran it once
 // per pixel but at a quarter of the threads, four bodies live per thread
-// (222-231 ms; Bayer 130-135 ms vs 45 ms RGBA8). The separate colour pass
-// costs one 4 B/px device buffer for the frame and matches RGBA8.
+// (222-231 ms; Bayer 130-135 ms vs 45 ms RGBA8). A frame-wide colour pass
+// (4 B/px device buffer) measured 112-124 ms but added ~100 MiB peak device
+// memory per decode; this per-tile pass measured 138-139 ms X-Trans, 39-43 ms
+// Bayer, with no extra memory (lead ruling: the per-tile version).
 
 #include "Halide.h"
 
@@ -383,16 +386,21 @@ void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
     cb_plane.compute_with(luma, xi);
     cr_plane.compute_with(luma, xi);
 
-    // The colour pass: one output pixel per GPU thread, the RGBA8 kernels'
-    // tile (schedule_rgba8_output). On CPU targets it is computed per plane
-    // tile instead, so no frame-sized buffer exists there.
+    // The colour pass, per plane tile: its 32x32 colour pixels (the 2x2
+    // footprint of the tile's 16x16 chroma samples, edge clamp included) in a
+    // constant-size int32 GPU shared array, one output pixel per GPU thread
+    // per step. int32 keeps it clear of the sub-32-bit Workgroup miscompile.
+    // CPU targets compute the same tile region, vectorized.
     Func colour_pixel = block.colour_pixel;
     if (t.has_gpu_feature()) {
         Var pixel_xo("xo"), pixel_yo("yo"), pixel_xi(kColourPixelThreadLoop),
             pixel_yi("yi");
-        colour_pixel.compute_root().gpu_tile(x, y, pixel_xo, pixel_yo, pixel_xi,
-                                             pixel_yi, kTileExtent, kTileExtent,
-                                             tile_tail);
+        colour_pixel.compute_at(luma, xo)
+            .bound_storage(x, 2 * kTileExtent)
+            .bound_storage(y, 2 * kTileExtent)
+            .tile(x, y, pixel_xo, pixel_yo, pixel_xi, pixel_yi, kTileExtent,
+                  kTileExtent, TailStrategy::GuardWithIf)
+            .gpu_threads(pixel_xi, pixel_yi);
     } else {
         colour_pixel.compute_at(luma, xo).vectorize(x, 8);
     }
