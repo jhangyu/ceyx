@@ -240,8 +240,7 @@ jobs:
       # too late to change how the patch files were written to disk.
       #
       # Round 3: last remaining call site of the former LibRaw fetch shell script, now
-      # DELETED (see the Halide fetch step above for the same migration and
-      # native/scripts/deps/tests/test_fetch_libraw.py for the frozen-pin guard).
+      # DELETED (see the Halide fetch step above for the same migration).
       - name: Fetch vendored LibRaw + RawSpeed3 + LibRaw-cmake
         shell: bash
         working-directory: ${{ github.workspace }}

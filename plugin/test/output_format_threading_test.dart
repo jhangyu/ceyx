@@ -18,8 +18,6 @@ import 'decode_pool_test.dart' show fakePoolWorker;
 /// That asymmetry is why the string key gets a dedicated red-first case and
 /// the record key gets only the cheap F4 sanity check.
 void main() {
-  group('CeyxOutputFormat byte counts', () {});
-
   group('coalescing keys carry the format', () {
     test(
       'TC-1319 (F3): the size cache does not collide across formats',

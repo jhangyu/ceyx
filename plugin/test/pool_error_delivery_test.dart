@@ -184,6 +184,9 @@ void main() {
         await bufferPool.acquire(4096),
         await bufferPool.acquire(4096),
       ];
+      // A known size skips the probe, so the submit below reaches the slot
+      // acquisition synchronously and parks there.
+      pool.debugSeedSizeCache('parked.arw', null, 4096);
       // The expectation is attached HERE, before dispose(): the fix completes
       // this future synchronously inside dispose(), and a future with no error
       // handler at that instant reports an unhandled error.
@@ -192,8 +195,6 @@ void main() {
         pending,
         throwsA(isA<CeyxPoolUnavailableException>()),
       );
-      // Let the probe land and the acquire park.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(bufferPool.hasWaiters, isTrue);
 
       await pool.dispose();

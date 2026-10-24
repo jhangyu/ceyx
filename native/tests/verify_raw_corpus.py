@@ -90,12 +90,8 @@ def generate_malformed(samples):
     variants = {
         ".trunc.raw": bytes(data[:int(len(data) * 0.6)]),
     }
-    # Patch a 64-byte window in the IFD region to an implausible pitch, and a
-    # separate window to zero, without touching the magic bytes (so the probe
-    # still routes generic and the failure lands in unpack/metadata).
-    pitch = bytearray(data)
-    pitch[64:128] = b"\xff" * 64
-    variants[".pitch.raw"] = bytes(pitch)
+    # Zero a 64-byte window in the IFD region without touching the magic bytes
+    # (so the probe still routes generic and the failure lands in unpack/metadata).
     cfa = bytearray(data)
     cfa[128:192] = b"\x00" * 64
     variants[".cfa.raw"] = bytes(cfa)

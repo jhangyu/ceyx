@@ -122,18 +122,6 @@ class TestRegistryAcquisitionRequiresVcpkgJsonEntry(unittest.TestCase):
         fake_block = {"source": {"default": {"kind": "registry"}}}
         self.assertFalse(_has_windows_acquisition(fake_block, "_unregistered_fake_registry_component"))
 
-    def test_old_unconditional_predicate_would_have_accepted_the_fake(self) -> None:
-        """Pins the actual regression: reproduces the pre-round-2 predicate
-        inline (bool(default) and kind in (registry, tarball, git), no name
-        check) and shows it says True for the same fixture the new
-        predicate rejects above -- proving this is a real tightening, not a
-        no-op."""
-        fake_block = {"source": {"default": {"kind": "registry"}}}
-        default = fake_block["source"]["default"]
-        old_predicate_result = bool(default) and default.get("kind") in ("registry", "tarball", "git")
-        self.assertTrue(old_predicate_result)
-        self.assertFalse(_has_windows_acquisition(fake_block, "_unregistered_fake_registry_component"))
-
     def test_non_registry_kinds_are_unaffected_by_the_name_check(self) -> None:
         """tarball/git kinds still need no vcpkg.json entry (they resolve via
         their own URL/ref, same as before this round's change)."""

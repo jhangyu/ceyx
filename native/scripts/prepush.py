@@ -1028,7 +1028,7 @@ def test_targets(clone: Path) -> list:
 
 
 TEST_RUNNER = "native/tests/run_tests.py"
-TEST_GROUPS = ("host", "library", "gpu-decode", "memory", "phone", "docker", "dart-hermetic", "dart-dylib")
+TEST_GROUPS = ("host", "library", "gpu-decode", "memory", "phone", "dart-hermetic", "dart-dylib")
 NATIVE_BUILD_GROUPS = ("host", "library", "gpu-decode", "memory", "dart-dylib")  # need this host's native build
 TEST_SKIP_RC = 77  # run_tests.py: the group declared a skip
 
@@ -1060,8 +1060,10 @@ def t_group(name: str):
         if ctx.host == LINUX_X64 and name in NATIVE_BUILD_GROUPS:
             emit(f"::error::PREPUSH_UNIMPLEMENTED(test-group-{name}): no native build leg is implemented for a Linux host")
             return 3
-        python = pillow_python(ctx) if name == "gpu-decode" else py_exe()
+        python = requirements_python(ctx)
         if python is None:
+            return 1
+        if name == "phone" and build_android_for_phone(ctx, python) != 0:
             return 1
         runner = load_test_runner(ctx.clone)
         artifact_dir = ctx.clone / "native/scripts/tmp/prepush-tests" / name
@@ -1130,24 +1132,44 @@ def t_build_tests(ctx: Ctx):
 
 
 
-def pillow_python(ctx: Ctx) -> Optional[str]:
-    """run_decode_matrix.py's yuv420 encode gate needs Pillow + numpy
-    (verify_yuv420_encode.py); no repo manifest declares them. Use the host
-    interpreter when it has them, else a scratch venv (system site-packages
-    + the two packages from PyPI) -- never install into the host."""
-    if all(importlib.util.find_spec(m) is not None for m in ("PIL", "numpy")):
-        return py_exe()
+TEST_REQUIREMENTS = "native/tests/requirements.txt"  # the test entry's Python packages (run_tests.py checks them)
+
+
+def requirements_python(ctx: Ctx) -> Optional[str]:
+    """The interpreter for the test groups: a scratch venv next to the clone
+    (system site-packages + the clone's native/tests/requirements.txt), made
+    once per gate run -- never installs into the host interpreter."""
     venv = ctx.clone.parent / "prepush-pyenv"
     py = venv / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
     if not py.is_file():
         if stream([py_exe(), "-m", "venv", "--system-site-packages", str(venv)], ctx.clone) != 0:
+            emit("::error::could not create the scratch venv for the test requirements")
             return None
-        if stream([str(py), "-m", "pip", "install", "--disable-pip-version-check", "Pillow", "numpy"], ctx.clone) != 0:
-            emit("::error::could not provision Pillow + numpy into the scratch venv")
+        if stream([str(py), "-m", "pip", "install", "--disable-pip-version-check", "-r",
+                   str(ctx.clone / TEST_REQUIREMENTS)], ctx.clone) != 0:
+            emit(f"::error::could not install {TEST_REQUIREMENTS} into the scratch venv")
             return None
     rc, out = capture([str(py), "-m", "pip", "list", "--format=freeze"], ctx.clone)
-    emit("PREPUSH_PYENV: " + " ".join(ln for ln in out.splitlines() if ln.lower().startswith(("pillow", "numpy"))))
+    emit("PREPUSH_PYENV: " + " ".join(ln for ln in out.splitlines()
+                                      if ln.lower().startswith(("pytest", "pillow", "numpy"))))
     return str(py)
+
+
+def build_android_for_phone(ctx: Ctx, python: str) -> int:
+    """The phone group consumes a prebuilt Android build and never builds it
+    itself; with an authorized device attached, build it here first. Without
+    one the group declares its own skip, so there is nothing to build for."""
+    spec = importlib.util.spec_from_file_location("android_device_gates", ctx.clone / "native/scripts/android_device_gates.py")
+    gates = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gates)
+    adb = shutil.which("adb") or ""
+    if not gates.authorized_serials(adb):
+        emit("PREPUSH_PHONE_BUILD: no authorized adb device, no Android build needed")
+        return 0
+    rc = ctx.run([python, "native/scripts/android_device_gates.py", "--build"])
+    if rc != 0:
+        emit(f"::error::Android build for the phone group failed rc={rc}")
+    return rc
 
 
 

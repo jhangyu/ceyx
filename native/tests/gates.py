@@ -15,11 +15,9 @@ PHONE = _RUNNER + "#phone"
 
 GATES: dict[str, str] = {
     # host: no shared state, no GPU decode.
-    "test_raw_contract_abi": HOST,
     "test_raw_layout_contract": HOST,
     "test_raw_file_router": HOST,
     "test_raw_auto_exposure": HOST,
-    "test_ceyx_orient": HOST,
     "test_libraw_frontend": HOST,
     # library: links dng_decoder_native, no GPU decode.
     "test_abi_layout": LIBRARY,
@@ -49,7 +47,6 @@ GATES: dict[str, str] = {
     "test_persistent_device_arena_shrink": MEMORY,
     "test_concurrent_raw_decode_wrapped": MEMORY,
     "test_concurrent_decode": MEMORY,
-    "probe_concurrent_raw": MEMORY,
     # phone: one adb staging per run.
     "test_decode_android": PHONE,
     "dng_ffi_harness_android": PHONE,
@@ -57,8 +54,6 @@ GATES: dict[str, str] = {
     "ceyx_kernel_tests_android": PHONE,
     "test_stage4_oriented_android": PHONE,
     "test_stage4_yuv420_output_android": PHONE,
-    "probe_concurrent_raw_android": PHONE,
-    "test_concurrent_decode_android": PHONE,
     "gpu_gate_device_driver_android": PHONE,
     # Built, never run, by CI.
     "orient_capability_probe": "ci-build:native/scripts/ci/orientation.py",

@@ -15,6 +15,8 @@ CLI (exit 0 = pass, 1 = fail):
 In-process: run_dart_hermetic(ctx) / run_dart_dylib(ctx) -> int (ctx = run_tests.GroupContext).
 Output is a pass only when flutter exits 0, every test succeeded, none was skipped,
 at least one test ran and exactly one suite (= one compile) was booted.
+Every test's own duration (testStart to testDone) is appended to ctx.timings as
+`<group>::<test name>`; run_tests.py holds each to its per-case limit.
 """
 from __future__ import annotations
 
@@ -47,8 +49,9 @@ def library_file_name() -> str:
 
 
 def parse_dart_json(path: Path) -> dict:
-    """testID -> {name, suite, result, skipped, hidden, errors} from the
-    `--file-reporter json:` event stream (dart test JSON reporter protocol)."""
+    """testID -> {name, suite, result, skipped, hidden, errors, seconds} from the
+    `--file-reporter json:` event stream (dart test JSON reporter protocol;
+    `time` is milliseconds since the run started)."""
     suites, tests = {}, {}
     if not path.is_file():
         return tests
@@ -63,12 +66,14 @@ def parse_dart_json(path: Path) -> dict:
         elif kind == "testStart":
             t = ev["test"]
             tests[t["id"]] = {"name": t.get("name", ""), "suite": suites.get(t.get("suiteID"), ""),
-                              "result": None, "skipped": False, "hidden": False, "errors": []}
+                              "result": None, "skipped": False, "hidden": False, "errors": [],
+                              "started_ms": ev["time"], "seconds": None}
         elif kind == "error" and ev.get("testID") in tests:
             tests[ev["testID"]]["errors"].append(str(ev.get("error", "")))
         elif kind == "testDone" and ev.get("testID") in tests:
-            tests[ev["testID"]].update(result=ev.get("result"), skipped=bool(ev.get("skipped")),
-                                       hidden=bool(ev.get("hidden")))
+            test = tests[ev["testID"]]
+            test.update(result=ev.get("result"), skipped=bool(ev.get("skipped")), hidden=bool(ev.get("hidden")),
+                        seconds=(ev["time"] - test["started_ms"]) / 1000.0)
     return tests
 
 
@@ -92,7 +97,7 @@ def _library_identity(library: Path) -> str:
 
 def run_group(group: str, ctx) -> int:
     """ctx fields: repo_root, build_dir (absolute Path), artifact_dir, env (dict),
-    emit(line), judge(item, rc, text, log) -> int, inner_skips (list)."""
+    emit(line), judge(item, rc, text, log) -> int, inner_skips (list), timings (list)."""
     emit = ctx.emit
     plugin = ctx.repo_root / "plugin"
     entry = plugin / GROUPS[group]
@@ -131,6 +136,9 @@ def run_group(group: str, ctx) -> int:
     elapsed = time.monotonic() - started
 
     tests = {k: t for k, t in parse_dart_json(report).items() if not t["hidden"]}
+    for t in tests.values():
+        if t["seconds"] is not None:
+            ctx.timings.append((f"{group}::{t['name']}", t["seconds"]))
     suites = {t["suite"] for t in tests.values()}
     skipped = [t for t in tests.values() if t["skipped"]]
     for t in skipped:
@@ -171,7 +179,7 @@ def main() -> int:
     ctx = SimpleNamespace(
         repo_root=root, build_dir=(args.library_dir or root / "native" / "build").resolve(),
         artifact_dir=out, env=dict(os.environ), emit=lambda line: print(line, flush=True),
-        judge=lambda item, rc, text, log: rc, inner_skips=[])
+        judge=lambda item, rc, text, log: rc, inner_skips=[], timings=[])
     return run_group(args.group, ctx)
 
 

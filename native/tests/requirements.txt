@@ -1,0 +1,5 @@
+# Python packages the test entry needs (native/tests/run_tests.py checks them before any group runs).
+# Install: python3 -m pip install -r native/tests/requirements.txt
+pytest==9.1.1
+pillow==13.0.0
+numpy==2.5.4

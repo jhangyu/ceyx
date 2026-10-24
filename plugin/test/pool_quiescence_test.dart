@@ -5,6 +5,7 @@ import 'package:ffi/ffi.dart' show calloc;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'decode_pool_test.dart' show fakePoolWorker;
+import 'support/held_jobs.dart';
 
 /// AC-S2 — `CeyxDecodePool.isQuiescent` and its notification seam.
 ///
@@ -18,8 +19,8 @@ import 'decode_pool_test.dart' show fakePoolWorker;
 /// "quiescent", and asserts this one says false.
 ///
 /// The whole suite runs with the `fakePoolWorker` wire-protocol fake — no
-/// dylib, no corpus, no timing luck. `slow:<ms>:` paths hold a job in flight
-/// for a controlled window.
+/// dylib, no corpus, no timing luck. `hold:` paths keep a job in flight until
+/// the test releases it.
 void main() {
   final freedAddresses = <int>[];
 
@@ -61,10 +62,7 @@ void main() {
       // which is the exact window a queue-depth-only predicate misses (the
       // job is in `_byKey` and nowhere else while `_prepareAndEnqueue`
       // awaits its size probe — and it may already hold a buffer by then).
-      final inFlight = pool.submit(
-        CeyxPoolJobType.probe,
-        'slow:120:sample.dng',
-      );
+      final inFlight = pool.submit(CeyxPoolJobType.probe, 'sample.dng');
 
       expect(
         pool.isQuiescent,
@@ -97,12 +95,15 @@ void main() {
       final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
       addTearDown(pool.dispose);
 
-      final first = pool.submit(CeyxPoolJobType.probe, 'slow:150:a.dng');
-      final second = pool.submit(CeyxPoolJobType.probe, 'slow:150:b.dng');
+      final gate = HeldJobGate();
+      addTearDown(gate.close);
+      final first = pool.submit(CeyxPoolJobType.probe, '${heldJobPrefix}a.dng');
+      final second = pool.submit(CeyxPoolJobType.probe, 'b.dng');
 
-      // Let the first reach a worker so the second is genuinely parked in the
-      // queue rather than merely un-dispatched.
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      // The first is on the only worker, so the second is genuinely parked in
+      // the queue rather than merely un-dispatched.
+      await gate.reached('${heldJobPrefix}a.dng');
+      expect(pool.queuedCount, 1, reason: 'precondition: the second is queued');
       expect(
         pool.queuedCount + pool.inFlightCount,
         greaterThan(0),
@@ -110,6 +111,7 @@ void main() {
       );
       expect(pool.isQuiescent, isFalse);
 
+      gate.release('${heldJobPrefix}a.dng');
       await Future.wait([first, second]);
       await _settle();
       expect(pool.isQuiescent, isTrue);
@@ -201,7 +203,7 @@ void main() {
         reason: 'no initial event: a subscriber reads isQuiescent itself',
       );
 
-      await pool.submit(CeyxPoolJobType.probe, 'slow:40:a.dng');
+      await pool.submit(CeyxPoolJobType.probe, 'a.dng');
       await _settle();
 
       expect(
@@ -233,7 +235,7 @@ void main() {
     final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
     addTearDown(pool.dispose);
 
-    final job = pool.submit(CeyxPoolJobType.probe, 'slow:60:a.dng');
+    final job = pool.submit(CeyxPoolJobType.probe, 'a.dng');
     expect(pool.isQuiescent, isFalse);
     await job;
     await _settle();
@@ -264,7 +266,7 @@ void main() {
             'nativeBufferPool after constructing the pool',
       );
 
-      await pool.submit(CeyxPoolJobType.probe, 'slow:20:a.dng');
+      await pool.submit(CeyxPoolJobType.probe, 'a.dng');
       await _settle();
 
       expect(pool.debugShrinkPolicy, isNotNull);

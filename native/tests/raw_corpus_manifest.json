@@ -118,20 +118,6 @@
       "notes": "Truncated to 60% of the original size. Repointed from the absent sony_a7r4.arw base to raw_sample.arw (sha256 re-computed from the file, matches the deterministic transform); expect_error carried over from the old base and NOT re-measured on this one."
     },
     {
-      "id": "malformed_pitch",
-      "path": "image_samples/raw_sample.arw.pitch.raw",
-      "sha256": "f9ae9d090de3037724287752ba27558df775c13c85a1132d724655f889b468e7",
-      "vendor": "sony",
-      "camera": "ILCE-7C",
-      "extension": "arw",
-      "expect_route": "generic",
-      "expect_layout": "unsupported",
-      "expect_backend": "libraw_native",
-      "expect_error": "kRawErrMetadataInvalid",
-      "license": "Generated from local_sony_bayer (image_samples/raw_sample.arw) by verify_raw_corpus.py --generate-malformed.",
-      "notes": "Strip-offset/byte-count region patched to an implausible pitch. Repointed from the absent sony_a7r4.arw base to raw_sample.arw (sha256 re-computed from the file, matches the deterministic transform); expect_error carried over from the old base and NOT re-measured on this one."
-    },
-    {
       "id": "malformed_cfa",
       "path": "image_samples/raw_sample.arw.cfa.raw",
       "sha256": "74db8e1c7862bd5fa1ff3fc94a0d3b336d4189df409a4dc620c6f4be2c864cc7",

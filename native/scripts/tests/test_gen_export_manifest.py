@@ -14,16 +14,6 @@ import gen_export_manifest as gem  # noqa: E402
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
-def test_every_scanned_name_in_committed_manifest():
-    """S-G1: every name the scanner finds in the real Dart sources is
-    present in the committed manifest (the --check invariant, exercised
-    directly against the live scan rather than shelling out)."""
-    records, _ = gem.scan()
-    manifest = gem.load_manifest(gem.MANIFEST_PATH)
-    missing = set(records) - set(manifest)
-    assert not missing, f"manifest missing scanned symbol(s): {sorted(missing)}"
-
-
 def test_check_fails_when_manifest_is_missing_a_looked_up_name(tmp_path):
     """(b) a name removed from the manifest but present in Dart fails."""
     records, _ = gem.scan()

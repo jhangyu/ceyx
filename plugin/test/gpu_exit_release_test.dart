@@ -76,7 +76,10 @@ void main() {
     var releasedBeforeDrain = -1;
 
     final exit = CeyxGpuShutdown.prepareForExit();
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // Every event the exit request can act on without the checkout returning
+    // has run once the queue is drained; the release can only follow the
+    // explicit return below.
+    await pumpEventQueue();
     releasedBeforeDrain = releases;
     CeyxDecodePool.nativeBufferPool.release(held);
     await exit;
@@ -125,10 +128,11 @@ void main() {
 
   test('TC-1438 no native funnel call follows the release', () async {
     var funnelCalls = 0;
-    CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (int floor, List<int> idleAddresses, List<int> idleBytes) {
-      funnelCalls++;
-      return 0;
-    };
+    CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
+        (int floor, List<int> idleAddresses, List<int> idleBytes) {
+          funnelCalls++;
+          return 0;
+        };
     final buffers = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
     addTearDown(buffers.debugDisposeIdle);
 

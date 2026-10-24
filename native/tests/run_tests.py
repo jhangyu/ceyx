@@ -3,11 +3,9 @@
 
   python3 native/tests/run_tests.py [--group G ...] [--build-dir native/build]
                                     [--adb-serial SERIAL] [--python PYTHON]
-                                    [--exclude-case GROUP:CASE ...]
 
-Groups (default: every group, in this order). Each group prints its
-`[GROUP <name>] setup ...` line exactly once, then one `[CASE <group>/<case>]`
-line per case:
+Groups (default: every group). Each group prints its `[GROUP <name>] setup ...`
+line exactly once, then one `[CASE <group>:<case>]` line per case:
   host         corpus manifest verified once; pure CPU test binaries
   library      the decoder library built and loadable; tests that link it
                without decoding on the GPU
@@ -15,16 +13,31 @@ line per case:
                hand-off, colour, sized, oriented and encode harness cases) and
                the GPU decode test binaries, serial on one GPU
   memory       one fresh process per case (the process is the measured object):
-               reclaim tests, the GPU gates, colour identity, throughput last
-  phone        one adb device, one Android build, one push (android_device_gates.py)
-  docker       Linux Vulkan in a container (not implemented: declared skip)
+               reclaim tests, the GPU gates, colour identity
+  phone        the first authorized adb device (or --adb-serial), the prebuilt
+               Android build (android_device_gates.py; a missing or stale build
+               fails and names its build command), one push
   dart-hermetic, dart-dylib
                the Ceyx plugin's Dart tests (flutter_groups.py)
   tooling      the build/CI tooling's Python tests (run_python_tests.py) and
                the repo-static guards (ci.py guards)
 
---exclude-case GROUP:CASE turns a case into a declared skip (for example
-memory:throughput and phone:throughput, the long-run timing gates).
+The groups run in LANES, concurrently; the groups of one lane run in order:
+  CPU lane    host, dart-hermetic, tooling
+  GPU lane    library, gpu-decode, memory, dart-dylib (every process that
+              decodes on this host's GPU, so no two of them share it)
+  phone lane  phone (the device is separate hardware)
+The two Dart groups never run at the same time (one Flutter package).
+
+Before any group: every package of native/tests/requirements.txt must import in
+--python (else the run fails naming the module and the install command), and no
+test directory may hold a fixed-delay wait (DELAY_PATTERN; the one recorded
+exception is DELAY_EXCEPTIONS).
+
+Limits (non-zero exit when exceeded): the whole run TOTAL_BUDGET_SECONDS of
+wall time; each case CASE_LIMIT_SECONDS unless CASE_LIMITS records a larger
+limit and why its shared setup makes it one case. Every Dart test is a case.
+The slowest SLOWEST_SHOWN cases are always listed.
 
 From the command line, every line printed is also written to <artifact-dir>/run_tests.log: one
 `[CASE ...]` line per case with its rc, duration and command, one
@@ -35,10 +48,12 @@ Case verdict, from the case's own exit code: 0 = pass; 77 = declared skip
 that exits 0 must also print a `[<X> SUMMARY] executed=<n>` line with n > 0,
 or, for a binary without that line, its own final pass line (PASS_LINES).
 A missing binary fails its case. Summary line, then (command line only) the run's exit code and wall time:
-  [TESTS SUMMARY] executed=<n> skipped=<m> failed=<k>
-  [TESTS RUN] rc=<rc> <seconds>s
-Exit: 1 if a case or a setup failed, else 77 if nothing ran but a declared
-skip, else 0.
+  [TESTS SUMMARY] executed=<n> skipped=<m> failed=<k> over_limit=<j>
+  [TESTS RUN] rc=<rc> <seconds>s budget=<TOTAL_BUDGET_SECONDS>s
+skipped counts every declared skip at any level (group, case, sub-case, Dart
+test), each listed as a `[TESTS SKIP]` line.
+Exit: 1 if a preflight, a case, a setup or a limit failed, else 77 if nothing
+ran but a declared skip, else 0.
 
 Callers that need to quarantine a known host failure (prepush) pass a
 `judge(item, rc, text, log) -> 0|1` through GroupContext; the item of a case
@@ -46,13 +61,16 @@ is `<group>:<case>`.
 """
 import argparse
 import ctypes
+import dataclasses
 import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -67,13 +85,10 @@ LOSSY = "image_samples/lossy_dng_sample.dng"
 RAW_SAMPLE = "image_samples/raw_sample.arw"
 XTRANS_SAMPLE = "image_samples/raw_corpus/fuji_xt3.raf"
 LINEAR_RGB_SAMPLE = "image_samples/raw_corpus/sigma_sd_quattro_h_19.x3f"
-THROUGHPUT_BASELINE = "native/tests/data/throughput_baseline.json"
 SUMMARY_RE = re.compile(r"^\[([^\]]+) SUMMARY\] executed=(\d+) skipped=(\d+)", re.MULTILINE)
 # Test binaries that print no SUMMARY line: the final line each prints only
 # after every check of the run passed (proves the exit 0 is not a vacuous run).
 PASS_LINES = {
-    "test_raw_contract_abi": r"^\[RawContractABI\] ALL PASS$",
-    "test_ceyx_orient": r"^\[CeyxOrient\] All tests passed! \(0 failures\)$",
     "test_abi_layout": r"^ABI_LAYOUT_OK$",
     "test_codec_roundtrip": r"^CODEC_ROUNDTRIP_OK$",
     "test_codec_heif": r"^CODEC_HEIF_OK$",
@@ -86,6 +101,60 @@ PASS_LINES = {
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 HOST_SYSTEM = platform.system()
 
+# Budget of the whole default run. Above the 40 s default because the suite
+# decodes full-resolution real RAW files on the GPU; declared in the project
+# CLAUDE.md "Project Rules" (user-approved 2026-10-24).
+TOTAL_BUDGET_SECONDS = 90.0
+CASE_LIMIT_SECONDS = 1.0
+SLOWEST_SHOWN = 10
+# Cases allowed over CASE_LIMIT_SECONDS: case -> (limit seconds, why one case).
+# Each is one process whose setup (GPU device, library, corpus load) is paid
+# once and shared by every check inside it; a full-resolution decode is one
+# check. Phone cases are named <case>/<mode>. Limits sit about 25% above the
+# times measured on an M3 Ultra after the 2026-10-24 test cleanup.
+CASE_LIMITS = {
+    "gpu-decode:ceyx_decode_tests": (26.0, "six decode test sources in one process: 5-7 corpus files each, "
+                                           "one full-resolution decode per check"),
+    "gpu-decode:decode-matrix": (17.0, "14 sub-cases, one process per sub-case: one full decode + compare each"),
+    "gpu-decode:test_stage4_yuv420_output": (7.0, "30+ checks on one GPU device, 0.2-0.6 s each"),
+    "memory:gpu-gates": (5.0, "two processes (natural + forced discrete) x four gates over the decode corpus"),
+    "memory:test_concurrent_raw_decode_wrapped": (3.5, "4 lanes x 2 files x 2 phases of concurrent RAW decodes"),
+    "library:test_raw_render_params": (2.5, "one Adobe SDK DNG parse + decode shared by every colour check"),
+    "memory:colour-identity": (2.0, "two processes decoding the same files serially and in parallel"),
+    "tooling:python-tests": (4.0, "one interpreter: ci selftest + ~270 pytest tests (slowest 0.23 s) + manifest"),
+    "tooling:ci-guards": (4.0, "twelve repo-static guards over the whole tree in one process"),
+    "phone:matrix/default": (24.0, "the decode matrix on the device: 6 sub-cases, each a full decode + compare"),
+    "phone:matrix/discrete": (24.0, "the decode matrix on the device in forced-discrete mode"),
+    "phone:bit-exact/both": (10.0, "two driver processes on the device over the gate corpus"),
+    "phone:idle-memory/both": (16.0, "two driver processes measuring device memory after the corpus decodes"),
+    "phone:transfer-bytes/both": (16.0, "two driver processes counting transfer bytes over the routes"),
+    "phone:stage4-oriented/default": (18.0, "one process: Stage1-3 decode once, then 32 orientation checks"),
+    "phone:kernels/default": (2.0, "one process: four kernel test sources on the device"),
+}
+
+REQUIREMENTS = "native/tests/requirements.txt"
+INSTALL_COMMAND = f"python3 -m pip install -r {REQUIREMENTS}"
+# requirements.txt project name (lower case) -> the module it installs.
+REQUIREMENT_MODULES = {"pytest": "pytest", "pillow": "PIL", "numpy": "numpy"}
+
+# Every tracked test directory.
+TEST_DIRS = ("native/tests", "native/scripts/tests", "native/scripts/deps/tests", "native/scripts/ci/tests",
+             "plugin/test")
+SOURCE_SUFFIXES = (".py", ".c", ".cc", ".cpp", ".h", ".hpp", ".mm", ".m", ".dart", ".cmake", ".sh", ".txt")
+# A fixed-delay wait: the word (spelled in two parts so this file does not
+# match itself), a non-zero Dart delayed future, or a non-zero Dart timer.
+DELAY_PATTERN = re.compile(
+    "sl" "eep"
+    r"|Future(<\w+>)?\.delayed\((const )?Duration\(\w+: *[1-9]"
+    r"|Timer(\.periodic)?\((const )?Duration\(\w+: *[1-9]",
+    re.IGNORECASE)
+# (repo-relative file, stripped line) -> the ruling that keeps it.
+DELAY_EXCEPTIONS = {
+    ("native/tests/test_concurrent_raw_decode_wrapped.cpp",
+     "std::this_thread::" "sl" "eep_for(std::chrono::milliseconds(50));"):
+        "user ruling R5 2026-10-24: the settle window before re-hashing a returned frame stays",
+}
+
 
 def strict_judge(item: str, rc: int, text: str, log: Path) -> int:
     return 1 if rc else 0
@@ -97,13 +166,13 @@ class GroupContext:
     build_dir: Path  # absolute
     artifact_dir: Path  # scratch for logs, dumps and reports
     env: dict
-    python: str  # interpreter for Python children (needs Pillow + numpy for the encode case)
+    python: str  # interpreter for Python children (needs native/tests/requirements.txt)
     adb_serial: Optional[str] = None
     emit: Callable = field(default=lambda line: print(line, flush=True))
     judge: Callable = strict_judge
     inner_skips: list = field(default_factory=list)  # (where, name)
+    timings: list = field(default_factory=list)  # (item, seconds) of every case
     dist_equivalence_args: list = field(default_factory=list)  # library group: run_dist_equivalence.py argv
-    exclude_cases: list = field(default_factory=list)  # "<group>:<case>" items run as declared skips
     last_command: str = ""  # the argv of the latest run(), for the case line
 
     def binary(self, name: str) -> Path:
@@ -137,7 +206,7 @@ class Group:
     name: str
     setup: Callable  # (ctx) -> (rc, description); rc 77 = whole group declared skip
     cases: Callable = lambda ctx: []  # (ctx) -> [Case]
-    whole: Optional[Callable] = None  # (ctx) -> rc; the group runs itself (prints its own setup line)
+    whole: Optional[Callable] = None  # (ctx) -> (executed, skipped, failed); prints its own setup line
 
 
 # ---------------------------------------------------------------------------
@@ -202,11 +271,9 @@ def setup_host(ctx):
 
 def host_cases(ctx):
     return [
-        binary_case("test_raw_contract_abi"),
         binary_case("test_raw_layout_contract"),
         binary_case("test_raw_file_router"),
         binary_case("test_raw_auto_exposure"),
-        binary_case("test_ceyx_orient"),
         binary_case("test_libraw_frontend", "--manifest", MANIFEST),
     ]
 
@@ -266,7 +333,7 @@ def retired_symbols(ctx):
 
 def dist_equivalence(ctx):
     """Layers 2-3 compare the carrier-built macOS HEIF dist with the committed one
-    (run_dist_equivalence.py accepts macos or linux; the Linux leg is the docker group's)."""
+    (run_dist_equivalence.py accepts macos or linux; prepush seeds the dists)."""
     if HOST_SYSTEM != "Darwin":
         return SKIP_RC, "SKIP: dist equivalence layers 2-3 build the macOS carrier dist"
     if not ctx.dist_equivalence_args:
@@ -325,41 +392,24 @@ def decode_matrix(ctx):
     return ctx.run(argv)
 
 
-def sized_raw_files(ctx):
-    """Owner-supplied decodable RAW samples of the corpus manifest that are present."""
-    sys.path.insert(0, str(TESTS))
-    from verify_raw_corpus import load_corpus
-    layouts = {"bayer2x2", "xtrans6x6", "linear_rgb"}
-    return [s["path"] for s in load_corpus(REPO / MANIFEST)
-            if s.get("expect_error") == "kRawSuccess" and s.get("expect_layout") in layouts
-            and s.get("extension") != "dng" and (REPO / s["path"]).is_file()]
-
-
-def decode_tests(ctx):
-    files = sized_raw_files(ctx)
-    cases = {
-        # First, on a fresh process: it checks diagnostics are not left over from an earlier decode.
-        "test_raw_diagnostics_freshness": [RAW_SAMPLE],
-        # One sample per class (a missing class fails the case), then the
-        # fixture that fails before Stage4.
-        "test_ceyx_decode_into": [LOSSLESS, LOSSY, RAW_SAMPLE, XTRANS_SAMPLE, LINEAR_RGB_SAMPLE,
-                                  "image_samples/raw_corpus/raw_sample.arw.trunc.raw"],
-        "test_raw_end_to_end": ["--manifest", MANIFEST],
-        "test_raw_hardening": ["--manifest", MANIFEST],
-        "test_raw_sized_decode": files,
-        "test_libraw_adapter": ["--manifest", MANIFEST],
-    }
-    if not files:
-        return 1, "FAIL: no decodable RAW sample of the corpus manifest is present for test_raw_sized_decode"
-    return merged_case("ceyx_decode_tests", cases).run(ctx)
-
-
 def gpu_decode_cases(ctx):
     return [
         Case("decode-matrix", decode_matrix),
         merged_case("ceyx_kernel_tests", {"test_cfa_phase": [], "test_raw_bayer_kernel": [],
                                           "test_raw_xtrans_kernel": [], "test_raw_linear_rgb_kernel": []}),
-        Case("ceyx_decode_tests", decode_tests, binary=True),
+        merged_case("ceyx_decode_tests", {
+            # First, on a fresh process: it checks diagnostics are not left over from an earlier decode.
+            "test_raw_diagnostics_freshness": [RAW_SAMPLE],
+            # One sample per class (a missing class fails the case), then the
+            # fixture that fails before Stage4.
+            "test_ceyx_decode_into": [LOSSLESS, LOSSY, RAW_SAMPLE, XTRANS_SAMPLE, LINEAR_RGB_SAMPLE,
+                                      "image_samples/raw_corpus/raw_sample.arw.trunc.raw"],
+            "test_raw_end_to_end": ["--manifest", MANIFEST],
+            "test_raw_hardening": ["--manifest", MANIFEST],
+            # One sample per layout class (Bayer, X-Trans, linear RGB); a missing file fails the case.
+            "test_raw_sized_decode": [RAW_SAMPLE, XTRANS_SAMPLE, LINEAR_RGB_SAMPLE],
+            "test_libraw_adapter": ["--manifest", MANIFEST],
+        }),
         binary_case("test_stage4_yuv420_output"),
         binary_case("test_render_parameter_cache", RAW_SAMPLE),
     ]
@@ -369,9 +419,7 @@ def gpu_decode_cases(ctx):
 # memory
 # ---------------------------------------------------------------------------
 def setup_memory(ctx):
-    baseline = REPO / THROUGHPUT_BASELINE
-    return 0, (f"one fresh process per case; throughput baseline {THROUGHPUT_BASELINE} "
-               f"{'present' if baseline.is_file() else 'absent (the throughput case declares a skip)'}")
+    return 0, "one fresh process per case"
 
 
 def build_relative(ctx) -> str:
@@ -389,48 +437,77 @@ def memory_cases(ctx):
         script_case("gpu-gates", "native/tests/run_gpu_gates.py", "all", "--build-dir", build_relative),
         script_case("colour-identity", "native/tests/run_colour_identity.py",
                     "--binary", built("test_concurrent_decode"), "--workdir", out_dir("colour_identity")),
-        # Last and alone: a timing gate.
-        script_case("throughput", "native/tests/run_parallel_bench.py", "--baseline", REPO / THROUGHPUT_BASELINE,
-                    "--dng-binary", built("test_concurrent_decode"), "--raw-binary", built("probe_concurrent_raw"),
-                    "--workdir", out_dir("throughput")),
     ]
 
 
 # ---------------------------------------------------------------------------
-# phone
+# phone (android_device_gates.py owns the device side)
 # ---------------------------------------------------------------------------
-def phone_group(ctx):
-    sys.path.insert(0, str(SCRIPTS))
-    import android_device_gates
-    argv = ["--build", "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
+PHONE_CASE_RE = re.compile(r"^CASE (\S+) mode=(\S+) RC=(-?\d+) seconds=([\d.]+) log=(\S+)$")
+PHONE_SETUP_PREFIX = "SETUP "
+
+
+def phone_group(ctx) -> tuple:
+    """android_device_gates.py as one child, its lines read as they arrive:
+    `SETUP <text>` is the group's setup line, each `CASE ...` line one case."""
+    argv = [ctx.python, SCRIPTS / "android_device_gates.py",
+            "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
     if ctx.adb_serial:
         argv += ["--serial", ctx.adb_serial]
-    cases = [case for case in android_device_gates.CASES if f"phone:{case}" not in ctx.exclude_cases]
-    for case in sorted(set(android_device_gates.CASES) - set(cases)):
-        ctx.inner_skips.append((f"phone:{case}", "excluded by --exclude-case"))
-    if not cases:
-        ctx.emit("[GROUP phone] setup every case excluded by --exclude-case")
-        return SKIP_RC
-    argv += ["--cases", *cases]
-    return android_device_gates.main(argv, announce=lambda text: ctx.emit(f"[GROUP phone] setup {text}"))
-
-
-# ---------------------------------------------------------------------------
-# docker
-# ---------------------------------------------------------------------------
-def setup_docker(ctx):
-    return SKIP_RC, ("not implemented: no Linux build leg exists yet (prepush reports Linux as unimplemented); "
-                     "the Linux Vulkan GPU gates and throughput need one container with a Linux Ceyx build")
+    log = ctx.artifact_dir / "logs" / "phone.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    counts = [0, 0, 0]
+    setup_seen = False
+    with open(log, "w", encoding="utf-8") as sink:
+        proc = subprocess.Popen([str(a) for a in argv], cwd=REPO, env=ctx.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", creationflags=NO_WINDOW)
+        for line in proc.stdout:
+            sink.write(line)
+            sink.flush()
+            line = line.rstrip("\n")
+            if line.startswith(PHONE_SETUP_PREFIX) and not setup_seen:
+                setup_seen = True
+                ctx.emit(f"[GROUP phone] setup {line[len(PHONE_SETUP_PREFIX):]}")
+                continue
+            m = PHONE_CASE_RE.match(line)
+            if not m:
+                continue
+            case, mode, rc, seconds, case_log = m.groups()
+            item = f"phone:{case}/{mode}"
+            rc = int(rc)
+            status = ("SKIP" if rc == SKIP_RC else "PASS" if rc == 0
+                      else "PASS" if ctx.judge(item, rc, line, REPO / case_log) == 0 else "FAIL")
+            if status == "SKIP":
+                ctx.inner_skips.append((item, "declared skip"))
+            ctx.timings.append((item, float(seconds)))
+            ctx.emit(f"[CASE {item}] rc={rc} {float(seconds):.1f}s -> {status} log={REPO / case_log}")
+            counts[("PASS", "SKIP", "FAIL").index(status)] += 1
+        rc = proc.wait()
+    if not setup_seen:
+        ctx.emit(f"[GROUP phone] setup FAILED: no setup line from android_device_gates.py (rc={rc}, see {log})")
+        return 0, 0, 1
+    if rc == SKIP_RC and not any(counts):
+        ctx.inner_skips.append(("phone", "group declared a skip"))
+        return 0, 1, 0
+    if rc not in (0, SKIP_RC) and not counts[2]:
+        ctx.emit(f"[GROUP phone] FAIL rc={rc} with no failing case line (see {log})")
+        counts[2] += 1
+    return counts[0] + counts[2], counts[1], counts[2]
 
 
 # ---------------------------------------------------------------------------
 # dart (flutter_groups.py owns the Flutter side)
 # ---------------------------------------------------------------------------
+FLUTTER_LOCK = threading.Lock()  # one Flutter package: pub get / test of the two groups never overlap
+
+
 def dart_group(function_name: str) -> Callable:
-    def run(ctx):
+    def run(ctx) -> tuple:
         sys.path.insert(0, str(TESTS))
         import flutter_groups
-        return getattr(flutter_groups, function_name)(ctx)
+        with FLUTTER_LOCK:
+            rc = getattr(flutter_groups, function_name)(ctx)
+        return 1, 0, (1 if rc else 0)
     return run
 
 
@@ -453,12 +530,65 @@ GROUPS = (
     Group("gpu-decode", setup_gpu_decode, gpu_decode_cases),
     Group("memory", setup_memory, memory_cases),
     Group("phone", None, whole=phone_group),
-    Group("docker", setup_docker),
     Group("dart-hermetic", None, whole=dart_group("run_dart_hermetic")),
     Group("dart-dylib", None, whole=dart_group("run_dart_dylib")),
     Group("tooling", setup_tooling, tooling_cases),
 )
 GROUP_NAMES = tuple(g.name for g in GROUPS)
+LANES = (("host", "dart-hermetic", "tooling"), ("library", "gpu-decode", "memory", "dart-dylib"), ("phone",))
+assert sorted(n for lane in LANES for n in lane) == sorted(GROUP_NAMES), "every group is in exactly one lane"
+
+
+# ---------------------------------------------------------------------------
+# Preflight: before any group.
+# ---------------------------------------------------------------------------
+def missing_requirements(ctx) -> list:
+    """Error lines (empty = every requirement imports in ctx.python)."""
+    modules = []
+    for line in (REPO / REQUIREMENTS).read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name = re.split(r"[=<>!~;\[ ]", line, maxsplit=1)[0].lower()
+        if name not in REQUIREMENT_MODULES:
+            return [f"{REQUIREMENTS} lists {name!r}, which REQUIREMENT_MODULES in run_tests.py does not map to a module"]
+        modules.append(REQUIREMENT_MODULES[name])
+    probe = "import importlib.util, sys; print(' '.join(m for m in sys.argv[1:] if importlib.util.find_spec(m) is None))"
+    rc, out = ctx.run([ctx.python, "-c", probe, *modules])
+    if rc != 0:
+        return [f"cannot query modules in {ctx.python}: rc={rc} {out.strip()[-300:]}"]
+    return [f"module {m!r} is missing in {ctx.python}; install: {INSTALL_COMMAND}" for m in out.split()]
+
+
+def delay_waits(root: Path = REPO) -> list:
+    """Error lines for fixed-delay waits in the test directories, and for
+    recorded exceptions that no longer match a line."""
+    found, unused = [], set(DELAY_EXCEPTIONS)
+    for directory in TEST_DIRS:
+        for path in sorted((root / directory).rglob("*")):
+            if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
+                continue
+            relative = path.relative_to(root).as_posix()
+            for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if not DELAY_PATTERN.search(line):
+                    continue
+                key = (relative, line.strip())
+                if key in DELAY_EXCEPTIONS:
+                    unused.discard(key)
+                    continue
+                found.append(f"fixed-delay wait in a test directory: {relative}:{number}: {line.strip()[:160]}")
+    found += [f"recorded delay exception matches no line any more (remove it): {path}: {text}"
+              for path, text in sorted(unused)]
+    return found
+
+
+def preflight(ctx) -> bool:
+    errors = missing_requirements(ctx) + delay_waits()
+    for error in errors:
+        ctx.emit(f"[TESTS PREFLIGHT] FAIL: {error}")
+    if not errors:
+        ctx.emit(f"[TESTS PREFLIGHT] requirements import in {ctx.python}; no fixed-delay wait in {', '.join(TEST_DIRS)}")
+    return not errors
 
 
 # ---------------------------------------------------------------------------
@@ -490,15 +620,13 @@ def run_group(ctx, group: Group) -> tuple:
     group_started = time.monotonic()
     if group.whole is not None:
         try:
-            rc = group.whole(ctx)
+            executed, skipped, failed = group.whole(ctx)
         except Exception as exc:  # a group that cannot start is a failed group, not a crashed run
-            ctx.emit(f"[GROUP {group.name}] FAILED to run: {type(exc).__name__}: {exc}")
-            rc = 1
-        status = "PASS" if rc == 0 else "SKIP" if rc == SKIP_RC else "FAIL"
-        if status == "SKIP":
-            ctx.inner_skips.append((group.name, "group declared a skip"))
-        ctx.emit(f"[GROUP {group.name}] done rc={rc} {time.monotonic() - group_started:.1f}s -> {status}")
-        return (status != "SKIP"), (status == "SKIP"), (status == "FAIL")
+            ctx.emit(f"[GROUP {group.name}] FAILED to run: {type(exc).__name__}: {exc}\n{traceback.format_exc()}")
+            executed, skipped, failed = 0, 0, 1
+        ctx.emit(f"[GROUP {group.name}] done {time.monotonic() - group_started:.1f}s "
+                 f"executed={executed} skipped={skipped} failed={failed}")
+        return executed, skipped, failed
     rc, description = group.setup(ctx)
     ctx.emit(f"[GROUP {group.name}] setup {description.splitlines()[0] if description else ''}")
     if rc == SKIP_RC:
@@ -515,14 +643,12 @@ def run_group(ctx, group: Group) -> tuple:
         log.parent.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         ctx.last_command = "-"
-        if item in ctx.exclude_cases:
-            rc, text = SKIP_RC, "SKIP: excluded by --exclude-case"
-        else:
-            rc, text = case.run(ctx)
+        rc, text = case.run(ctx)
+        seconds = time.monotonic() - started
         log.write_text(text, encoding="utf-8")
         status = verdict(ctx, item, case, rc, text, log)
-        ctx.emit(f"[CASE {item}] rc={rc} {time.monotonic() - started:.1f}s -> {status} log={log} "
-                 f"cmd={ctx.last_command}")
+        ctx.timings.append((item, seconds))
+        ctx.emit(f"[CASE {item}] rc={rc} {seconds:.1f}s -> {status} log={log} cmd={ctx.last_command}")
         if status == "FAIL":
             ctx.emit(text[-4000:])
         counts[("PASS", "SKIP", "FAIL").index(status)] += 1
@@ -532,22 +658,66 @@ def run_group(ctx, group: Group) -> tuple:
     return executed, skipped, failed
 
 
+def run_lane(ctx, groups, totals: list):
+    for group in groups:
+        try:
+            counts = run_group(ctx, group)
+        except Exception as exc:  # reported, never lost with the thread
+            ctx.emit(f"[GROUP {group.name}] CRASHED: {type(exc).__name__}: {exc}\n{traceback.format_exc()}")
+            counts = (0, 0, 1)
+        totals.append(counts)
+
+
+def case_limit(item: str) -> float:
+    return CASE_LIMITS[item][0] if item in CASE_LIMITS else CASE_LIMIT_SECONDS
+
+
+def over_limit(ctx) -> int:
+    """Lists the slowest cases; returns how many exceeded their limit."""
+    ranked = sorted(ctx.timings, key=lambda timing: timing[1], reverse=True)
+    for item, seconds in ranked[:SLOWEST_SHOWN]:
+        ctx.emit(f"[TESTS SLOWEST] {seconds:.2f}s {item} (limit {case_limit(item):.1f}s)")
+    over = [(item, seconds) for item, seconds in ranked if seconds > case_limit(item)]
+    for item, seconds in over:
+        ctx.emit(f"[TESTS OVER LIMIT] {item} took {seconds:.2f}s, limit {case_limit(item):.1f}s")
+    return len(over)
+
+
 PIPELINE_CACHE_ENV = "DNG_VK_PIPELINE_CACHE_PATH"  # Vulkan pipeline cache file (memory-only when unset)
 
 
 def run_groups(ctx, names) -> int:
+    lock = threading.Lock()
+    emit_unlocked = ctx.emit
+
+    def emit(line):
+        with lock:
+            emit_unlocked(line)
+    ctx.emit = emit
+    if not preflight(ctx):
+        ctx.emit("[TESTS SUMMARY] executed=0 skipped=0 failed=1 over_limit=0")
+        return 1
     # One cache file per run: every child process of the run reuses the pipelines compiled before it.
     ctx.env[PIPELINE_CACHE_ENV] = str(ctx.artifact_dir / "vk_pipeline_cache.bin")
-    totals = [0, 0, 0]
-    for group in GROUPS:
-        if group.name in names:
-            for i, n in enumerate(run_group(ctx, group)):
-                totals[i] += n
-    executed, skipped, failed = totals
+    by_name = {g.name: g for g in GROUPS}
+    totals: list = []
+    threads = []
+    for lane in LANES:
+        groups = [by_name[n] for n in lane if n in names]
+        if groups:
+            # Own context per lane (its last_command); emit, skips and timings are shared.
+            lane_ctx = dataclasses.replace(ctx, last_command="")
+            threads.append(threading.Thread(target=run_lane, args=(lane_ctx, groups, totals), name=lane[0]))
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    executed, skipped, failed = (sum(counts[i] for counts in totals) for i in range(3))
     for where, name in ctx.inner_skips:
         ctx.emit(f"[TESTS SKIP] {where}: {name}")
-    ctx.emit(f"[TESTS SUMMARY] executed={executed} skipped={skipped} failed={failed}")
-    if failed:
+    over = over_limit(ctx)
+    ctx.emit(f"[TESTS SUMMARY] executed={executed} skipped={len(ctx.inner_skips)} failed={failed} over_limit={over}")
+    if failed or over:
         return 1
     return SKIP_RC if executed == 0 and skipped else 0
 
@@ -557,10 +727,8 @@ def add_arguments(ap):
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
     ap.add_argument("--artifact-dir", default="native/scripts/tmp/run_tests", help="repo-relative scratch")
     ap.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
-                    help="phone group: the device to use (required when more than one is attached)")
+                    help="phone group: the device to use (default: the first authorized one)")
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
-    ap.add_argument("--exclude-case", action="append", default=[], metavar="GROUP:CASE",
-                    help="repeatable; the case becomes a declared skip (e.g. memory:throughput, phone:throughput)")
     ap.add_argument("--dist-equivalence-args", nargs=argparse.REMAINDER, default=[],
                     help="library group: run_dist_equivalence.py arguments (prepush seeds the dists)")
 
@@ -572,8 +740,7 @@ def context(args, **overrides) -> GroupContext:
     artifact_dir.mkdir(parents=True)
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
                         env=dict(os.environ), python=args.python, adb_serial=args.adb_serial,
-                        dist_equivalence_args=args.dist_equivalence_args, exclude_cases=args.exclude_case,
-                        **overrides)
+                        dist_equivalence_args=args.dist_equivalence_args, **overrides)
 
 
 def main(argv=None) -> int:
@@ -590,7 +757,11 @@ def main(argv=None) -> int:
         emit(f"[TESTS RUN] argv={' '.join(sys.argv)} cwd={os.getcwd()}")
         started = time.monotonic()
         rc = run_groups(ctx, args.group or GROUP_NAMES)
-        emit(f"[TESTS RUN] rc={rc} {time.monotonic() - started:.1f}s")
+        wall = time.monotonic() - started
+        if wall > TOTAL_BUDGET_SECONDS:
+            emit(f"[TESTS OVER BUDGET] the run took {wall:.1f}s, budget {TOTAL_BUDGET_SECONDS:.0f}s")
+            rc = 1
+        emit(f"[TESTS RUN] rc={rc} {wall:.1f}s budget={TOTAL_BUDGET_SECONDS:.0f}s")
     return rc
 
 

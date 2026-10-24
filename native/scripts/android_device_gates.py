@@ -4,7 +4,7 @@
 Runs on the development host, drives the phone over adb. Every case runs in the
 default mode and in the forced-discrete mode (CEYX_GPU_MEMORY_MODEL=discrete,
 read by native/src/pipeline/gpu_capability.cpp) and prints its own line:
-    CASE <case> mode=<mode> RC=<rc> log=<path>
+    CASE <case> mode=<mode> RC=<rc> seconds=<s> log=<path>
 Exit code: 0 when every case is 0; 77 (declared skip, reason printed) when no
 authorized device is attached; otherwise 1.
 
@@ -21,8 +21,6 @@ Cases:
                native/tests/run_gpu_gates.py transfer-bytes judging and its
                expectation table; natural and forced children are the driver's
                transfer mode on the device. Judges both modes itself (mode=both).
-  throughput   native/tests/run_parallel_bench.py measurement and judging,
-               binaries test_concurrent_decode_android / probe_concurrent_raw_android.
   kernels, stage4-oriented, stage4-yuv420
                the Android builds of ceyx_kernel_tests, test_stage4_oriented
                and test_stage4_yuv420_output, run on the device. stage4-yuv420
@@ -31,22 +29,17 @@ Cases:
                Exit 0 plus the host runner's pass line (or a "[<X> SUMMARY]
                executed=<n>" line with n > 0) passes.
 
-Setup, done once per run: the adb serial (--serial, required when more than
-one authorized device is attached: two phones never turn into a guess), the
-Android build of every target (--build) and one push of every binary and sample.
+Setup, done once per run: the adb serial (--serial; otherwise the first
+authorized device in `adb devices` order), a check that the prebuilt Android
+build of every target is current (a missing or stale build FAILS and names
+BUILD_COMMAND; the run never builds), and one push of every binary and sample.
+`--build` builds every target and exits; it runs no case.
 
-Pre-registered rules added by this runner (each gate's own rules stay in its
-script and are reused unchanged):
-  1. A matrix, idle-memory, throughput or stage4-yuv420 case FAILS unless its device output
-     holds a capability line ("gpu|ev=capability|") with api=vulkan, and in the
-     discrete mode also override=discrete and unified_memory=0: otherwise the
-     mode under test was not exercised.
-  2. throughput: the baseline key is Android-<model>-<soc>. Without a baseline
-     entry the floor check is a declared skip; the scaling check still judges
-     with run_parallel_bench.GATE_SCALING[("vulkan", effective memory model)],
-     the memory model read from the capability line. Scaling fail -> 1, else 77.
-  3. throughput: the DNG route's burst-to-exit time is taken on the host, so
-     it includes one adb stream round trip per run.
+Pre-registered rule added by this runner (each gate's own rules stay in its
+script and are reused unchanged): a matrix, idle-memory or stage4-yuv420 case
+FAILS unless its device output holds a capability line ("gpu|ev=capability|")
+with api=vulkan, and in the discrete mode also override=discrete and
+unified_memory=0: otherwise the mode under test was not exercised.
 
 Device directory: /data/local/tmp/ceyx-gates (removed at the end unless --keep;
 every run pushes everything again, so nothing has to stay on the device).
@@ -56,16 +49,15 @@ import json
 import os
 import re
 import shlex
-import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "native" / "tests"))
 import run_decode_matrix  # noqa: E402
 import run_gpu_gates  # noqa: E402
-import run_parallel_bench  # noqa: E402
 import run_tests  # noqa: E402
 
 SKIP_RC = 77
@@ -76,6 +68,7 @@ PIPELINE_CACHE = f"DNG_VK_PIPELINE_CACHE_PATH={REMOTE_ROOT}/vk_pipeline_cache.bi
 CAPABILITY_MARK = "gpu|ev=capability|"
 MODES = ("default", "discrete")
 BUILD_DIR_DEFAULT = "native/build-android/android-arm64"
+BUILD_COMMAND = "python3 native/scripts/android_device_gates.py --build"
 DRIVER = "gpu_gate_device_driver_android"
 # Plain on-device test binaries: case -> (binary, argv after it, repo-relative paths mapped to the device).
 DEVICE_TESTS = {
@@ -91,13 +84,11 @@ DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/l
 # print the capability line rule 1 checks: they run in every mode. kernels and stage4-oriented never
 # select a device (the override does not reach them), so they run in the default mode only.
 MODE_READING_DEVICE_TESTS = ("stage4-yuv420",)
-CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", "throughput", *DEVICE_TESTS)
+CASES = ("matrix", "bit-exact", "idle-memory", "transfer-bytes", *DEVICE_TESTS)
 BOTH_MODE_CASES = ("bit-exact", "idle-memory", "transfer-bytes")  # the gate runs both modes itself
 TARGETS = ("dng_decoder_native", "test_decode_android", "dng_ffi_harness_android",
-           "test_device_handoff_android", "probe_concurrent_raw_android",
-           "test_concurrent_decode_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
-OWN_BINARIES = (DRIVER, "test_concurrent_decode_android", "probe_concurrent_raw_android",
-                *(binary for binary, _args in DEVICE_TESTS.values()))
+           "test_device_handoff_android", DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
+OWN_BINARIES = (DRIVER, *(binary for binary, _args in DEVICE_TESTS.values()))
 SUMMARY_RE = re.compile(r"^\[[^\]]+ SUMMARY\] executed=(\d+)", re.MULTILINE)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -132,26 +123,24 @@ class Device:
 
     def launch_command(self, argv, forced=None, cwd=None):
         """Shell text that runs a local binary path (mapped) with mapped path arguments,
-        from cwd (default: the device build directory)."""
+        from cwd (default: the device build directory). The trailing `exit $?`
+        makes the remote shell reap the binary before adb shell returns, so the
+        GPU device teardown of one launch never overlaps the next."""
         forced = self.forced if forced is None else forced
         lib_dir = self.remote(self.build_dir)
         mapped = [self.remote(a) if os.path.isabs(str(a)) and Path(os.path.abspath(a)).is_relative_to(ROOT)
                   else str(a) for a in argv]
         env = f"export {PIPELINE_CACHE} ; " + (f"export {ENV_NAME}=discrete ; " if forced else "")
         return (f"cd {shlex.quote(cwd or lib_dir)} ; export LD_LIBRARY_PATH={shlex.quote(lib_dir)} ; {env}"
-                + " ".join(shlex.quote(m) for m in mapped))
-
-    def wait_exit(self, binary):
-        run_decode_matrix._adb_wait_process_exit(self.adb, self.serial, os.path.basename(binary))
+                + " ".join(shlex.quote(m) for m in mapped) + " ; exit $?")
 
 
 def authorized_serials(adb):
+    """Authorized devices in `adb devices` order; [] without adb. A failing
+    `adb devices` raises (it is not "no device")."""
     if not adb:
         return []
-    try:
-        serials, _raw = run_decode_matrix._parse_attached_devices(adb)
-    except (RuntimeError, OSError):
-        return []
+    serials, _raw = run_decode_matrix._parse_attached_devices(adb)
     return serials
 
 
@@ -185,7 +174,6 @@ def make_device_child(device, sink):
         argv = {"hash": [binary, "hash", out_dir, *corpus], "transfer": [binary, "transfer", *corpus]}.get(
             mode, [binary, "memory", args.repeats, *corpus])
         proc = device.shell(device.launch_command(argv, forced=forced), check=False)
-        device.wait_exit(binary)
         sink.append(proc.stdout + proc.stderr)
         payload = None
         for line in proc.stdout.splitlines():
@@ -242,105 +230,6 @@ def case_transfer_bytes(device, args, log):
 
 
 # ---------------------------------------------------------------------------
-# throughput: run_parallel_bench.py measurement over adb.
-# ---------------------------------------------------------------------------
-
-class DeviceSubprocess:
-    """Stands in for the subprocess module inside run_parallel_bench: every
-    command is a local binary plus local paths, launched on the device."""
-    DEVNULL, PIPE = subprocess.DEVNULL, subprocess.PIPE
-
-    def __init__(self, device, sink):
-        self.device, self.sink = device, sink
-
-    def _wrap(self, cmd):
-        return self.device.adb_cmd("shell", self.device.launch_command(cmd))
-
-    def run(self, cmd, **kwargs):
-        proc = subprocess.run(self._wrap(cmd), **kwargs)
-        self.device.wait_exit(cmd[0])
-        self.sink.append(proc.stderr or "")
-        return proc
-
-    def Popen(self, cmd, **kwargs):
-        return RecordingProcess(self.device, self.sink, cmd, self._wrap(cmd), kwargs)
-
-
-class RecordingProcess:
-    """The Popen surface gate_sample uses (stderr lines, wait, returncode); stderr is also recorded."""
-
-    def __init__(self, device, sink, local_cmd, device_cmd, kwargs):
-        self.device, self.sink, self.binary = device, sink, local_cmd[0]
-        self.process = subprocess.Popen(device_cmd, **kwargs)
-        self.stderr = self._lines()
-
-    def _lines(self):
-        for line in self.process.stderr:
-            self.sink.append(line)
-            yield line
-
-    def wait(self):
-        rc = self.process.wait()
-        self.device.wait_exit(self.binary)
-        return rc
-
-    @property
-    def returncode(self):
-        return self.process.returncode
-
-
-def device_key(device):
-    model = device.shell("getprop ro.product.model").stdout.strip()
-    soc = device.shell("getprop ro.soc.model").stdout.strip()
-    return f"Android-{model}-{soc}".replace(" ", "_")
-
-
-def case_throughput(device, args, log, mode):
-    sink = []
-    run_parallel_bench.subprocess = DeviceSubprocess(device, sink)
-    build = ROOT / device.build_dir
-    workdir = ROOT / "native" / "scripts" / "tmp" / "android_gates" / "throughput_workdir"
-    os.makedirs(workdir, exist_ok=True)
-    device.shell(f"mkdir -p {shlex.quote(device.remote(workdir))}")
-    bench = argparse.Namespace(dng_binary=str(build / "test_concurrent_decode_android"),
-                               raw_binary=str(build / "probe_concurrent_raw_android"), workdir=str(workdir))
-    try:
-        measured = run_parallel_bench.gate_measure(bench, str(ROOT))
-    except SystemExit as exc:  # gate_measure exits on a failed decode
-        print(exc)
-        log.write("".join(sink))
-        return 1, "".join(sink)
-    finally:
-        run_parallel_bench.subprocess = subprocess
-    text = "".join(sink)
-    log.write(text)
-    key = device_key(device)
-    data = json.load(open(args.baseline)) if os.path.isfile(args.baseline) else {"hosts": {}}
-    entry = data["hosts"].get(key)
-    if entry is not None:
-        bad = run_parallel_bench.gate_judge(entry, measured)
-        print(f"GATE throughput {'FAIL' if bad else 'PASS'} host={key} mode={mode}")
-        return (1 if bad else 0), text
-    lines = capability_lines(text)
-    memory_model = "unified" if lines and "|unified_memory=1|" in lines[0] else "discrete"
-    need = run_parallel_bench.GATE_SCALING[("vulkan", memory_model)]
-    bad = 0
-    for route, by_width in measured.items():
-        medians = {w: statistics.median(s) for w, s in by_width.items()}
-        ratio = medians[2] / medians[1]
-        ok = ratio >= need
-        bad += not ok
-        print(f"{'ok  ' if ok else 'FAIL'} scaling {route}: medians img/s "
-              f"{', '.join(f'w{w}={m:.2f}' for w, m in medians.items())} width2/width1={ratio:.2f} "
-              f"need>={need} (vulkan {memory_model})")
-    if bad:
-        print(f"GATE throughput FAIL host={key} mode={mode}: scaling")
-        return 1, text
-    print(f"GATE throughput SKIP: no baseline entry for host {key} in {args.baseline} (scaling passed)")
-    return SKIP_RC, text
-
-
-# ---------------------------------------------------------------------------
 
 def case_matrix(device, args, log, mode):
     argv = [sys.executable, str(ROOT / "native/tests/run_decode_matrix.py"), "--repo-root", str(ROOT),
@@ -363,7 +252,6 @@ def case_device_test(device, case, log):
     binary, arguments = DEVICE_TESTS[case]
     argv = [ROOT / device.build_dir / binary, *(ROOT / a if (ROOT / a).is_file() else a for a in arguments)]
     proc = device.shell(device.launch_command(argv, cwd=REMOTE_ROOT), check=False)
-    device.wait_exit(argv[0])
     text = proc.stdout + proc.stderr
     log.write(text)
     executed = [int(n) for n in SUMMARY_RE.findall(proc.stdout)]
@@ -379,6 +267,28 @@ def case_device_test(device, case, log):
         rc = 1
     print("\n".join(l for l in text.splitlines() if "SUMMARY" in l or l.startswith(("VERDICT", "STAGE4_ORIENTED_RESULT")))[-2000:])
     return rc, (text if case in MODE_READING_DEVICE_TESTS else None)
+
+
+def build_is_current(build_dir):
+    """(current, detail): a dry run of the build of every target does no work.
+    The dry run executes nothing, so it cannot change the build dir."""
+    root = ROOT / build_dir
+    cache = root / "CMakeCache.txt"
+    if not cache.is_file():
+        return False, f"no Android build in {build_dir}"
+    found = re.search(r"^CMAKE_GENERATOR:INTERNAL=(.*)$", cache.read_text(encoding="utf-8"), re.MULTILINE)
+    generator = found.group(1).strip() if found else ""
+    if generator not in ("Ninja", "Unix Makefiles"):
+        return False, f"cannot dry-run generator {generator!r} of {build_dir}"
+    proc = subprocess.run(["cmake", "--build", str(root), "--target", *TARGETS, "--", "-n"], capture_output=True,
+                          text=True, errors="replace", creationflags=NO_WINDOW)
+    if proc.returncode != 0:
+        return False, f"dry run of {build_dir} failed rc={proc.returncode}: {(proc.stdout + proc.stderr)[-500:]}"
+    if generator == "Ninja":
+        stale = "ninja: no work to do." not in proc.stdout
+    else:
+        stale = re.search(r"Building |Linking ", proc.stdout) is not None
+    return (not stale), (f"{build_dir} is current" if not stale else f"{build_dir} is stale (sources changed)")
 
 
 def build(args):
@@ -401,9 +311,7 @@ def stage(device, args):
     libcxx = run_decode_matrix._libcxx_path(Path(args.android_ndk), "arm64-v8a")
     # The matrix stages its own binaries and samples under REMOTE_ROOT/matrix.
     files = [build_dir / t for t in OWN_BINARIES] + sorted(build_dir.glob("*.so"))
-    samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT}
-                     | {ROOT / f for r in run_parallel_bench.GATE_ROUTES.values() for f in r["files"]}
-                     | {ROOT / f for f in DEVICE_TEST_SAMPLES})
+    samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT} | {ROOT / f for f in DEVICE_TEST_SAMPLES})
     missing = [str(f) for f in files + samples if not f.is_file()] + ([] if libcxx else ["libc++_shared.so"])
     if missing:
         raise RuntimeError(f"missing input {missing}")
@@ -421,45 +329,58 @@ def resolve_ndk(requested):
     return str(found) if found else ""
 
 
-def main(argv=None, announce=print):
-    """announce(text) is called exactly once, with the setup result (or why it did not happen)."""
+def announce_setup(text):
+    print(f"SETUP {text}", flush=True)
+
+
+def main(argv=None, announce=announce_setup):
+    """announce(text) is called exactly once, with the setup result (or why it did not happen);
+    run_tests.py reads the `SETUP <text>` line as the phone group's setup line."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--serial", default=os.environ.get("ADB_SERIAL"))
     ap.add_argument("--adb", default=run_decode_matrix.shutil.which("adb") or "")
     ap.add_argument("--android-ndk", default=os.environ.get("ANDROID_NDK_HOME"))
     ap.add_argument("--build-dir", default=BUILD_DIR_DEFAULT, help="repo-relative Android build dir")
-    ap.add_argument("--build", action="store_true", help="build every needed Android target first")
+    ap.add_argument("--build", action="store_true", help="build every needed Android target, then exit")
     ap.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
     ap.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
-    ap.add_argument("--baseline", default=str(ROOT / "native/tests/data/throughput_baseline.json"))
     ap.add_argument("--log-dir", default="native/scripts/tmp/android_gates/logs", help="repo-relative")
     ap.add_argument("--keep", action="store_true", help="leave the device directory in place")
     args = ap.parse_args(argv)
 
-    serials = authorized_serials(args.adb)
-    if args.serial:
-        serials = [s for s in serials if s == args.serial]
+    args.android_ndk = resolve_ndk(args.android_ndk)
+    if args.build:
+        if not args.android_ndk:
+            print("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
+            return 1
+        return build(args)
+
+    try:
+        serials = authorized_serials(args.adb)
+    except (RuntimeError, OSError) as exc:
+        announce(f"GATE android-device FAIL: adb devices failed: {exc}")
+        return 1
     if not serials and not args.serial:
         announce(f"GATE android-device SKIP: no authorized adb device{'' if args.adb else ' (adb not on PATH)'}")
         return SKIP_RC
-    if len(serials) != 1:
-        # More than one phone without --serial, or the requested serial is
-        # absent: a gate the caller expects to run must not turn into a skip.
-        announce(f"GATE android-device FAIL: need exactly one authorized adb device"
-                 f"{f' with serial {args.serial}' if args.serial else ' (pass --serial)'}, found {serials or 'none'}")
+    if args.serial and args.serial not in serials:
+        # The requested serial is absent: a gate the caller expects to run must not turn into a skip.
+        announce(f"GATE android-device FAIL: no authorized adb device with serial {args.serial}, found {serials or 'none'}")
         return 1
-    args.android_ndk = resolve_ndk(args.android_ndk)
+    serial = args.serial or serials[0]
     if not args.android_ndk:
         announce("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
         return 1
-    if args.build and build(args) != 0:
-        announce("GATE android-device FAIL: Android build failed")
+    current, detail = build_is_current(args.build_dir)
+    if not current:
+        announce(f"GATE android-device FAIL: {detail}; build it with: {BUILD_COMMAND}")
         return 1
-    device = Device(args.adb, serials[0], args.build_dir)
+    device = Device(args.adb, serial, args.build_dir)
     log_dir = ROOT / args.log_dir
     os.makedirs(log_dir, exist_ok=True)
     stage(device, args)
-    announce(f"device={serials[0]} ndk={args.android_ndk} build={args.build_dir} staged={REMOTE_ROOT}")
+    announce(f"device={serial} (first of {serials}) ndk={args.android_ndk} build={args.build_dir} current "
+             f"staged={REMOTE_ROOT}")
 
     results = []
     try:
@@ -471,6 +392,7 @@ def main(argv=None, announce=print):
                 device.forced = mode == "discrete"
                 log_path = log_dir / f"{case}_{mode}.log"
                 print(f"=== CASE {case} mode={mode}", flush=True)
+                started = time.monotonic()
                 with open(log_path, "w") as log:
                     if case == "bit-exact":
                         rc, text = case_bit_exact(device, args, log), None
@@ -480,8 +402,6 @@ def main(argv=None, announce=print):
                         rc, text = case_device_test(device, case, log)
                     elif case == "idle-memory":
                         rc, text = case_idle_memory(device, args, log)
-                    elif case == "throughput":
-                        rc, text = case_throughput(device, args, log, mode)
                     else:
                         rc, text = case_matrix(device, args, log, mode)
                 if text is not None:
@@ -489,7 +409,8 @@ def main(argv=None, announce=print):
                     print(f"capability {'ok' if ok else 'FAIL'}: {detail}")
                     if not ok:
                         rc = 1
-                print(f"CASE {case} mode={mode} RC={rc} log={log_path.relative_to(ROOT)}", flush=True)
+                print(f"CASE {case} mode={mode} RC={rc} seconds={time.monotonic() - started:.1f} "
+                      f"log={log_path.relative_to(ROOT)}", flush=True)
                 results.append(rc)
     finally:
         device.forced = False

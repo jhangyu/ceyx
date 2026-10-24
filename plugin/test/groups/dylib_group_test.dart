@@ -8,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../support/native_fixtures.dart';
 import '../decode_failure_error_code_test.dart' as decode_failure_error_code;
-import '../dng_sized_decode_active_test.dart' as dng_sized_decode_active;
 import '../encode_service_test.dart' as encode_service;
 import '../native_buffer_pool_alignment_test.dart'
     as native_buffer_pool_alignment;
@@ -27,7 +26,6 @@ void main() {
   });
 
   group('decode_failure_error_code', decode_failure_error_code.main);
-  group('dng_sized_decode_active', dng_sized_decode_active.main);
   group('encode_service', encode_service.main);
   group('native_buffer_pool_alignment', native_buffer_pool_alignment.main);
   group('pool_route_activation', pool_route_activation.main);

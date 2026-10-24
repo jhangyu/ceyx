@@ -10,12 +10,14 @@ import 'package:ceyx/src/decode_pool.dart' show kMsgResize;
 import 'package:ffi/ffi.dart' show calloc;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'support/held_jobs.dart';
+
 /// Fake worker entry point: same wire protocol as [ceyxDecodeWorkerMain] but
 /// loads no dylib, so the pool's scheduling contract is testable on any host.
 ///
 /// Path conventions:
 ///   `crash:*`     -> throws, killing the worker (errorsAreFatal).
-///   `slow:<ms>:*` -> answers after <ms> milliseconds.
+///   `hold:*`      -> answers when the test releases it ([HeldJobGate]).
 ///   `nolib`       -> the worker reports `unavailable` at boot and exits.
 ///
 /// R4 item 1: the bootstrap is now 4 elements
@@ -55,10 +57,6 @@ void fakePoolWorker(List<Object?> bootstrap) {
     if (path.startsWith('crash:')) {
       throw StateError('fake worker crash for $path');
     }
-    var delayMs = 0;
-    if (path.startsWith('slow:')) {
-      delayMs = int.parse(path.split(':')[1]);
-    }
     void answer() {
       if (type == CeyxPoolJobType.probe) {
         poolPort.send(<Object?>[
@@ -87,21 +85,20 @@ void fakePoolWorker(List<Object?> bootstrap) {
       }
     }
 
-    if (delayMs == 0) {
-      answer();
+    if (path.startsWith(heldJobPrefix)) {
+      holdUntilReleased(path, answer);
     } else {
-      Timer(Duration(milliseconds: delayMs), answer);
+      answer();
     }
   });
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// Boots immediately for workers 0 and 1 but stalls worker 2's boot ack by
-/// [_staggeredBootDelay] — models a worker spawned right before a width
+/// Boots immediately for workers 0 and 1 but holds worker 2's boot ack until
+/// the test releases `boot:2` — models a worker spawned right before a width
 /// change that is still booting when the change happens, so it carries the
 /// OLD value in its bootstrap (R4 round-2 should-fix, decode_pool.dart
 /// kMsgSlotsAck / kMsgReady).
-const _staggeredBootDelay = Duration(milliseconds: 150);
 
 void staggeredBootWorker(List<Object?> bootstrap) {
   final poolPort = bootstrap[0] as SendPort;
@@ -149,24 +146,20 @@ void staggeredBootWorker(List<Object?> bootstrap) {
         }
       }
 
-      // Honour the same `slow:<ms>:*` convention as [fakePoolWorker] so a
+      // Honour the same `hold:*` convention as [fakePoolWorker] so a
       // dispatched job keeps this worker busy instead of freeing up
       // instantly and stealing a job meant to prove worker 2's late boot.
-      var delayMs = 0;
-      if (path.startsWith('slow:')) {
-        delayMs = int.parse(path.split(':')[1]);
-      }
-      if (delayMs == 0) {
-        answer();
+      if (path.startsWith(heldJobPrefix)) {
+        holdUntilReleased(path, answer);
       } else {
-        Timer(Duration(milliseconds: delayMs), answer);
+        answer();
       }
     });
     poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
   }
 
   if (index >= 2) {
-    Timer(_staggeredBootDelay, boot);
+    holdUntilReleased('boot:$index', boot);
   } else {
     boot();
   }
@@ -182,7 +175,7 @@ void staggeredBootWorker(List<Object?> bootstrap) {
 /// Path conventions (extends [fakePoolWorker]'s):
 ///   `crash:*` -> throws, killing the worker (errorsAreFatal).
 ///   `error:*` -> answers with `kMsgError` (nothing crosses the wire).
-///   `slow:<ms>:*` -> answers after <ms> milliseconds.
+///   `hold:*` -> answers when the test releases it ([HeldJobGate]).
 ///   `fixed:<address>:<w>:<h>` -> reuses a caller-owned buffer rather than
 ///     allocating one, so the test can independently verify the returned
 ///     [DngImage] is a VIEW over that exact address (TC-964). Isolate entry
@@ -251,14 +244,10 @@ void fakePointerPoolWorker(List<Object?> bootstrap) {
       ]);
     }
 
-    var delayMs = 0;
-    if (path.startsWith('slow:')) {
-      delayMs = int.parse(path.split(':')[1]);
-    }
-    if (delayMs == 0) {
-      answer();
+    if (path.startsWith(heldJobPrefix)) {
+      holdUntilReleased(path, answer);
     } else {
-      Timer(Duration(milliseconds: delayMs), answer);
+      answer();
     }
   });
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
@@ -464,9 +453,9 @@ void resizeThenSwappedPoolWorker(List<Object?> bootstrap) {
 }
 
 /// WP3a fake worker: handles [CeyxPoolJobType.encode] without loading any
-/// dylib. `quality` (the 4th `encodeArgs` element) doubles as an artificial
-/// answer-delay in milliseconds, so tests can land a generation bump while an
-/// encode is in flight. The "encoded" payload is a fixed byte sequence
+/// dylib. A non-zero `quality` (the 4th `encodeArgs` element) holds the
+/// answer until the test releases `hold:encode:<quality>`, so tests can land a
+/// generation bump while an encode is in flight. The "encoded" payload is a fixed byte sequence
 /// (`[0xFF, 0xD8, 1, 2, 0xFF, 0xD9]`, SOI/EOI-bracketed) rather than a real
 /// JPEG — this fake proves the POOL's dispatch/ownership contract, not the
 /// native codec, which encode_service_test.dart covers against the real
@@ -488,7 +477,7 @@ void fakeEncodeCapablePoolWorker(List<Object?> bootstrap) {
       return;
     }
     final args = msg[5] as List<Object?>;
-    final delayMs = args[3] as int;
+    final quality = args[3] as int;
     void answer() {
       poolPort.send(<Object?>[
         kMsgResult,
@@ -499,51 +488,45 @@ void fakeEncodeCapablePoolWorker(List<Object?> bootstrap) {
       ]);
     }
 
-    if (delayMs == 0) {
+    if (quality == 0) {
       answer();
     } else {
-      Timer(Duration(milliseconds: delayMs), answer);
+      holdUntilReleased('${heldJobPrefix}encode:$quality', answer);
     }
   });
   poolPort.send(<Object?>[kMsgReady, jobs.sendPort]);
 }
 
-/// Polls [condition] until it is true, instead of sleeping a fixed duration
-/// and hoping.
-///
-/// Root cause this exists to remove (TC-942/TC-956 deflake, R6): both tests
-/// used a FIXED real-time proxy (`Future<void>.delayed(40ms)`, or "await an
-/// unrelated decode round trip") to stand in for "an async isolate event has
-/// definitely happened by now" (a respawned worker reporting ready; a width
-/// broadcast's ack landing on every worker). `Isolate.spawn` and cross-isolate
-/// port round trips have no upper bound on a loaded host, so any fixed-time or
-/// same-timing-but-unrelated proxy is a race that happens to usually win on an
-/// idle machine. Polling the pool's OWN mechanical signal (its log lines / its
-/// public counters) instead removes the race outright: the wait ends exactly
-/// when the awaited event truly happened, never earlier, and — bounded by
-/// [timeout] — never hangs forever if it doesn't.
-Future<void> waitUntilTrue(
-  bool Function() condition, {
-  required String reason,
-  Duration timeout = const Duration(seconds: 5),
-  Duration pollEvery = const Duration(milliseconds: 5),
-}) async {
-  final deadline = DateTime.now().add(timeout);
-  while (!condition()) {
-    if (DateTime.now().isAfter(deadline)) {
-      fail('Timed out after $timeout waiting for: $reason');
-    }
-    await Future<void>.delayed(pollEvery);
-  }
-}
-
 void main() {
   late CeyxDecodePool pool;
   final logLines = <String>[];
+  // Waiters for a pool log line: the pool's own log is the signal that an
+  // isolate event (a worker ready, a slot ack) has happened.
+  final logWaiters = <(bool Function(), Completer<void>)>[];
+
+  void log(String line) {
+    logLines.add(line);
+    for (final waiter in List.of(logWaiters)) {
+      if (waiter.$1()) {
+        logWaiters.remove(waiter);
+        waiter.$2.complete();
+      }
+    }
+  }
+
+  /// Completes once at least [count] captured log lines satisfy [where].
+  Future<void> logged(bool Function(String line) where, {int count = 1}) {
+    bool reached() => logLines.where(where).length >= count;
+    if (reached()) return Future<void>.value();
+    final done = Completer<void>();
+    logWaiters.add((reached, done));
+    return done.future;
+  }
 
   setUp(() {
     logLines.clear();
-    CeyxDecodePool.logger = logLines.add;
+    logWaiters.clear();
+    CeyxDecodePool.logger = log;
     // H2-A wire shape: decode results are now bare native addresses
     // (h1h2-spec.md §2.1-§2.2), so every fake worker in this file allocates
     // real `calloc` buffers for its decode payloads. Without a seam, landing
@@ -569,17 +552,28 @@ void main() {
   });
 
   test('TC-929: concurrency never exceeds the pool width', () async {
+    final gate = HeldJobGate();
+    addTearDown(gate.close);
     pool = CeyxDecodePool(width: 3, entryPoint: fakePoolWorker);
+    final results = [
+      for (var i = 0; i < 12; i++) pool.decode('${heldJobPrefix}item_$i'),
+    ];
+    // Every dispatch is observed when its worker reports holding the job; a
+    // held job is released only once three are held, so a pool that
+    // dispatched past its width would show a fourth in flight here.
+    final held = StreamIterator<String>(gate.heldNames);
+    final holding = <String>[];
     var maxObserved = 0;
-    final ticker = Timer.periodic(const Duration(milliseconds: 2), (_) {
+    for (var i = 0; i < results.length; i++) {
+      expect(await held.moveNext(), isTrue);
+      holding.add(held.current);
       if (pool.inFlightCount > maxObserved) maxObserved = pool.inFlightCount;
-    });
-    await Future.wait([
-      for (var i = 0; i < 12; i++) pool.decode('slow:20:item_$i'),
-    ]);
-    ticker.cancel();
-    expect(maxObserved, greaterThan(0));
-    expect(maxObserved, lessThanOrEqualTo(3));
+      expect(pool.inFlightCount, lessThanOrEqualTo(3));
+      if (holding.length == 3) gate.release(holding.removeAt(0));
+    }
+    holding.forEach(gate.release);
+    await Future.wait(results);
+    expect(maxObserved, equals(3));
     expect(pool.debugIsolateSpawnCount, lessThanOrEqualTo(3));
   });
 
@@ -592,12 +586,12 @@ void main() {
     pool = CeyxDecodePool(width: 2, entryPoint: fakePoolWorker);
     final a = pool.submit(
       CeyxPoolJobType.decode,
-      'slow:40:orient_key.dng',
+      'orient_key.dng',
       exifOrientation: 1,
     );
     final b = pool.submit(
       CeyxPoolJobType.decode,
-      'slow:40:orient_key.dng',
+      'orient_key.dng',
       exifOrientation: 6,
     );
     expect(
@@ -609,7 +603,7 @@ void main() {
     );
     final results = await Future.wait([a, b]);
     expect(identical(results[0], results[1]), isFalse);
-    expect(pool.debugDispatchCountFor('slow:40:orient_key.dng'), equals(2));
+    expect(pool.debugDispatchCountFor('orient_key.dng'), equals(2));
   });
 
   test(
@@ -619,7 +613,7 @@ void main() {
       final gen = pool.generation;
       final pending = pool.submit(
         CeyxPoolJobType.decode,
-        'slow:60:stale.dng',
+        'stale.dng',
         generation: gen,
       );
       pool.bumpGeneration();
@@ -657,10 +651,7 @@ void main() {
       // would then satisfy the survivor wait below before the respawned
       // survivor is ready, and the capped pool fails the busy job. Wait until
       // BOTH original workers have reported ready before taking the baseline.
-      await waitUntilTrue(
-        () => logLines.where((l) => l.contains('|ready|')).length >= 2,
-        reason: 'both original workers to report ready',
-      );
+      await logged((l) => l.contains('|ready|'), count: 2);
       final readyBeforeCrashes = logLines
           .where((l) => l.contains('|ready|'))
           .length;
@@ -682,31 +673,18 @@ void main() {
             'narrower, it does not die',
       );
 
-      // DEFLAKE (was `await Future<void>.delayed(40ms)`): the survivor here is
-      // a worker RESPAWNED by the crash:1 failure — `_spawn` issues a real
-      // `Isolate.spawn`, whose boot time is not bounded by any fixed delay. On
-      // an idle machine 40ms is enough; on a loaded host it sometimes was not,
-      // so the pool still saw the respawned worker as `!ready` when the busy
-      // job below was submitted. `_maybeSpawn` then found no idle worker AND
-      // `_respawnCapped` already latched (by crash:2), and failed the busy job
-      // itself with `CeyxPoolUnavailableException` instead of dispatching it —
-      // which collapsed the `inFlightCount == 1` assertion that used to follow
-      // (the exact form the flake took: an unhandled-rejection warning on
-      // `busy`, then a failed assertion). Wait for the pool's own "ready" log
-      // line instead of guessing a duration.
-      await waitUntilTrue(
-        () =>
-            logLines.where((l) => l.contains('|ready|')).length >
-            readyBeforeCrashes,
-        reason: 'the respawned survivor worker to report ready',
-      );
+      // The survivor here is a worker RESPAWNED by the crash:1 failure; its
+      // `Isolate.spawn` boot has no time bound. A busy job submitted before it
+      // is ready finds no idle worker with the respawn cap already latched
+      // (by crash:2) and fails with `CeyxPoolUnavailableException` instead of
+      // dispatching, so wait for the pool's own "ready" log line.
+      await logged((l) => l.contains('|ready|'), count: readyBeforeCrashes + 1);
 
       // Occupy the survivor, then queue one more job behind it.
-      final busy = pool.decode('slow:300:busy.dng');
-      await waitUntilTrue(
-        () => pool.inFlightCount == 1,
-        reason: 'the busy job to be dispatched to the survivor',
-      );
+      final gate = HeldJobGate();
+      addTearDown(gate.close);
+      final busy = pool.decode('${heldJobPrefix}busy.dng');
+      await gate.reached('${heldJobPrefix}busy.dng');
       expect(pool.inFlightCount, equals(1));
 
       // Must not recurse, must not hang: a clean failure.
@@ -730,6 +708,7 @@ void main() {
       );
 
       // ... and the survivor's in-flight work still completes normally.
+      gate.release('${heldJobPrefix}busy.dng');
       final image = await busy;
       expect(image.width, equals(2));
     },
@@ -792,6 +771,8 @@ void main() {
   test('TC-960: a worker that lands with a stale bootstrap slot value is '
       'corrected to the CURRENT target instead of overwriting the '
       'process-global pool with a stale one', () async {
+    final gate = HeldJobGate();
+    addTearDown(gate.close);
     pool = CeyxDecodePool(width: 1, entryPoint: staggeredBootWorker);
     // Target=3 with no workers yet: no broadcast, just records the value
     // every subsequent spawn's bootstrap will carry.
@@ -800,19 +781,16 @@ void main() {
     // Spawning is serialised (one boot in flight at a time — see
     // `_maybeSpawn`), so submitting three concurrent jobs spawns worker 0,
     // then (once it is ready) worker 1, then (once THAT is ready) worker 2.
-    // Worker 2's boot is artificially slow, so it is still booting — and
-    // therefore still carrying bootstrap target 3 — when the width change
-    // below fires.
+    // Workers 0 and 1 hold their jobs; worker 2's boot is held until the
+    // test releases it, so it is still booting — and therefore still
+    // carrying bootstrap target 3 — when the width change below fires.
     final futures = [
-      pool.decode('slow:400:a'),
-      pool.decode('slow:400:b'),
-      pool.decode('slow:400:c'),
+      pool.decode('${heldJobPrefix}a'),
+      pool.decode('${heldJobPrefix}b'),
+      pool.decode('c'),
     ];
 
-    // Long enough for workers 0 and 1 to spawn AND become ready (their boot
-    // is immediate), short enough to land well inside worker 2's 150ms
-    // artificial boot delay.
-    await Future<void>.delayed(const Duration(milliseconds: 60));
+    await gate.reached('boot:2');
     expect(
       pool.workerCount,
       equals(3),
@@ -826,7 +804,19 @@ void main() {
     // yet, so it misses this entirely and will land with its stale
     // bootstrap value of 3.
     pool.width = 5;
+    gate.release('boot:2');
 
+    // Worker 2 answers `c` (the others hold theirs); the corrected target
+    // reaches it as a second slot ack.
+    await futures[2];
+    await logged(
+      (l) =>
+          l.contains('worker=2') &&
+          l.contains('|slots|') &&
+          l.contains('effective=5'),
+    );
+    gate.release('${heldJobPrefix}a');
+    gate.release('${heldJobPrefix}b');
     await Future.wait(futures);
 
     final worker2Slots = logLines
@@ -878,7 +868,7 @@ void main() {
       final gen = pool.generation;
       final pending = pool.submit(
         CeyxPoolJobType.decode,
-        'slow:60:stale-ptr.dng',
+        'stale-ptr.dng',
         generation: gen,
       );
       pool.bumpGeneration();
@@ -931,16 +921,19 @@ void main() {
     test('an in-flight encode job is NOT discarded by a decode-triggered '
         'generation bump', () async {
       pool = CeyxDecodePool(width: 1, entryPoint: fakeEncodeCapablePoolWorker);
-      // The fake worker treats `quality` as an artificial answer-delay in
-      // milliseconds, so the bump below lands while the job is in flight.
+      // A non-zero quality makes the fake worker hold the answer, so the
+      // bump below lands while the job is in flight.
+      final gate = HeldJobGate();
+      addTearDown(gate.close);
       final pending = pool.submitEncode(
         rgbaAddress: 0x1000,
         width: 2,
         height: 2,
         quality: 40,
       );
-      await Future<void>.delayed(Duration.zero); // let the job dispatch
+      await gate.reached('${heldJobPrefix}encode:40');
       pool.bumpGeneration();
+      gate.release('${heldJobPrefix}encode:40');
       final bytes = await pending;
       expect(
         bytes,
