@@ -146,9 +146,11 @@ def load_library(path):
     return lib
 
 
-def decode_file(lib, path):
+def decode_file(lib, path, with_digest):
     """Decodes into a pool slot (the production destination).
-    Returns (rc, sha256 hex or None, width, height)."""
+    Returns (rc, sha256 hex of the slot when with_digest and rc 0 else None, width, height).
+    Hashing a 24MP frame costs more than decoding it, so only callers whose
+    digest is compared ask for one."""
     width, height = ctypes.c_int32(), ctypes.c_int32()
     rc = lib.ceyx_probe_output_size(path.encode(), 0, ctypes.byref(width), ctypes.byref(height))
     if rc != 0 or width.value <= 0 or height.value <= 0:
@@ -161,7 +163,8 @@ def decode_file(lib, path):
         result = lib.ceyx_decode_into_buffer(path.encode(), 0, slot, size)
         rc = result.contents.error_code if result else -1
         lib.dng_free_result(result)
-        digest = hashlib.sha256(ctypes.string_at(slot, size)).hexdigest() if rc == 0 else None
+        digest = (hashlib.sha256((ctypes.c_char * size).from_address(slot)).hexdigest()
+                  if with_digest and rc == 0 else None)
     finally:
         lib.ceyx_pool_aligned_free(slot)
     return rc, digest, width.value, height.value
@@ -206,7 +209,7 @@ def transfer_decodes(lib, files):
     """Per file, rgba8 then yuv420: a warm-up decode (not counted), counter reset, the counted decode."""
     out = {}
     for f in files:
-        (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f))
+        (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f, False))
         (yuv_rc, yuv_px, yuv_bytes), yuv_counters = counted_transfer(lib, lambda: decode_file_yuv420(lib, f))
         out[f] = {"rc": rc, "px": width * height, "bytes": counters,
                   "yuv420": {"rc": yuv_rc, "px": yuv_px, "yuv_bytes": yuv_bytes, "bytes": yuv_counters}}
@@ -219,7 +222,7 @@ def worker(args):
     out = {"files": {}}
     if args.mode == "hash":
         for f in files:
-            rc, digest, _w, _h = decode_file(lib, f)
+            rc, digest, _w, _h = decode_file(lib, f, True)
             out["files"][f] = {"rc": rc, "sha256": digest}
     elif args.mode == "transfer":
         out["files"] = transfer_decodes(lib, files)
@@ -228,9 +231,11 @@ def worker(args):
         if floor is None:
             out["unavailable"] = f"ceyx_debug_gpu_device_allocated_bytes answered -1 on {platform.system()}"
         out["floor_bytes"] = floor
-        for _ in range(args.repeats):
+        # bit-exact reads the first-pass digests, and only where it compares two children.
+        compared = args.mode == "all" and len(forced_modes(args.system)) > 1
+        for repeat in range(args.repeats):
             for f in files:
-                rc, digest, _w, _h = decode_file(lib, f)
+                rc, digest, _w, _h = decode_file(lib, f, compared and repeat == 0)
                 entry = out["files"].setdefault(f, {"rc": rc, "sha256": digest})
                 entry["rc"] = entry["rc"] or rc
         if args.mode == "all":
@@ -276,6 +281,9 @@ def judge_bit_exact(natural_run, forced_run):
         b = forced["files"][f]
         if a["rc"] != 0 or b["rc"] != 0:
             print(f"GATE bit-exact FAIL: {f} decode rc natural={a['rc']} forced={b['rc']}")
+            bad += 1
+        elif a["sha256"] is None or b["sha256"] is None:
+            print(f"GATE bit-exact FAIL: {f} a child returned no digest natural={a['sha256']} forced={b['sha256']}")
             bad += 1
         elif a["sha256"] != b["sha256"]:
             print(f"GATE bit-exact FAIL: {f} output differs natural={a['sha256'][:16]} forced={b['sha256'][:16]}")
