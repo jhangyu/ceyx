@@ -7,9 +7,8 @@
 /// engine's texture registrar; the same sequence runs on every platform:
 ///
 /// ```dart
-/// final surface = await CeyxDisplaySurface.create(width, height);
-/// surface.fillTestPattern();      // or a decode delivering into it
-/// await surface.present();
+/// final surface = await CeyxDisplaySurface.create(1, 1);
+/// await surface.decodeFile(path); // resizes to the image, decodes, presents
 /// ... CeyxDisplaySurfaceView(surface: surface) ...
 /// await surface.dispose();
 /// ```
@@ -19,12 +18,16 @@
 library;
 
 import 'dart:ffi' as ffi;
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'dng_bindings.dart';
+import 'dng_decoder_service.dart'
+    show CeyxDecodeIntoError, DngDecodeException, DngErrorCode;
+import 'gpu_shutdown.dart';
 
 typedef _CreateNative =
     ffi.Int32 Function(ffi.Int32, ffi.Int32, ffi.Pointer<ffi.Pointer<ffi.Void>>);
@@ -35,7 +38,10 @@ typedef _SurfaceNative = ffi.Int32 Function(ffi.Pointer<ffi.Void>);
 typedef _SurfaceDart = int Function(ffi.Pointer<ffi.Void>);
 typedef _ReleaseNative = ffi.Void Function(ffi.Pointer<ffi.Void>);
 typedef _ReleaseDart = void Function(ffi.Pointer<ffi.Void>);
-
+typedef _DecodeIntoSurfaceNative =
+    ffi.Pointer<DngResult> Function(ffi.Pointer<Utf8>, ffi.Int32, ffi.Pointer<ffi.Void>);
+typedef _DecodeIntoSurfaceDart =
+    ffi.Pointer<DngResult> Function(ffi.Pointer<Utf8>, int, ffi.Pointer<ffi.Void>);
 /// Bindings to the display-surface entry points of `dng_decoder_native`.
 class CeyxDisplaySurfaceBindings {
   /// Loads from the SAME library [DngNativeBindings] resolves.
@@ -54,6 +60,12 @@ class CeyxDisplaySurfaceBindings {
       ),
       release = lib.lookupFunction<_ReleaseNative, _ReleaseDart>(
         'ceyx_display_surface_release',
+      ),
+      decodeIntoSurface = lib.lookupFunction<_DecodeIntoSurfaceNative, _DecodeIntoSurfaceDart>(
+        'ceyx_decode_into_display_surface',
+      ),
+      freeResult = lib.lookupFunction<DngFreeResultNative, DngFreeResultDart>(
+        'dng_free_result',
       );
 
   final _CreateDart create;
@@ -61,6 +73,34 @@ class CeyxDisplaySurfaceBindings {
   final _SurfaceDart present;
   final _SurfaceDart fillTestPattern;
   final _ReleaseDart release;
+  final _DecodeIntoSurfaceDart decodeIntoSurface;
+  final DngFreeResultDart freeResult;
+}
+
+/// Runs on a background isolate: one native decode into the surface at
+/// [surfaceAddress]. Returns (error code, width, height) of the native result.
+(int, int, int) _decodeIntoSurfaceOnWorker(
+  String filePath,
+  int exifOrientation,
+  int surfaceAddress,
+) {
+  final bindings = CeyxDisplaySurface._bindings;
+  final path = filePath.toNativeUtf8();
+  final result = bindings.decodeIntoSurface(
+    path,
+    exifOrientation,
+    ffi.Pointer<ffi.Void>.fromAddress(surfaceAddress),
+  );
+  malloc.free(path);
+  if (result == ffi.nullptr) {
+    throw DngDecodeException(
+      DngErrorCode.rgbaAllocFailed,
+      'decode into display surface returned no result for $filePath',
+    );
+  }
+  final outcome = (result.ref.errorCode, result.ref.width, result.ref.height);
+  bindings.freeResult(result);
+  return outcome;
 }
 
 /// A native display-surface call failed. [code] is the native result code.
@@ -137,6 +177,81 @@ class CeyxDisplaySurface {
     _check('fillTestPattern', _bindings.fillTestPattern(_handle));
   }
 
+  /// Decodes the DNG or camera RAW file at [filePath] at full resolution
+  /// straight into this surface and shows it. The GPU renders the frame in
+  /// device memory and one GPU copy writes the surface: no pixel passes
+  /// through host memory or the Dart heap.
+  ///
+  /// [exifOrientation] (1..8; any other value means 1) is applied by the
+  /// decode kernel. When the surface extent is not the decoded (oriented)
+  /// extent, the surface is resized to it and the decode runs again, so
+  /// [width] and [height] are the image's afterwards.
+  ///
+  /// The decode runs on a background isolate; the future completes after the
+  /// frame is presented. One decode per surface at a time: a call while
+  /// another [decodeFile] on this surface is in flight throws [StateError].
+  ///
+  /// Throws [DngDecodeException] when the decode fails ([DngDecodeException
+  /// .errorCode] is the native code), [CeyxDisplaySurfaceException] when the
+  /// surface resize or present fails, and [CeyxShutdownException] once the
+  /// app is closing.
+  Future<void> decodeFile(String filePath, {int exifOrientation = 1}) async {
+    _checkAlive();
+    CeyxGpuShutdown.guardWork('CeyxDisplaySurface.decodeFile');
+    if (_decodeInFlight != null) {
+      throw StateError('CeyxDisplaySurface.decodeFile already in flight');
+    }
+    final decode = _decodeAndPresent(filePath, exifOrientation);
+    _decodeInFlight = decode;
+    _decodesInFlight.add(decode);
+    _ensureShutdownWaiter();
+    try {
+      await decode;
+    } finally {
+      _decodeInFlight = null;
+      _decodesInFlight.remove(decode);
+    }
+  }
+
+  Future<void> _decodeAndPresent(String filePath, int exifOrientation) async {
+    final surfaceAddress = _handle.address;
+    var (code, decodedWidth, decodedHeight) = await Isolate.run(
+      () => _decodeIntoSurfaceOnWorker(filePath, exifOrientation, surfaceAddress),
+    );
+    if (code == CeyxDecodeIntoError.displaySurfaceExtentMismatch) {
+      await resize(decodedWidth, decodedHeight);
+      (code, decodedWidth, decodedHeight) = await Isolate.run(
+        () => _decodeIntoSurfaceOnWorker(filePath, exifOrientation, surfaceAddress),
+      );
+    }
+    if (code != 0) {
+      throw DngDecodeException(
+        code,
+        'decode into display surface failed for $filePath '
+        '(surface ${_width}x$_height, decoded ${decodedWidth}x$decodedHeight)',
+      );
+    }
+    await present();
+  }
+
+  Future<void>? _decodeInFlight;
+
+  // Every surface decode still running, so the exit-time GPU release waits
+  // for them like it waits for the decode pools.
+  static final Set<Future<void>> _decodesInFlight = {};
+  static bool _shutdownWaiterRegistered = false;
+
+  static void _ensureShutdownWaiter() {
+    if (_shutdownWaiterRegistered) return;
+    _shutdownWaiterRegistered = true;
+    CeyxGpuShutdown.register((bound) async {
+      final pending = Future.wait(
+        _decodesInFlight.map((decode) => decode.then<void>((_) {}, onError: (_) {})),
+      );
+      return pending.then((_) => true).timeout(bound, onTimeout: () => false);
+    });
+  }
+
   /// Waits for the GPU writes and shows the frame.
   Future<void> present() async {
     _checkAlive();
@@ -178,20 +293,30 @@ class CeyxDisplaySurfaceView extends StatelessWidget {
     required this.surface,
     this.fit = BoxFit.contain,
     this.filterQuality = FilterQuality.low,
+    this.frameKey,
   });
 
   final CeyxDisplaySurface surface;
   final BoxFit fit;
   final FilterQuality filterQuality;
 
+  /// Key of the [RepaintBoundary] that holds the frame at the surface's own
+  /// resolution, before [fit] scales it: `(frameKey.currentContext!
+  /// .findRenderObject() as RenderRepaintBoundary).toImage()` reads the shown
+  /// frame back pixel for pixel.
+  final GlobalKey? frameKey;
+
   @override
   Widget build(BuildContext context) {
     return FittedBox(
       fit: fit,
-      child: SizedBox(
-        width: surface.width.toDouble(),
-        height: surface.height.toDouble(),
-        child: Texture(textureId: surface.textureId, filterQuality: filterQuality),
+      child: RepaintBoundary(
+        key: frameKey,
+        child: SizedBox(
+          width: surface.width.toDouble(),
+          height: surface.height.toDouble(),
+          child: Texture(textureId: surface.textureId, filterQuality: filterQuality),
+        ),
       ),
     );
   }

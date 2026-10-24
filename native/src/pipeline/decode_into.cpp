@@ -31,7 +31,6 @@
 #include "raw_file_router.h"
 #include "../ffi/heap_page_return.h"
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 
@@ -79,17 +78,10 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
 // Phases 1 and 2. Returns true when the caller may proceed to phase 3; on
 // false, `result` already carries the error (and, on a capacity refusal, the
 // extent) and is ready to be returned to the caller as-is.
-//
-// `out_destination_is_page_aligned`: a PROBE, never a
-// refusal. Always written before returning true (left at its caller-supplied
-// value -- typically zero-initialised false -- on any `false` return, since
-// no decode will use it then). May be null; the plain (non-generic-RAW-only)
-// callers of this function do not all need it.
 bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
                                   const uint8_t *dst, size_t dst_capacity,
                                   int32_t output_format, RawRoute *route,
-                                  DngResult *result,
-                                  bool *out_destination_is_page_aligned) {
+                                  DngResult *result) {
   *route = kRawRouteUnknown;
   const RawErrorCode prc = raw_probe_file(file_path, route);
   if (prc != kRawSuccess) {
@@ -142,21 +134,6 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // The slot may have been discarded by idle funnel
   // step 4a; re-arm it before phase 3's first write (no-op off macOS).
   ceyx::prepare_slot_reuse(const_cast<uint8_t *>(dst), dst_capacity);
-
-  // The alignment probe, immediately after the capacity
-  // check, in the one function both entries share. `newBufferWithBytesNoCopy:
-  // length:options:deallocator:` requires the pointer page-aligned AND the
-  // length a page multiple -- checked here with the SAME constant C1's arena
-  // asserts on its own allocations (kRawDeviceArenaAlignmentBytes), because
-  // the two must be checked by one rule (plan §3.1). This is a performance
-  // signal only: an unaligned destination degrades to the arena-staged copy
-  // path (plan §4.3 "Degradation path"), it never refuses the decode.
-  if (out_destination_is_page_aligned) {
-    const auto address = reinterpret_cast<uintptr_t>(dst);
-    *out_destination_is_page_aligned =
-        (address % ceyx::kRawDeviceArenaAlignmentBytes == 0) &&
-        (dst_capacity % ceyx::kRawDeviceArenaAlignmentBytes == 0);
-  }
   return true;
 }
 
@@ -172,9 +149,9 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  RawRoute route, uint8_t *dst,
                                  size_t dst_capacity,
                                  int32_t exif_orientation,
-                                 bool destination_is_page_aligned,
                                  int32_t output_format,
-                                 DngResult *result) {
+                                 DngResult *result,
+                                 const Stage4DeviceFrameConsumer *device_frame_consumer) {
   // Admission, both routes: reserve the device footprint of the probed output
   // extent first (waits while the device memory budget is full), then the DNG
   // route takes its decode slot inside dng_pipeline and the RAW route takes
@@ -201,13 +178,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     DngPipelineResult pipeline;
     if (!dng_pipeline_decode_to_rgb_into_oriented(
             file_path, max_dim, dst, dst_capacity, exif_orientation,
-            pipeline, output_format)) {
+            pipeline, output_format, device_frame_consumer)) {
       result->error_code = pipeline.error_code;
       result->decode_ms = pipeline.decode_ms;
       result->process_ms = pipeline.process_ms;
       return;
     }
-    if (!pipeline.rgba_ptr) {
+    if (!pipeline.rgba_ptr && device_frame_consumer == nullptr) {
       // fuse_rgba_output=false leaves RGB8 in the buffer, which is not the
       // layout this entry advertises. Refuse loudly rather than hand back
       // pixels in a shape the caller will misread.
@@ -234,18 +211,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // Plan §1.4 (RAW side): a field on RawDevelopParams, not a new FFI entry —
   // develop is already constructed locally here on every call.
   develop.exif_orientation = exif_orientation;
-  // Forwarded probe result; the pipeline reads this to
-  // decide whether the unified-wrapped destination path is even attemptable
-  // for this call (raw_pipeline_contract.h's field comment has the full
-  // contract). Never a refusal signal -- false just means the degraded/
-  // fallback destination shape is taken.
-  develop.caller_destination_is_page_aligned = destination_is_page_aligned;
   // The requested output format, on the same principle as
   // exif_orientation above -- a field on RawDevelopParams, not a new pipeline
   // entry, because `develop` is already built locally on every call. From here
   // it reaches the three Stage-4 call sites and, through them, the one place
   // that chooses which AOT entry to dispatch.
   develop.output_format = output_format;
+  develop.device_frame_consumer = device_frame_consumer;
 
   RawPipelineResult out;
   const RawErrorCode rc =
@@ -318,16 +290,42 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
-  bool destination_is_page_aligned = false;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
                              /*output_format=*/kCeyxOutputFormatRgba8, &route,
-                             result, &destination_is_page_aligned)) {
+                             result)) {
     return result;
   }
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       /*exif_orientation=*/1, destination_is_page_aligned,
+                       /*exif_orientation=*/1,
                        /*output_format=*/kCeyxOutputFormatRgba8, result);
   return result;
+}
+
+// Blocker B-1 fix (round reviewer): §1.6 promises -402/-403 out of the fused
+// oriented path, but every runner refusal site returns a lossy `bool`, so the
+// caller only ever sees the generic code the pipeline layer already reports
+// (e.g. kDngErrStage4Failed / kRawErrKernelFailed). dngRenderStage4LastFailureReason()
+// (dng_render_params.h) is the per-call-thread-local channel the bridge owner
+// added to recover the reason: valid to read ONLY directly after a runner/
+// pipeline call returned failure, and always kNone after a success.
+//
+// CRITICAL: kNone on failure is LEGITIMATE (bad args, scratch allocation, a
+// non-orientation SDK refusal) — the existing generic error_code must be kept
+// as-is in that case. Mapping kNone to -402/-403 would re-introduce exactly
+// the over-claiming bug this channel exists to prevent.
+void mapStage4FailureReason(DngResult *result) {
+  if (result->error_code == 0) return;   // success: nothing to override
+  switch (dngRenderStage4LastFailureReason()) {
+    case Stage4FailureReason::kOverlap:
+      result->error_code = kCeyxOrientErrOverlap;   // -402
+      return;
+    case Stage4FailureReason::kKernel:
+      result->error_code = kCeyxOrientErrKernel;    // -403
+      return;
+    case Stage4FailureReason::kNone:
+    default:
+      return;   // keep the existing generic code
+  }
 }
 
 }  // namespace ceyx

@@ -8,6 +8,7 @@
 
 class dng_host;
 class dng_negative;
+struct Stage4DeviceFrameConsumer;  // dng_render_params.h
 
 struct DngPipelineResult {
   // Fused interleaved RGBA8 output (alpha=255). This
@@ -247,7 +248,15 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
                                               // is SERVED by the same Stage-4
                                               // colour body as the generic-RAW
                                               // route, not carved out of it.
-                                              int32_t output_format = 0);
+                                              int32_t output_format = 0,
+                                              // Non-null: Stage4 hands the
+                                              // frame to this consumer as a
+                                              // device buffer (the display
+                                              // surface) and dst must be
+                                              // nullptr; rgba8 only
+                                              // (dng_render_params.h).
+                                              const Stage4DeviceFrameConsumer
+                                                  *device_frame_consumer = nullptr);
 
 // Metadata-only output-extent probe. Same sizing rules as
 // dng_pipeline_decode_to_rgb_sized (the same stage4MaximumSize() +

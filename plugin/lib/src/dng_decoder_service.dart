@@ -146,6 +146,14 @@ abstract final class CeyxDecodeIntoError {
 
   /// The probe reported success but produced a zero extent.
   static const int probeFailed = -303;
+
+  /// Decode into a display surface: the surface extent is not the decoded
+  /// (oriented) extent, which the result carries.
+  static const int displaySurfaceExtentMismatch = -304;
+
+  /// Decode into a display surface: the surface could not be acquired for
+  /// writing.
+  static const int displaySurfaceUnavailable = -305;
 }
 
 /// The destination buffer handed to [DngDecoderService

@@ -19,6 +19,7 @@ void dng_render_stage4_output_size(const dng_negative& negative,
                                    uint32_t& out_h);
 
 struct halide_buffer_t;
+struct Stage4DeviceFrameConsumer;  // dng_render_params.h
 
 // Stage4 from a device-resident Stage3 buffer (interleaved RGB16, origin at
 // the Stage3 image origin; DefaultCropArea is applied here). src_scale is
@@ -41,7 +42,13 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               // 1 = planar yuv420 in ONE
                                               // contiguous allocation at the
                                               // frozen plane offsets.
-                                              int32_t output_format = 0);
+                                              int32_t output_format = 0,
+                                              // Non-null: the frame goes to
+                                              // this consumer instead of
+                                              // out_rgb_ptr, which is then
+                                              // ignored (dng_render_params.h).
+                                              const Stage4DeviceFrameConsumer*
+                                                  device_frame_consumer = nullptr);
 
 // Stage4 from the negative's host Stage3 image (the OpcodeList3 host step):
 // one upload of that image, then the same device runner as above.
@@ -54,7 +61,9 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
                                             uint32_t& out_w,
                                             uint32_t& out_h,
                                             int32_t exif_orientation = 1,
-                                            int32_t output_format = 0);
+                                            int32_t output_format = 0,
+                                            const Stage4DeviceFrameConsumer*
+                                                device_frame_consumer = nullptr);
 
 // Idle-time prewarm of the Stage4 render kernel at one size, so the GPU
 // pipeline state is built before the first real decode of that resolution.

@@ -287,27 +287,6 @@ typedef struct RawDevelopParams {
      * also yields 0, which the kernel's select-chain treats as identity. */
     int32_t exif_orientation = 1;
 
-    /* Contract version 6.
-     * Appended at the end on purpose: no existing field's offset changes.
-     *
-     * Set by ceyx::decodeIntoPrepare (ceyx_decode_into_ffi.cpp) from the
-     * CALLER'S destination pointer/capacity, before raw_pipeline_decode_
-     * file_into is ever called -- true iff `dst` is page-aligned (pointer %
-     * kRawDeviceArenaAlignmentBytes == 0) AND `dst_capacity` is a page
-     * multiple. This is a PROBE result forwarded as input, not an output:
-     * the pipeline reads it to decide whether the unified-wrapped
-     * (true zero-copy) destination path is even attemptable for this call,
-     * versus the unified-degraded fallback (arena dst + one final memcpy). It carries no correctness meaning by
-     * itself -- an unaligned destination is a PERFORMANCE outcome, never a
-     * refusal (it is a probe, never a refusal).
-     *
-     * Default-member-initialised to false, which is always SAFE (it is
-     * exactly the unified-degraded / fallback behaviour every pre-C2 call
-     * already exhibited), so every existing `RawDevelopParams{}` /
-     * memset(0) call site keeps behaving byte-for-byte as before this field
-     * existed. */
-    bool caller_destination_is_page_aligned = false;
-
     /* Contract version 7. Appended at the end on purpose: no
      * existing field's offset changes.
      *
@@ -323,6 +302,16 @@ typedef struct RawDevelopParams {
      * `RawDevelopParams{}` / memset(0) call site keeps decoding rgba8
      * byte-for-byte as before this field existed. */
     int32_t output_format = 0;
+
+    /* Contract version 8. Appended at the end on purpose: no existing field's
+     * offset changes.
+     *
+     * Non-null: Stage4 hands the finished rgba8 frame to this consumer as a
+     * GPU device buffer (the display surface, decode_into.cpp) instead of
+     * writing a caller buffer; the decode entry then takes no `dst`. The type
+     * is declared in dng_render_params.h. Default nullptr: every existing call
+     * site decodes into its caller buffer as before. */
+    const struct Stage4DeviceFrameConsumer *device_frame_consumer = nullptr;
 } RawDevelopParams;
 
 /* Every field the contract log line requires. */

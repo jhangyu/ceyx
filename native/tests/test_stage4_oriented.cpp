@@ -294,7 +294,7 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
                   b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
                   p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
-                  dst.raw_buffer())
+                  /*output_blue_first=*/0, dst.raw_buffer())
             : dng_render_stage4_split(
                   src_buf.raw_buffer(), spec.src_w, spec.src_h, spec.src_w, 0, 0, src_scale,
                   c[0], c[1], c[2], c[3], c[4], c[5],
@@ -306,7 +306,7 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
                   b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
                   p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
-                  dst.raw_buffer());
+                  /*output_blue_first=*/0, dst.raw_buffer());
 #else
     r.kernel_rc =
         spec.scaled
@@ -320,7 +320,8 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
                   b.look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div,
-                  p.look_val_div, p.look_has_table, p.look_has_encoding, dst.raw_buffer())
+                  p.look_val_div, p.look_has_table, p.look_has_encoding,
+                  /*output_blue_first=*/0, dst.raw_buffer())
             : dng_render_stage4(
                   src_buf.raw_buffer(), src_scale, c[0], c[1], c[2], c[3], c[4], c[5],
                   b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
@@ -330,7 +331,8 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
                   b.look_decode_buf.raw_buffer(), p.look_hue_div, p.look_sat_div,
-                  p.look_val_div, p.look_has_table, p.look_has_encoding, dst.raw_buffer());
+                  p.look_val_div, p.look_has_table, p.look_has_encoding,
+                  /*output_blue_first=*/0, dst.raw_buffer());
 #endif
     if (r.kernel_rc == 0) {
         r.on_device = dst.raw_buffer()->device_interface != nullptr &&

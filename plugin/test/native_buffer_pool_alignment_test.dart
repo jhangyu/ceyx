@@ -7,9 +7,8 @@ import 'support/native_fixtures.dart';
 
 /// R4 (gpu-copy-elimination campaign), Round 4 acceptance item 1: every
 /// POOLED allocation must satisfy `address % 16384 == 0 && capacity % 16384
-/// == 0` — the same alignment probe `ceyxDecodeIntoPrepare`
-/// (native/src/ffi/ceyx_decode_into_ffi.cpp) checks before engaging the C2
-/// zero-copy wrap.
+/// == 0` — the page alignment a GPU buffer needs to wrap host memory
+/// (`kRawDeviceArenaAlignmentBytes`).
 ///
 /// Loads the REAL freshly-built dylib (never the vendored
 /// plugin/macos/Libraries copy, which is not guaranteed to include this

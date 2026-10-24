@@ -29,6 +29,12 @@ enum CeyxDecodeIntoError {
   kCeyxErrDstTooSmall              = -301,
   kCeyxErrFormatUnsupportedInBuild = -302,
   kCeyxErrProbeFailed              = -303,
+  /// ceyx_decode_into_display_surface: the surface extent is not the decoded
+  /// (oriented) extent. width/height carry the decoded extent.
+  kCeyxErrDisplaySurfaceExtentMismatch = -304,
+  /// ceyx_decode_into_display_surface: the surface could not be acquired for
+  /// writing (null, not bound to a texture, or no GPU device).
+  kCeyxErrDisplaySurfaceUnavailable    = -305,
 };
 
 /// Format-agnostic. Probes the OUTPUT extent of a decode WITHOUT decoding.
@@ -76,6 +82,23 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
                                             size_t dst_capacity,
                                             int32_t exif_orientation);
 
+/// Format-agnostic decode at full resolution straight into a display surface
+/// (ceyx_display_surface_create). The GPU renders the frame, with EXIF
+/// `exif_orientation` applied (1..8, anything else = 1), into device memory in
+/// the surface's pixel order, and one GPU copy writes the surface; no pixel
+/// passes through host memory. On success the surface is left acquired for
+/// write and the caller presents it (ceyx_display_surface_present).
+/// The surface extent must equal the decoded oriented extent; otherwise
+/// kCeyxErrDisplaySurfaceExtentMismatch with width/height FILLED IN, before
+/// any pixel work, so the caller resizes the surface and calls again.
+/// kCeyxErrDisplaySurfaceUnavailable when the surface cannot be acquired.
+/// Other failures carry the route's error code, as ceyx_decode_into_buffer.
+/// result->rgba_data is always NULL. Returns a heap-allocated DngResult; free
+/// with dng_free_result().
+DngResult *ceyx_decode_into_display_surface(const char *file_path,
+                                            int32_t exif_orientation,
+                                            void *surface);
+
 /// The scratch-failure test hook
 /// (ceyx_debug_force_scratch_failure) is now INERT. There is no scratch
 /// checkout and no degradation arm left for it to force a failure against;
@@ -84,10 +107,10 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 
 /// A page-aligned allocator pair
 /// for the Dart-side pooled RGBA buffers. `package:ffi`'s `malloc` has no
-/// aligned form, and a GPU API can only back a slot with GPU-visible host
-/// memory when its pointer AND capacity are BOTH multiples of the same
-/// page-size constant the arena uses
-/// (`kRawDeviceArenaAlignmentBytes` = 16384, `raw_persistent_device_arena.h`).
+/// aligned form, and a GPU buffer can wrap host memory only when its pointer
+/// AND capacity are BOTH multiples of the same page-size constant the arena
+/// uses (`kRawDeviceArenaAlignmentBytes` = 16384,
+/// `raw_persistent_device_arena.h`).
 /// Every buffer `CeyxNativeBufferPool` hands out as a POOLED allocation is
 /// meant to come from `ceyx_pool_aligned_alloc` and go back through
 /// `ceyx_pool_aligned_free` -- never `malloc`/`free`: the memory is
@@ -95,7 +118,8 @@ DngResult *ceyx_decode_into_buffer_oriented(const char *file_path,
 /// can provide it (Metal shared buffer, Vulkan HOST_VISIBLE mapped memory), so
 /// a GPU kernel can use the slot as a buffer; otherwise plain aligned host
 /// memory. Unpooled/oversize/adopted buffers are UNCHANGED by this pair
-/// -- they keep using ordinary `malloc`.
+/// -- they keep using ordinary `malloc`, because decode-into accepts any
+/// destination pointer.
 ///
 /// ALWAYS COMPILED (same TU as the rest of this header): the alignment
 /// constant is a fixed number, so these two symbols exist on every platform.

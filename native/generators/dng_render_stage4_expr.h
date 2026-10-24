@@ -593,6 +593,22 @@ void build_dng_render_stage4_rgb(
                                        Halide::cast<uint8_t>(enc_b));
 }
 
+// The byte of channel `c` (0..3) of one interleaved RGBA8 output pixel, shared
+// by every Stage4 RGBA8 kernel. The pixel order is a runtime input:
+// `output_blue_first` == 0 stores red, green, blue, 255 (pool slots and the
+// RGBA display surfaces); non-zero stores blue, green, red, 255 (the BGRA
+// display surface on macOS, ceyx_display_surface.h). The colour values are
+// the same in both orders; only the byte positions of red and blue swap.
+inline Halide::Expr stage4_rgba8_channel(const Halide::Var &c, const Halide::Expr &red,
+                                         const Halide::Expr &green, const Halide::Expr &blue,
+                                         const Halide::Expr &output_blue_first) {
+    const Halide::Expr blue_first = output_blue_first != 0;
+    return Halide::select(c == 0, Halide::select(blue_first, blue, red),
+                          c == 1, green,
+                          c == 2, Halide::select(blue_first, red, blue),
+                          Halide::cast<uint8_t>(255));
+}
+
 }  // namespace ceyx
 
 #endif  // CEYX_DNG_RENDER_STAGE4_EXPR_H

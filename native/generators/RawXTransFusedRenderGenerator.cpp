@@ -64,6 +64,8 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};      // x, y, c (RGBA8 interleaved)
 
     Func demosaiced{"demosaiced"};   // INLINE, never scheduled
@@ -120,10 +122,9 @@ public:
             look_has_table, look_has_encoding,
             rendered_rgb);
 
-        dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                              c == 1, rendered_rgb(x, y)[1],
-                              c == 2, rendered_rgb(x, y)[2],
-                                      cast<uint8_t>(255));
+        dst(x, y, c) = ceyx::stage4_rgba8_channel(
+            c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
+            output_blue_first);
     }
 
     void schedule() {

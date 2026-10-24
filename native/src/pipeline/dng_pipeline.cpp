@@ -863,7 +863,8 @@ bool decodeStages(ConcurrentDngHost &host,
                   const Clock::time_point &decodeStart,
                   DngPipelineResult &result,
                   int32_t exif_orientation,
-                  int32_t output_format) {
+                  int32_t output_format,
+                  const Stage4DeviceFrameConsumer *device_frame_consumer) {
   const bool isBayer = metadata.isBayer;
   const uint32_t inputWidth = metadata.inputWidth;
   const uint32_t inputHeight = metadata.inputHeight;
@@ -918,7 +919,9 @@ bool decodeStages(ConcurrentDngHost &host,
   uint32_t plannedW = inputWidth;
   uint32_t plannedH = inputHeight;
   dng_render_stage4_output_size(negative, renderer, plannedW, plannedH);
-  if (!acquireStage4OutputBuffer(config, plannedW, plannedH, result.rgba_ptr,
+  // A device-frame consumer is the destination itself: no host buffer.
+  if (device_frame_consumer == nullptr &&
+      !acquireStage4OutputBuffer(config, plannedW, plannedH, result.rgba_ptr,
                                  result.rgba_size, output_format)) {
     result.error_code = kDngErrStage4Failed;
     return false;
@@ -940,7 +943,8 @@ bool decodeStages(ConcurrentDngHost &host,
       }
       stage4Ok = render_stage4_halide_from_stage3_image(
           host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
-          result.width, result.height, exif_orientation, output_format);
+          result.width, result.height, exif_orientation, output_format,
+          device_frame_consumer);
     } else {
       // The Stage3 device buffer is complete from here on; this is the window
       // in which a second decode writing it would corrupt this decode.
@@ -948,7 +952,8 @@ bool decodeStages(ConcurrentDngHost &host,
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, dng_stage3_device_buffer(stage3.handle),
           1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
-          result.width, result.height, exif_orientation, output_format);
+          result.width, result.height, exif_orientation, output_format,
+          device_frame_consumer);
     }
   } else {
     Stage2Opcode2DeviceHandoff handoff;
@@ -958,13 +963,15 @@ bool decodeStages(ConcurrentDngHost &host,
                      host, negative, renderer, handoff.device_buffer,
                      1.0f / static_cast<float>(handoff.pixel_range), config,
                      result.rgba_ptr, result.rgba_size, result.width,
-                     result.height, exif_orientation, output_format);
+                     result.height, exif_orientation, output_format,
+                     device_frame_consumer);
       halide_stage2_ol2_clear_device_handoff(host);
     } else {
       runSdkStage3(host, negative, &stage3Timing);
       stage4Ok = render_stage4_halide_from_stage3_image(
           host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
-          result.width, result.height, exif_orientation, output_format);
+          result.width, result.height, exif_orientation, output_format,
+          device_frame_consumer);
     }
   }
 
@@ -1281,7 +1288,8 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
                           uint8_t *dst, size_t dst_capacity,
                           DngPipelineResult &result,
                           int32_t exif_orientation,
-                          int32_t output_format) {
+                          int32_t output_format,
+                          const Stage4DeviceFrameConsumer *device_frame_consumer) {
   // L-4: signal pending decode so warmup yields between sub-steps.  Counter
   // is incremented before the mutex lock so warmup (which checks the counter
   // after releasing the mutex between steps) detects this decode immediately.
@@ -1372,7 +1380,8 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     }
     const bool ok =
         decodeStages(host, config, *negative, metadata, max_dim, decodeStart,
-                     result, exif_orientation, output_format);
+                     result, exif_orientation, output_format,
+                     device_frame_consumer);
     // decodeStages now writes directly into result.rgba_ptr —
     // RGB8 output no longer exists, so there is nothing left to promote.
     return ok;
@@ -1403,7 +1412,8 @@ bool dng_pipeline_decode_to_rgb_sized(const char *file_path, int32_t max_dim,
                                       DngPipelineResult &result) {
   return decodeToRgbSizedImpl(file_path, max_dim, nullptr, 0, result,
                               /*exif_orientation=*/1,
-                              /*output_format=*/0);
+                              /*output_format=*/0,
+                              /*device_frame_consumer=*/nullptr);
 }
 
 // The caller-owned-buffer sibling. Additive; the two entries share one
@@ -1413,7 +1423,8 @@ bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      DngPipelineResult &result) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
                               /*exif_orientation=*/1,
-                              /*output_format=*/0);
+                              /*output_format=*/0,
+                              /*device_frame_consumer=*/nullptr);
 }
 
 // The oriented sibling.
@@ -1425,7 +1436,10 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
                                               uint8_t *dst, size_t dst_capacity,
                                               int32_t exif_orientation,
                                               DngPipelineResult &result,
-                                              int32_t output_format) {
+                                              int32_t output_format,
+                                              const Stage4DeviceFrameConsumer
+                                                  *device_frame_consumer) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
-                              exif_orientation, output_format);
+                              exif_orientation, output_format,
+                              device_frame_consumer);
 }

@@ -109,21 +109,21 @@ class CeyxNativeBufferPool {
 
   // --- page-aligned pooled allocations ---
   //
-  // A GPU API can only back a slot with GPU-visible host memory when the
-  // pointer AND capacity are BOTH multiples of `_kAlignmentBytes` (the
-  // constant the device arena asserts on its own allocations,
-  // `kRawDeviceArenaAlignmentBytes`). `package:ffi`'s `malloc` has no aligned
+  // A GPU buffer can wrap host memory only when its pointer AND capacity are
+  // BOTH multiples of `_kAlignmentBytes` (the constant the device arena
+  // asserts on its own allocations, `kRawDeviceArenaAlignmentBytes`).
+  // `package:ffi`'s `malloc` has no aligned
   // form, so POOLED allocations go through the native `ceyx_pool_aligned_alloc`
   // / `ceyx_pool_aligned_free` pair (native/include/ceyx_decode_into.h) when
   // the loaded dylib exports it, rounding the requested size UP to a
   // `_kAlignmentBytes` multiple so the capacity half of the contract holds
   // too. A dylib predating this pair falls back to ordinary `malloc` — the
-  // decode is still correct, it just never gets a GPU-visible slot.
+  // decode is still correct, the buffer just is not GPU-wrappable.
   //
   // ONLY pooled allocations take this path. Unpooled/oversize buffers
   // (`acquireOrNull`'s `bytes > maxBufferBytes` branch) and adopted foreign
-  // pointers (`adoptUnpooled`) are UNCHANGED: there is no "aligned adopt"
-  // concept to introduce.
+  // pointers (`adoptUnpooled`) are UNCHANGED: decode-into accepts any
+  // destination pointer, and there is no "aligned adopt" concept to introduce.
 
   /// Apple Silicon page size; matches `kRawDeviceArenaAlignmentBytes`
   /// (native/include/raw_persistent_device_arena.h) — one physical number.
@@ -711,7 +711,7 @@ class CeyxNativeBufferPool {
     // a mixed-resolution folder is measured to thrash it.
     //
     // Rounded UP to the page-alignment contract (both halves — pointer
-    // AND capacity) so a GPU API can back this buffer. See the block comment
+    // AND capacity) so a GPU buffer can wrap this slot. See the block comment
     // above [_kAlignmentBytes].
     final rounded = _roundUpToAlignment(bytes);
     final (address, wasAligned) = _allocateAlignedAddress(rounded);

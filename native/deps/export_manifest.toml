@@ -40,6 +40,12 @@ source     = "native/src/ffi/ceyx_decode_into_ffi.cpp"
 dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 
 [[symbol]]
+name       = "ceyx_decode_into_display_surface"
+platforms  = "all"
+source     = "native/src/pipeline/decode_into_display_surface.cpp"
+dart_sites = ["plugin/lib/src/display_surface.dart"]
+
+[[symbol]]
 name       = "ceyx_display_surface_create"
 platforms  = "all"
 source     = "native/src/display/display_surface.cpp"
@@ -259,4 +265,4 @@ dart_sites = ["plugin/lib/src/dng_bindings.dart"]
 name       = "dng_free_result"
 platforms  = "all"
 source     = "native/src/ffi/dng_ffi_api.cpp"
-dart_sites = ["plugin/lib/src/dng_bindings.dart"]
+dart_sites = ["plugin/lib/src/display_surface.dart", "plugin/lib/src/dng_bindings.dart"]
