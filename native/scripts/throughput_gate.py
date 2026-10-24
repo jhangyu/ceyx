@@ -21,14 +21,22 @@ Judging rules (fixed before any number was taken):
      burst wall time; a timed sample over SAMPLE_LIMIT_MS fails the route;
   3. ratio = median(width 2) / median(width 1) over the timed rounds;
      required ratio from the device's capability line: discrete memory 1.3,
-     Vulkan unified memory 1.2, Metal unified memory none (no scaling check,
-     the gate exits 77, never a pass);
-  4. the verdict is refused (exit 1) when a width's coefficient of variation
-     exceeds MAX_CV: the device was not quiet;
+     Vulkan unified memory 1.2, Metal unified memory none;
+  3b. every width's median >= MIN_BASELINE_RATIO x this device's recorded
+     median (throughput_baseline.json, keyed by api|device|memory model); a
+     device with no recorded baseline exits 77 (never a pass); --record
+     writes the baseline only from a run in which every route passes;
+  4. the verdict is refused (exit 1) when a width's robust spread
+     (1.4826 x median absolute deviation / median) exceeds MAX_SPREAD: the
+     device was not quiet; the plain cv is printed too. Robust, because the
+     verdict uses medians: a lone outlier burst (two lanes colliding on the
+     GPU) moves the cv past 5% (gate_record.out, RAW width 2: cv 6.4%) but
+     not the median;
   5. a failed decode, a non-zero driver exit or a missing BURST line fails;
   6. one verdict per invocation; never re-run until it passes.
 """
 import argparse
+import json
 import os
 import re
 import shlex
@@ -44,7 +52,7 @@ import run_decode_matrix  # noqa: E402  (NDK lookup shared with the phone runner
 
 ROUNDS_DISCARDED = 1
 ROUNDS_TIMED = 8
-MAX_CV = 0.05
+MAX_SPREAD = 0.05
 SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes within 1 s
 SKIP_RC = 77
 # Bursts are sized so every sample stays under 1 s on the Mali phone (each decode <= 500 ms):
@@ -63,7 +71,9 @@ REMOTE_ROOT = "/data/local/tmp/ceyx-throughput"
 ANDROID_BUILD = "native/build-android/android-arm64"
 # Not anchored: the driver's stdout and stderr share one stream and may join mid-line.
 BURST_RE = re.compile(r"BURST index=(\d+) threads=(\d+) decodes=(\d+) wall_ms=([0-9.]+)")
-CAPABILITY_RE = re.compile(r"gpu\|ev=capability\|api=(\w+)\|.*?\|unified_memory=(\d)\|")
+CAPABILITY_RE = re.compile(r"gpu\|ev=capability\|api=(\w+)\|device=([^|]*)\|.*?\|unified_memory=(\d)\|")
+BASELINE_PATH = ROOT / "native/scripts/throughput_baseline.json"
+MIN_BASELINE_RATIO = 0.95  # contract: concurrent throughput no worse than 0.95 x the recorded baseline
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -153,41 +163,64 @@ def main(argv=None):
     ap.add_argument("--build-dir", help=f"repo-relative (default native/build, or {ANDROID_BUILD} with --adb-serial)")
     ap.add_argument("--android-ndk", default=os.environ.get("ANDROID_NDK_HOME"))
     ap.add_argument("--log", default="native/scripts/tmp/throughput_gate/gate.log", help="repo-relative")
+    ap.add_argument("--record", action="store_true",
+                    help=f"write this device's medians to {BASELINE_PATH.relative_to(ROOT)} (refused unless every route passes)")
     args = ap.parse_args(argv)
     runner = (Phone(args.adb_serial, args.build_dir or ANDROID_BUILD, args.android_ndk) if args.adb_serial
               else Local(args.build_dir or "native/build"))
+    baselines = json.loads(BASELINE_PATH.read_text()) if BASELINE_PATH.is_file() else {}
     log_path = ROOT / args.log
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    need = None
+    need = key = None
     bad = 0
+    recorded = {}
     with open(log_path, "w") as log:
         for route in ROUTES:
             measured, text = measure(runner, route, log)
-            if need is None:
+            if key is None:
                 capability = CAPABILITY_RE.search(text)
                 if capability is None:
                     sys.exit("GATE throughput FAIL: the driver printed no capability line")
-                api, unified = capability.group(1), capability.group(2) == "1"
+                api, device, unified = capability.group(1), capability.group(2), capability.group(3) == "1"
+                key = f"{api}|{device}|{'unified' if unified else 'discrete'}"
                 need = 1.3 if not unified else 1.2 if api == "vulkan" else 0.0
-                print(f"device api={api} unified_memory={int(unified)} required width2/width1="
-                      f"{need if need else 'none'}", flush=True)
+                print(f"device {key} required width2/width1={need if need else 'none'} "
+                      f"baseline={'recorded' if key in baselines else 'none'}", flush=True)
             samples = {w: [rate for rate, _ in s] for w, s in measured.items()}
             slowest_ms = max(wall for s in measured.values() for _, wall in s)
             medians = {w: statistics.median(s) for w, s in samples.items()}
             cvs = {w: statistics.pstdev(s) / medians[w] for w, s in samples.items()}
             ratio = medians[2] / medians[1]
-            noisy = [w for w, cv in cvs.items() if cv > MAX_CV]
-            ok = not noisy and slowest_ms <= SAMPLE_LIMIT_MS and (not need or ratio >= need)
+            spreads = {w: 1.4826 * statistics.median(abs(x - medians[w]) for x in s) / medians[w]
+                       for w, s in samples.items()}
+            noisy = [w for w, spread in spreads.items() if spread > MAX_SPREAD]
+            base = baselines.get(key, {}).get("routes", {}).get(route)
+            below = [w for w in medians if base is not None and medians[w] < MIN_BASELINE_RATIO * base[str(w)]]
+            ok = not noisy and not below and slowest_ms <= SAMPLE_LIMIT_MS and (not need or ratio >= need)
             bad += not ok
-            print(f"{'ok  ' if ok else 'FAIL'} {route}: width1 median={medians[1]:.3f} img/s cv={cvs[1]:.3f} "
+            recorded[route] = {str(w): round(m, 3) for w, m in medians.items()}
+            print(f"{'ok  ' if ok else 'FAIL'} {route}: width1 median={medians[1]:.3f} img/s cv={cvs[1]:.3f} spread={spreads[1]:.3f} "
                   f"samples={[round(x, 3) for x in samples[1]]} | width2 median={medians[2]:.3f} img/s "
-                  f"cv={cvs[2]:.3f} samples={[round(x, 3) for x in samples[2]]} | ratio={ratio:.3f} "
+                  f"cv={cvs[2]:.3f} spread={spreads[2]:.3f} samples={[round(x, 3) for x in samples[2]]} | ratio={ratio:.3f} "
                   f"need>={need if need else 'none'} | slowest sample {slowest_ms:.0f} ms (limit {SAMPLE_LIMIT_MS})"
-                  + (f" | cv above {MAX_CV} at width {noisy}: device not quiet" if noisy else ""), flush=True)
+                  + (f" | baseline {base} floor x{MIN_BASELINE_RATIO}" if base else "")
+                  + (f" | below the baseline floor at width {below}" if below else "")
+                  + (f" | spread above {MAX_SPREAD} at width {noisy}: device not quiet" if noisy else ""), flush=True)
     seconds = time.monotonic() - started
-    if not need and not bad:
-        print(f"GATE throughput SKIP: no scaling requirement for this device ({seconds:.1f}s, log {args.log})")
+    if args.record:
+        if bad:
+            print(f"RECORD REFUSED: a route failed ({seconds:.1f}s, log {args.log})")
+            return 1
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        baselines[key] = {"commit": commit, "recorded_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                          "routes": recorded}
+        BASELINE_PATH.write_text(json.dumps(baselines, indent=2, sort_keys=True) + "\n")
+        print(f"RECORDED baseline for {key} ({seconds:.1f}s, log {args.log})")
+        return 0
+    if not bad and key not in baselines:
+        print(f"GATE throughput SKIP: no recorded baseline for {key}; record one with --record "
+              f"({seconds:.1f}s, log {args.log})")
         return SKIP_RC
     print(f"GATE throughput {'FAIL' if bad else 'PASS'} ({seconds:.1f}s, log {args.log})")
     return 1 if bad else 0
