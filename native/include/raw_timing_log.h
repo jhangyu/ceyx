@@ -3,8 +3,8 @@
 // WHY THIS EXISTS (read before adding a second one):
 //   Before this module, the CPU-phase [RawTiming] line was printed by an
 //   inline block inside ceyx_decode_into_ffi.cpp. That placement made the CPU
-//   phases observable ONLY through the FFI entry. probe_concurrent_raw — the
-//   multi-lane driver, which runs at 1 to 8 lanes — calls
+//   phases observable ONLY through the FFI entry. A multi-lane driver, which
+//   runs at 1 to 8 lanes, calls
 //   raw_pipeline_decode_file_into directly and therefore bypassed the FFI
 //   entry by design, so at any lane width above one there was no way to
 //   attribute raw_unpack / auto_exposure cost to a lane. Every measurement of

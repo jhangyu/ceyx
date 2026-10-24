@@ -71,7 +71,6 @@ import shutil
 import statistics
 import subprocess
 import sys
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -642,52 +641,6 @@ def _adb_stage_binaries(
     _adb_cmd(adb, serial, "push", str(lossy_local), f"{remote_samples}/{lossy_local.name}")
 
 
-def _adb_pidof(adb: str, serial: str, process_name: str) -> list[str]:
-    """Return the list of PIDs for `process_name` on device (empty if none)."""
-    proc = subprocess.run(
-        [adb, "-s", serial, "shell", "pidof", process_name],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return []
-    return proc.stdout.split()
-
-
-def _adb_wait_process_exit(
-    adb: str,
-    serial: str,
-    process_name: str,
-    timeout_sec: float = 20.0,
-    poll_interval_sec: float = 0.3,
-) -> bool:
-    """Poll until no process named `process_name` remains on device.
-
-    Root cause (2026-07-04 investigation, see Task_android_perf_diag_measure.md
-    Gap 1): the GPU/Vulkan device teardown for `test_decode_android` /
-    `dng_ffi_harness_android` continues briefly *after* `adb shell` returns to
-    the caller (stdout closes before the process fully exits). Launching the
-    next invocation (baseline->test within one round, or round N -> N+1)
-    while the previous process is still tearing down its Vulkan device causes
-    intermittent corruption: the next process's baseline-file reads fail
-    ("Could not load baseline file") or the decode itself throws a DNG
-    Exception. Confirmed via `pidof` polling in a real repro (dbg log:
-    docs/logs/2026-07-04/android_repeat_investigation.md).
-
-    Returns True once no matching process is found, False on timeout (the
-    caller should log a warning, not hard-fail, since `pidof` itself can be
-    momentarily flaky and a false-timeout should not abort a whole run).
-    """
-    deadline = time.time() + timeout_sec
-    while time.time() < deadline:
-        if not _adb_pidof(adb, serial, process_name):
-            return True
-        time.sleep(poll_interval_sec)
-    return not _adb_pidof(adb, serial, process_name)
-
-
 def _build_android_cases(
     lossless_remote: str,
     lossy_remote: str,
@@ -860,17 +813,18 @@ def _adb_shell_with_repush_retry(
     """Run `adb shell <shell_command>`, retrying once after re-pushing the
     binary if the shell reports exit=127 ("inaccessible or not found").
 
-    See Task_android_perf_diag_measure.md Gap 1: the pushed binary was
-    observed to become unreachable between matrix repeats. `_adb_wait_process_exit`
-    (called by the caller between invocations) addresses the confirmed root
-    cause (GPU teardown race); this retry is a defensive second layer in case
-    the remote binary is genuinely missing/corrupted for an unrelated reason
-    (e.g. a concurrent device cleanup).
+    The command is suffixed with `; exit $?` so the remote shell waits for
+    the binary to be reaped (it cannot exec the last command in place) and
+    adb shell returns only once that process has fully exited: the GPU/Vulkan
+    device teardown of one invocation can then never overlap the next one
+    (Task_android_perf_diag_measure.md Gap 1). The binary's exit code is
+    passed through unchanged, which is what the 127 retry below reads.
     """
-    proc = _adb_cmd(adb, serial, "shell", shell_command, check=False)
+    waited_command = f"{shell_command} ; exit $?"
+    proc = _adb_cmd(adb, serial, "shell", waited_command, check=False)
     if proc.returncode == 127:
         _adb_repush_binary(adb, serial, local_bin, remote_bin)
-        proc = _adb_cmd(adb, serial, "shell", shell_command, check=False)
+        proc = _adb_cmd(adb, serial, "shell", waited_command, check=False)
     return proc
 
 
@@ -885,21 +839,16 @@ def _run_android_case(
     test_env: dict[str, str],
     *,
     local_bin: Path,
-    process_name: str = "test_decode_android",
 ) -> RunResult:
     """Execute one Android test case via ADB shell.
 
     Steps:
     1. Clear remote artifacts.
     2. Run device-side SDK baseline to generate raw references.
-    3. Wait for the baseline process to fully exit (GPU/Vulkan device
-       teardown continues briefly after `adb shell` returns; see
-       `_adb_wait_process_exit` docstring for the confirmed root cause of the
-       Gap-1 --repeat>1 corruption).
-    4. Run Vulkan test against those references.
-    5. Wait for the test process to fully exit before returning, so the next
-       round (or the next case) never overlaps with this one's teardown.
-    6. Parse stdout using shared _parse_test_decode_output.
+    3. Run Vulkan test against those references. Each adb shell returns only
+       after its process exited (see `_adb_shell_with_repush_retry`), so the
+       two never overlap.
+    4. Parse stdout using shared _parse_test_decode_output.
     """
     remote_artifacts = f"{remote_dir}/artifacts"
     remote_bin = f"{remote_dir}/test_decode_android"
@@ -928,11 +877,6 @@ def _run_android_case(
         raise RuntimeError(
             f"[{case_name} baseline] exit={baseline.returncode}\n{baseline.stdout}"
         )
-    if not _adb_wait_process_exit(adb, serial, process_name):
-        print(
-            f"[WARN] {case_name}: {process_name} still visible after baseline "
-            "teardown timeout; proceeding anyway (best-effort wait)"
-        )
 
     proc = _adb_shell_with_repush_retry(
         adb, serial, shell_cmd(test_args, test_env),
@@ -944,11 +888,6 @@ def _run_android_case(
         case_name,
         require_android_vulkan_gate=True,
     )
-    if not _adb_wait_process_exit(adb, serial, process_name):
-        print(
-            f"[WARN] {case_name}: {process_name} still visible after test "
-            "teardown timeout; proceeding anyway (best-effort wait)"
-        )
     return result
 
 
@@ -1164,12 +1103,9 @@ def _run_android_ffi_case(
     repeat_count: int,
     *,
     local_bin: Path,
-    process_name: str = "dng_ffi_harness_android",
 ) -> list[FfiRunResult]:
     """Execute the Android FFI harness for `repeat_count` runs in ONE process
-    invocation (the harness's own internal repeat loop), which sidesteps the
-    inter-process GPU/Vulkan teardown race entirely (see
-    `_adb_wait_process_exit`) since there is only one process per call.
+    invocation (the harness's own internal repeat loop).
     """
     cmd_str = (
         f"cd {shlex.quote(remote_dir)} ; "
@@ -1181,11 +1117,6 @@ def _run_android_ffi_case(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
     )
     results = _parse_android_ffi_output(proc.stdout, proc.returncode, sample_name, repeat_count)
-    if not _adb_wait_process_exit(adb, serial, process_name):
-        print(
-            f"[WARN] Android FFI {sample_name}: {process_name} still visible "
-            "after teardown timeout; proceeding anyway (best-effort wait)"
-        )
     return results
 
 
@@ -1278,7 +1209,6 @@ def _run_android_device_handoff(
     env: dict[str, str],
     *,
     local_bin: Path,
-    process_name: str = "test_device_handoff_android",
 ) -> list[DeviceHandoffResult]:
     """Run `test_device_handoff_android <lossless> <lossy>` on device.
 
@@ -1297,11 +1227,6 @@ def _run_android_device_handoff(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
     )
     output = proc.stdout
-    if not _adb_wait_process_exit(adb, serial, process_name):
-        print(
-            f"[WARN] Android Device Handoff: {process_name} still visible "
-            "after teardown timeout; proceeding anyway (best-effort wait)"
-        )
     return _parse_device_handoff_output(
         output, proc.returncode,
         ("Lossless / Stage3-Stage4 (Android)", "Lossy / Stage2-Stage4 (Android)"),
@@ -2826,12 +2751,6 @@ def main() -> int:
         help="host (default): the build host's binaries; android: the attached device over adb.",
     )
     ap.add_argument(
-        "--android-cooldown-sec",
-        type=int,
-        default=5,
-        help="Seconds to wait between Android repeats to avoid thermal throttling.",
-    )
-    ap.add_argument(
         "--android-include-lossy",
         action="store_true",
         default=False,
@@ -3156,11 +3075,6 @@ def main() -> int:
                 except RuntimeError as exc:
                     print(f"  ERROR: {exc}")
                     raise SystemExit(1)
-
-                # Cooldown between repeats (except after last)
-                if i < args.repeat - 1 and args.android_cooldown_sec > 0:
-                    print(f"  Cooldown: {args.android_cooldown_sec}s...")
-                    time.sleep(args.android_cooldown_sec)
 
             android_agg_results.append(AggResult(case_name=case_name, runs=android_runs))
 

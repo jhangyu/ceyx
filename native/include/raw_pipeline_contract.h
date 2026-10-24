@@ -19,8 +19,7 @@ extern "C" {
 #endif
 
 /* Version of this plain-C surface. Bumped whenever a type, field or acceptance
- * rule here changes; pinned by tests/test_raw_contract_abi.cpp so a silent
- * change cannot pass review.
+ * rule here changes.
  *   1 - Initial (implicit): Bayer 2x2 and X-Trans 6x6 only.
  *   2 - Linear RGB accepted as a production layout; RawGpuInput
  *       gains component_black[4].

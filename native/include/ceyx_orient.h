@@ -7,7 +7,7 @@
 // and no longer ships in `libdng_decoder_native`/the production dylib — every
 // production decode route fuses orientation into the GPU Stage4 kernel
 // instead. What survives here is the CPU reference oracle that
-// gate tests (`test_ceyx_orient`, `test_stage4_oriented`) byte-compare the
+// gate test `test_stage4_oriented` byte-compares the
 // fused GPU output against, plus the `CeyxOrientError` enum, which outlives
 // the function because -402/-403 remain live production error codes returned
 // by the fused path (`ceyx_decode_into_ffi.cpp`). Do NOT call

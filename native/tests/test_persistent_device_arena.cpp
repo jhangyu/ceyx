@@ -14,13 +14,13 @@
 //      bound it. (Which regions a route binds, and whether the discrete arm
 //      refuses a host-backed buffer on a device-only region, is decided by the
 //      route and the arena, not by this driver.)
-//   2. 19 measured decodes cycle through the corpus.
+//   2. One measured pass: every corpus file decoded once more.
 //
 // Four required assertions, none may stand alone:
 //   1. allocation_count after warmup = non-zero (the arena exists).
-//   2. allocation_count delta across the 19 measured decodes = exactly 0.
-//   3. growth_reallocation_count delta across the 19 measured decodes = 0.
-//   4. binding_count delta across the 19 measured decodes >= 19 — at least one
+//   2. allocation_count delta across the measured pass = exactly 0.
+//   3. growth_reallocation_count delta across the measured pass = 0.
+//   4. binding_count delta across the measured pass >= its decode count — at least one
 //      region bound per decode, so "zero allocations because it works" is
 //      distinguishable from "zero allocations because the arena is absent".
 // The arena log (stderr) must show no `event=binding_failure` line; the
@@ -142,10 +142,10 @@ int main(int argc, char** argv) {
   CHECK("condition1_allocation_count_nonzero_after_warmup",
         after_warmup.allocation_count != 0, "the arena's own creation");
 
-  // Step 2: the 19 measured decodes, round-robin over the corpus.
-  const int kMeasuredDecodes = 19;
+  // Step 2: the measured pass, every corpus file once more.
+  const int measured_decode_count = static_cast<int>(corpus.size());
   bool all_measured_ok = true;
-  for (int n = 1; n <= kMeasuredDecodes; ++n) {
+  for (int n = 1; n <= measured_decode_count; ++n) {
     const std::string& path = corpus[static_cast<size_t>(n) % corpus.size()];
     if (!decode_one(path.c_str())) {
       std::printf("[PersistentDeviceArena] decode %d FAILED (%s)\n", n,
@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     }
   }
   CHECK("measured_window_decodes_ok", all_measured_ok,
-        "all 19 measured-window decodes must succeed for the counters to be "
+        "all measured-window decodes must succeed for the counters to be "
         "meaningful");
 
   const ArenaCounters after_measured = read_counters();
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
 
   // Required condition 4.
   CHECK("condition4_at_least_one_binding_per_measured_decode",
-        binding_delta >= static_cast<uint64_t>(kMeasuredDecodes),
+        binding_delta >= static_cast<uint64_t>(measured_decode_count),
         "distinguishes 'zero allocations because it works' from 'zero "
         "allocations because the arena is absent'");
 

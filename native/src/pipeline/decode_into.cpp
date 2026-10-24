@@ -268,7 +268,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // The [RawTiming] emit that used to live inline here has MOVED into the
   // shared decode path (raw_gpu_pipeline.cpp's decode_file_*_into entries, via
   // raw_timing_log_emit). Emitting from this FFI entry made the CPU phases
-  // invisible to probe_concurrent_raw, which calls the shared path directly —
+  // invisible to a multi-lane caller of the shared path —
   // so raw_unpack/auto_exposure could not be attributed per lane above w1. Do
   // not re-add an emit here: raw_pipeline_decode_file_into above has already
   // printed this decode's line, and a second one would double-count in every

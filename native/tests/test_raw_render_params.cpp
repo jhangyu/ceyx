@@ -8,9 +8,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -28,13 +25,9 @@
 // Declared in src/pipeline/libraw_gpu_input_adapter.cpp, which this test reaches
 // through libdng_decoder_native (cmake/tests.cmake:229-231). Not in
 // libraw_gpu_input_adapter.h because that header is outside the Stage 1 file
-// ownership boundary. Route values: 0 none, 1 rgb_cam, 2 cam_xyz.
+// ownership boundary.
 extern "C" void raw_srgb_to_pcs_matrix(float out9[9]);
 extern "C" void raw_pcs_white(float out3[3]);
-int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
-                                  uint32_t raw_color, uint32_t colors,
-                                  RawColorTransform* out, char* reason_out,
-                                  size_t reason_cap);
 
 namespace {
 
@@ -689,175 +682,6 @@ int main() {
         checkNeutralRoundTrip(id, p);
     }
 
-    // AC-1.7 / V5: overall-transform equivalence on a file BOTH front-ends can
-    // parse. T_dng and T_libraw are both raw-camera -> ProPhoto 3x3, so they are
-    // directly comparable. The residual quantifies the DNG-SDK ForwardMatrix/D50
-    // versus LibRaw inverse-ColorMatrix/D65 divergence. Design AC-1.7: >2% is a
-    // STOP-and-report design input, NOT a tolerance to relax.
-    {
-        const char* kShared = "image_samples/lossless_dng_sample.dng";
-        RenderParams dng_params;
-        LibRawFrontendContext ctx;
-        LibRawGpuInputAdapter adapter;
-        RawGpuInput input{};
-        RenderParams raw_params;
-        char why[300] = {0};
-        const bool have_dng = dng_render_params_for_test(kShared, dng_params);
-        const bool have_raw = librawParamsForFile(kShared, ctx, adapter, input,
-                                                  raw_params, why, sizeof(why));
-        if (!have_dng || !have_raw) {
-            char detail[360];
-            std::snprintf(detail, sizeof(detail),
-                          "dng_params=%d libraw_params=%d (%s) -- the V5 gate is "
-                          "mandatory, not skippable",
-                          have_dng ? 1 : 0, have_raw ? 1 : 0, why);
-            report("ac-1.7-v5-transform-equivalence", false, detail);
-        } else {
-            // Elementwise.
-            double worst_rel = 0.0;
-            int worst_at = -1;
-            for (int i = 0; i < 9; ++i) {
-                const double a = dng_params.camera_to_rgb[i];
-                const double b = raw_params.camera_to_rgb[i];
-                const double denom = std::fmax(std::fabs(a), std::fabs(b));
-                if (denom < 1e-6) continue;
-                const double rel = std::fabs(a - b) / denom;
-                if (rel > worst_rel) { worst_rel = rel; worst_at = i; }
-            }
-            // Basis action: neutral plus the three primaries at 0.5.
-            static const float kBasis[4][3] = {
-                {1.0f, 1.0f, 1.0f}, {0.5f, 0.0f, 0.0f},
-                {0.0f, 0.5f, 0.0f}, {0.0f, 0.0f, 0.5f}};
-            double worst_basis = 0.0;
-            int worst_basis_at = -1;
-            for (int i = 0; i < 4; ++i) {
-                float a[3], b[3];
-                apply3x3(dng_params.camera_to_rgb, kBasis[i], a);
-                apply3x3(raw_params.camera_to_rgb, kBasis[i], b);
-                for (int c = 0; c < 3; ++c) {
-                    const double denom = std::fmax(std::fabs(static_cast<double>(a[c])),
-                                                   std::fabs(static_cast<double>(b[c])));
-                    if (denom < 1e-6) continue;
-                    const double rel = std::fabs(static_cast<double>(a[c] - b[c])) / denom;
-                    if (rel > worst_basis) { worst_basis = rel; worst_basis_at = i; }
-                }
-            }
-            // AC-1.7 is a STOP-and-report gate, so the evidence has to be in the
-            // artifact: a bare "max_rel=1.34" cannot be judged without seeing
-            // whether the offending element is simply near zero. Both matrices,
-            // both white vectors, and a scale-robust companion metric are
-            // printed unconditionally, pass or fail.
-            double dng_absmax = 0.0;
-            for (int i = 0; i < 9; ++i) {
-                dng_absmax = std::fmax(dng_absmax, std::fabs(static_cast<double>(
-                                                       dng_params.camera_to_rgb[i])));
-            }
-            double abs_worst = 0.0;
-            for (int i = 0; i < 9; ++i) {
-                abs_worst = std::fmax(abs_worst,
-                                      std::fabs(static_cast<double>(dng_params.camera_to_rgb[i]) -
-                                                static_cast<double>(raw_params.camera_to_rgb[i])));
-            }
-            std::printf("[RawRenderParams] V5-evidence T_dng      = ");
-            for (int i = 0; i < 9; ++i) std::printf("% .6f ", dng_params.camera_to_rgb[i]);
-            std::printf("\n[RawRenderParams] V5-evidence T_libraw   = ");
-            for (int i = 0; i < 9; ++i) std::printf("% .6f ", raw_params.camera_to_rgb[i]);
-            std::printf("\n[RawRenderParams] V5-evidence camera_white dng=(%.6f,%.6f,%.6f) "
-                        "libraw=(%.6f,%.6f,%.6f)\n",
-                        dng_params.camera_white[0], dng_params.camera_white[1],
-                        dng_params.camera_white[2], raw_params.camera_white[0],
-                        raw_params.camera_white[1], raw_params.camera_white[2]);
-            std::printf("[RawRenderParams] V5-evidence max_abs_diff=%.6f, "
-                        "normalised by max|T_dng|=%.6f -> %.6f\n",
-                        abs_worst, dng_absmax,
-                        dng_absmax > 0.0 ? abs_worst / dng_absmax : -1.0);
-
-            // Instrument check before believing a negative result: if both
-            // matrices are white-preserving under their OWN camera_white, the
-            // divergence is colorimetric, not a bug in either fold.
-            for (int which = 0; which < 2; ++which) {
-                const RenderParams& q = which ? raw_params : dng_params;
-                float n[3];
-                apply3x3(q.camera_to_rgb, q.camera_white, n);
-                std::printf("[RawRenderParams] V5-evidence %s T*camera_white = "
-                            "(%.6f,%.6f,%.6f) (want (1,1,1))\n",
-                            which ? "libraw" : "dng   ", n[0], n[1], n[2]);
-            }
-
-            // Design section 12 names the exact experiment that would overturn
-            // the section-1.5 primary/fallback ORDER: measure the same V5
-            // divergence for the cam_xyz route. Run it unconditionally so an
-            // AC-1.7 breach arrives with the decision-relevant number attached
-            // rather than needing a second round to obtain it.
-            RawColorTransform alt{};
-            char alt_reason[256] = {0};
-            const int alt_route = raw_camera_to_pcs_from_libraw(
-                nullptr, ctx.raw_view().cam_xyz, ctx.raw_view().raw_color,
-                ctx.raw_view().colors, &alt, alt_reason, sizeof(alt_reason));
-            RawGpuInput alt_in = input;
-            alt_in.camera_to_pcs = alt;
-            RenderParams alt_params;
-            RawDevelopParams alt_dev{};
-            alt_dev.exposure_ev = 0.0f;
-            alt_dev.tone_curve_strength = 1.0f;
-            alt_dev.output_space = kRawOutputColorSpaceSrgb;
-            if (alt_route == 2 &&
-                raw_build_render_params(alt_in, alt_dev, alt_params)) {
-                double alt_rel = 0.0;
-                for (int i = 0; i < 9; ++i) {
-                    const double a = dng_params.camera_to_rgb[i];
-                    const double b = alt_params.camera_to_rgb[i];
-                    const double denom = std::fmax(std::fabs(a), std::fabs(b));
-                    if (denom < 1e-6) continue;
-                    alt_rel = std::fmax(alt_rel, std::fabs(a - b) / denom);
-                }
-                std::printf("[RawRenderParams] V5-evidence FALLBACK-ROUTE "
-                            "(cam_xyz) T vs T_dng elementwise max_rel=%.6f "
-                            "(primary rgb_cam route measured above)\n", alt_rel);
-            } else {
-                std::printf("[RawRenderParams] V5-evidence FALLBACK-ROUTE "
-                            "unavailable (route=%d, %s)\n", alt_route, alt_reason);
-            }
-
-            // MEASURE AND RECORD, not a gate.
-            //
-            // AC-1.7 originally required < 2 % here and designated a breach a
-            // STOP-and-report condition. It was breached at 134 %, the stage was
-            // halted, and the USER resolved it 2026-08-28: the matrix stays
-            // Method A (rgb_cam), the measured divergence is recorded as a design
-            // input, and the 2 % gate is DELETED from the contract.
-            //
-            // This is a contract amendment by the only party entitled to make
-            // one, NOT a threshold relaxed to get a green run. The evidence:
-            // both routes were measured (rgb_cam 134 %, cam_xyz 102 %), so no
-            // available matrix source could have satisfied the bound; the two
-            // matrices are each exactly white-preserving under their own white,
-            // so neither fold is broken; and the user's own A/B/C render probe
-            // showed the matrix choice moves the render by ~1-2 8-bit codes while
-            // the visible gap was tone. Full trace:
-            // tmp/verify/stage1_AC-1.7_STOP_report.md and
-            // tmp/verify/ab_renders/README_AB_probe_report.md.
-            //
-            // The number is still computed and printed every run, so a future
-            // change that moves it shows up as a moved number rather than
-            // silence. The only thing asserted is that the comparison could be
-            // performed at all.
-            char detail[420];
-            std::snprintf(detail, sizeof(detail),
-                          "RECORDED (not gated): T_dng vs T_libraw elementwise "
-                          "max_rel=%.6f at %d of 9; basis-action max_rel=%.6f at "
-                          "basis %d. The 2%% bound was deleted by user ruling "
-                          "2026-08-28 after both routes measured ~1e2x over it "
-                          "(rgb_cam 1.34, cam_xyz 1.02) and the render probe "
-                          "showed the matrix is worth ~1-2 codes",
-                          worst_rel, worst_at, worst_basis, worst_basis_at);
-            report("ac-1.7-v5-transform-divergence-recorded",
-                   std::isfinite(worst_rel) && std::isfinite(worst_basis) &&
-                       worst_at >= 0 && worst_basis_at >= 0,
-                   detail);
-        }
-    }
-
     // ----------------------------------------------------------------------
     // Round 1 Task 1.3: automatic exposure baseline fold.
     // ----------------------------------------------------------------------
@@ -1001,34 +825,12 @@ int main() {
     // ----------------------------------------------------------------------
 
     // shadows_default_is_bit_identical: shadows=5.0f must reproduce the
-    // pre-change exp_ramp table entry-for-entry (==). The pre-change baseline
-    // (oldExpRamp, exposure_ev=0) is captured to
-    // native/scripts/tmp/round2_baseline_ramp.txt with RC=$? BEFORE the
-    // comparison, as its own artifact, per the task's acceptance wording --
-    // separately from the in-process `==` gate below, which is what actually
-    // fails the run if the two diverge.
+    // pre-change exp_ramp table entry-for-entry (==), against the pre-change
+    // baseline oldExpRamp(exposure_ev=0).
     {
         std::vector<float> baseline;
         oldExpRamp(0.0, baseline);
-        int rc = baseline.empty() ? 1 : 0;
-        // native/scripts/tmp/ is gitignored scratch (.gitignore:197): a clean
-        // checkout has never created it, so ofstream::open silently fails and
-        // used to fold into `same` below as a false negative unrelated to
-        // exp_ramp correctness. create_directories makes the artifact target
-        // reproducible without touching the actual bit-identity comparison.
-        std::error_code mkdir_ec;
-        std::filesystem::create_directories("native/scripts/tmp", mkdir_ec);
-        std::ofstream out("native/scripts/tmp/round2_baseline_ramp.txt");
-        if (out.is_open()) {
-            out << "# pre-Task-2.3 exp_ramp baseline (exposure_ev=0, black=5.0*1.0*1.0*0.001)\n";
-            for (size_t i = 0; i < baseline.size(); ++i) {
-                out << "EXP_RAMP " << i << " " << baseline[i] << "\n";
-            }
-            out << "RC=" << rc << "\n";
-        } else {
-            rc = 1;
-        }
-        out.close();
+        const int rc = baseline.empty() ? 1 : 0;
 
         RawGpuInput in = makeInput(true);
         RawDevelopParams dev = makeDevelop();
@@ -1042,8 +844,7 @@ int main() {
         }
         char detail[220];
         std::snprintf(detail, sizeof(detail),
-                      "ok=%d rc=%d sizes(%zu/%zu) first_mismatch_index=%zu "
-                      "(baseline captured to native/scripts/tmp/round2_baseline_ramp.txt)",
+                      "ok=%d rc=%d sizes(%zu/%zu) first_mismatch_index=%zu",
                       ok, rc, p.exp_ramp.size(), baseline.size(), first_mismatch);
         report("shadows-default-is-bit-identical", same, detail);
     }

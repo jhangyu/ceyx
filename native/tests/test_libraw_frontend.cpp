@@ -1,11 +1,12 @@
 // LibRawFrontendContext coverage: one processor, open_file + unpack, borrowed
-// view, backend observability, and the forced-backend switch that proves both
-// decoders really run on the same file.
+// view, backend observability, and recycle lifecycle. Both backends running on
+// one file is covered by test_libraw_adapter.
 //
 // Usage: --manifest <path>. Missing corpus files are SKIPped by name; a
 // present file that misbehaves is a FAIL.
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -134,18 +135,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::string first_bayer;
-    // The forced-backend check needs a Bayer sample RawSpeed3 really decodes:
-    // the manifest declares that as expect_backend=rawspeed3 and the unpack
-    // above must have confirmed it (ok), so a sample RS3 declines can never be
-    // picked and make the forced-RS3 leg silently land on libraw_native.
-    std::string first_rawspeed3_bayer;
+    // The borrowed-view and recycle checks run on the first Bayer context the
+    // corpus loop opens, so they cost no extra unpack.
+    bool bayer_lifecycle_checked = false;
+    std::set<std::string> routing_classes_seen;
     for (const Sample& s : samples) {
         if (!fileExists(s.path)) {
             test_report::reportSkip("LibRawFrontend", s.id.c_str(), "missing-file");
             continue;
         }
         if (s.id.rfind("malformed_", 0) == 0) continue;  // Task 13 owns these
+        // Backend routing is decided per camera body: a second sample of the
+        // same (camera, backend, layout) adds an unpack and no routing case.
+        // Its pixels stay covered by test_raw_end_to_end's hash gate.
+        const std::string routing_class =
+            s.camera + "|" + s.expect_backend + "|" + s.expect_layout;
+        if (!routing_classes_seen.insert(routing_class).second) continue;
 
         LibRawFrontendContext ctx;
         const RawErrorCode rc = ctx.open_and_unpack(s.path.c_str());
@@ -170,13 +175,6 @@ int main(int argc, char** argv) {
                 report("unpack-timed", s.id.c_str(), d.raw_unpack_ms > 0.0,
                        "raw_unpack_ms>0");
             }
-            if (s.expect_layout == "bayer2x2" && first_bayer.empty()) {
-                first_bayer = s.path;
-            }
-            if (s.expect_layout == "bayer2x2" && s.expect_backend == "rawspeed3" && ok &&
-                first_rawspeed3_bayer.empty()) {
-                first_rawspeed3_bayer = s.path;
-            }
 
             // Round 2 Task 2.4: census the vendor-curve flag for every
             // successfully-unpacked corpus file (acceptance bullet: census
@@ -185,57 +183,30 @@ int main(int argc, char** argv) {
                 std::printf("[VendorCurveCensus] id=%s vendor_curve_applied=%u\n",
                             s.id.c_str(), ctx.raw_view().vendor_curve_applied);
             }
+
+            if (s.expect_layout == "bayer2x2" && rc == kRawSuccess &&
+                !bayer_lifecycle_checked) {
+                bayer_lifecycle_checked = true;
+                // Borrowed view: no repack, and the stride is LibRaw's raw_pitch verbatim.
+                const RawPlaneView& v = ctx.raw_view().plane;
+                std::snprintf(detail, sizeof(detail),
+                              "%s repack_bytes=%lld stride=%lld width=%u", s.id.c_str(),
+                              static_cast<long long>(d.raw_repack_bytes),
+                              static_cast<long long>(v.row_stride_bytes), v.width);
+                report("borrowed-view no-repack", nullptr,
+                       d.raw_repack_bytes == 0 &&
+                           v.row_stride_bytes >= static_cast<int64_t>(v.width) * 2,
+                       detail);
+
+                // recycle() must be idempotent and must close the view.
+                ctx.recycle();
+                ctx.recycle();
+                report("recycle-idempotent", nullptr, !ctx.is_open(), "is_open=false");
+            }
         }
     }
-
-    // Borrowed view: no repack, and the stride is LibRaw's raw_pitch verbatim.
-    if (!first_bayer.empty()) {
-        LibRawFrontendContext ctx;
-        const RawErrorCode rc = ctx.open_and_unpack(first_bayer.c_str());
-        const RawDecodeDiagnostics& d = ctx.diagnostics();
-        const RawPlaneView& v = ctx.raw_view().plane;
-        char detail[256];
-        std::snprintf(detail, sizeof(detail),
-                      "repack_bytes=%lld stride=%lld width=%u",
-                      static_cast<long long>(d.raw_repack_bytes),
-                      static_cast<long long>(v.row_stride_bytes), v.width);
-        report("borrowed-view no-repack", nullptr,
-               rc == kRawSuccess && d.raw_repack_bytes == 0 &&
-                   v.row_stride_bytes >= static_cast<int64_t>(v.width) * 2,
-               detail);
-
-        // Both backends really execute on the same file (a RawSpeed3-capable one).
-        if (first_rawspeed3_bayer.empty()) {
-            test_report::reportSkip("LibRawFrontend", "forced-backend both-executed",
-                                    "no-rawspeed3-bayer-sample");
-        } else {
-            LibRawFrontendContext rs_ctx;
-            rs_ctx.set_forced_backend(RawForcedBackend::kRawSpeed3);
-            const RawErrorCode rs_rc = rs_ctx.open_and_unpack(first_rawspeed3_bayer.c_str());
-
-            LibRawFrontendContext nat_ctx;
-            nat_ctx.set_forced_backend(RawForcedBackend::kLibRawNative);
-            const RawErrorCode nat_rc = nat_ctx.open_and_unpack(first_rawspeed3_bayer.c_str());
-
-            const RawDecoderBackend rs_b = rs_ctx.diagnostics().unpack_backend;
-            const RawDecoderBackend nat_b = nat_ctx.diagnostics().unpack_backend;
-            std::snprintf(detail, sizeof(detail), "forced_rawspeed=%s forced_native=%s",
-                          raw_backend_name(rs_b), raw_backend_name(nat_b));
-            report("forced-backend both-executed", nullptr,
-                   rs_rc == kRawSuccess && nat_rc == kRawSuccess &&
-                       rs_b == kRawDecoderBackendRawSpeed3 &&
-                       nat_b == kRawDecoderBackendLibRawNative,
-                   detail);
-        }
-
-        // recycle() must be idempotent and must close the view.
-        LibRawFrontendContext lifecycle;
-        lifecycle.open_and_unpack(first_bayer.c_str());
-        lifecycle.recycle();
-        lifecycle.recycle();
-        report("recycle-idempotent", nullptr, !lifecycle.is_open(), "is_open=false");
-    } else {
-        test_report::reportSkip("LibRawFrontend", "borrowed-view/forced-backend",
+    if (!bayer_lifecycle_checked) {
+        test_report::reportSkip("LibRawFrontend", "borrowed-view/recycle",
                                 "no-bayer-sample");
     }
 

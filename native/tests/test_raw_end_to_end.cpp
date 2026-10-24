@@ -10,7 +10,6 @@
 // the file-driven X-Trans cases SKIP. The synthetic X-Trans case below is the
 // runtime coverage of the X-Trans branch: it drives raw_pipeline_decode_to_rgba
 // with an in-memory canonical-tile mosaic and needs no corpus file.
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1550,7 +1549,7 @@ int test_raw_end_to_end_main(int argc, char** argv) {
         }
     }
 
-    // --- cross-backend consistency + informational timing ----------
+    // --- cross-backend consistency ----------
     // A new RawSpeed3 pin can regress a format by claiming a file it decodes
     // WORSE. Decoding the same file through both backends and comparing the
     // RGBA is the only check that sees that; "it decoded" does not.
@@ -1650,51 +1649,6 @@ int test_raw_end_to_end_main(int argc, char** argv) {
                identical || (psnr >= 99.0 && max_abs <= 1), detail);
 
         // rs_buf / nat_buf release themselves at scope exit.
-    }
-
-    // Informational only (spec section 6.3): recorded so a future regression has
-    // a number to compare against. Never gates a pass/fail.
-    for (const Sample& s : samples) {
-        if (s.expect_layout != "xtrans6x6" || s.expect_error != "kRawSuccess") continue;
-        if (!fileExists(s.path.c_str())) continue;
-
-        RawDevelopParams develop{};
-        develop.exposure_ev = 0.0f;
-        develop.tone_curve_strength = 1.0f;
-        develop.output_space = kRawOutputColorSpaceSrgb;
-        develop.max_output_long_edge = 0;
-
-        double ms[2][3] = {{0, 0, 0}, {0, 0, 0}};
-        const RawForcedBackend backends[2] = {RawForcedBackend::kRawSpeed3,
-                                              RawForcedBackend::kLibRawNative};
-        bool usable = true;
-        for (int b = 0; b < 2 && usable; ++b) {
-            for (int r = 0; r < 3 && usable; ++r) {
-                RawPipelineResult out{};
-                const auto t0 = std::chrono::high_resolution_clock::now();
-                TestRgbaBuffer buf = probeSizedBuffer(s.path.c_str());
-                const RawErrorCode rc = raw_pipeline_decode_file_forced_into(
-                    s.path.c_str(), develop, backends[b],
-                    buf.ptr(), buf.size(), out);
-                const auto t1 = std::chrono::high_resolution_clock::now();
-                ms[b][r] = std::chrono::duration<double, std::milli>(t1 - t0).count();
-                if (rc != kRawSuccess) usable = false;
-            }
-        }
-        if (!usable) {
-            std::printf("[RawE2E] xtrans-timing %s skipped (a forced decode failed)\n",
-                        s.id.c_str());
-            continue;
-        }
-        // Median of three: sort the three samples and take the middle one.
-        for (int b = 0; b < 2; ++b) {
-            for (int i = 0; i < 3; ++i)
-                for (int j = i + 1; j < 3; ++j)
-                    if (ms[b][j] < ms[b][i]) std::swap(ms[b][i], ms[b][j]);
-        }
-        std::printf("[RawE2E] xtrans-timing %s rawspeed3_ms=%.2f "
-                    "libraw_native_ms=%.2f (informational)\n",
-                    s.id.c_str(), ms[0][1], ms[1][1]);
     }
 
     // Case `midgray_pins` replaces both the retired

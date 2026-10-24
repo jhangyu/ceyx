@@ -39,8 +39,8 @@
 #include "raw_persistent_device_arena.h"
 #include "raw_render_params_builder.h"
 // The single CPU-phase timing emitter. Hoisted here from ceyx_decode_into_ffi
-// so probe_concurrent_raw (which calls the entries below directly, never the
-// FFI entry) sees the same per-lane line. Gate and schema: raw_timing_log.h.
+// so a caller of the entries below that never goes through the FFI entry
+// sees the same per-lane line. Gate and schema: raw_timing_log.h.
 #include "raw_timing_log.h"
 #include "raw_xtrans_demosaic.h"
 

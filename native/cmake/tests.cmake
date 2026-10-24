@@ -189,19 +189,6 @@ target_link_libraries(test_slot_config dng_decoder_native)
         raw_xtrans_demosaic_aot_target
         raw_linear_rgb_normalize_aot_target)
 
-# Concurrency probe over the already-lock-free RAW path.
-# Measures Halide's own GPU serialisation with the DNG single-flight mutex out
-# of the picture. Not a correctness test; produces timings only.
-add_executable(probe_concurrent_raw tests/probe_concurrent_raw.cpp)
-target_include_directories(probe_concurrent_raw PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}
-    ${DNG_SDK_DIR}
-    ${HALIDE_OUTPUT_DIR}
-    ${HALIDE_DIR}/include)
-target_link_libraries(probe_concurrent_raw dng_decoder_native)
-add_dependencies(probe_concurrent_raw dng_decoder_native)
-
 # Sized decode acceptance gate (extent / crop-vs-scale / memory).
 # Drives the PRODUCTION sized entry (dng_pipeline_decode_to_rgb_sized) and
 # compares against a same-ordering CPU reference rendered through the production
@@ -413,22 +400,9 @@ endif()
 endif() # NOT DNG_CROSS_BUILD (test targets)
 
 # --- Android device gate binaries (driven by scripts/android_device_gates.py) ---
-# Both link the shipped dng_decoder_native .so, which on Android exports the
-# pipeline symbols test_concurrent_decode.cpp calls, so the device runs the
-# same library code the app ships.
+# Links the shipped dng_decoder_native .so, so the device runs the same
+# library code the app ships.
 if(ANDROID AND DNG_CROSS_BUILD)
-    # Throughput gate DNG route (run_parallel_bench.py gate).
-    add_executable(test_concurrent_decode_android tests/test_concurrent_decode.cpp)
-    target_include_directories(test_concurrent_decode_android PRIVATE
-        ${INC_DIR}
-        ${SRC_DIR}
-        ${SRC_DIR}/pipeline
-        ${DNG_SDK_DIR}
-        ${HALIDE_OUTPUT_DIR}
-        ${HALIDE_DIR}/include)
-    target_link_libraries(test_concurrent_decode_android PRIVATE dng_decoder_native)
-    add_dependencies(test_concurrent_decode_android dng_decoder_native)
-
     # bit-exact and idle-memory child (run_gpu_gates.py judging).
     add_executable(gpu_gate_device_driver_android tests/gpu_gate_device_driver.cpp)
     target_include_directories(gpu_gate_device_driver_android PRIVATE ${INC_DIR})

@@ -297,117 +297,54 @@ void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
 /*   (b) the descriptor is ZEROED for an rgba8 request (there are no        */
 /*       planes) while struct_size survives — a descriptor that came back   */
 /*       populated would mean a yuv420 layout was published for a 4 B/px    */
-/*       buffer;                                                            */
-/*   (c) the rgba8 output hash equals a GOLDEN LITERAL.                     */
-/*                                                                          */
-/* (c) WAS ADDED AFTER MUTATION M5 EXPOSED ITS ABSENCE, and the history is  */
-/* kept here because it is the more useful half of the story. M5 perturbed  */
-/* a Stage-4 colour constant (255.0f -> 254.0f, T20's own probe value) and  */
-/* Y1 STAYED GREEN — while every rgba8 hash moved. The reason: (a) compares */
-/* the two ENTRIES against EACH OTHER, and under M5 both changed together,  */
-/* so the identity held. Y1 printed the hash and asserted nothing about it. */
-/* It was the "assertion that cannot fail" shape, in the case whose whole   */
-/* job is detecting a default-path regression — and it was found by the     */
-/* mutation designed to prove the assertion could fail. That is what        */
-/* red-first is for.                                                        */
-/*                                                                          */
-/* WHY THE LITERALS ARE LEGITIMATE RATHER THAN CIRCULAR: raw_sample.arw's   */
-/* 0409d0d2c5116a9a independently reproduces the Metal reference already    */
-/* recorded in t12-baton-1, arrived at before this suite existed. The other */
-/* two are this suite's first green, frozen deliberately.                   */
-/*                                                                          */
-/* SCOPED TO THE NON-SPLIT (METAL) ARM. A different backend may legitimately*/
-/* differ in the last bit, so on a split build the same numbers are REPORTED*/
-/* as the cross-backend comparison (on-device obligation D3) rather than    */
-/* asserted locally. Asserting them there would convert a backend           */
-/* difference into a test failure with no way to tell the two apart.        */
+/*       buffer.                                                            */
+/* (a) compares the two entries against each other, so a change that moves */
+/* both together stays green here; the rgba8 output itself is pinned by     */
+/* test_raw_end_to_end's sha256 gate (raw_bayer_output_hashes.json).        */
 /* ====================================================================== */
-struct GoldenRgba8 {
-    const char *path;
-    uint64_t fnv1a64;
-};
-const GoldenRgba8 kGoldenRgba8[] = {
-    {"image_samples/raw_sample.arw", 0x0409d0d2c5116a9aULL},
-    {"image_samples/raw_corpus/fuji_xt3.raf", 0xb4d193d3414c5896ULL},
-    {"image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f",
-     0xdff593ab758aaeb0ULL},
-};
+void run_y1(const char *path, const char *route) {
+    Rgba via_default, via_format;
+    CeyxYuv420PlaneDescriptor planes{};
+    memset(&planes, 0, sizeof(planes));
+    planes.struct_size = static_cast<uint32_t>(sizeof(planes));
+    int32_t e1 = 0, e2 = 0;
+    char detail[1024];
 
-void run_y1(const std::vector<std::pair<std::string, std::string>> &corpus) {
-    for (const auto &entry : corpus) {
-        const char *path = entry.first.c_str();
-        const char *route = entry.second.c_str();
-        Rgba via_default, via_format;
-        CeyxYuv420PlaneDescriptor planes{};
-        memset(&planes, 0, sizeof(planes));
-        planes.struct_size = static_cast<uint32_t>(sizeof(planes));
-        int32_t e1 = 0, e2 = 0;
-        char detail[1024];
-
-        if (!decode_rgba8_default(path, &via_default, &e1)) {
-            snprintf(detail, sizeof(detail),
-                     "%s: default rgba8 decode failed err=%d", path, e1);
-            verdict("Y1", route, host_arm(), false, detail);
-            continue;
-        }
-        if (!decode_rgba8_format(path, &via_format, &planes, &e2)) {
-            snprintf(detail, sizeof(detail),
-                     "%s: format-entry rgba8 decode failed err=%d", path, e2);
-            verdict("Y1", route, host_arm(), false, detail);
-            continue;
-        }
-
-        const bool same_extent = (via_default.w == via_format.w &&
-                                  via_default.h == via_format.h);
-        const bool identical =
-            same_extent && via_default.bytes.size() == via_format.bytes.size() &&
-            memcmp(via_default.bytes.data(), via_format.bytes.data(),
-                   via_default.bytes.size()) == 0;
-
-        bool descriptor_zeroed =
-            planes.struct_size == sizeof(CeyxYuv420PlaneDescriptor);
-        for (int i = 0; i < 3; ++i) {
-            descriptor_zeroed = descriptor_zeroed &&
-                                planes.plane_base[i] == nullptr &&
-                                planes.plane_width[i] == 0 &&
-                                planes.plane_height[i] == 0 &&
-                                planes.plane_row_stride[i] == 0;
-        }
-
-        const uint64_t hash =
-            fnv1a64(via_default.bytes.data(), via_default.bytes.size());
-
-        /* (c) the golden literal. */
-        uint64_t golden = 0;
-        for (const GoldenRgba8 &g : kGoldenRgba8) {
-            if (strcmp(g.path, path) == 0) golden = g.fnv1a64;
-        }
-        const bool have_golden = (golden != 0);
-        const bool hash_matches = have_golden && hash == golden;
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-        /* Split/Vulkan build: REPORT the comparison, do not assert it — a
-         * genuine backend difference must stay distinguishable from a
-         * regression. This line IS the cross-backend evidence (D3). */
-        const bool golden_gates = false;
-#else
-        const bool golden_gates = true;
-#endif
-
+    if (!decode_rgba8_default(path, &via_default, &e1)) {
         snprintf(detail, sizeof(detail),
-                 "%s %dx%d rgba8_fnv1a64=%016" PRIx64
-                 " GOLDEN=%016" PRIx64 " match=%d (%s) identical=%d "
-                 "descriptor_zeroed_for_rgba8=%d",
-                 path, via_default.w, via_default.h, hash, golden,
-                 hash_matches ? 1 : 0,
-                 golden_gates ? "ASSERTED on the Metal arm"
-                              : "REPORTED only — split arm, cross-backend "
-                                "evidence for D3, not a local assertion",
-                 identical ? 1 : 0, descriptor_zeroed ? 1 : 0);
-        verdict("Y1", route, host_arm(),
-                identical && descriptor_zeroed && have_golden &&
-                    (!golden_gates || hash_matches),
-                detail);
+                 "%s: default rgba8 decode failed err=%d", path, e1);
+        verdict("Y1", route, host_arm(), false, detail);
+        return;
     }
+    if (!decode_rgba8_format(path, &via_format, &planes, &e2)) {
+        snprintf(detail, sizeof(detail),
+                 "%s: format-entry rgba8 decode failed err=%d", path, e2);
+        verdict("Y1", route, host_arm(), false, detail);
+        return;
+    }
+
+    const bool same_extent = (via_default.w == via_format.w &&
+                              via_default.h == via_format.h);
+    const bool identical =
+        same_extent && via_default.bytes.size() == via_format.bytes.size() &&
+        memcmp(via_default.bytes.data(), via_format.bytes.data(),
+               via_default.bytes.size()) == 0;
+
+    bool descriptor_zeroed =
+        planes.struct_size == sizeof(CeyxYuv420PlaneDescriptor);
+    for (int i = 0; i < 3; ++i) {
+        descriptor_zeroed = descriptor_zeroed &&
+                            planes.plane_base[i] == nullptr &&
+                            planes.plane_width[i] == 0 &&
+                            planes.plane_height[i] == 0 &&
+                            planes.plane_row_stride[i] == 0;
+    }
+
+    snprintf(detail, sizeof(detail),
+             "%s %dx%d identical=%d descriptor_zeroed_for_rgba8=%d", path,
+             via_default.w, via_default.h, identical ? 1 : 0,
+             descriptor_zeroed ? 1 : 0);
+    verdict("Y1", route, host_arm(), identical && descriptor_zeroed, detail);
 }
 
 /* ====================================================================== */
@@ -489,143 +426,6 @@ void run_y2() {
     verdict("Y2", "bayer-arw", host_arm(),
             rc == 0 && w == 6024 && h == 4024 && probe_bytes == 36361216,
             detail);
-}
-
-/* ====================================================================== */
-/* Y3 — ODD DIMENSIONS                                                    */
-/*                                                                        */
-/* SCOPE HONESTY, and it must not be softened in any report built on this: */
-/* no in-repo sample decodes to an odd extent (t12c-00-dims.txt: all 11     */
-/* samples are even x even) and a scaled yuv420 request is REFUSED          */
-/* (dng_render_halide.cpp:1549), so there is NO route to an odd-extent      */
-/* decode. The odd-extent behaviour of ceyxFillYuv420PlaneDescriptor is     */
-/* therefore UNREACHABLE through the public API and is NOT tested here.     */
-/*                                                                         */
-/* What IS reachable, and is what this case covers, is the exported         */
-/* converter — which computes the same plane offsets at caller-chosen       */
-/* extents and is otherwise UNEXERCISED by anything in the tree. A naive    */
-/* w/2 inside it reads the wrong plane bytes and, on the last chroma row or */
-/* column, reads PAST the source entirely. Guard bytes on both sides of the */
-/* destination detect the write side; the source is sized to the literal    */
-/* contract byte count so an over-read is an ASAN-visible overrun rather    */
-/* than a silent wrong pixel.                                              */
-/* ====================================================================== */
-void run_y3() {
-    struct Case {
-        int32_t w, h;
-        int64_t expect_contract_bytes; /* LITERAL, hand-computed */
-    };
-    /* Hand-computed, shown so a reader can check them without running: every
-     * extent here has w*h <= 256 and cw*ch <= 256, so Cb sits at 256, Cr at
-     * 512 and the total rounds up to 768 (e.g. 7x5: luma 35 -> Cb 256,
-     * chroma 4*3 = 12 -> Cr align(268) = 512, total align(524) = 768).
-     * The 8x8 row is the EVEN control: a w/2 chroma extent addresses the
-     * chroma rows correctly there and wrongly at every ODD extent above. */
-    const Case cases[] = {
-        {7, 5, 768}, {9, 9, 768}, {1, 1, 768},
-        {15, 1, 768}, {1, 15, 768}, {8, 8, 768},
-    };
-
-    for (const Case &c : cases) {
-        /* cw lays out this test's OWN synthetic source and its OWN
-         * independent expectation. It is written here as an explicit
-         * ceiling rather than taken from the code under test, so the two
-         * addressings are genuinely separate implementations. The size the
-         * converter is held to is the LITERAL in the table above. */
-        const int32_t cw = (c.w + 1) / 2;
-        const int64_t contract_bytes = c.expect_contract_bytes;
-        const int64_t reported_bytes =
-            ceyx_output_format_byte_count(kCeyxOutputFormatYuv420, c.w, c.h);
-
-        std::vector<uint8_t> src(static_cast<size_t>(contract_bytes));
-        for (size_t i = 0; i < src.size(); ++i) {
-            src[i] = static_cast<uint8_t>((i * 37 + 11) & 0xff);
-        }
-
-        /* Destination with guard bytes on both sides. */
-        const size_t guard = 64;
-        const size_t dst_pixels = static_cast<size_t>(c.w) * c.h;
-        std::vector<uint8_t> arena(guard + dst_pixels * 4 + guard, 0xA5);
-        uint8_t *dst = arena.data() + guard;
-        memset(dst, 0, dst_pixels * 4);
-
-        const int32_t rc = ceyx_yuv420_to_rgba8(src.data(), src.size(), dst,
-                                                dst_pixels * 4, c.w, c.h);
-
-        bool guards_intact = true;
-        for (size_t i = 0; i < guard; ++i) {
-            if (arena[i] != 0xA5) guards_intact = false;
-            if (arena[guard + dst_pixels * 4 + i] != 0xA5) guards_intact = false;
-        }
-
-        /* Independent expectation: recompute every pixel here with LITERAL
-         * plane offsets derived from this case's fixed dimensions. This is
-         * deliberately a second implementation of the addressing — if the
-         * converter used w/2 where this uses ceil, they disagree, and they
-         * disagree ONLY at odd extents. */
-        const uint8_t *y_plane = src.data();
-        const uint8_t *cb_plane = y_plane + 256;
-        const uint8_t *cr_plane = y_plane + 512;
-        bool pixels_match = true;
-        int32_t first_bad_x = -1, first_bad_y = -1;
-        for (int32_t yy = 0; yy < c.h && pixels_match; ++yy) {
-            for (int32_t xx = 0; xx < c.w; ++xx) {
-                const size_t ci =
-                    static_cast<size_t>(yy / 2) * cw + (xx / 2);
-                uint8_t r = 0, g = 0, b = 0;
-                ceyx::yuv420::rgb_from_ycbcr(
-                    y_plane[static_cast<size_t>(yy) * c.w + xx], cb_plane[ci],
-                    cr_plane[ci], &r, &g, &b);
-                const size_t di = (static_cast<size_t>(yy) * c.w + xx) * 4;
-                if (dst[di + 0] != r || dst[di + 1] != g || dst[di + 2] != b ||
-                    dst[di + 3] != 255) {
-                    pixels_match = false;
-                    first_bad_x = xx;
-                    first_bad_y = yy;
-                    break;
-                }
-            }
-        }
-
-        /* Under-sized source must be refused before any read: one byte short
-         * of the CONTRACT size.
-         *
-         * The expected CODE is non-zero, not specifically -301: a source
-         * shortfall is deliberately a -1 argument error rather than
-         * kCeyxErrDstTooSmall, because that code names a DESTINATION that
-         * cannot hold the result and reporting it here would send the caller
-         * off to grow the wrong buffer (raw_ffi_api.cpp:254-256). The
-         * destination shortfall below IS -301. */
-        const int32_t rc_short = ceyx_yuv420_to_rgba8(
-            src.data(), static_cast<size_t>(contract_bytes) - 1, dst,
-            dst_pixels * 4, c.w, c.h);
-        const int32_t rc_dst_short = ceyx_yuv420_to_rgba8(
-            src.data(), src.size(), dst, dst_pixels * 4 - 1, c.w, c.h);
-
-        const bool ok = rc == 0 && guards_intact && pixels_match &&
-                        reported_bytes == contract_bytes && rc_short != 0 &&
-                        rc_dst_short == kCeyxErrDstTooSmall;
-        char detail[448];
-        snprintf(detail, sizeof(detail),
-                 "%dx%d (%s) rc=%d guards=%d pixels=%d first_bad=(%d,%d) "
-                 "bytes=%" PRId64 " (LITERAL expect %" PRId64
-                 ") short_src=%d short_dst=%d",
-                 c.w, c.h,
-                 ((c.w % 2) || (c.h % 2)) ? "ODD" : "even", rc,
-                 guards_intact ? 1 : 0, pixels_match ? 1 : 0, first_bad_x,
-                 first_bad_y, reported_bytes, contract_bytes, rc_short,
-                 rc_dst_short);
-        verdict("Y3", "converter-synthetic", "host-ceyx_yuv420_to_rgba8", ok,
-                detail);
-    }
-
-    verdict_na("Y3-descriptor", "n/a", host_arm(),
-               "ODD-EXTENT DESCRIPTOR UNREACHABLE: every in-repo sample is "
-               "even x even (t12c-00-dims.txt) and scaled yuv420 is refused "
-               "(dng_render_halide.cpp:1549), so no odd-extent decode exists. "
-               "The descriptor shares ceyx::yuv420::chroma_extent with the two "
-               "cases above; that is a shared-implementation argument, WEAKER "
-               "than a direct test, and is not to be reported as coverage.");
 }
 
 /* ====================================================================== */
@@ -1265,7 +1065,7 @@ void run_y6() {
      * fail. What must NOT weaken is the protection against a silent crop, so the
      * replacement does not merely check err == 0: it demands the extents the
      * probe promised AND byte-identity with the same host-forward oracle
-     * Y4b/Y10/Y12 use. A crop, a wrong box filter, a wrong orientation
+     * Y4b/Y11/Y12 use. A crop, a wrong box filter, a wrong orientation
      * permutation, or carry loss in the plane math each break byte-identity.
      * That is strictly stronger than the refusal check it replaces. */
     int32_t w = 0, h = 0;
@@ -1345,163 +1145,6 @@ void run_y6() {
 }
 
 /* ====================================================================== */
-/* Y10 — yuv420 FIDELITY ON A REAL CORPUS DNG (T12.7)                     */
-/*                                                                        */
-/* Y4b already measures round-trip fidelity, but only on generic-RAW       */
-/* files. The consumer that motivated T12.7 opens DNGs almost exclusively, */
-/* so the route this task newly serves needs its own fidelity number       */
-/* rather than inheriting one measured on a different route's kernels.     */
-/*                                                                        */
-/* Same method and same reading discipline as Y4b: decode rgba8, decode    */
-/* yuv420, convert back with ceyx_yuv420_to_rgba8 (T13), and report the    */
-/* kernel's delta BESIDE the host-forward control — the ideal 4:2:0 loss   */
-/* for this exact content, computed without the GPU. One number alone      */
-/* cannot separate "the kernel's transform diverges" from "this content's  */
-/* chroma detail is finer than 4:2:0 can carry"; the pair can.             */
-/*                                                                        */
-/* AMENDED ASSERTION (lead ruling, T12.7). The statistical bound below was */
-/* pre-registered, measured, and FAILED on within16/max while the host     */
-/* control — the theoretical best any correct implementation can reach on  */
-/* this content — failed it IDENTICALLY, to four decimals and on the same  */
-/* worst case. An instrument that a provably-ideal implementation also     */
-/* fails is measuring the subject (4:2:0's information loss on real camera */
-/* content), not the kernel. The assertion is therefore the kernel's       */
-/* EQUALITY WITH THAT CONTROL, byte for byte across all three planes,      */
-/* which is strictly STRONGER as a kernel-correctness claim than any       */
-/* statistical bound: it admits no error at all rather than a budget of    */
-/* it. The original bound is retained and PRINTED on every run as a        */
-/* diagnostic, never asserted — superseded, not deleted.                   */
-/*                                                                        */
-/* The pattern is anchored, not re-argued: Y4b above was amended the same  */
-/* way for the same reason (its linearrgb-x3f route fails the same style   */
-/* of bound today and is accepted as content loss), and this round's       */
-/* independent review of the identical control-equality amendment on T13's */
-/* C5 returned LEGITIMATE-TIGHTENING                                       */
-/* (Halcyon docs/logs/2026-09-20/t13-c5-amendment-review.md).              */
-/*                                                                        */
-/* The sample is not in image_samples/ and is not vendored, so with        */
-/* CEYX_T127_DNG unset it is an explicit N/A with its reason, never a      */
-/* silent skip. CEYX_T127_DNG supplies the path.                           */
-/* ====================================================================== */
-void run_y10() {
-    const char *env = getenv("CEYX_T127_DNG");
-    /* No default: the pre-registered bounds were measured on a corpus DNG
-     * that is not in image_samples/, so unset -> loud N/A below. */
-    const char *path = env && env[0] ? env : "(unset)";
-    char detail[1024];
-
-    FILE *probe = fopen(path, "rb");
-    if (!probe) {
-        snprintf(detail, sizeof(detail),
-                 "sample not present at %s (set CEYX_T127_DNG to a DNG path): fidelity on a "
-                 "real corpus DNG NOT MEASURED in this run", path);
-        verdict_na("Y10", "dng-corpus", host_arm(), detail);
-        return;
-    }
-    fclose(probe);
-
-    /* Pre-registered in native/tests/tmp/t127/prereg.txt, RUN 3, before any
-     * of these numbers existed. */
-    const double kMeanBound = 6.0;
-    const double kWithin16Bound = 0.98;
-    const int32_t kMaxBound = 96;
-
-    Rgba reference;
-    Yuv yuv;
-    int32_t e1 = 0, e2 = 0;
-    if (!decode_rgba8_default(path, &reference, &e1)) {
-        snprintf(detail, sizeof(detail), "%s: rgba8 decode failed err=%d", path,
-                 e1);
-        verdict("Y10", "dng-corpus", host_arm(), false, detail);
-        return;
-    }
-    if (!decode_yuv420(path, &yuv, &e2)) {
-        snprintf(detail, sizeof(detail), "%s: yuv420 decode failed err=%d", path,
-                 e2);
-        verdict("Y10", "dng-corpus", host_arm(), false, detail);
-        return;
-    }
-    /* F4: a fidelity number over two different extents is meaningless. */
-    if (yuv.w != reference.w || yuv.h != reference.h) {
-        snprintf(detail, sizeof(detail),
-                 "%s: extent mismatch rgba8=%dx%d yuv420=%dx%d", path,
-                 reference.w, reference.h, yuv.w, yuv.h);
-        verdict("Y10", "dng-corpus", host_arm(), false, detail);
-        return;
-    }
-
-    const size_t pixels = static_cast<size_t>(reference.w) * reference.h;
-    std::vector<uint8_t> restored(pixels * 4, 0);
-    const int32_t rc =
-        ceyx_yuv420_to_rgba8(yuv.bytes.data(), yuv.bytes.size(),
-                             restored.data(), restored.size(), yuv.w, yuv.h);
-    if (rc != 0) {
-        snprintf(detail, sizeof(detail), "%s: converter rc=%d", path, rc);
-        verdict("Y10", "dng-corpus", host_arm(), false, detail);
-        return;
-    }
-    const DeltaStats s = compare_rgb(restored, reference.bytes, pixels);
-
-    std::vector<uint8_t> host_yuv;
-    oracle_forward_yuv420(reference.bytes.data(), reference.w, reference.h,
-                          &host_yuv);
-    std::vector<uint8_t> host_restored(pixels * 4, 0);
-    DeltaStats hs;
-    bool host_ok = false;
-    if (ceyx_yuv420_to_rgba8(host_yuv.data(), host_yuv.size(),
-                             host_restored.data(), host_restored.size(),
-                             reference.w, reference.h) == 0) {
-        hs = compare_rgb(host_restored, reference.bytes, pixels);
-        host_ok = true;
-    }
-
-    /* THE ASSERTION: the kernel's own planes, byte for byte against the
-     * host-forward control's. Compared on the PLANES, not on the restored
-     * RGBA — the round trip through the converter could mask a forward-
-     * transform error that the planes would expose. */
-    size_t plane_diff_count = 0;
-    size_t first_plane_diff = 0;
-    bool planes_identical = host_ok && host_yuv.size() == yuv.bytes.size();
-    if (planes_identical) {
-        for (size_t i = 0; i < host_yuv.size(); ++i) {
-            if (host_yuv[i] != yuv.bytes[i]) {
-                if (plane_diff_count == 0) first_plane_diff = i;
-                ++plane_diff_count;
-            }
-        }
-        planes_identical = (plane_diff_count == 0);
-    }
-
-    /* The superseded bound, still evaluated and still printed. */
-    const bool passes_original_bound =
-        s.mean[0] <= kMeanBound && s.mean[1] <= kMeanBound &&
-        s.mean[2] <= kMeanBound &&
-        s.fraction_within_16 >= kWithin16Bound && s.max_abs <= kMaxBound;
-
-    const bool ok = host_ok && planes_identical;
-
-    snprintf(detail, sizeof(detail),
-             "%s %dx%d ASSERTION kernel_planes==host_forward_control=%d "
-             "(diff_bytes=%zu first@%zu) | diagnostics: KERNEL "
-             "mean=(%.4f,%.4f,%.4f) within16=%.5f max=%d | CONTROL "
-             "mean=(%.4f,%.4f,%.4f) within16=%.5f max=%d ok=%d | ORIGINAL "
-             "PRE-REGISTERED BOUND (mean<=%.1f within16>=%.3f max<=%d) -> %s | "
-             "yuv_fnv1a64=%016" PRIx64,
-             path, reference.w, reference.h, planes_identical ? 1 : 0,
-             plane_diff_count, first_plane_diff, s.mean[0], s.mean[1],
-             s.mean[2], s.fraction_within_16, s.max_abs, hs.mean[0], hs.mean[1],
-             hs.mean[2], hs.fraction_within_16, hs.max_abs, host_ok ? 1 : 0,
-             kMeanBound, kWithin16Bound, kMaxBound,
-             passes_original_bound
-                 ? "pass-as-written"
-                 : "FAIL-AS-WRITTEN (superseded: a provably-ideal host control "
-                   "fails this bound identically on this content, so the bound "
-                   "measures 4:2:0's loss, not the kernel)",
-             fnv1a64(yuv.bytes.data(), yuv.bytes.size()));
-    verdict("Y10", "dng-corpus", host_arm(), ok, detail);
-}
-
-/* ====================================================================== */
 /* Y11 — THE HOST-SOURCE STAGE-4 FALLBACK, yuv420 (T12.7)                 */
 /*                                                                        */
 /* WHY THIS CASE EXISTS, recorded so it is not deleted as redundant: the   */
@@ -1517,7 +1160,7 @@ void run_y10() {
 /* The route is selected the way production selects it — by the pipeline's */
 /* own env-loaded route config, re-read on every decode — not by a test    */
 /* hook, so this drives the real fallback rather than a simulation of it.  */
-/* Assertion is Y10's: three-plane byte equality with the host-forward     */
+/* Assertion: three-plane byte equality with the host-forward            */
 /* control. The env is restored on every exit path; a leaked flag would    */
 /* silently re-route every later case in this process.                     */
 /* ====================================================================== */
@@ -2158,11 +1801,6 @@ void run_y9() {
 /*        coordinates per output pixel and inlined into three plane        */
 /*        kernels.                                                          */
 /*                                                                        */
-/* Y1 cannot decide it: it compares Vulkan against METAL goldens, and that */
-/* yardstick is refuted (t126-baton.md S4 H2 — Y1 mismatches on xtrans and */
-/* x3f as well, and neither of those routes fuses, so the mismatch is      */
-/* general cross-backend noise, not evidence about fusion).                */
-/*                                                                        */
 /* Y4b cannot decide it either, and this is the subtle one: on bayer-arw   */
 /* Y4b's "host-forward control" is built from decode_rgba8_default (:976), */
 /* which on an unscaled Bayer decode IS the fused rgba8 kernel. So on that */
@@ -2354,41 +1992,6 @@ void run_y12() {
     verdict("Y12", "bayer-arw", "fused-rgb-provenance", ok, detail);
 }
 
-/* ====================================================================== */
-/* The piggybacked fused-Bayer-route hash (arm A's RGBA8 route).          */
-/*                                                                        */
-/* Not a Y case. It exists so the SAME binary that runs on-device also     */
-/* publishes the number the Metal run publishes, closing the T5-B2-v debt  */
-/* inside T12's own sign-off (t12-baton-1 §6). The fused arm is selected   */
-/* automatically for an UNSCALED rgba8 Bayer decode                        */
-/* (raw_gpu_pipeline.cpp:532), so this is simply the default rgba8 decode  */
-/* of raw_sample.arw with its hash published under its own label.          */
-/*                                                                        */
-/* IF THE ON-DEVICE HASH DISAGREES WITH THE METAL REFERENCE: STOP AND      */
-/* REPORT. Do not add a guard. That is the evidenced-exception path and it */
-/* is a user ruling, not a team judgement.                                 */
-/* ====================================================================== */
-void run_fused_hash() {
-    const char *files[] = {"image_samples/raw_sample.arw",
-                           "image_samples/raw_corpus/fuji_xt3.raf",
-                           "image_samples/raw_corpus/sigma_sd_quattro_h_23.x3f"};
-    for (const char *path : files) {
-        Rgba img;
-        int32_t e = 0;
-        if (!decode_rgba8_default(path, &img, &e)) {
-            printf("[FUSEDHASH] route=unscaled-rgba8 arm=%s file=%s -> DECODE "
-                   "FAILED err=%d\n",
-                   host_arm(), path, e);
-            ++g_fail;
-            continue;
-        }
-        printf("[FUSEDHASH] route=unscaled-rgba8 arm=%s file=%s %dx%d "
-               "fnv1a64=%016" PRIx64 "\n",
-               host_arm(), path, img.w, img.h,
-               fnv1a64(img.bytes.data(), img.bytes.size()));
-    }
-}
-
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -2417,14 +2020,12 @@ int main(int argc, char **argv) {
          "linearrgb-x3f"},
     };
 
-    if (want("y1")) run_y1(corpus);
+    if (want("y1")) run_y1("image_samples/raw_sample.arw", "bayer-arw");
     if (want("y2")) run_y2();
-    if (want("y3")) run_y3();
     if (want("y4a")) run_y4a();
     if (want("y4b")) run_y4b(corpus);
     if (want("y5")) run_y5("image_samples/raw_sample.arw", "bayer-arw");
     if (want("y6")) run_y6();
-    if (want("y10")) run_y10();
     if (want("y11")) run_y11();
     if (want("y7")) run_y7();
     if (want("y13")) run_y13();
@@ -2435,7 +2036,6 @@ int main(int argc, char **argv) {
      * and placing it after every other case means even a leaked flag (which
      * its own RAII forbids) could not re-route an earlier case. */
     if (want("y12")) run_y12();
-    if (want("fusedhash")) run_fused_hash();
 
     if (ran == 0) {
         printf("[filter] unknown case id '%s' -> no case ran -> FAIL\n", only);

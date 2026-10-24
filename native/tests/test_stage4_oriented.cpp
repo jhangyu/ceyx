@@ -15,7 +15,7 @@
  *   1. full-resolution real DNG decode           kernel=full-resolution Stage4
  *   2. 8x4 synthetic sub-tile (sub-16 case)       kernel=full-resolution Stage4
  *   3. 33x17 synthetic non-tile-aligned           kernel=full-resolution Stage4
- *   4. thumbnail-sized real decode (sub-tile out) kernel=scaled Stage4
+ *   4. 1024x768 crop of the real decode -> 8x6   kernel=scaled Stage4
  *      -- this is also the scale-then-orient ordering gate: the reference is
  *      literally the scaled kernel at orientation=1 followed by
  *      ceyx_orient_rgba(o), so a mismatch here means the box average is not
@@ -89,6 +89,10 @@ using std::cerr;
 using std::cout;
 using std::string;
 using std::vector;
+
+// Source extent of the "thumb" case: a centred crop of the real decode.
+constexpr int kThumbSourceWidth = 1024;
+constexpr int kThumbSourceHeight = 768;
 
 namespace {
 
@@ -642,13 +646,24 @@ int main(int argc, char** argv) {
         thumb.label = "thumb";
         thumb.kernel_name = kScaledKernelName;
         thumb.scaled = true;
-        thumb.src_w = static_cast<int>(real_w);
-        thumb.src_h = static_cast<int>(real_h);
+        // Source = a centred crop of the real Stage3 pixels: the box-down cost
+        // grows with the source area, and a crop keeps real image content.
+        thumb.src_w = std::min(kThumbSourceWidth, static_cast<int>(real_w));
+        thumb.src_h = std::min(kThumbSourceHeight, static_cast<int>(real_h));
         thumb.src_p = 3;
         // Sub-tile scaled output size (scale-then-orient ordering gate).
         thumb.dst_w = 8;
         thumb.dst_h = 6;
-        thumb.data = real_stage3;
+        const size_t left = (real_w - static_cast<uint32_t>(thumb.src_w)) / 2;
+        const size_t top = (real_h - static_cast<uint32_t>(thumb.src_h)) / 2;
+        const size_t row_samples = static_cast<size_t>(thumb.src_w) * 3;
+        thumb.data.resize(row_samples * static_cast<size_t>(thumb.src_h));
+        for (int y = 0; y < thumb.src_h; ++y) {
+            const uint16_t* row = real_stage3.data() +
+                ((top + static_cast<size_t>(y)) * real_w + left) * 3;
+            std::copy(row, row + row_samples,
+                      thumb.data.begin() + static_cast<ptrdiff_t>(row_samples * static_cast<size_t>(y)));
+        }
         cases.push_back(std::move(thumb));
     }
 

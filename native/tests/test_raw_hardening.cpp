@@ -12,14 +12,9 @@
 // bayer2x2. Hard-coding the plan's path would silently downgrade the
 // cancellation and GPU-mandatory criteria to SKIPs.
 //
-// The three malformed fixtures live at
-// image_samples/raw_corpus/<basename of that sample>.{trunc,pitch,cfa}.raw and
-// are produced by scripts/tmp/r7_t13_gen_fixtures.py, which applies exactly the
-// transforms of tests/verify_raw_corpus.py --generate-malformed but anchors
-// them to the GENERIC Bayer sample: the stock helper picks the first present
-// bayer2x2 entry, which here is the DNG one (frontend_only route), and fixtures
-// derived from that would exercise the Adobe DNG SDK path instead of the LibRaw
-// path this test is hardening.
+// The two malformed fixtures are the manifest entries malformed_truncated
+// and malformed_cfa (generated from raw_sample.arw, a LibRaw
+// route sample, by tests/verify_raw_corpus.py --generate-malformed).
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -166,22 +161,25 @@ int test_raw_hardening_main(int argc, char** argv) {
         expectCleanFailure("random_512_bytes", rnd.c_str());
     }
 
-    // 3. Generated malformed fixtures, derived from the resolved Bayer sample.
+    // 3. Generated malformed fixtures, taken from their manifest entries (the
+    // same paths the corpus check verifies by sha256). A missing fixture is a
+    // failure: these are security cases and must never turn into a skip.
     {
-        const size_t slash = bayer.find_last_of('/');
-        const std::string base = bayer.empty() ? std::string()
-            : std::string("image_samples/raw_corpus/") +
-              (slash == std::string::npos ? bayer : bayer.substr(slash + 1));
-        const char* suffixes[][2] = {
-            {"truncated_60pct", ".trunc.raw"},
-            {"patched_pitch",   ".pitch.raw"},
-            {"zeroed_cfa",      ".cfa.raw"},
+        const char* fixtures[][2] = {
+            {"truncated_60pct", "malformed_truncated"},
+            {"zeroed_cfa",      "malformed_cfa"},
         };
-        for (const auto& kase : suffixes) {
-            const std::string path = base.empty() ? std::string()
-                                                  : base + kase[1];
+        const std::vector<raw_test_support::RawManifestSample> samples =
+            raw_test_support::loadRawManifest(manifest);
+        for (const auto& kase : fixtures) {
+            std::string path;
+            for (const raw_test_support::RawManifestSample& sample : samples) {
+                if (sample.id == kase[1]) path = sample.path;
+            }
             if (path.empty() || !fileExists(path)) {
-                test_report::reportSkip("RawHardening", kase[0], "missing-fixture");
+                const std::string detail = std::string("manifest id ") + kase[1] +
+                    " expected an existing file, got path '" + path + "'";
+                report(kase[0], false, detail.c_str());
                 continue;
             }
             expectCleanFailure(kase[0], path.c_str());

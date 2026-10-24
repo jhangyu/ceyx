@@ -14,7 +14,7 @@
 namespace raw_test_support {
 
 struct RawManifestSample {
-    std::string id, path, expect_route, expect_backend, expect_error, expect_layout;
+    std::string id, path, expect_route, expect_backend, expect_error, expect_layout, camera;
 };
 
 inline std::string manifestField(const std::string& object, const char* key) {
@@ -41,7 +41,8 @@ inline std::vector<RawManifestSample> loadRawManifest(const char* path) {
                                  manifestField(object, "expect_route"),
                                  manifestField(object, "expect_backend"),
                                  manifestField(object, "expect_error"),
-                                 manifestField(object, "expect_layout")};
+                                 manifestField(object, "expect_layout"),
+                                 manifestField(object, "camera")};
         if (!sample.id.empty() && !sample.path.empty()) out.push_back(sample);
         position = end + 1;
     }

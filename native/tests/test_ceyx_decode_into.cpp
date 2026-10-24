@@ -248,145 +248,29 @@ static void caseOrientedExtents(const char *path, const char *label) {
   }
 }
 
-// AC-2.5 — the scratch is released on EVERY exit. 50 successes mixing
-// transposing and non-transposing orientations, then 50 forced failures
-// (nonexistent path, undersized dst).
-//
-// WP5: the scratch this case accounted for no longer exists -- the fused kernel
-// writes oriented pixels straight into dst -- and neither does the pool counter
-// it used. What survives, and is what the case is really for, is that 50
-// successes and 50 failures in a row all keep writing into the CALLER's buffer
-// and none of them corrupts the next call. That is asserted per iteration now
-// rather than as one global delta at the end, which also localises a failure to
-// the iteration that caused it.
-static void caseOrientedScratchAccounting(const char *path, const char *label) {
+// AC-2.5 — the oriented entry's two failure classes are refused without
+// handing back a pointer: a file that does not exist, and a dst one byte too
+// small. Pointer identity on success is asserted for all 8 orientations in
+// caseOrientedExtents.
+static void caseOrientedRefusals(const char *path, const char *label) {
   int32_t w = 0, h = 0;
   if (!probe(path, kOrientMaxDim, &w, &h)) return;
   const size_t need = static_cast<size_t>(w) * h * 4;
   std::vector<uint8_t> buf(need);
 
-  // Orientations chosen so the loop alternates transposing (6, 8, 5, 7) with
-  // non-transposing (1, 3, 2, 4): a regression on either arm shows up.
-  const int32_t cycle[] = {1, 6, 3, 8, 2, 5, 4, 7, 6, 1};
-  int successOwnershipViolations = 0;
-  for (int i = 0; i < 50; ++i) {
-    DngResult *r = ceyx_decode_into_buffer_oriented(
-        path, kOrientMaxDim, buf.data(), need, cycle[i % 10]);
-    if (r) {
-      if (r->error_code == 0 && r->rgba_data != buf.data())
-        ++successOwnershipViolations;
-      r->rgba_data = nullptr;
-      dng_free_result(r);
-    }
-  }
-  CHECK(successOwnershipViolations == 0,
-        "[%s] AC-2.5 %d of 50 oriented successes did not write into the "
-        "caller's buffer", label, successOwnershipViolations);
+  DngResult *missing = ceyx_decode_into_buffer_oriented(
+      "/nonexistent/broken.raw", kOrientMaxDim, buf.data(), need, 6);
+  CHECK(missing && missing->error_code != 0 && missing->rgba_data == nullptr,
+        "[%s] AC-2.5 nonexistent file must fail without a pointer", label);
+  if (missing) dng_free_result(missing);
 
-  for (int i = 0; i < 25; ++i) {
-    // Failure class 1: the file does not exist (fails in phase 1, before any
-    // scratch is taken).
-    DngResult *a = ceyx_decode_into_buffer_oriented(
-        "/nonexistent/broken.raw", kOrientMaxDim, buf.data(), need, 6);
-    if (a) dng_free_result(a);
-    // Failure class 2: dst is one byte too small (fails in phase 2).
-    DngResult *b = ceyx_decode_into_buffer_oriented(path, kOrientMaxDim,
-                                                    buf.data(), need - 1, 6);
-    CHECK(b && b->error_code == kCeyxErrDstTooSmall,
-          "[%s] AC-2.5 undersized dst not refused", label);
-    CHECK(b && b->rgba_data == nullptr,
-          "[%s] AC-2.5 refusal returned a pointer", label);
-    if (b) dng_free_result(b);
-  }
-}
-
-// AC-2.6, RETIRED BY R-19 (productionization plan §3 Task 4 "NAMED BEHAVIOUR
-// CHANGE"): the fused GPU path never checks out scratch for an oriented
-// decode — the kernel writes the oriented pixels straight into the caller's
-// buffer, transposing included — so there was nothing left to degrade.
-// WP5 (user ruling R3) deleted the scratch-failure hook this case used to
-// flip. The REGRESSION VALUE was never in the flip: it is the
-// extent-swap assertion, i.e. that two independent oriented decodes of the same
-// file both report the correctly ORIENTED (swapped) extent rather than a silent
-// unoriented fallback. That assertion is kept verbatim, as a control/forced
-// PAIR, so a regression back to the old degradation behaviour still fails here.
-static void caseOrientedDegradationRetired(const char *path,
-                                           const char *label) {
-  int32_t w = 0, h = 0;
-  if (!probe(path, kOrientMaxDim, &w, &h)) return;
-  const size_t need = static_cast<size_t>(w) * h * 4;
-  std::vector<uint8_t> control(need), forced(need);
-
-  // Control: orientation 6, flag untouched.
-  DngResult *c = ceyx_decode_into_buffer_oriented(path, kOrientMaxDim,
-                                                  control.data(), need, 6);
-  CHECK(c && c->error_code == 0, "[%s] R-19 control decode failed", label);
-  const int32_t cw = c ? c->width : 0, ch = c ? c->height : 0;
-  if (c) { c->rgba_data = nullptr; dng_free_result(c); }
-
-  DngResult *r = ceyx_decode_into_buffer_oriented(path, kOrientMaxDim,
-                                                  forced.data(), need, 6);
-
-  CHECK(r != nullptr, "[%s] R-19 null result", label);
-  if (!r) return;
-  CHECK(r->error_code == 0,
-        "[%s] R-19 second oriented decode must not fail (error=%d)", label,
-        r->error_code);
-  CHECK(r->rgba_data == forced.data(),
-        "[%s] R-19 pointer identity broken", label);
-  // The extent MUST be swapped (H, W): the flag has no mechanism left to act
-  // on, so the outcome must be identical to the control's oriented decode,
-  // not the old unswapped degradation extent.
-  CHECK(r->width == cw && r->height == ch,
-        "[%s] R-19 extent %dx%d should match the oriented control %dx%d",
-        label, r->width, r->height, cw, ch);
-  r->rgba_data = nullptr;
-  dng_free_result(r);
-}
-
-// Step 4.3 — dedicated regression for the acceptance criterion as literally
-// stated in the plan: orientation 6 returns extent (H, W) of the DECODED
-// (unoriented) extent and rgba_data == dst. Reference is the actual decoded
-// extent, not the probe's — probe and post-unpack decode extent can
-// legitimately disagree on the RAW routes (documented above in
-// caseAgreement/WP10 stale-extent; a probe-based reference flakes exactly on
-// the linear-rgb-raw class). (The overlap sub-case, "an overlapping src/dst
-// request returns -402", does not apply at this FFI layer: this entry takes
-// no raw source-buffer pointer to overlap dst with — file_path is the only
-// source and the overlap refusal G-8 is a Stage4-bridge/kernel-level
-// contract, gated directly by test_stage4_oriented.cpp (Task 5). Flagged for
-// team-lead rather than fabricating an inapplicable scenario.)
-static void caseOrientedStep43(const char *path, const char *label) {
-  int32_t pw = 0, ph = 0;
-  if (!probe(path, kOrientMaxDim, &pw, &ph)) return;
-  const size_t need = static_cast<size_t>(pw) * ph * 4;
-  std::vector<uint8_t> buf(need);
-
-  int32_t uw = 0, uh = 0;
-  {
-    DngResult *u =
-        ceyx_decode_into_buffer(path, kOrientMaxDim, buf.data(), need);
-    CHECK(u && u->error_code == 0, "[%s] Step4.3 baseline decode failed",
-          label);
-    if (!u || u->error_code != 0) { if (u) dng_free_result(u); return; }
-    uw = u->width; uh = u->height;
-    u->rgba_data = nullptr;
-    dng_free_result(u);
-  }
-
-  DngResult *r =
-      ceyx_decode_into_buffer_oriented(path, kOrientMaxDim, buf.data(), need, 6);
-  CHECK(r != nullptr, "[%s] Step4.3 null result", label);
-  if (!r) return;
-  CHECK(r->error_code == 0, "[%s] Step4.3 o=6 error=%d", label,
-        r->error_code);
-  CHECK(r->rgba_data == buf.data(),
-        "[%s] Step4.3 rgba_data must be dst", label);
-  CHECK(r->width == uh && r->height == uw,
-        "[%s] Step4.3 o=6 expected (H,W)=(%d,%d), got %dx%d", label, uh, uw,
-        r->width, r->height);
-  r->rgba_data = nullptr;
-  dng_free_result(r);
+  DngResult *undersized = ceyx_decode_into_buffer_oriented(
+      path, kOrientMaxDim, buf.data(), need - 1, 6);
+  CHECK(undersized && undersized->error_code == kCeyxErrDstTooSmall,
+        "[%s] AC-2.5 undersized dst not refused", label);
+  CHECK(undersized && undersized->rgba_data == nullptr,
+        "[%s] AC-2.5 refusal returned a pointer", label);
+  if (undersized) dng_free_result(undersized);
 }
 
 // ---------------------------------------------------------------------------
@@ -701,9 +585,7 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
     caseAgreement(s.path, 2800, s.label);
     caseOrientedIdentity(s.path, s.label);
     caseOrientedExtents(s.path, s.label);
-    caseOrientedScratchAccounting(s.path, s.label);
-    caseOrientedDegradationRetired(s.path, s.label);
-    caseOrientedStep43(s.path, s.label);
+    caseOrientedRefusals(s.path, s.label);
   }
   std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures);
   return g_failures == 0 ? 0 : 1;

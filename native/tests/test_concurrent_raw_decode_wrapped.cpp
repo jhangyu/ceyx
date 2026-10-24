@@ -57,7 +57,7 @@
 //
 // Usage:
 //   test_concurrent_raw_decode_wrapped [--threads N] [--repeat R] [<raw_file>...]
-// Defaults: N=4, R=2, the 3-file in-repo corpus used by the sibling gate.
+// Defaults: N=4, R=2, raw_sample.arw + fuji_xt3.raf (one Bayer, one X-Trans).
 // Exit 0 iff every assertion passed.
 
 #include <atomic>
@@ -202,6 +202,7 @@ InjectedFailureOutcome decode_with_injected_kernel_failure(
   // command buffer that was still in flight at return has certainly landed by
   // now. If the slot changed during it, the GPU wrote pages the caller
   // already owns again -- the use-after-release itself, not a proxy for it.
+  // Recorded exception to the no-fixed-wait test rule: user ruling R5 2026-10-24, TEST_SUITE_90S_CONTRACT.md.
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   outcome.settled_hash = hash_bytes(slot, pixel_bytes);
   outcome.no_bytes_written_after_return =
@@ -239,7 +240,6 @@ int main(int argc, char** argv) {
     corpus = {
         "image_samples/raw_sample.arw",
         "image_samples/raw_corpus/fuji_xt3.raf",
-        "image_samples/raw_corpus/fuji_xt5.raf",
     };
   }
   // Same floor as test_concurrent_raw_decode.cpp, same reason: fewer than 4

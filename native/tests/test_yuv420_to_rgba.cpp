@@ -24,7 +24,7 @@
  *
  * CWD: run from the REPO ROOT; C5's sample paths are relative.
  * Optional argv[1]: a RAW/still file for C5 arm A. When absent the test
- * auto-probes a short list under image_samples/raw_corpus and, failing that,
+ * auto-probes a short list of image_samples files and, failing that,
  * reports C5 arm A as N/A with the reason — never as a pass.
  * ========================================================================= */
 
@@ -566,6 +566,7 @@ static bool file_exists(const char *p) {
 
 static void case_c5(const char *explicit_path) {
     static const char *kCandidates[] = {
+        "image_samples/raw_sample.arw",
         "image_samples/raw_corpus/nikon_z8_he.nef",
         "image_samples/raw_corpus/fuji_xt5.raf",
         "image_samples/raw_corpus/fuji_xt3.raf",

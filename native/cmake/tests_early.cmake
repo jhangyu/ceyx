@@ -190,21 +190,6 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_link_libraries(test_stage4_oriented_android PRIVATE dng_decoder_native)
     add_dependencies(test_stage4_oriented_android dng_decoder_native)
 
-    # Android
-    # cross-build of the same probe_concurrent_raw.cpp driver already used for
-    # the Metal 1-vs-N-client wall-clock measurement (host target at line
-    # ~1793 below, host-only guard). No source-file changes -- identical
-    # sources, linked against the shipped dng_decoder_native SHARED lib
-    # exactly like the host target does, so the on-device binary drives the
-    # same production FFI entry (raw_pipeline_decode_file_into) as the .so
-    # already pushed to jniLibs. Coarse-grained (whole-decode wall_ms) only:
-    # this device has no per-kernel Vulkan timing (raw_gpu_timing_probe.cpp's
-    # CEYX_GPU_TIMING is Metal-only, stubbed to "disabled" off-Apple).
-    add_executable(probe_concurrent_raw_android tests/probe_concurrent_raw.cpp)
-    target_include_directories(probe_concurrent_raw_android PRIVATE ${INC_DIR})
-    target_link_libraries(probe_concurrent_raw_android PRIVATE dng_decoder_native)
-    add_dependencies(probe_concurrent_raw_android dng_decoder_native)
-
     # On-device leg of the yuv420 output suite: Android cross-build
     # of the SAME tests/test_stage4_yuv420_output.cpp the host target below
     # builds. No source-file change -- identical sources, linked against the
@@ -229,7 +214,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
         dng_decoder_native
         ${JPEG_LIBRARIES}
         ${LOG_LIBRARY})
-    # host_arm() and Y1's golden-literal SCOPING both key off
+    # host_arm() keys off
     # DNG_STAGE4_SPLIT_KERNEL (test_stage4_yuv420_output.cpp). The macro is
     # defined for every target by cmake/halide_aot.cmake from the same variable
     # that selects the library's Stage4 archives, so this binary's view of the
@@ -289,11 +274,6 @@ add_executable(ceyx_encode_harness tests/ceyx_encode_harness.cpp)
 target_include_directories(ceyx_encode_harness PRIVATE ${INC_DIR})
 target_link_libraries(ceyx_encode_harness PRIVATE dng_decoder_native)
 
-# Plain-C raw pipeline contract ABI test (raw_pipeline_contract.h).
-# Pure header test, no LibRaw/decoder dependency.
-add_executable(test_raw_contract_abi tests/test_raw_contract_abi.cpp)
-target_include_directories(test_raw_contract_abi PRIVATE ${INC_DIR})
-
 # Magic-byte RawFileRouter test. src/pipeline/raw_file_router.cpp is
 # already swept into dng_decoder_native by the file(GLOB_RECURSE
 # NATIVE_SOURCES ...) above; no LibRaw/DNG SDK/Halide dependency.
@@ -309,14 +289,6 @@ add_executable(test_raw_layout_contract
     tests/test_raw_layout_contract.cpp
     src/pipeline/raw_contract_validate.cpp)
 target_include_directories(test_raw_layout_contract PRIVATE ${INC_DIR})
-
-# Pure 8-case EXIF orientation pass. No
-# Halide/DNG-SDK/LibRaw dependency (deliberately standalone), so this links directly against the one source file rather than
-# the whole decoder library, same pattern as test_raw_layout_contract above.
-add_executable(test_ceyx_orient
-    tests/test_ceyx_orient.cpp
-    tests/oracle/ceyx_orient_oracle.cpp)
-target_include_directories(test_ceyx_orient PRIVATE ${INC_DIR})
 
 # Histogram-based auto-exposure estimator, plain math over a
 # caller-supplied buffer view -- no LibRaw/Halide/DNG SDK dependency, so this

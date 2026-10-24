@@ -14,7 +14,6 @@
 // Exit 0 iff every decode succeeded AND every pool is fully checked in.
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -459,9 +458,7 @@ int main(int argc, char **argv) {
   const size_t total = files.size() * static_cast<size_t>(repeat);
   std::vector<std::thread> pool;
   for (int t = 0; t < threads; ++t) {
-    pool.emplace_back([&, t]() {
-      // Per-thread start jitter so the threads do not march in lockstep.
-      std::this_thread::sleep_for(std::chrono::microseconds(t * 137));
+    pool.emplace_back([&]() {
       for (;;) {
         const size_t slot = next.fetch_add(1);
         if (slot >= total) return;

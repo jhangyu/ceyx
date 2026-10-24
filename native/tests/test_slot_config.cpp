@@ -26,9 +26,10 @@
 // Output contract: one `[slotcfg] PASS|FAIL <name>` line per check, then
 // either `[slotcfg] ALL PASS` (exit 0) or `[slotcfg] FAILURES=<n>` (exit 1).
 
-#include <atomic>
+#include <condition_variable>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -49,33 +50,51 @@ void check(bool ok, const char *what, long long got, long long want) {
   }
 }
 
-// Runs `threads` acquirers against `pool`, each briefly holding a slot, and
-// returns the maximum number observed holding one SIMULTANEOUSLY.
+// Runs `threads` acquirers against `pool`, one acquire each, and returns the
+// maximum number observed holding a slot SIMULTANEOUSLY.
 //
 // The counter is maintained by the ACQUIRERS, not by the pool. A counter the
 // pool keeps against its own free list cannot falsify the pool — it is bounded
 // by construction — so it could never catch the pool handing one context to
 // two callers. This one can.
-size_t observedPeak(DecodeSlotPool &pool, size_t threads, int iterations) {
-  std::atomic<size_t> live{0};
-  std::atomic<size_t> peak{0};
+//
+// Holders keep their slot until `expected_bound` acquirers hold one at once
+// (a state signal, not a timed hold), so the bound is REACHED deterministically
+// whenever the pool admits it. kUnderAdmissionDeadline is only a fail-fast
+// ceiling: a pool that admits fewer than the bound would otherwise hang the
+// test; it then returns a peak below the bound and the caller's check fails.
+constexpr std::chrono::seconds kUnderAdmissionDeadline{10};
+
+size_t observedPeak(DecodeSlotPool &pool, size_t threads, size_t expected_bound) {
+  std::mutex mutex;
+  std::condition_variable bound_reached_signal;
+  size_t live = 0;
+  size_t peak = 0;
+  bool bound_reached = false;
   std::vector<std::thread> workers;
   workers.reserve(threads);
   for (size_t t = 0; t < threads; ++t) {
-    workers.emplace_back([&pool, &live, &peak, iterations]() {
-      for (int i = 0; i < iterations; ++i) {
-        DecodeSlotPool::Slot slot = pool.acquire();
-        const size_t now = live.fetch_add(1) + 1;
-        size_t observed = peak.load();
-        while (now > observed && !peak.compare_exchange_weak(observed, now)) {
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        live.fetch_sub(1);
+    workers.emplace_back([&]() {
+      DecodeSlotPool::Slot slot = pool.acquire();
+      std::unique_lock<std::mutex> lock(mutex);
+      ++live;
+      if (live > peak) peak = live;
+      if (live >= expected_bound) {
+        bound_reached = true;
+        bound_reached_signal.notify_all();
       }
+      if (!bound_reached_signal.wait_for(lock, kUnderAdmissionDeadline,
+                                         [&] { return bound_reached; })) {
+        std::printf("[slotcfg] under-admission: %zu holders, bound %zu not reached\n",
+                    live, expected_bound);
+        bound_reached = true;
+        bound_reached_signal.notify_all();
+      }
+      --live;
     });
   }
   for (auto &w : workers) w.join();
-  return peak.load();
+  return peak;
 }
 
 // A small arena keeps this test's own footprint trivial. Arena size is
@@ -156,7 +175,7 @@ int main() {
 
   // ---- (c) the configured value is the bound acquirers observe -----------
   pool.resize(3);
-  const size_t peak3 = observedPeak(pool, 5, 10);
+  const size_t peak3 = observedPeak(pool, 5, 3);
   check(peak3 == 3, "peak holders at N=3 with 5 threads",
         static_cast<long long>(peak3), 3);
 
@@ -164,7 +183,7 @@ int main() {
   // this, a peak of 3 above could be thread-timing luck rather than a
   // measurement of the bound.
   pool.resize(1);
-  const size_t peak1 = observedPeak(pool, 5, 10);
+  const size_t peak1 = observedPeak(pool, 5, 1);
   check(peak1 == 1, "negative control: peak holders at N=1 with 5 threads",
         static_cast<long long>(peak1), 1);
 
@@ -177,7 +196,7 @@ int main() {
         "configured at host slider maximum, unclamped",
         static_cast<long long>(pool.configured_slots()),
         static_cast<long long>(kHostSliderMax));
-  const size_t peakMax = observedPeak(pool, kHostSliderMax + 2, 8);
+  const size_t peakMax = observedPeak(pool, kHostSliderMax + 2, kHostSliderMax);
   // The bound must be REACHED, not merely respected: with more threads than
   // slots the high-water must EQUAL the configured value. A bound that is
   // never approached proves nothing.
