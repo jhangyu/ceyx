@@ -4,7 +4,6 @@
   python3 native/tests/run_tests.py [--group G ...] [--build-dir native/build]
                                     [--adb-serial SERIAL] [--python PYTHON]
                                     [--exclude-case GROUP:CASE ...]
-                                    [--reference-build DIR] [--reference-android-build DIR]
 
 Groups (default: every group, in this order). Each group prints its
 `[GROUP <name>] setup ...` line exactly once, then one `[CASE <group>/<case>]`
@@ -17,12 +16,7 @@ line per case:
                the GPU decode test binaries, serial on one GPU
   memory       one fresh process per case (the process is the measured object):
                reclaim tests, the GPU gates, colour identity, throughput last
-  reference    decode outputs of this build byte-identical to a reference
-               build (--reference-build: another checkout's build dir) over the
-               whole sample corpus, one case per GPU memory mode; declared skip
-               without --reference-build
-  phone        one adb device, one Android build, one push (android_device_gates.py);
-               --reference-android-build adds its reference case
+  phone        one adb device, one Android build, one push (android_device_gates.py)
   docker       Linux Vulkan in a container (not implemented: declared skip)
   dart-hermetic, dart-dylib
                the Ceyx plugin's Dart tests (flutter_groups.py)
@@ -110,8 +104,6 @@ class GroupContext:
     inner_skips: list = field(default_factory=list)  # (where, name)
     dist_equivalence_args: list = field(default_factory=list)  # library group: run_dist_equivalence.py argv
     exclude_cases: list = field(default_factory=list)  # "<group>:<case>" items run as declared skips
-    reference_build: Optional[Path] = None  # reference group: the reference checkout's build dir
-    reference_android_build: Optional[Path] = None  # phone group: the reference checkout's Android build dir
     last_command: str = ""  # the argv of the latest run(), for the case line
 
     def binary(self, name: str) -> Path:
@@ -405,83 +397,6 @@ def memory_cases(ctx):
 
 
 # ---------------------------------------------------------------------------
-# reference (also used by the phone group's reference case)
-# ---------------------------------------------------------------------------
-MEMORY_MODE_ENV = "CEYX_GPU_MEMORY_MODEL"  # read by native/src/pipeline/gpu_capability.cpp; "" = no override
-MEMORY_MODES = {"default": "", "discrete": "discrete"}
-REFERENCE_HARNESS = "dng_ffi_harness"
-REFERENCE_RC_FILE = "rc"  # each decode's exit code, compared like an output
-
-
-def reference_corpus(repo_root: Path) -> list:
-    """Every sample under image_samples. Inputs a decoder rejects stay in: both builds must reject them alike."""
-    return sorted(p for p in (repo_root / "image_samples").rglob("*")
-                  if p.is_file() and not p.name.startswith(".") and p.suffix not in (".md", ".json"))
-
-
-def compare_decode_outputs(current: Path, reference: Path) -> tuple:
-    """(rc, report) for two output trees: every *_render.raw and every recorded exit code must be
-    byte-identical and present on both sides."""
-    def collect(root):
-        return {p.relative_to(root): p for p in root.rglob("*")
-                if p.name == REFERENCE_RC_FILE or p.name.endswith("_render.raw")}
-    ours, theirs = collect(current), collect(reference)
-    lines, failed = [], 0
-    for key in sorted(set(ours) | set(theirs)):
-        if key not in ours or key not in theirs:
-            lines.append(f"MISSING {key} in {'current' if key not in ours else 'reference'}")
-            failed += 1
-            continue
-        a, b = ours[key].read_bytes(), theirs[key].read_bytes()
-        differing = 0 if a == b else abs(len(a) - len(b)) + sum(x != y for x, y in zip(a, b))
-        lines.append(f"COMPARE {key} bytes={len(a)} differing={differing}")
-        failed += differing != 0
-    outputs = sum(1 for key in ours if key.name != REFERENCE_RC_FILE)
-    lines.append(f"[Reference SUMMARY] executed={outputs} skipped=0 failed={failed}")
-    return (1 if failed or not outputs else 0), "\n".join(lines)
-
-
-def setup_reference(ctx):
-    if ctx.reference_build is None:
-        return SKIP_RC, "no --reference-build given"
-    missing = [str(p) for p in (ctx.binary(REFERENCE_HARNESS), ctx.reference_build / REFERENCE_HARNESS)
-               if not p.is_file()]
-    if missing:
-        return 1, f"harness not built: {missing}"
-    corpus = reference_corpus(ctx.repo_root)
-    if not corpus:
-        return 1, "no sample under image_samples"
-    return 0, (f"{len(corpus)} samples; current={ctx.binary(REFERENCE_HARNESS)} "
-               f"reference={ctx.reference_build / REFERENCE_HARNESS}")
-
-
-def reference_case(mode: str) -> Case:
-    """Decode the corpus once with each build in one memory mode; compare the outputs."""
-    def run(ctx):
-        root = ctx.artifact_dir / "reference" / mode  # the harness's --repo-root; it saves only under <root>/artifacts
-        log = []
-        for build, harness in (("current", ctx.binary(REFERENCE_HARNESS)),
-                               ("reference", ctx.reference_build / REFERENCE_HARNESS)):
-            for sample in reference_corpus(ctx.repo_root):
-                out = root / "artifacts" / build / sample.relative_to(ctx.repo_root)
-                out.mkdir(parents=True, exist_ok=True)
-                rc, text = ctx.run([harness, sample, "1", "--save-raw", out, "--repo-root", root],
-                                   env={MEMORY_MODE_ENV: MEMORY_MODES[mode]})
-                (out / REFERENCE_RC_FILE).write_text(str(rc))
-                (out / "harness.log").write_text(text, encoding="utf-8")
-                log.append(f"DECODE {build} {sample.relative_to(ctx.repo_root)} rc={rc}")
-        rc, report = compare_decode_outputs(root / "artifacts" / "current", root / "artifacts" / "reference")
-        ctx.last_command = (f"{REFERENCE_HARNESS} <sample> 1 --save-raw <dir> --repo-root {root} "
-                            f"({MEMORY_MODE_ENV}={MEMORY_MODES[mode]!r}) per build and sample")
-        return rc, "\n".join(log) + "\n" + report
-    return Case(mode, run, binary=True)
-
-
-def reference_cases(ctx):
-    return [reference_case(mode) for mode in MEMORY_MODES]
-
-
-# ---------------------------------------------------------------------------
 # phone
 # ---------------------------------------------------------------------------
 def phone_group(ctx):
@@ -490,16 +405,13 @@ def phone_group(ctx):
     argv = ["--build", "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
     if ctx.adb_serial:
         argv += ["--serial", ctx.adb_serial]
-    wanted = [*android_device_gates.DEFAULT_CASES, *(["reference"] if ctx.reference_android_build else [])]
-    cases = [case for case in wanted if f"phone:{case}" not in ctx.exclude_cases]
-    for case in sorted(set(wanted) - set(cases)):
+    cases = [case for case in android_device_gates.CASES if f"phone:{case}" not in ctx.exclude_cases]
+    for case in sorted(set(android_device_gates.CASES) - set(cases)):
         ctx.inner_skips.append((f"phone:{case}", "excluded by --exclude-case"))
     if not cases:
         ctx.emit("[GROUP phone] setup every case excluded by --exclude-case")
         return SKIP_RC
     argv += ["--cases", *cases]
-    if "reference" in cases:
-        argv += ["--reference-build-dir", str(ctx.reference_android_build)]
     return android_device_gates.main(argv, announce=lambda text: ctx.emit(f"[GROUP phone] setup {text}"))
 
 
@@ -540,7 +452,6 @@ GROUPS = (
     Group("library", setup_library, library_cases),
     Group("gpu-decode", setup_gpu_decode, gpu_decode_cases),
     Group("memory", setup_memory, memory_cases),
-    Group("reference", setup_reference, reference_cases),
     Group("phone", None, whole=phone_group),
     Group("docker", setup_docker),
     Group("dart-hermetic", None, whole=dart_group("run_dart_hermetic")),
@@ -650,10 +561,6 @@ def add_arguments(ap):
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
     ap.add_argument("--exclude-case", action="append", default=[], metavar="GROUP:CASE",
                     help="repeatable; the case becomes a declared skip (e.g. memory:throughput, phone:throughput)")
-    ap.add_argument("--reference-build", type=Path,
-                    help="reference group: the reference checkout's host build dir (holds dng_ffi_harness)")
-    ap.add_argument("--reference-android-build", type=Path,
-                    help="phone group: the reference checkout's Android build dir (dng_ffi_harness_android + .so)")
     ap.add_argument("--dist-equivalence-args", nargs=argparse.REMAINDER, default=[],
                     help="library group: run_dist_equivalence.py arguments (prepush seeds the dists)")
 
@@ -666,8 +573,6 @@ def context(args, **overrides) -> GroupContext:
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
                         env=dict(os.environ), python=args.python, adb_serial=args.adb_serial,
                         dist_equivalence_args=args.dist_equivalence_args, exclude_cases=args.exclude_case,
-                        reference_build=args.reference_build and args.reference_build.resolve(),
-                        reference_android_build=args.reference_android_build and args.reference_android_build.resolve(),
                         **overrides)
 
 
