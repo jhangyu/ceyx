@@ -56,4 +56,6 @@ GATES: dict[str, str] = {
     "gpu_gate_device_driver_android": PHONE,
     # Built, never run, by CI.
     "orient_capability_probe": "ci-build:native/scripts/ci/orientation.py",
+    # Run by hand, outside the test suite.
+    "test_concurrent_decode_android": "manual:native/scripts/throughput_gate.py",
 }

@@ -10,14 +10,26 @@
 //
 // Usage:
 //   test_concurrent_decode <out_dir> <threads> [--warmup] [--repeat R]
-//                          <dng_file>...
+//                          [--prime P] [--no-dump] [--alternate-rounds K]
+//                          [--wide-repeat R] <dng_file>...
+// --no-dump skips the first-pass dumps, so a throughput measurement times
+// decodes only (a dump is a full-resolution file write that overlaps the
+// other lanes' decodes when threads > 1). --alternate-rounds K runs K rounds
+// of one burst at width 1 and one at <threads> in this process, order flipped
+// each round (the throughput gate's segments). Each burst prints
+// "COMPLETIONS index=<b> threads=<N> ms=<t1>,<t2>,..." -- the sorted times,
+// from the burst start, at which each decode returned; the gate cuts them
+// into windows of consecutive completions (a continuous stream).
 // Exit 0 iff every decode succeeded AND every pool is fully checked in.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -349,7 +361,7 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::fprintf(stderr,
                  "usage: %s <out_dir> <threads> [--warmup] [--repeat R] "
-                 "[--require-stage3-route] <dng_file>...\n",
+                 "[--require-stage3-route] [--prime P] [--no-dump] [--alternate-rounds K] [--wide-repeat R] <dng_file>...\n",
                  argv[0]);
     return 2;
   }
@@ -362,6 +374,9 @@ int main(int argc, char **argv) {
   // workspace route. Opt-in, because a single-file serial reference process
   // over a non-Bayer file legitimately does not reach it.
   bool requireStage3Route = false;
+  bool dumpOutputs = true;
+  int alternateRounds = 0;
+  int wideRepeat = 0;
   int repeat = 1;
   // Number of SERIAL decodes to run, to completion, before
   // the concurrent burst starts. This is the only way to express the shape that
@@ -377,6 +392,22 @@ int main(int argc, char **argv) {
     const std::string a = argv[i];
     if (a == "--warmup") {
       warmupThread = true;
+    } else if (a == "--no-dump") {
+      dumpOutputs = false;
+    } else if (a == "--alternate-rounds") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "--alternate-rounds needs a value\n");
+        return 2;
+      }
+      alternateRounds = std::atoi(argv[++i]);
+      if (alternateRounds < 1) return 2;
+    } else if (a == "--wide-repeat") {
+      if (i + 1 >= argc) {
+        std::fprintf(stderr, "--wide-repeat needs a value\n");
+        return 2;
+      }
+      wideRepeat = std::atoi(argv[++i]);
+      if (wideRepeat < 1) return 2;
     } else if (a == "--require-stage3-route") {
       requireStage3Route = true;
     } else if (a == "--prime") {
@@ -455,9 +486,25 @@ int main(int argc, char **argv) {
     });
   }
 
-  const size_t total = files.size() * static_cast<size_t>(repeat);
+  // One burst at `threads`, or with --alternate-rounds K, K rounds of one
+  // burst at width 1 and one at `threads`, the order flipped every round.
+  // --wide-repeat R sets the repeat of the wider bursts (default --repeat).
+  std::vector<int> burstWidths;
+  if (alternateRounds == 0) burstWidths.push_back(threads);
+  for (int k = 0; k < alternateRounds; ++k) {
+    burstWidths.push_back(k % 2 == 0 ? 1 : threads);
+    burstWidths.push_back(k % 2 == 0 ? threads : 1);
+  }
+  for (size_t burst = 0; burst < burstWidths.size(); ++burst) {
+  const int width = burstWidths[burst];
+  const size_t total = files.size() * static_cast<size_t>(
+      width > 1 && wideRepeat > 0 ? wideRepeat : repeat);
+  next.store(0);
   std::vector<std::thread> pool;
-  for (int t = 0; t < threads; ++t) {
+  std::mutex completionsMutex;
+  std::vector<double> completionsMs;
+  const auto burstStart = std::chrono::steady_clock::now();
+  for (int t = 0; t < width; ++t) {
     pool.emplace_back([&]() {
       for (;;) {
         const size_t slot = next.fetch_add(1);
@@ -471,6 +518,12 @@ int main(int argc, char **argv) {
           failures.fetch_add(1);
           releaseResult(r, callerBuf);
           continue;
+        }
+        {
+          const double doneMs = std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - burstStart).count();
+          std::lock_guard<std::mutex> lock(completionsMutex);
+          completionsMs.push_back(doneMs);
         }
         {
           const size_t now = dng_decode_in_flight_count();
@@ -492,7 +545,7 @@ int main(int argc, char **argv) {
         // Every slot still DECODES, so the repeats keep exercising pool
         // growth/reuse/eviction exactly as intended; only the dump is
         // first-pass-only, which is all the comparison needs.
-        if (slot < files.size()) {
+        if (dumpOutputs && burst == 0 && slot < files.size()) {
           char name[64];
           std::snprintf(name, sizeof(name), "/decode_%zu.raw", i);
           if (!writeRgb(outDir + name, r)) {
@@ -507,6 +560,15 @@ int main(int argc, char **argv) {
     });
   }
   for (auto &th : pool) th.join();
+  std::sort(completionsMs.begin(), completionsMs.end());
+  std::string line = "COMPLETIONS index=" + std::to_string(burst) + " threads=" + std::to_string(width) + " ms=";
+  for (size_t k = 0; k < completionsMs.size(); ++k) {
+    char value[32];
+    std::snprintf(value, sizeof(value), k == 0 ? "%.1f" : ",%.1f", completionsMs[k]);
+    line += value;
+  }
+  std::fprintf(stderr, "%s\n", line.c_str());
+  }
   decodesDone.store(true, std::memory_order_release);
   if (warmer.joinable()) warmer.join();
 

@@ -408,6 +408,19 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_include_directories(gpu_gate_device_driver_android PRIVATE ${INC_DIR})
     target_link_libraries(gpu_gate_device_driver_android PRIVATE dng_decoder_native)
     add_dependencies(gpu_gate_device_driver_android dng_decoder_native)
+
+    # Driver of the hand-run throughput gate (scripts/throughput_gate.py),
+    # not part of the test suite.
+    add_executable(test_concurrent_decode_android tests/test_concurrent_decode.cpp)
+    target_include_directories(test_concurrent_decode_android PRIVATE
+        ${INC_DIR}
+        ${SRC_DIR}
+        ${SRC_DIR}/pipeline
+        ${DNG_SDK_DIR}
+        ${HALIDE_OUTPUT_DIR}
+        ${HALIDE_DIR}/include)
+    target_link_libraries(test_concurrent_decode_android PRIVATE dng_decoder_native)
+    add_dependencies(test_concurrent_decode_android dng_decoder_native)
 endif()
 # --- end Android device gate binaries ---
 
