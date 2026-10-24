@@ -2414,6 +2414,15 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // never a bare wait.
     {
         const bool copies = !destination.kernel_writes_caller_pages();
+        // Retire the kernel before the copy bracket opens, so the bracket
+        // holds the copy only on every backend (Metal commits asynchronously;
+        // Halide's Vulkan runtime already waits inside each dispatch).
+        const int retire_rc = halide_device_sync(nullptr, destination.kernel_output());
+        if (retire_rc != 0) {
+            fprintf(stderr, "[Stage4] kernel retire failed rc=%d\n", retire_rc);
+            g_stage4_failure_reason = Stage4FailureReason::kKernel;
+            return false;
+        }
         const double copy_t0 = nowMsForDeviceToHostCopyBracket();
         const int deliver_rc = destination.deliver();
         if (copies) {
