@@ -15,8 +15,11 @@
 //   Metal  — anonymous mmap pages wrapped by newBufferWithBytesNoCopy (shared
 //            storage). The pages stay ordinary process memory, so the idle
 //            funnel's page discard (heap_page_return.h) still returns them.
-//   Vulkan — a VkBuffer bound to HOST_VISIBLE | HOST_COHERENT memory, mapped
-//            for the lifetime of the allocation.
+//   Vulkan — a VkBuffer bound to HOST_VISIBLE memory (HOST_CACHED preferred),
+//            mapped for the lifetime of the allocation.
+// The memory is CPU cached wherever the device allows; the GPU/CPU handoffs
+// go through gpu_host_memory_flush_host_writes / _invalidate_host_cache
+// (HOST MEMORY MODEL, raw_persistent_device_arena.h).
 //
 // Thread safety: every function may be called from any thread.
 
@@ -48,6 +51,15 @@ void gpu_host_memory_free(void *host);
 // allocation has a device buffer. `out` and `offset_out` may be nullptr.
 bool gpu_host_memory_find(const void *address, size_t bytes, GpuHostAllocation *out,
                           size_t *offset_out);
+
+// Host cache handoffs over [address, address+bytes) of a live allocation:
+// flush after CPU writes, before GPU work reads or writes the range (a dirty
+// CPU cache line written back later would overwrite GPU results); invalidate
+// after GPU writes have retired, before the CPU reads. 0 on success, also for
+// memory with no device buffer (no GPU touches it); else the backend's error
+// code.
+int gpu_host_memory_flush_host_writes(const void *address, size_t bytes);
+int gpu_host_memory_invalidate_host_cache(const void *address, size_t bytes);
 
 // Binds the device side of `buffer` (buffer->host == address) to the
 // allocation. 0 = bound. Never frees. Refuses (non-zero) when the buffer

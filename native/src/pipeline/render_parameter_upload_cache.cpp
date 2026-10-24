@@ -62,6 +62,10 @@ bool fill_device_only_allocation(const unsigned char *bytes, size_t byte_length,
   if (!gpu_device_allocation_create(byte_length, true, &staging)) return false;
   std::memcpy(staging.host, bytes, byte_length);
   gpu_transfer_note(GpuTransferKind::kCpuCopy, byte_length);
+  if (gpu_device_allocation_flush_host_writes(staging, byte_length) != 0) {
+    gpu_device_allocation_release(&staging);
+    return false;
+  }
 
   DeviceByteView source(byte_length);
   DeviceByteView destination(byte_length);
@@ -181,6 +185,10 @@ const GpuDeviceAllocation *RenderParameterUploadCache::current_allocation(
   if (host_visible) {
     std::memcpy(replacement.host, incoming, byte_length);
     gpu_transfer_note(GpuTransferKind::kCpuCopy, byte_length);
+    if (gpu_device_allocation_flush_host_writes(replacement, byte_length) != 0) {
+      gpu_device_allocation_release(&replacement);
+      return nullptr;
+    }
   } else if (!fill_device_only_allocation(incoming, byte_length, replacement)) {
     // Same rule: the entry keeps its previous, still-valid contents, and the
     // buffer we could not populate is released rather than published.

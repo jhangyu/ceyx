@@ -1004,6 +1004,9 @@ class Stage4Destination {
             return;
         }
         slot_is_bound_ = true;
+        // Earlier CPU writes to the slot (another route, the yuv420 gap fill)
+        // must not reach memory after the GPU writes it.
+        if (ceyx::gpu_host_memory_flush_host_writes(slot, byte_count_) != 0) return;
         if (!ceyx::gpu_capability_record().unified_memory &&
             !bind_device_output(arena, width, height)) {
             return;
@@ -1082,7 +1085,11 @@ class Stage4Destination {
         const int sync_rc = halide_device_sync(nullptr, slot_view_.raw_buffer());
         if (sync_rc != 0) return sync_rc;
         gpu_work_retired_ = true;
-        // Host and device are the same bytes: nothing owes a copy-back.
+        // Host and device are the same bytes: nothing owes a copy-back, only
+        // the CPU cache drops its stale lines.
+        const int invalidate_rc =
+            ceyx::gpu_host_memory_invalidate_host_cache(slot_view_.raw_buffer()->host, byte_count_);
+        if (invalidate_rc != 0) return invalidate_rc;
         slot_view_.raw_buffer()->set_device_dirty(false);
         for (Buffer<uint8_t>& plane : planes_) {
             plane.raw_buffer()->set_device_dirty(false);

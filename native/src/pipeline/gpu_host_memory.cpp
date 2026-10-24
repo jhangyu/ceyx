@@ -56,12 +56,13 @@ void plain_free(void *host) {
 
 struct DeviceAllocation {
   GpuHostAllocation allocation{};
+  GpuDeviceAllocation device{};  // the adapter's allocation (host cache handoffs)
 };
 
 #if defined(CEYX_HALIDE_VULKAN_BACKEND)
 
-// The arena's allocation helper: HOST_VISIBLE | HOST_COHERENT mapped memory,
-// HOST_CACHED preferred, bound at the 16384-aligned host address.
+// The arena's allocation helper: HOST_VISIBLE mapped memory, HOST_CACHED
+// preferred, bound at the 16384-aligned host address.
 bool device_allocate(size_t bytes, DeviceAllocation *out) {
   GpuDeviceAllocation device_allocation;
   if (!gpu_device_allocation_create(bytes, true, &device_allocation, kAlignmentBytes)) {
@@ -71,16 +72,12 @@ bool device_allocate(size_t bytes, DeviceAllocation *out) {
   out->allocation.bytes = bytes;
   out->allocation.device_buffer = device_allocation.buffer;
   out->allocation.device_memory = device_allocation.memory;
+  out->device = device_allocation;
   return true;
 }
 
 void device_free(const DeviceAllocation &entry) {
-  GpuDeviceAllocation device_allocation;
-  device_allocation.buffer = entry.allocation.device_buffer;
-  device_allocation.memory = entry.allocation.device_memory;
-  device_allocation.host = entry.allocation.host;
-  device_allocation.byte_count = entry.allocation.bytes;
-  device_allocation.host_visible = true;
+  GpuDeviceAllocation device_allocation = entry.device;
   gpu_device_allocation_release(&device_allocation);
 }
 
@@ -123,6 +120,9 @@ bool device_allocate(size_t bytes, DeviceAllocation *out) {
   out->allocation.bytes = bytes;
   out->allocation.device_buffer = reinterpret_cast<uint64_t>(buffer);
   out->allocation.device_memory = 0;
+  // `device` stays empty: ordinary process pages wrapped as shared storage are
+  // CPU cached and coherent with the GPU, so the host cache handoffs are
+  // no-ops (gpu_device_allocation_flush_host_writes on Metal).
   return true;
 }
 
@@ -192,8 +192,11 @@ void gpu_host_memory_free(void *host) {
   }
 }
 
-bool gpu_host_memory_find(const void *address, size_t bytes, GpuHostAllocation *out,
-                          size_t *offset_out) {
+namespace {
+
+// The registered allocation holding [address, address+bytes), and the offset
+// of `address` in it.
+bool find_entry(const void *address, size_t bytes, DeviceAllocation *out, size_t *offset_out) {
   if (address == nullptr) return false;
   const uintptr_t start = reinterpret_cast<uintptr_t>(address);
   std::lock_guard<std::mutex> guard(registry_lock());
@@ -202,9 +205,46 @@ bool gpu_host_memory_find(const void *address, size_t bytes, GpuHostAllocation *
   const DeviceAllocation &entry = std::prev(after)->second;
   const size_t offset = start - reinterpret_cast<uintptr_t>(entry.allocation.host);
   if (offset >= entry.allocation.bytes || bytes > entry.allocation.bytes - offset) return false;
+  *out = entry;
+  *offset_out = offset;
+  return true;
+}
+
+// The adapter allocation narrowed to [address, address+bytes). false for
+// memory with no device buffer: plain host memory, which no GPU touches.
+bool find_device_range(const void *address, size_t bytes, GpuDeviceAllocation *out) {
+  DeviceAllocation entry;
+  size_t offset = 0;
+  if (!find_entry(address, bytes, &entry, &offset)) return false;
+  *out = entry.device;
+  out->host = const_cast<void *>(address);
+  out->byte_count = entry.allocation.bytes - offset;
+  out->memory_offset += offset;
+  return true;
+}
+
+}  // namespace
+
+bool gpu_host_memory_find(const void *address, size_t bytes, GpuHostAllocation *out,
+                          size_t *offset_out) {
+  DeviceAllocation entry;
+  size_t offset = 0;
+  if (!find_entry(address, bytes, &entry, &offset)) return false;
   if (out != nullptr) *out = entry.allocation;
   if (offset_out != nullptr) *offset_out = offset;
   return true;
+}
+
+int gpu_host_memory_flush_host_writes(const void *address, size_t bytes) {
+  GpuDeviceAllocation range;
+  if (!find_device_range(address, bytes, &range)) return 0;
+  return gpu_device_allocation_flush_host_writes(range, bytes);
+}
+
+int gpu_host_memory_invalidate_host_cache(const void *address, size_t bytes) {
+  GpuDeviceAllocation range;
+  if (!find_device_range(address, bytes, &range)) return 0;
+  return gpu_device_allocation_invalidate_host_cache(range, bytes);
 }
 
 int gpu_host_memory_bind_halide_buffer(halide_buffer_t *buffer, const void *address) {

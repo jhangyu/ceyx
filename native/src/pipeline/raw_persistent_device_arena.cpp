@@ -173,7 +173,10 @@ struct VulkanAllocationFunctions {
   PFN_vkFreeMemory free_memory = nullptr;
   PFN_vkBindBufferMemory bind_buffer_memory = nullptr;
   PFN_vkMapMemory map_memory = nullptr;
+  PFN_vkFlushMappedMemoryRanges flush_mapped_memory_ranges = nullptr;
+  PFN_vkInvalidateMappedMemoryRanges invalidate_mapped_memory_ranges = nullptr;
   VkPhysicalDeviceMemoryProperties memory_properties{};
+  VkDeviceSize non_coherent_atom_size = 1;
 };
 
 // Leaked like every lock on the device path (teardown order).
@@ -216,7 +219,11 @@ bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
         get_instance(instance, "vkGetDeviceProcAddr"));
     auto get_memory_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(
         get_instance(instance, "vkGetPhysicalDeviceMemoryProperties"));
-    if (get_device == nullptr || get_memory_properties == nullptr) return false;
+    auto get_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        get_instance(instance, "vkGetPhysicalDeviceProperties"));
+    if (get_device == nullptr || get_memory_properties == nullptr || get_properties == nullptr) {
+      return false;
+    }
     VulkanAllocationFunctions loaded;
     loaded.device = device;
     const bool complete =
@@ -228,9 +235,16 @@ bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
         load_device_function(get_device, device, "vkFreeMemory", &loaded.free_memory) &&
         load_device_function(get_device, device, "vkBindBufferMemory",
                              &loaded.bind_buffer_memory) &&
-        load_device_function(get_device, device, "vkMapMemory", &loaded.map_memory);
+        load_device_function(get_device, device, "vkMapMemory", &loaded.map_memory) &&
+        load_device_function(get_device, device, "vkFlushMappedMemoryRanges",
+                             &loaded.flush_mapped_memory_ranges) &&
+        load_device_function(get_device, device, "vkInvalidateMappedMemoryRanges",
+                             &loaded.invalidate_mapped_memory_ranges);
     if (!complete) return false;
     get_memory_properties(physical_device, &loaded.memory_properties);
+    VkPhysicalDeviceProperties device_properties{};
+    get_properties(physical_device, &device_properties);
+    loaded.non_coherent_atom_size = device_properties.limits.nonCoherentAtomSize;
     *cached = loaded;
   }
   *out = *cached;
@@ -238,16 +252,18 @@ bool vulkan_allocation_functions(VulkanAllocationFunctions *out) {
 }
 
 // Device-only: the first DEVICE_LOCAL type allowed by `type_bits`.
-// Host-visible: HOST_VISIBLE | HOST_COHERENT is required (CPU writes need no
-// flush). Preferred, in order: HOST_CACHED (the CPU reads readback buffers and
-// pool slots), then DEVICE_LOCAL matching the memory model (unified: the GPU's
-// own memory, read at device speed; discrete: system memory reached by DMA,
-// keeping staging out of device-local BAR memory).
+// Host-visible: HOST_VISIBLE is required. Preferred, in order: HOST_CACHED
+// (the CPU reads readback buffers and pool slots; uncached memory makes those
+// reads several times slower), then DEVICE_LOCAL matching the memory model
+// (unified: the GPU's own memory, read at device speed; discrete: system
+// memory reached by DMA, keeping staging out of device-local BAR memory), then
+// HOST_COHERENT (no cache maintenance at the handoffs). A cached type that is
+// not coherent is handled by the handoff calls (HOST MEMORY MODEL,
+// raw_persistent_device_arena.h).
 int32_t find_memory_type(const VkPhysicalDeviceMemoryProperties &properties,
                          uint32_t type_bits, bool host_visible, bool unified_memory) {
   const VkMemoryPropertyFlags required =
-      host_visible ? (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
-                   : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+      host_visible ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
   int32_t best = -1;
   int best_score = -1;
   for (uint32_t index = 0; index < properties.memoryTypeCount; ++index) {
@@ -255,8 +271,9 @@ int32_t find_memory_type(const VkPhysicalDeviceMemoryProperties &properties,
     if ((type_bits & (1u << index)) == 0 || (flags & required) != required) continue;
     const bool device_local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
     const int score =
-        host_visible ? ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 2 : 0) +
-                           (device_local == unified_memory ? 1 : 0)
+        host_visible ? ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 4 : 0) +
+                           (device_local == unified_memory ? 2 : 0) +
+                           ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0 ? 1 : 0)
                      : 0;
     if (score > best_score) {
       best = static_cast<int32_t>(index);
@@ -330,7 +347,67 @@ bool gpu_device_allocation_create(size_t byte_count, bool host_visible,
   out->host = reinterpret_cast<void *>(host);
   out->byte_count = byte_count;
   out->host_visible = host_visible;
+  out->host_coherent =
+      (functions.memory_properties.memoryTypes[memory_type].propertyFlags &
+       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+  out->memory_offset = offset;
+  out->memory_byte_count = allocate_info.allocationSize;
   return true;
+}
+
+namespace {
+
+enum class HostCacheOperation { kFlushHostWrites, kInvalidateHostCache };
+
+// The mapped range covering [host, host + byte_count), widened to
+// nonCoherentAtomSize as vkFlush/InvalidateMappedMemoryRanges require (the
+// widening only touches bytes of the same VkDeviceMemory: alignment padding).
+int host_cache_operation(const GpuDeviceAllocation &allocation, size_t byte_count,
+                         HostCacheOperation operation) {
+  if (!allocation.host_visible || allocation.host_coherent || byte_count == 0) return 0;
+  if (byte_count > allocation.byte_count) {
+    std::fprintf(stderr,
+                 "[RawPersistentDeviceArena] event=host_cache_range_refused "
+                 "byte_count=%zu allocation_byte_count=%zu\n",
+                 byte_count, allocation.byte_count);
+    std::fflush(stderr);
+    return VK_ERROR_MEMORY_MAP_FAILED;
+  }
+  VulkanAllocationFunctions functions;
+  if (!vulkan_allocation_functions(&functions)) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkDeviceSize atom = functions.non_coherent_atom_size;
+  const VkDeviceSize begin = allocation.memory_offset / atom * atom;
+  const VkDeviceSize end = (allocation.memory_offset + byte_count + atom - 1) / atom * atom;
+  VkMappedMemoryRange range{};
+  range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+  range.memory = reinterpret_cast<VkDeviceMemory>(allocation.memory);
+  range.offset = begin;
+  range.size = end >= allocation.memory_byte_count ? VK_WHOLE_SIZE : end - begin;
+  const VkResult result =
+      operation == HostCacheOperation::kFlushHostWrites
+          ? functions.flush_mapped_memory_ranges(functions.device, 1, &range)
+          : functions.invalidate_mapped_memory_ranges(functions.device, 1, &range);
+  if (result != VK_SUCCESS) {
+    std::fprintf(stderr,
+                 "[RawPersistentDeviceArena] event=host_cache_operation_failed "
+                 "operation=%s result=%d byte_count=%zu\n",
+                 operation == HostCacheOperation::kFlushHostWrites ? "flush" : "invalidate",
+                 static_cast<int>(result), byte_count);
+    std::fflush(stderr);
+  }
+  return static_cast<int>(result);
+}
+
+}  // namespace
+
+int gpu_device_allocation_flush_host_writes(const GpuDeviceAllocation &allocation,
+                                            size_t byte_count) {
+  return host_cache_operation(allocation, byte_count, HostCacheOperation::kFlushHostWrites);
+}
+
+int gpu_device_allocation_invalidate_host_cache(const GpuDeviceAllocation &allocation,
+                                                size_t byte_count) {
+  return host_cache_operation(allocation, byte_count, HostCacheOperation::kInvalidateHostCache);
 }
 
 void gpu_device_allocation_release(GpuDeviceAllocation *allocation) {
@@ -404,6 +481,15 @@ void gpu_device_allocation_release(GpuDeviceAllocation *allocation) {
   reinterpret_cast<ObjectiveCSendVoidNoArgument>(objc_msgSend)(
       reinterpret_cast<void *>(allocation->buffer), sel_registerName("release"));
   *allocation = GpuDeviceAllocation{};
+}
+
+// Shared storage is CPU cached and coherent with the GPU (the CPU and GPU see
+// each other's writes once the GPU work has completed), so both handoffs are
+// no-ops; host_coherent stays true on every Metal allocation.
+int gpu_device_allocation_flush_host_writes(const GpuDeviceAllocation &, size_t) { return 0; }
+
+int gpu_device_allocation_invalidate_host_cache(const GpuDeviceAllocation &, size_t) {
+  return 0;
 }
 
 #endif  // allocation adapter
@@ -715,6 +801,12 @@ bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
   live_binding_count_.fetch_add(1, std::memory_order_release);
   g_binding_count.fetch_add(1, std::memory_order_relaxed);
   return true;
+}
+
+int RawPersistentDeviceArena::flush_region_host_writes(RawDeviceArenaRegion region,
+                                                       size_t byte_count) {
+  return gpu_device_allocation_flush_host_writes(
+      regions_[static_cast<size_t>(region)].allocation, byte_count);
 }
 
 void *RawPersistentDeviceArena::ensure_region_host_pointer(
