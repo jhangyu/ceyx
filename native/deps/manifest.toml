@@ -921,7 +921,7 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
 
   [component.libraw.source.default]
   kind   = "git-multi"
-  reason = "patched: ten project-authored patches (5 native/patches/libraw/*.patch, 5 native/patches/rawspeed3/*.patch) with a load-bearing apply order; no registry copy carries them (vcpkg libraw 0.22.1 and conan libraw 0.22.2 are both unpatched and a different version besides, verified 2026-08-30)"
+  reason = "patched: project-authored patches (native/patches/libraw/*.patch, native/patches/rawspeed3/*.patch) with a load-bearing apply order; no registry copy carries them (vcpkg libraw 0.22.1 and conan libraw 0.22.2 are both unpatched and a different version besides, verified 2026-08-30)"
 
     [[component.libraw.source.default.repos]]
     name = "libraw"

@@ -102,6 +102,17 @@ LibRaw's originals by every LibRaw re-clone.
 | 03.remove-limits-and-logging.patch | dea6e247b55b52ef97112fcc791a581b9f568c7d76a87f03f98216034c53e14b |
 | 05.no-phase-one-correction.patch | 7d972f23760337b48b36ba8d7b913fee1c0821bc9254b530690955be1a3ea24a |
 | 06.lower-macos-deployment-floor.patch | 986b4dc55922b67480efa652b9c67412b58ccca602678ddda283463d513f98b4 |
+| 07.fuji-stdthread-parallel.patch | 320777e70529802644c665c73c641a5e5380c96d27b97f246696a70ec8b4e919 |
+
+`07.fuji-stdthread-parallel.patch` (project-authored, `src/librawspeed/decompressors/FujiDecompressor.cpp`):
+the same move as LibRaw patch 09 for RawSpeed3's Fuji decompressor. Upstream
+decodes the compressed RAF blocks under `#pragma omp parallel` / `omp for`, so
+the Android build (OpenMP off) decoded them on one thread (fuji_xt3.raf unpack
+~720 ms on a Mali-G925 phone vs ~37 ms on an M-series Mac). The patch makes one
+std::thread block-parallel path (`std::thread::hardware_concurrency()`
+threads -- `rawspeed_get_number_of_processor_cores()` returns 1 without OpenMP --, atomic block counter) on every platform. Worker errors are collected
+per thread and handed to `RawImage::setError` after the join, because
+`rawspeed::Mutex` is a no-op without OpenMP.
 
 ## Project-authored LibRaw patches
 
