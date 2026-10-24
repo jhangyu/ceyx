@@ -23,6 +23,9 @@
 //      copies the arguments. The allocator rounds the region up past the packed
 //      argument size and the descriptor binds all of it, so a reused region
 //      otherwise keeps stale tail bytes that a kernel can read.
+//   7. vk_record_host_read_barrier: a SHADER_WRITE or TRANSFER_WRITE ->
+//      HOST_READ memory barrier recorded at the end of every dispatch and
+//      every device copy (vulkan.cpp header note 10).
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -235,6 +238,20 @@ struct ScopedVulkanCommandBufferAndPool {
     }
 };
 
+// [CEYX-FORK] note 7. A fence wait does not make device writes visible to the
+// host (Vulkan spec, Fences: "A memory barrier or other memory dependency must
+// be used"). This global barrier makes every write of the recorded commands
+// available to the host domain; vkInvalidateMappedMemoryRanges after the fence
+// wait then makes it visible on a non-coherent type.
+void vk_record_host_read_barrier(VkCommandBuffer command_buffer,
+                                 VkPipelineStageFlags source_stage,
+                                 VkAccessFlags source_access) {
+    const VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, source_access,
+                                     VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(command_buffer, source_stage, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier,
+                         0, nullptr, 0, nullptr);
+}
+
 int vk_fill_command_buffer_with_dispatch_call(void *user_context,
                                               VkDevice device,
                                               VkCommandBuffer command_buffer,
@@ -272,6 +289,9 @@ int vk_fill_command_buffer_with_dispatch_call(void *user_context,
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout,
                             descriptor_set_index, 1, &descriptor_set, 0, nullptr);
     vkCmdDispatch(command_buffer, blocksX, blocksY, blocksZ);
+    // [CEYX-FORK] note 7: the kernel may write host-visible memory the CPU reads.
+    vk_record_host_read_barrier(command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                VK_ACCESS_SHADER_WRITE_BIT);
 
     result = vkEndCommandBuffer(command_buffer);
     if (result != VK_SUCCESS) {
@@ -686,7 +706,7 @@ MemoryRegion *vk_create_scalar_uniform_buffer(void *user_context,
     MemoryRequest request = {0};
     request.size = scalar_buffer_size;
     request.properties.usage = MemoryUsage::UniformStorage;
-    request.properties.caching = MemoryCaching::UncachedCoherent;
+    request.properties.caching = MemoryCaching::Cached;  // [CEYX-FORK] vulkan_memory.h note 7
     request.properties.visibility = MemoryVisibility::HostToDevice;
 
     // allocate a new region
@@ -733,7 +753,7 @@ int vk_update_scalar_uniform_buffer(void *user_context,
     // [CEYX-FORK] Clear the bytes past the packed arguments (note 6).
     memset(host_ptr, 0, region->size);
 
-    // copy to the (host-visible/coherent) scalar uniform buffer
+    // copy to the host-visible scalar uniform buffer
     size_t arg_offset = 0;
     for (size_t i = 0; arg_sizes[i] > 0; i++) {
         if (!arg_is_buffer[i]) {
@@ -741,10 +761,12 @@ int vk_update_scalar_uniform_buffer(void *user_context,
             arg_offset += arg_sizes[i];
         }
     }
+    // [CEYX-FORK] vulkan_memory.h note 8: the rule may pick a non-coherent type.
+    const int flush_error = allocator->flush_host_writes(user_context, region);
 
     // unmap the pointer to the buffer for the region
     allocator->unmap(user_context, region);
-    return halide_error_code_success;
+    return flush_error;
 }
 
 int vk_destroy_scalar_uniform_buffer(void *user_context, VulkanMemoryAllocator *allocator,

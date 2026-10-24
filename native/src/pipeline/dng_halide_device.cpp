@@ -36,6 +36,9 @@ extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
 // context creation take exactly the physical device with this 16-byte
 // VkPhysicalDeviceIDProperties::deviceUUID (no match = context creation fails).
 extern "C" void halide_vulkan_set_device_uuid(const uint8_t *uuid);
+// Halide Vulkan runtime fork: the memory model its host-visible memory-type
+// rule matches (halide_runtime_fork/vulkan.cpp note 11).
+extern "C" void halide_vulkan_set_unified_memory_model(bool unified_memory);
 #endif
 #if defined(CEYX_HALIDE_METAL_BACKEND)
 // src/pipeline/metal_pipeline_archive.cpp (the Metal pipeline cache).
@@ -297,6 +300,9 @@ bool select_vulkan_device_and_publish() {
 
     record.devices_enumerated = static_cast<int32_t>(devices.size());
     ceyx::publish_gpu_capability_record(record);
+    // The runtime's host-visible memory-type rule matches the effective memory
+    // model (CEYX_GPU_MEMORY_MODEL override included), as the arena does.
+    halide_vulkan_set_unified_memory_model(ceyx::gpu_capability_record_snapshot().unified_memory);
     return true;
 }
 

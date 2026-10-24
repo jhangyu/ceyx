@@ -23,6 +23,12 @@
 //   6. map_for_host_read: map() plus vkInvalidateMappedMemoryRanges over the
 //      region, for device-to-host staging on a CPU-cached memory type
 //      (vulkan.cpp header note 9).
+//   7. Host-visible blocks take their memory type from one rule,
+//      vk_host_visible_memory_type_rank, shared with the decode arena; types
+//      are tried in rank order. Device-only blocks keep upstream selection.
+//   8. flush_host_writes: vkFlushMappedMemoryRanges over the region after the
+//      CPU wrote it and before the GPU reads it (the rule may pick a cached,
+//      non-coherent type for host-to-device staging and scalar arguments).
 // =============================================================================
 
 #include "internal/block_allocator.h"
@@ -44,6 +50,32 @@ WEAK ScopedSpinLock::AtomicFlag custom_allocation_callbacks_lock = 0;
 WEAK const VkAllocationCallbacks *custom_allocation_callbacks = nullptr;  // nullptr => use Vulkan runtime implementation
 
 // --------------------------------------------------------------------------
+
+// [CEYX-FORK] header note 7. The memory model the host-visible rule matches:
+// -1 = not set yet, 0 = discrete, 1 = unified. Written once by
+// halide_vulkan_set_unified_memory_model when the GPU capability record is
+// published (dng_halide_device.cpp), before any decode allocates staging.
+WEAK int vulkan_unified_memory_model = -1;
+
+// [CEYX-FORK] header note 7. The one rule for host-visible memory types, used
+// by this allocator's staging and by the decode arena
+// (halide_vulkan_host_visible_memory_type_rank, raw_persistent_device_arena.cpp).
+// -1 = not host-visible. Higher is better, in order of weight: HOST_CACHED
+// (the CPU reads readbacks and pool slots; uncached reads are several times
+// slower), then DEVICE_LOCAL matching the memory model (unified: the GPU's own
+// memory; discrete: system memory reached by DMA, keeping staging out of the
+// device-local BAR window), then HOST_COHERENT (no cache maintenance needed).
+// A cached type that is not coherent is handled by flush after CPU writes and
+// invalidate before CPU reads (notes 6 and 8).
+ALWAYS_INLINE int vk_host_visible_memory_type_rank(VkMemoryPropertyFlags flags, bool unified_memory) {
+    if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0) {
+        return -1;
+    }
+    const bool device_local = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+    return ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0 ? 4 : 0) +
+           (device_local == unified_memory ? 2 : 0) +
+           ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0 ? 1 : 0);
+}
 
 // Runtime configuration parameters to adjust the behaviour of the block allocator
 struct VulkanMemoryConfig {
@@ -94,6 +126,8 @@ public:
     void *map(void *user_context, MemoryRegion *region);
     // [CEYX-FORK] map() for a CPU read of GPU-written memory (header note 6).
     void *map_for_host_read(void *user_context, MemoryRegion *region);
+    // [CEYX-FORK] after a CPU write of a mapped region, before the GPU reads it (header note 8).
+    int flush_host_writes(void *user_context, MemoryRegion *region);
     int unmap(void *user_context, MemoryRegion *region);
     MemoryRegion *create_crop(void *user_context, MemoryRegion *region, uint64_t offset);
     int destroy_crop(void *user_context, MemoryRegion *region);
@@ -161,6 +195,9 @@ private:
                                         uint32_t required_flags) const;
 
     int lookup_requirements(void *user_context, size_t size, uint32_t usage_flags, VkMemoryRequirements *memory_requirements);
+
+    // [CEYX-FORK] flush (true) or invalidate (false) the mapped bytes of a region (notes 6, 8).
+    VkResult host_cache_operation(void *user_context, MemoryRegion *region, bool flush);
 
     size_t block_byte_count = 0;
     size_t block_count = 0;
@@ -382,37 +419,49 @@ void *VulkanMemoryAllocator::map(void *user_context, MemoryRegion *region) {
     return device_memory->mapped_base + memory_offset;
 }
 
-// [CEYX-FORK] header note 6. The GPU work that wrote the region has retired
-// (every submit waits for its fence), so invalidating the mapped range makes
-// the CPU read the GPU's bytes on a cached, non-coherent memory type. On a
-// coherent type the invalidate is not required and changes nothing.
+// [CEYX-FORK] header notes 6 and 8. The range is widened to
+// nonCoherentAtomSize inside the whole-block mapping (VK_WHOLE_SIZE past the
+// block end). Blocks are never shared between host-to-device and
+// device-to-host regions (the block allocator matches on visibility), so the
+// widened bytes only belong to regions with the same direction.
+VkResult VulkanMemoryAllocator::host_cache_operation(void *user_context, MemoryRegion *region, bool flush) {
+    ScopedMutexLock lock(&mutex);
+    MemoryRegion *owner = owner_of(user_context, region);
+    BlockResource *block_resource = RegionAllocator::find_allocator(user_context, owner)->block_resource();
+    VulkanBlockMemory *device_memory = reinterpret_cast<VulkanBlockMemory *>(block_resource->memory.handle);
+    const VkDeviceSize atom = physical_device_limits.nonCoherentAtomSize > 0 ? physical_device_limits.nonCoherentAtomSize : 1;
+    const VkDeviceSize begin = region->offset + region->range.head_offset;
+    const VkDeviceSize end = region->offset + region->size - region->range.tail_offset;
+    const VkDeviceSize aligned_begin = (begin / atom) * atom;
+    const VkDeviceSize aligned_end = ((end + atom - 1) / atom) * atom;
+    VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, device_memory->memory, aligned_begin,
+                                 aligned_end > block_resource->memory.size ? VK_WHOLE_SIZE : aligned_end - aligned_begin};
+    const VkResult result = flush ? vkFlushMappedMemoryRanges(device, 1, &range) : vkInvalidateMappedMemoryRanges(device, 1, &range);
+    if (result != VK_SUCCESS) {
+        error(user_context) << "VulkanMemoryAllocator: " << (flush ? "vkFlushMappedMemoryRanges" : "vkInvalidateMappedMemoryRanges")
+                            << " returned " << vk_get_error_name(result) << " (expected VK_SUCCESS) for bytes ["
+                            << (uint64_t)aligned_begin << ", " << (uint64_t)aligned_end << ") of a block of "
+                            << (uint64_t)block_resource->memory.size << " bytes\n";
+    }
+    return result;
+}
+
+int VulkanMemoryAllocator::flush_host_writes(void *user_context, MemoryRegion *region) {
+    return host_cache_operation(user_context, region, true) == VK_SUCCESS ? halide_error_code_success
+                                                                          : halide_error_code_copy_to_device_failed;
+}
+
+// [CEYX-FORK] header note 6. The command buffer that wrote the region ended
+// with a HOST_READ memory barrier (vulkan.cpp header note 10) and its fence
+// was waited for, so the writes are available to the host; invalidating the
+// mapped range then makes them visible to the CPU on a cached, non-coherent
+// memory type. On a coherent type the invalidate changes nothing.
 void *VulkanMemoryAllocator::map_for_host_read(void *user_context, MemoryRegion *region) {
     uint8_t *mapped = reinterpret_cast<uint8_t *>(map(user_context, region));
     if (mapped == nullptr) {
         return nullptr;
     }
-    VkResult result = VK_SUCCESS;
-    {
-        ScopedMutexLock lock(&mutex);
-        MemoryRegion *owner = owner_of(user_context, region);
-        BlockResource *block_resource = RegionAllocator::find_allocator(user_context, owner)->block_resource();
-        VulkanBlockMemory *device_memory = reinterpret_cast<VulkanBlockMemory *>(block_resource->memory.handle);
-        const VkDeviceSize atom = physical_device_limits.nonCoherentAtomSize > 0 ? physical_device_limits.nonCoherentAtomSize : 1;
-        const VkDeviceSize begin = region->offset + region->range.head_offset;
-        const VkDeviceSize end = region->offset + region->size - region->range.tail_offset;
-        const VkDeviceSize aligned_begin = (begin / atom) * atom;
-        const VkDeviceSize aligned_end = ((end + atom - 1) / atom) * atom;
-        VkMappedMemoryRange range = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, device_memory->memory, aligned_begin,
-                                     aligned_end > block_resource->memory.size ? VK_WHOLE_SIZE : aligned_end - aligned_begin};
-        result = vkInvalidateMappedMemoryRanges(device, 1, &range);
-        if (result != VK_SUCCESS) {
-            error(user_context) << "VulkanMemoryAllocator: vkInvalidateMappedMemoryRanges returned "
-                                << vk_get_error_name(result) << " (expected VK_SUCCESS) for bytes ["
-                                << (uint64_t)aligned_begin << ", " << (uint64_t)aligned_end << ") of a block of "
-                                << (uint64_t)block_resource->memory.size << " bytes\n";
-        }
-    }
-    if (result != VK_SUCCESS) {
+    if (host_cache_operation(user_context, region, false) != VK_SUCCESS) {
         unmap(user_context, region);
         return nullptr;
     }
@@ -805,16 +854,58 @@ int VulkanMemoryAllocator::allocate_block(void *instance_ptr, MemoryBlock *block
     VkPhysicalDeviceMemoryProperties memory_properties;
     vkGetPhysicalDeviceMemoryProperties(instance->physical_device, &memory_properties);
 
-    // Attempt to allocate device memory with the requested flags, trying each type until successful
-    uint32_t selected_type = invalid_memory_type;
-    uint32_t preferred_flags = instance->preferred_flags_for_memory_properties(user_context, block->properties);
+    // [CEYX-FORK] header note 7. Candidate types in the order they are tried.
+    // Host-visible requests: every host-visible type, best rank first (the
+    // rule shared with the decode arena). Device-only requests: upstream
+    // order, types with every preferred flag first, then any valid type.
     uint32_t required_flags = instance->required_flags_for_memory_properties(user_context, block->properties);
-
-    // Try preferred flags first
-    for (uint32_t type_index = 0; type_index < memory_properties.memoryTypeCount; type_index++) {
-        if (!instance->is_preferred_memory_type_for_flags(user_context, &memory_properties, type_index, preferred_flags, required_flags)) {
-            continue;
+    uint32_t candidates[VK_MAX_MEMORY_TYPES];
+    uint32_t candidate_count = 0;
+    if ((required_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
+        const int unified_memory_model = __atomic_load_n(&vulkan_unified_memory_model, __ATOMIC_ACQUIRE);
+        if (unified_memory_model < 0) {
+            vk_host_free(nullptr, device_memory, instance->alloc_callbacks);
+            error(user_context) << "VulkanMemoryAllocator: host-visible block of " << (uint64_t)block->size
+                                << " bytes requested before halide_vulkan_set_unified_memory_model was called"
+                                << " (expected the GPU capability record to be published first)\n";
+            return halide_error_code_device_malloc_failed;
         }
+        int candidate_ranks[VK_MAX_MEMORY_TYPES];
+        for (uint32_t type_index = 0; type_index < memory_properties.memoryTypeCount; type_index++) {
+            const int rank = vk_host_visible_memory_type_rank(memory_properties.memoryTypes[type_index].propertyFlags,
+                                                              unified_memory_model != 0);
+            if (rank < 0 || !instance->is_valid_memory_type_for_flags(user_context, &memory_properties, type_index, required_flags)) {
+                continue;
+            }
+            // Insertion keeps equal ranks in type-index order.
+            uint32_t position = candidate_count++;
+            while (position > 0 && candidate_ranks[position - 1] < rank) {
+                candidates[position] = candidates[position - 1];
+                candidate_ranks[position] = candidate_ranks[position - 1];
+                position--;
+            }
+            candidates[position] = type_index;
+            candidate_ranks[position] = rank;
+        }
+    } else {
+        uint32_t preferred_flags = instance->preferred_flags_for_memory_properties(user_context, block->properties);
+        for (uint32_t type_index = 0; type_index < memory_properties.memoryTypeCount; type_index++) {
+            if (instance->is_preferred_memory_type_for_flags(user_context, &memory_properties, type_index, preferred_flags, required_flags)) {
+                candidates[candidate_count++] = type_index;
+            }
+        }
+        for (uint32_t type_index = 0; type_index < memory_properties.memoryTypeCount; type_index++) {
+            if (!instance->is_preferred_memory_type_for_flags(user_context, &memory_properties, type_index, preferred_flags, required_flags) &&
+                instance->is_valid_memory_type_for_flags(user_context, &memory_properties, type_index, required_flags)) {
+                candidates[candidate_count++] = type_index;
+            }
+        }
+    }
+
+    // Attempt to allocate device memory, trying each candidate type until successful
+    uint32_t selected_type = invalid_memory_type;
+    for (uint32_t candidate = 0; candidate < candidate_count; candidate++) {
+        const uint32_t type_index = candidates[candidate];
 
         // Allocate memory
         VkMemoryAllocateInfo alloc_info = {
@@ -831,7 +922,7 @@ int VulkanMemoryAllocator::allocate_block(void *instance_ptr, MemoryBlock *block
         }
 
 #if defined(HL_VK_DEBUG_MEM)
-        debug(user_context) << "VulkanMemoryAllocator: Allocation request for preferred flags was not successful (\n"
+        debug(user_context) << "VulkanMemoryAllocator: Allocation request was not successful (\n"
                             << "\tblock=" << (void *)(block) << "\n"
                             << "\ttype_index=" << type_index << "\n"
                             << "\tsize=" << (uint64_t)block->size << "\n"
@@ -846,45 +937,6 @@ int VulkanMemoryAllocator::allocate_block(void *instance_ptr, MemoryBlock *block
                             << "vkAllocateMemory returned: "
                             << vk_get_error_name(result) << "\n";
 #endif
-    }
-
-    // try any valid type on any valid pool
-    if (selected_type == invalid_memory_type) {
-        for (uint32_t type_index = 0; type_index < memory_properties.memoryTypeCount; type_index++) {
-            if (!instance->is_valid_memory_type_for_flags(user_context, &memory_properties, type_index, required_flags)) {
-                continue;
-            }
-
-            // Allocate memory
-            VkMemoryAllocateInfo alloc_info = {
-                VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,  // struct type
-                nullptr,                                 // struct extending this
-                block->size,                             // size of allocation in bytes
-                type_index                               // memory type index from physical device
-            };
-
-            VkResult result = vkAllocateMemory(instance->device, &alloc_info, instance->alloc_callbacks, device_memory);
-            if (result == VK_SUCCESS) {
-                selected_type = type_index;
-                break;
-            }
-#if defined(HL_VK_DEBUG_MEM)
-            debug(user_context) << "VulkanMemoryAllocator: Allocation request for valid flags was not successful (\n"
-                                << "\tblock=" << (void *)(block) << "\n"
-                                << "\ttype_index=" << type_index << "\n"
-                                << "\tsize=" << (uint64_t)block->size << "\n"
-                                << "\tdedicated=" << (block->dedicated ? "true" : "false") << "\n"
-                                << "\tusage=" << halide_memory_usage_name(block->properties.usage) << "\n"
-                                << "\tcaching=" << halide_memory_caching_name(block->properties.caching) << "\n"
-                                << "\tvisibility=" << halide_memory_visibility_name(block->properties.visibility) << "\n"
-                                << "\tblocks_allocated=" << (uint64_t)instance->blocks_allocated() << "\n"
-                                << "\tbytes_allocated_for_blocks=" << (uint64_t)instance->bytes_allocated_for_blocks() << "\n"
-                                << "\tregions_allocated=" << (uint64_t)instance->regions_allocated() << "\n"
-                                << "\tbytes_allocated_for_regions=" << (uint64_t)instance->bytes_allocated_for_regions() << "\n)\n"
-                                << "vkAllocateMemory returned: "
-                                << vk_get_error_name(result) << "\n";
-#endif
-        }
     }
 
     if (selected_type == invalid_memory_type) {
