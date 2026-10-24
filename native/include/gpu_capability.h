@@ -68,7 +68,7 @@ struct GpuCapabilityRecord {
   // What the device itself reported, override-independent. Logs only.
   bool device_reports_unified_memory = false;
   // The device can read and write host-visible memory allocated through its
-  // API (Metal shared storage; Vulkan HOST_VISIBLE | HOST_COHERENT type).
+  // API (Metal shared storage; Vulkan HOST_VISIBLE type).
   bool can_allocate_gpu_visible_host_memory = false;
   bool removable = false;
   GpuDeviceType device_type = GpuDeviceType::kOther;

@@ -240,8 +240,7 @@ bool select_vulkan_device_and_publish() {
                 (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
                 device_local_host_visible = true;
             }
-            if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
-                (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0) {
+            if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
                 record.can_allocate_gpu_visible_host_memory = true;
             }
         }

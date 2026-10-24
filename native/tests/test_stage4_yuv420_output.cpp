@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -225,8 +226,9 @@ bool decode_yuv420(const char *path, Yuv *out, int32_t *err) {
 /* per process, on first use, and every fused-dispatch counter is read    */
 /* immediately around it, so a case's per-arm counter delta is the delta  */
 /* of exactly that decode. Each case still decodes on its own when run    */
-/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11,   */
-/* Y12's B legs) and Y5's scratch-counter decodes are never shared.       */
+/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11's  */
+/* yuv420 leg, Y12's B legs) and Y5's scratch-counter decodes are never   */
+/* shared; Y11's reference (default route) is.                            */
 /* ---------------------------------------------------------------------- */
 struct FusedCounterDeltas {
     uint64_t bayer = 0;
@@ -291,22 +293,62 @@ struct DeltaStats {
     double fraction_within_16 = 0.0;
 };
 
+/* Runs band_function(begin, end) over [0, count) split into contiguous bands,
+ * one std::thread per band (the caller takes band 0). Full-frame host work
+ * (forward control, comparisons) is per-pixel independent, so a band split
+ * gives the same bytes as the serial loop. */
+constexpr unsigned kHostBandThreadLimit = 8;
+
+template <typename BandFunction>
+void run_bands(size_t count, BandFunction band_function) {
+    const unsigned hardware_threads = std::thread::hardware_concurrency();
+    size_t band_count = hardware_threads ? hardware_threads : 1;
+    if (band_count > kHostBandThreadLimit) band_count = kHostBandThreadLimit;
+    if (band_count > count) band_count = count;
+    if (band_count <= 1) {
+        band_function(size_t{0}, count, size_t{0});
+        return;
+    }
+    std::vector<std::thread> workers;
+    for (size_t band = 1; band < band_count; ++band)
+        workers.emplace_back(band_function, count * band / band_count,
+                             count * (band + 1) / band_count, band);
+    band_function(size_t{0}, count / band_count, size_t{0});
+    for (std::thread &worker : workers) worker.join();
+}
+
 DeltaStats compare_rgb(const std::vector<uint8_t> &a,
                        const std::vector<uint8_t> &b, size_t pixels) {
+    /* Per-band partials. Each acc[c] is a sum of integers below 2^53, so a
+     * double sum is exact in any order and the totals equal the serial ones. */
+    struct Partial {
+        double acc[3] = {0, 0, 0};
+        int32_t max_abs = 0;
+        size_t within = 0;
+    };
+    std::vector<Partial> partials(kHostBandThreadLimit);
+    run_bands(pixels, [&](size_t begin, size_t end, size_t band) {
+        Partial &p = partials[band];
+        for (size_t i = begin; i < end; ++i) {
+            int32_t worst = 0;
+            for (int c = 0; c < 3; ++c) {
+                const int32_t d = static_cast<int32_t>(a[i * 4 + c]) -
+                                  static_cast<int32_t>(b[i * 4 + c]);
+                const int32_t ad = d < 0 ? -d : d;
+                p.acc[c] += ad;
+                if (ad > worst) worst = ad;
+                if (ad > p.max_abs) p.max_abs = ad;
+            }
+            if (worst <= 16) ++p.within;
+        }
+    });
     DeltaStats s;
     double acc[3] = {0, 0, 0};
     size_t within = 0;
-    for (size_t i = 0; i < pixels; ++i) {
-        int32_t worst = 0;
-        for (int c = 0; c < 3; ++c) {
-            const int32_t d = static_cast<int32_t>(a[i * 4 + c]) -
-                              static_cast<int32_t>(b[i * 4 + c]);
-            const int32_t ad = d < 0 ? -d : d;
-            acc[c] += ad;
-            if (ad > worst) worst = ad;
-            if (ad > s.max_abs) s.max_abs = ad;
-        }
-        if (worst <= 16) ++within;
+    for (const Partial &p : partials) {
+        for (int c = 0; c < 3; ++c) acc[c] += p.acc[c];
+        if (p.max_abs > s.max_abs) s.max_abs = p.max_abs;
+        within += p.within;
     }
     for (int c = 0; c < 3; ++c) s.mean[c] = pixels ? acc[c] / pixels : 0.0;
     s.fraction_within_16 = pixels ? static_cast<double>(within) / pixels : 0.0;
@@ -330,38 +372,48 @@ void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
 
     std::vector<uint8_t> cb_full(static_cast<size_t>(w) * h);
     std::vector<uint8_t> cr_full(static_cast<size_t>(w) * h);
-    for (int32_t yy = 0; yy < h; ++yy) {
-        for (int32_t xx = 0; xx < w; ++xx) {
-            const size_t i = static_cast<size_t>(yy) * w + xx;
-            const int32_t r = rgba[i * 4 + 0];
-            const int32_t g = rgba[i * 4 + 1];
-            const int32_t b = rgba[i * 4 + 2];
-            y_plane[i] = o::luma_from_rgb(r, g, b);
-            /* libjpeg converts EVERY pixel to Cb/Cr and downsamples the
-             * CHROMA; it does not average RGB and convert once. The two differ
-             * by rounding, and "only by rounding" is the size of the bound
-             * this feeds (t12-baton-1 §5 note 3). */
-            cb_full[i] = o::cb_from_rgb(r, g, b);
-            cr_full[i] = o::cr_from_rgb(r, g, b);
+    /* Bands of chroma rows: chroma row cy reads only full rows 2cy and
+     * 2cy+1, which the same band converts first. */
+    run_bands(static_cast<size_t>(ch), [&](size_t band_begin, size_t band_end,
+                                           size_t) {
+        const int32_t row_begin = static_cast<int32_t>(band_begin) * 2;
+        const int32_t row_end = static_cast<int32_t>(band_end) * 2 < h
+                                    ? static_cast<int32_t>(band_end) * 2
+                                    : h;
+        for (int32_t yy = row_begin; yy < row_end; ++yy) {
+            for (int32_t xx = 0; xx < w; ++xx) {
+                const size_t i = static_cast<size_t>(yy) * w + xx;
+                const int32_t r = rgba[i * 4 + 0];
+                const int32_t g = rgba[i * 4 + 1];
+                const int32_t b = rgba[i * 4 + 2];
+                y_plane[i] = o::luma_from_rgb(r, g, b);
+                /* libjpeg converts EVERY pixel to Cb/Cr and downsamples the
+                 * CHROMA; it does not average RGB and convert once. The two
+                 * differ by rounding, and "only by rounding" is the size of
+                 * the bound this feeds (t12-baton-1 §5 note 3). */
+                cb_full[i] = o::cb_from_rgb(r, g, b);
+                cr_full[i] = o::cr_from_rgb(r, g, b);
+            }
         }
-    }
-    for (int32_t cy = 0; cy < ch; ++cy) {
-        for (int32_t cx = 0; cx < cw; ++cx) {
-            const int32_t x0 = cx * 2;
-            const int32_t y0 = cy * 2;
-            const int32_t x1 = (x0 + 1 < w) ? x0 + 1 : x0;
-            const int32_t y1 = (y0 + 1 < h) ? y0 + 1 : y0;
-            const size_t tl = static_cast<size_t>(y0) * w + x0;
-            const size_t tr = static_cast<size_t>(y0) * w + x1;
-            const size_t bl = static_cast<size_t>(y1) * w + x0;
-            const size_t br = static_cast<size_t>(y1) * w + x1;
-            const size_t ci = static_cast<size_t>(cy) * cw + cx;
-            cb_plane[ci] = o::box_average_2x2(cb_full[tl], cb_full[tr],
-                                              cb_full[bl], cb_full[br], cx);
-            cr_plane[ci] = o::box_average_2x2(cr_full[tl], cr_full[tr],
-                                              cr_full[bl], cr_full[br], cx);
+        for (int32_t cy = static_cast<int32_t>(band_begin);
+             cy < static_cast<int32_t>(band_end); ++cy) {
+            for (int32_t cx = 0; cx < cw; ++cx) {
+                const int32_t x0 = cx * 2;
+                const int32_t y0 = cy * 2;
+                const int32_t x1 = (x0 + 1 < w) ? x0 + 1 : x0;
+                const int32_t y1 = (y0 + 1 < h) ? y0 + 1 : y0;
+                const size_t tl = static_cast<size_t>(y0) * w + x0;
+                const size_t tr = static_cast<size_t>(y0) * w + x1;
+                const size_t bl = static_cast<size_t>(y1) * w + x0;
+                const size_t br = static_cast<size_t>(y1) * w + x1;
+                const size_t ci = static_cast<size_t>(cy) * cw + cx;
+                cb_plane[ci] = o::box_average_2x2(cb_full[tl], cb_full[tr],
+                                                  cb_full[bl], cb_full[br], cx);
+                cr_plane[ci] = o::box_average_2x2(cr_full[tl], cr_full[tr],
+                                                  cr_full[bl], cr_full[br], cx);
+            }
         }
-    }
+    });
 }
 
 /* The host-forward control of a shared rgba8 decode, built once. */
@@ -1089,10 +1141,15 @@ void run_y6() {
     const char *dngs[] = {"image_samples/lossless_dng_sample.dng",
                           "image_samples/lossy_dng_sample.dng"};
     for (const char *path : dngs) {
-        Rgba via_default, via_format;
+        Rgba via_format;
         int32_t e1 = 0, e2 = 0;
         char detail[768];
-        const bool d1 = decode_rgba8_default(path, &via_default, &e1);
+        /* Shared per process: Y11 uses the same default-route decode as its
+         * reference. */
+        SharedRgba &shared_default = shared_rgba8_default(path);
+        const Rgba &via_default = shared_default.rgba;
+        e1 = shared_default.err;
+        const bool d1 = shared_default.ok;
         const bool d2 = decode_rgba8_format(path, &via_format, nullptr, &e2);
         const bool identical =
             d1 && d2 && via_default.bytes.size() == via_format.bytes.size() &&
@@ -1268,6 +1325,22 @@ void run_y11() {
     const char *path = "image_samples/lossless_dng_sample.dng";
     char detail[768];
 
+    /* The reference is the DEFAULT-route rgba8 decode of the sample and its
+     * host-forward control, both shared per process (the host-source route
+     * produces byte-identical rgba8 for this sample, so the control is the
+     * same, and the shared decode is paid once per process). They are taken
+     * BEFORE the route override below, which applies to the yuv420 decode
+     * under test only. */
+    SharedRgba &shared_reference = shared_rgba8_default(path);
+    const Rgba &reference = shared_reference.rgba;
+    if (!shared_reference.ok) {
+        snprintf(detail, sizeof(detail),
+                 "%s: rgba8 reference decode failed err=%d", path,
+                 shared_reference.err);
+        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
+        return;
+    }
+
     /* RAII: the three route flags are cleared on EVERY exit path below,
      * including the early returns. */
     struct RouteOverride {
@@ -1283,16 +1356,8 @@ void run_y11() {
         }
     } route_override;
 
-    Rgba reference;
     Yuv yuv;
-    int32_t e1 = 0, e2 = 0;
-    if (!decode_rgba8_default(path, &reference, &e1)) {
-        snprintf(detail, sizeof(detail),
-                 "%s: rgba8 decode failed err=%d on the host-source route", path,
-                 e1);
-        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
-        return;
-    }
+    int32_t e2 = 0;
     if (!decode_yuv420(path, &yuv, &e2)) {
         snprintf(detail, sizeof(detail),
                  "%s: yuv420 decode failed err=%d on the host-source route",
@@ -1308,15 +1373,13 @@ void run_y11() {
         return;
     }
 
-    const size_t pixels = static_cast<size_t>(reference.w) * reference.h;
-    std::vector<uint8_t> host_yuv;
-    oracle_forward_yuv420(reference.bytes.data(), reference.w, reference.h,
-                          &host_yuv);
+    const std::vector<uint8_t> &host_yuv = shared_host_forward(shared_reference);
 
     size_t plane_diff_count = 0;
     size_t first_plane_diff = 0;
     bool planes_identical = (host_yuv.size() == yuv.bytes.size());
-    if (planes_identical) {
+    if (planes_identical &&
+        memcmp(host_yuv.data(), yuv.bytes.data(), host_yuv.size()) != 0) {
         for (size_t i = 0; i < host_yuv.size(); ++i) {
             if (host_yuv[i] != yuv.bytes[i]) {
                 if (plane_diff_count == 0) first_plane_diff = i;
