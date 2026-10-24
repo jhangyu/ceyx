@@ -358,10 +358,6 @@ target_include_directories(test_idle_funnel PRIVATE
 target_link_libraries(test_idle_funnel PRIVATE dng_decoder_native)
 add_dependencies(test_idle_funnel dng_decoder_native)
 
-# Memory-reclamation campaign M5: VirtualRegion contract V1-V5, every leg.
-add_executable(test_virtual_region tests/test_virtual_region.cpp)
-target_include_directories(test_virtual_region PRIVATE ${SRC_DIR}/pipeline ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-
 # Under-load gate for decodes into GPU-visible pool slots
 # (ceyx_pool_aligned_alloc): the driver that catches a missing
 # halide_device_sync under concurrency, on success and kernel-failure returns.

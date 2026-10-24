@@ -63,9 +63,6 @@ REGISTRY: dict[str, dict] = {
     "native/src/pipeline/libraw_frontend.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "LibRaw open on Windows wide path"},
-    "native/src/pipeline/virtual_region.h": {
-        "guard_lines": 6, "role": "adapter",
-        "contract": "VirtualRegion: one reserve/commit-on-grow/decommit contract (B5, A5, A6)"},
     "native/src/pipeline/raw_gpu_timing_probe.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "GPU timing probe backend binding"},

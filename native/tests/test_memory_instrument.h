@@ -1,5 +1,5 @@
 // test_memory_instrument.h -- per-OS reading of the anonymous memory this
-// process holds: the quantity VirtualRegion::decommit() must give back.
+// process holds: the quantity an idle release must give back.
 // Test instrumentation only (outside the parity guard's scope):
 //   Windows  PrivateUsage   (commit charge -- the B5 quantity)
 //   Apple    phys_footprint (measured: resident_size does not move for madvise)
