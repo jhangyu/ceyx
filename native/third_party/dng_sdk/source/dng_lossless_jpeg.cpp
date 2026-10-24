@@ -185,7 +185,7 @@ static void FixHuffTbl (HuffmanTable *htbl)
 
 	uint16 huffcode [257];
 	
-	uint16 code = 0;
+	uint32 code = 0;
     
     int32 si = huffsize [0];
     
@@ -196,10 +196,19 @@ static void FixHuffTbl (HuffmanTable *htbl)
     	
         while (((int32) huffsize [p]) == si) 
         	{
-            huffcode [p++] = code;
+            huffcode [p++] = (uint16) code;
             code++;
         	}
         	
+        // A table with more codes of a length than the length holds
+        // (an over-full table) has codes that do not fit in their
+        // length, which index past the lookup tables below.
+        
+        if (code > (1u << si))
+        	{
+            ThrowBadFormat ("Huffman table with more codes than their lengths hold");
+        	}
+        
         code <<= 1;
         
         si++;
@@ -289,7 +298,7 @@ static void FixHuffTbl (HuffmanTable *htbl)
 	// Build the one-lookup difference table: every stream prefix that starts
 	// with a complete code of symbol s followed by its s difference bits,
 	// within kDifferenceLookupBits bits. Symbols of 16 or more keep the
-	// bit-by-bit path, as do codes outside their length (malformed tables).
+	// bit-by-bit path.
 
 	memset (htbl->differenceLength, 0, sizeof (htbl->differenceLength));
 
@@ -301,8 +310,7 @@ static void FixHuffTbl (HuffmanTable *htbl)
 		const int32 length = size + symbol;
 
 		if (symbol >= 16 ||
-			length > kDifferenceLookupBits ||
-			(huffcode [p] >> size) != 0)
+			length > kDifferenceLookupBits)
 			{
 			continue;
 			}
@@ -583,10 +591,11 @@ class dng_lossless_decoder
 
 		void DecodeImage ();
 
-		bool CanDecodeParallel () const;
+		bool CanDecodeParallel (uint32 threads) const;
 
 		void DecodeImageParallel (dng_host &host,
-								  const ScanBits &bits);
+								  const ScanBits &bits,
+								  uint32 threads);
 		
 		// Hidden copy constructor and assignment operator.
 		
@@ -3494,6 +3503,22 @@ namespace
 
 		}
 
+	// The fewest scan rows that span whole spooler rows.
+
+	uint64 ParallelUnitRows (uint64 rowSymbols,
+							 uint64 spoolRowSymbols)
+		{
+		return spoolRowSymbols / GreatestCommonDivisor (rowSymbols, spoolRowSymbols);
+		}
+
+	// Scan rows per band: a multiple of the unit rows, at least
+	// kParallelBandRows.
+
+	uint64 ParallelBandRows (uint64 unitRows)
+		{
+		return unitRows * ((kParallelBandRows + unitRows - 1) / unitRows);
+		}
+
 	}
 
 /*****************************************************************************/
@@ -3688,7 +3713,7 @@ static bool UnstuffScan (dng_host &host,
 
 /*****************************************************************************/
 
-bool dng_lossless_decoder::CanDecodeParallel () const
+bool dng_lossless_decoder::CanDecodeParallel (uint32 threads) const
 	{
 
 	if (!fWritableData || info.Ss != 1 || info.restartInRows != 0)
@@ -3712,16 +3737,30 @@ bool dng_lossless_decoder::CanDecodeParallel () const
 		return false;
 		}
 
+	// Each thread holds one band: a band of more than kParallelBandRows
+	// rows (a scan row width that shares little with the spooler row), or
+	// bands of all threads together more than the image, cost more memory
+	// than the decode by DecodeImage.
+
+	const uint64 unitRows = ParallelUnitRows ((uint64) info.imageWidth * (uint64) info.compsInScan,
+											  fSpooler->RowBytes () / sizeof (uint16));
+
+	if (unitRows > kParallelBandRows ||
+		(uint64) threads * ParallelBandRows (unitRows) > (uint64) info.imageHeight)
+		{
+		return false;
+		}
+
 	// One table for every component, whose values are at most 16 (the
 	// difference bits of a larger one DecodeImage reads with an undefined
 	// shift).
 
 	const HuffmanTable *table = info.dcHuffTblPtrs [info.curCompInfo [0]->dcTblNo];
 
-	for (int32 ci = 1; ci < info.compsInScan; ci++)
+	for (int32 component = 1; component < info.compsInScan; component++)
 		{
 
-		if (info.dcHuffTblPtrs [info.curCompInfo [ci]->dcTblNo] != table)
+		if (info.dcHuffTblPtrs [info.curCompInfo [component]->dcTblNo] != table)
 			{
 			return false;
 			}
@@ -3752,7 +3791,8 @@ bool dng_lossless_decoder::CanDecodeParallel () const
 /*****************************************************************************/
 
 void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
-												const ScanBits &bits)
+												const ScanBits &bits,
+												uint32 threads)
 	{
 
 	const int32 components = info.compsInScan;
@@ -3774,19 +3814,19 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 
 		{
 
-		int32 p = 0;
+		int32 valueIndex = 0;
 
-		for (int32 l = 1; l <= 16; l++)
+		for (int32 codeLength = 1; codeLength <= 16; codeLength++)
 			{
 
-			for (int32 k = 0; k < table->bits [l] && p < 256; k++, p++)
+			for (int32 k = 0; k < table->bits [codeLength] && valueIndex < 256; k++, valueIndex++)
 				{
 
-				const int32 s = table->huffval [p];
+				const int32 differenceBits = table->huffval [valueIndex];
 
-				const int32 extra = (s == 16 && !bug16) ? 0 : s;
+				const int32 extra = (differenceBits == 16 && !bug16) ? 0 : differenceBits;
 
-				shortestSymbol = Min_uint32 (shortestSymbol, (uint32) (l + extra));
+				shortestSymbol = Min_uint32 (shortestSymbol, (uint32) (codeLength + extra));
 
 				}
 
@@ -3811,8 +3851,6 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 		}
 
 	const uint32 itemTotal = (chunkTotal + kParallelInterleavedChunks - 1) / kParallelInterleavedChunks;
-
-	const uint32 threads = ParallelItemThreads (host, 0xFFFFFFFF);
 
 	const uint32 slotCount = Max_uint32 (1, Min_uint32 (itemTotal, threads * kParallelSlotItemsPerThread));
 
@@ -3839,9 +3877,9 @@ void dng_lossless_decoder::DecodeImageParallel (dng_host &host,
 
 	const uint64 spoolRowSymbols = fSpooler->RowBytes () / sizeof (uint16);
 
-	const uint64 unitRows = spoolRowSymbols / GreatestCommonDivisor (rowSymbols, spoolRowSymbols);
+	const uint64 unitRows = ParallelUnitRows (rowSymbols, spoolRowSymbols);
 
-	const uint64 bandRows = unitRows * ((kParallelBandRows + unitRows - 1) / unitRows);
+	const uint64 bandRows = ParallelBandRows (unitRows);
 
 	if ((uint64) threads * bandRows * rowSymbols > 0xFFFFFFFF / sizeof (uint16))
 		{
@@ -4450,7 +4488,9 @@ void dng_lossless_decoder::FinishRead (dng_host &host)
 
 	fDataPosition = fStream->Position ();
 
-	if (CanDecodeParallel ())
+	const uint32 threads = ParallelItemThreads (host, 0xFFFFFFFF);
+
+	if (CanDecodeParallel (threads))
 		{
 
 		ScanBits bits;
@@ -4460,7 +4500,7 @@ void dng_lossless_decoder::FinishRead (dng_host &host)
 		if (UnstuffScan (host, fWritableData, fDataPosition, fDataLength, bits, markerPosition))
 			{
 
-			DecodeImageParallel (host, bits);
+			DecodeImageParallel (host, bits, threads);
 
 			// The stream stays on the marker (DecodeImage's bit reader stops
 			// there at the latest).
