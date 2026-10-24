@@ -938,14 +938,6 @@ HOST_UNSUPPORTED: dict = {
             "|raw_camera_to_pcs_from_libraw|LibRawFrontendContext|LibRawGpuInputAdapter|raw_pcs_white"
             "|raw_srgb_to_pcs_matrix|toIdentityHueSatMap",
             "raw_build_render_params, buildRenderParams, raw_pcs_white ... (15 symbols)"),
-        "target:test_stage4_oriented": Unsupported(
-            "metal-link",
-            "references halide_metal_device_interface and the Metal-only AOT stage4 objects",
-            must=(_undefined("halide_metal_device_interface"),),
-            allowed=(_undefined("halide_metal_device_interface|dng_render_stage4_scaled_preavg|dng_render_stage4_split"
-                                "|dng_render_stage4_split_yuv420|dng_render_stage4_split_scaled"
-                                "|dng_render_stage4_split_scaled_yuv420"),
-                     r"FAILED: \[code=\d+\] test_stage4_oriented\.exe")),
         "gpu-decode:decode-matrix": Unsupported(
             "metal-pinned-baseline",
             "native/tests/kernel_regression_baselines.json SHA256 gates lossless_halide_stage3/stage4 pin Metal output "
