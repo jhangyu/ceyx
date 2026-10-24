@@ -33,8 +33,8 @@ extern "C" {
 // (see ceyx_decode_into.h for the full contract). The memory is GPU-visible
 // host memory whenever a GPU device can provide it (gpu_host_memory.h);
 // gpu_host_memory_allocate rounds `byte_count` up to 16384
-// (kRawDeviceArenaAlignmentBytes), the one alignment constant the pool, the
-// arena and the ceyx::decodeIntoPrepare alignment probe share.
+// (kRawDeviceArenaAlignmentBytes), the one alignment constant the pool and the
+// arena share.
 CEYX_FFI_EXPORT void *ceyx_pool_aligned_alloc(size_t byte_count) {
   ceyx::GpuHostAllocation allocation{};
   return ceyx::gpu_host_memory_allocate(byte_count, &allocation) ? allocation.host : nullptr;
@@ -83,10 +83,9 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
-  bool destination_is_page_aligned = false;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
                              /*output_format=*/kCeyxOutputFormatRgba8, &route,
-                             result, &destination_is_page_aligned)) {
+                             result)) {
     return result;
   }
 
@@ -114,7 +113,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
   // ever reaching it.
   dngRenderStage4ResetFailureReason();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       exif_orientation, destination_is_page_aligned,
+                       exif_orientation,
                        /*output_format=*/kCeyxOutputFormatRgba8, result);
   if (result->error_code != 0) {
     // The read below is honest ONLY because of the reset immediately above:
@@ -201,15 +200,12 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_format(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
-  bool destination_is_page_aligned = false;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
-                             output_format, &route, result,
-                             &destination_is_page_aligned)) {
+                             output_format, &route, result)) {
     return result;
   }
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       /*exif_orientation=*/1, destination_is_page_aligned,
-                       output_format, result);
+                       /*exif_orientation=*/1, output_format, result);
   // Descriptor only on SUCCESS: a failed decode wrote no planes, and handing
   // back plane pointers into a buffer nothing filled invites the caller to
   // read uninitialised memory as an image.
@@ -229,18 +225,15 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
-  bool destination_is_page_aligned = false;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
-                             output_format, &route, result,
-                             &destination_is_page_aligned)) {
+                             output_format, &route, result)) {
     return result;
   }
   // Same B-2 reset as the rgba8 oriented entry above, for the same reason: a
   // phase-3 failure that never reaches Stage-4 must not read a stale reason.
   dngRenderStage4ResetFailureReason();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       exif_orientation, destination_is_page_aligned,
-                       output_format, result);
+                       exif_orientation, output_format, result);
   if (result->error_code != 0) {
     mapStage4FailureReason(result);
     return result;

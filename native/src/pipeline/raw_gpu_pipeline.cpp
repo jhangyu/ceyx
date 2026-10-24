@@ -1284,17 +1284,17 @@ RawErrorCode decodeFileImpl(const char* file_path,
     // parking-lot risk, not fixed structurally in this task.
     // static_assert pinned immediately next to the restoration
     // list -- adding a field? update the list below AND this size, or the
-    // build fails until you do. This bug has now bitten TWICE (exif_
-    // orientation historically, caller_destination_is_page_aligned this
-    // round) with no structural guard between them; this assert is that
-    // guard.
+    // build fails until you do. The output_format offset pins the 4-byte
+    // padding hole in front of device_frame_consumer, where a new int field
+    // would otherwise change neither the size nor the last field's offset.
     static_assert(sizeof(RawDevelopParams) == 48 &&
+                      offsetof(RawDevelopParams, output_format) == 32 &&
                       offsetof(RawDevelopParams, device_frame_consumer) == 40,
                   "RawDevelopParams changed size or its last field moved: a "
                   "field was added, removed, or reordered. Update the "
                   "caller-knob restoration list at raw_gpu_pipeline.cpp "
                   "(this block) to include the new field, then update both "
-                  "the sizeof literal and the offsetof literal above. A "
+                  "the sizeof literal and the offsetof literals above. A "
                   "same-size field appended after the CURRENT last field "
                   "(device_frame_consumer) would land in tail padding and stay silent "
                   "under the sizeof check alone -- that is exactly the failure "

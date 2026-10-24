@@ -77,8 +77,7 @@ DngResult *decodeIntoDisplaySurface(const char *file_path,
   consumer.context = surface;
   consumer.take_frame = takeFrameIntoDisplaySurface;
   decodeIntoPhase3(file_path, /*max_dim=*/0, route, /*dst=*/nullptr,
-                   /*dst_capacity=*/0, exif_orientation,
-                   /*destination_is_page_aligned=*/false, kCeyxOutputFormatRgba8, result,
+                   /*dst_capacity=*/0, exif_orientation, kCeyxOutputFormatRgba8, result,
                    &consumer);
   result->rgba_data = nullptr;
   return result;

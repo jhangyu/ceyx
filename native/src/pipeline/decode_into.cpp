@@ -31,7 +31,6 @@
 #include "raw_file_router.h"
 #include "../ffi/heap_page_return.h"
 #include "raw_gpu_pipeline.h"
-#include "raw_persistent_device_arena.h"  // kRawDeviceArenaAlignmentBytes
 
 #include "ceyx_ffi_export.h"
 
@@ -79,17 +78,10 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
 // Phases 1 and 2. Returns true when the caller may proceed to phase 3; on
 // false, `result` already carries the error (and, on a capacity refusal, the
 // extent) and is ready to be returned to the caller as-is.
-//
-// `out_destination_is_page_aligned`: a PROBE, never a
-// refusal. Always written before returning true (left at its caller-supplied
-// value -- typically zero-initialised false -- on any `false` return, since
-// no decode will use it then). May be null; the plain (non-generic-RAW-only)
-// callers of this function do not all need it.
 bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
                                   const uint8_t *dst, size_t dst_capacity,
                                   int32_t output_format, RawRoute *route,
-                                  DngResult *result,
-                                  bool *out_destination_is_page_aligned) {
+                                  DngResult *result) {
   *route = kRawRouteUnknown;
   const RawErrorCode prc = raw_probe_file(file_path, route);
   if (prc != kRawSuccess) {
@@ -142,21 +134,6 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // The slot may have been discarded by idle funnel
   // step 4a; re-arm it before phase 3's first write (no-op off macOS).
   ceyx::prepare_slot_reuse(const_cast<uint8_t *>(dst), dst_capacity);
-
-  // The alignment probe, immediately after the capacity
-  // check, in the one function both entries share. `newBufferWithBytesNoCopy:
-  // length:options:deallocator:` requires the pointer page-aligned AND the
-  // length a page multiple -- checked here with the SAME constant C1's arena
-  // asserts on its own allocations (kRawDeviceArenaAlignmentBytes), because
-  // the two must be checked by one rule (plan §3.1). This is a performance
-  // signal only: an unaligned destination degrades to the arena-staged copy
-  // path (plan §4.3 "Degradation path"), it never refuses the decode.
-  if (out_destination_is_page_aligned) {
-    const auto address = reinterpret_cast<uintptr_t>(dst);
-    *out_destination_is_page_aligned =
-        (address % ceyx::kRawDeviceArenaAlignmentBytes == 0) &&
-        (dst_capacity % ceyx::kRawDeviceArenaAlignmentBytes == 0);
-  }
   return true;
 }
 
@@ -172,7 +149,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  RawRoute route, uint8_t *dst,
                                  size_t dst_capacity,
                                  int32_t exif_orientation,
-                                 bool destination_is_page_aligned,
                                  int32_t output_format,
                                  DngResult *result,
                                  const Stage4DeviceFrameConsumer *device_frame_consumer) {
@@ -235,12 +211,6 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // Plan §1.4 (RAW side): a field on RawDevelopParams, not a new FFI entry —
   // develop is already constructed locally here on every call.
   develop.exif_orientation = exif_orientation;
-  // Forwarded probe result; the pipeline reads this to
-  // decide whether the unified-wrapped destination path is even attemptable
-  // for this call (raw_pipeline_contract.h's field comment has the full
-  // contract). Never a refusal signal -- false just means the degraded/
-  // fallback destination shape is taken.
-  develop.caller_destination_is_page_aligned = destination_is_page_aligned;
   // The requested output format, on the same principle as
   // exif_orientation above -- a field on RawDevelopParams, not a new pipeline
   // entry, because `develop` is already built locally on every call. From here
@@ -320,14 +290,13 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
-  bool destination_is_page_aligned = false;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
                              /*output_format=*/kCeyxOutputFormatRgba8, &route,
-                             result, &destination_is_page_aligned)) {
+                             result)) {
     return result;
   }
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       /*exif_orientation=*/1, destination_is_page_aligned,
+                       /*exif_orientation=*/1,
                        /*output_format=*/kCeyxOutputFormatRgba8, result);
   return result;
 }

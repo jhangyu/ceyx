@@ -21,20 +21,18 @@ namespace ceyx {
 int32_t probeOutputSize(const char *file_path, int32_t max_dim,
                         int32_t *out_width, int32_t *out_height);
 
-// Phases 1-2 (route probe, extent probe, capacity refusal, alignment probe).
+// Phases 1-2 (route probe, extent probe, capacity refusal).
 // Returns true when the caller may proceed to decodeIntoPhase3.
 bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
                        const uint8_t *dst, size_t dst_capacity,
                        int32_t output_format, RawRoute *route,
-                       DngResult *result,
-                       bool *out_destination_is_page_aligned);
+                       DngResult *result);
 
 // Phase 3: decode into dst through the route's caller-buffer sibling, or,
 // with a device-frame consumer (dst nullptr), hand the frame to it.
 void decodeIntoPhase3(const char *file_path, int32_t max_dim, RawRoute route,
                       uint8_t *dst, size_t dst_capacity,
                       int32_t exif_orientation,
-                      bool destination_is_page_aligned,
                       int32_t output_format, DngResult *result,
                       const Stage4DeviceFrameConsumer *device_frame_consumer = nullptr);
 
