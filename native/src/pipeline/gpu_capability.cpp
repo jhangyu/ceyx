@@ -1,6 +1,6 @@
 // gpu_capability.cpp — state of the process GPU capability record. The contract
 // is in gpu_capability.h; the backend adapters that fill the record are in
-// dng_metal_context.cpp (Metal) and dng_halide_device.cpp (Vulkan). The
+// dng_metal_context.cpp (Metal) and vulkan_device_selection.cpp (Vulkan). The
 // decode-path accessor gpu_capability_record() lives in dng_halide_device.cpp,
 // beside the device selection it triggers, so this TU depends on nothing and
 // links into any target that compiles a backend adapter.

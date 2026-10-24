@@ -54,7 +54,7 @@ WEAK const VkAllocationCallbacks *custom_allocation_callbacks = nullptr;  // nul
 // [CEYX-FORK] header note 7. The memory model the host-visible rule matches:
 // -1 = not set yet, 0 = discrete, 1 = unified. Written once by
 // halide_vulkan_set_unified_memory_model when the GPU capability record is
-// published (dng_halide_device.cpp), before any decode allocates staging.
+// published (vulkan_device_selection.cpp), before any decode allocates staging.
 WEAK int vulkan_unified_memory_model = -1;
 
 // [CEYX-FORK] header note 7. The one rule for host-visible memory types, used

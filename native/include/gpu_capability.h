@@ -11,7 +11,7 @@
 // LIFECYCLE
 //   * The backend adapter enumerates devices, asks select_gpu_device() for the
 //     pick, and calls publish_gpu_capability_record() exactly once, at device
-//     creation (Metal: dng_metal_context.cpp; Vulkan: dng_halide_device.cpp).
+//     creation (Metal: dng_metal_context.cpp; Vulkan: vulkan_device_selection.cpp).
 //   * publish resolves the memory-model override, stores the record and prints
 //     the one `gpu|ev=capability|...` stderr line (unconditional: gates grep it).
 //   * gpu_capability_record() is the decode-path accessor: it selects the device

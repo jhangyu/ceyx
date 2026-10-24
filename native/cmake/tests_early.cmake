@@ -35,6 +35,7 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
     src/pipeline/gpu_capability.cpp
+    src/pipeline/vulkan_device_selection.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
@@ -57,7 +58,12 @@ set(CEYX_KERNEL_TEST_SOURCES
     tests/test_raw_xtrans_kernel.cpp
     tests/test_raw_linear_rgb_kernel.cpp
     src/pipeline/dng_mosaic_halide.cpp
-    src/pipeline/raw_demosaic_reference.cpp)
+    src/pipeline/raw_demosaic_reference.cpp
+    # The Vulkan runtime fork selects the device through these before its first
+    # context (halide_runtime_fork/vulkan.cpp note 12); the selection TU
+    # compiles to nothing on Metal.
+    src/pipeline/gpu_capability.cpp
+    src/pipeline/vulkan_device_selection.cpp)
 
 # Host helper. Keyword-less target_link_libraries() signature, because
 # test_concurrent_decode receives further keyword-less calls later (generic-RAW

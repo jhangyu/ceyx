@@ -52,8 +52,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal concurrency correctness (A9); no memory retention"},
     "native/src/pipeline/dng_halide_device.cpp": {
-        "guard_lines": 14, "role": "adapter",
-        "contract": "Halide device interface binding, device-exists check (Metal device handle / Vulkan context), idle device-memory release (parameter cache on every backend, then the Vulkan pool release; identical DngDeviceReleaseResult semantics), GPU device selection: Metal and Vulkan enumeration adapters feed one shared selector and fill one GPU capability record (gpu_capability.h), and live device-memory usage and budget (Metal currentAllocatedSize / Vulkan VK_EXT_memory_budget heapUsage) behind one backend-neutral query"},
+        "guard_lines": 13, "role": "adapter",
+        "contract": "Halide device interface binding, device-exists check (Metal device handle / Vulkan context), idle device-memory release (parameter cache on every backend, then the Vulkan pool release; identical DngDeviceReleaseResult semantics), GPU device selection entry (Metal adapter dng_metal_context.cpp, Vulkan adapter vulkan_device_selection.cpp feed one shared selector and fill one GPU capability record, gpu_capability.h), and live device-memory usage and budget (Metal currentAllocatedSize / Vulkan VK_EXT_memory_budget heapUsage) behind one backend-neutral query"},
     "native/src/pipeline/dng_metal_api_gate.h": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Metal API serialisation gate (A9)"},
@@ -69,6 +69,12 @@ REGISTRY: dict[str, dict] = {
     "native/src/pipeline/raw_persistent_device_arena.cpp": {
         "guard_lines": 4, "role": "adapter",
         "contract": "device allocation of the per-lane arena, parameter cache and Vulkan pool slots (Metal newBufferWithLength Shared/Private, Vulkan vkCreateBuffer+vkAllocateMemory HOST_VISIBLE/DEVICE_LOCAL) and lane thread identity (pthread_self vs GetCurrentThreadId); released by funnel step 1"},
+    "native/src/pipeline/vulkan_device_selection.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Vulkan enumeration adapter of the one shared GPU device selector and capability record (Metal adapter: dng_metal_context.cpp), run before the runtime's first context in every image (fork note 12), plus the Vulkan VK_EXT_memory_budget usage reading"},
+    "native/src/pipeline/vulkan_device_selection.h": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "interface of vulkan_device_selection.cpp (Vulkan builds)"},
     "plugin/lib/src/dng_bindings.dart": {
         "guard_lines": 10, "role": "adapter",
         "contract": "native library file name and loader path per OS"},

@@ -53,10 +53,15 @@
 //      which the Vulkan spec says does not make device writes visible to the
 //      host; the barrier plus the fence wait plus the invalidate does.
 //  11. New extern "C" exports halide_vulkan_set_unified_memory_model (called
-//      by dng_halide_device.cpp when the capability record is published) and
+//      by vulkan_device_selection.cpp when the capability record is published) and
 //      halide_vulkan_host_visible_memory_type_rank (the one host-visible
 //      memory-type rule, vulkan_memory.h note 7, used by
 //      raw_persistent_device_arena.cpp).
+//  12. halide_vulkan_acquire_context calls ceyx_vulkan_select_device()
+//      (src/pipeline/vulkan_device_selection.cpp) when a context is requested
+//      before a device UUID is set, so every process selects the device and
+//      sets the memory model before the runtime opens a device or allocates,
+//      including images that call AOT kernels directly.
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -102,6 +107,11 @@ WEAK int halide_vulkan_detach_vk_buffer(void *user_context, halide_buffer_t *buf
 // library's atexit is declared here.
 int atexit(void (*function)(void));
 WEAK void halide_vulkan_release_at_exit();
+
+// [CEYX-FORK] note 12. Ceyx's Vulkan device selection
+// (src/pipeline/vulkan_device_selection.cpp). Not WEAK: an image that links
+// this runtime without the selection fails to link.
+bool ceyx_vulkan_select_device();
 WEAK bool halide_vulkan_release_at_exit_registered = false;
 
 // --------------------------------------------------------------------------
@@ -139,6 +149,15 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
     halide_debug_assert(user_context, device != nullptr);
     halide_debug_assert(user_context, queue != nullptr);
     halide_debug_assert(user_context, &thread_lock != nullptr);
+    // [CEYX-FORK] note 12. No device chosen yet: Ceyx selects it, which sets
+    // the device UUID, creates the context through this function and sets the
+    // memory model. Called before thread_lock, which that creation takes.
+    uint8_t selected_device_uuid[VK_UUID_SIZE];
+    if (create && !halide_vulkan_get_device_uuid(selected_device_uuid) && !ceyx_vulkan_select_device()) {
+        error(user_context) << "Vulkan: context requested before a device was selected, and"
+                            << " ceyx_vulkan_select_device() selected none (expected a usable Vulkan device)\n";
+        return halide_error_code_device_interface_no_device;
+    }
     // [CEYX-FORK] thread_lock covers creation and the snapshot only (note 2).
     ScopedMutexLock lock(&thread_lock);
 

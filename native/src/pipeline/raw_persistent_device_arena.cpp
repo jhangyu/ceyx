@@ -34,7 +34,7 @@
 
 #if defined(CEYX_HALIDE_VULKAN_BACKEND)
 // Types only: every Vulkan entry point is resolved through the loader the
-// Halide runtime itself uses, as dng_halide_device.cpp does.
+// Halide runtime itself uses, as vulkan_device_selection.cpp does.
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
