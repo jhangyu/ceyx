@@ -32,13 +32,6 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
 // No radial or tangential distortion. Drives the fused kernel at warmup.
 WarpRectilinearParams identityWarpRectilinearParams();
 
-// OpcodeList3 host step: one WarpRectilinear applied in place to a host image
-// through the standalone GPU warp kernel. Used only when OpcodeList3 is not a
-// sole WarpRectilinear (that case is fused into Stage3 on the device).
-bool apply_warp_rectilinear_to_image(dng_negative& negative,
-                                     const dng_opcode_WarpRectilinear& opcode,
-                                     AutoPtr<dng_image>& image);
-
 // Opaque handle forward-declaration needs the Halide C runtime type.
 struct halide_buffer_t;
 
@@ -65,12 +58,25 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   ceyx::RawPersistentDeviceArena* arena,
                                                   bool stage3_stays_on_device);
 
-// The device-resident Stage3 buffer (device-dirty; the GPU may still be
-// writing it). Valid until dng_stage3_device_release.
+// The current device-resident Stage3 buffer: the dispatch output, or the
+// output of the last dng_stage3_device_apply_warp (device-dirty; the GPU may
+// still be writing it). Valid until dng_stage3_device_release.
 halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle);
 
-// One device-to-host copy into an interleaved RGB16 host image whose rows are
-// `row_step_elements` uint16 apart. The OpcodeList3 host step only.
+// One OpcodeList3 WarpRectilinear through the standalone GPU warp kernel
+// (used when OpcodeList3 is not a sole WarpRectilinear; that case is fused
+// into the dispatch). Reads the current Stage3 -- the handle's device buffer,
+// or `host_source` when non-null (a host image left by a host opcode,
+// uploaded by the kernel call) -- and writes a new device-only buffer owned
+// by the handle, which becomes the current Stage3. Returns false on failure.
+bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
+                                  const dng_opcode_WarpRectilinear& opcode,
+                                  double pixel_aspect_ratio,
+                                  dng_image* host_source);
+
+// One device-to-host copy of the current Stage3 into an interleaved RGB16
+// host image whose rows are `row_step_elements` uint16 apart. The OpcodeList3
+// host step only.
 bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
                                     uint16_t* dst_interleaved_rgb,
                                     int32_t row_step_elements);
