@@ -1090,10 +1090,15 @@ void run_y6() {
     const char *dngs[] = {"image_samples/lossless_dng_sample.dng",
                           "image_samples/lossy_dng_sample.dng"};
     for (const char *path : dngs) {
-        Rgba via_default, via_format;
+        Rgba via_format;
         int32_t e1 = 0, e2 = 0;
         char detail[768];
-        const bool d1 = decode_rgba8_default(path, &via_default, &e1);
+        /* Shared per process: Y11 uses the same default-route decode as its
+         * reference. */
+        SharedRgba &shared_default = shared_rgba8_default(path);
+        const Rgba &via_default = shared_default.rgba;
+        e1 = shared_default.err;
+        const bool d1 = shared_default.ok;
         const bool d2 = decode_rgba8_format(path, &via_format, nullptr, &e2);
         const bool identical =
             d1 && d2 && via_default.bytes.size() == via_format.bytes.size() &&
