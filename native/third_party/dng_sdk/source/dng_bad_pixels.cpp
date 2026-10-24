@@ -15,14 +15,15 @@
 
 #include "dng_bad_pixels.h"
 
-#include "dng_area_task.h"
 #include "dng_filter_task.h"
 #include "dng_globals.h"
 #include "dng_host.h"
 #include "dng_image.h"
 #include "dng_negative.h"
+#include "dng_parallel_items.h"
 
 #include <algorithm>
+#include <deque>
 
 /*****************************************************************************/
 
@@ -92,89 +93,27 @@ void dng_opcode_FixBadPixelsConstant::PutData (dng_stream &stream) const
 	
 /*****************************************************************************/
 
-// Finds every pixel equal to the bad pixel constant, one list per thread. The
-// image is read through tile buffers, which borrow a dng_simple_image's
-// memory instead of copying it.
+// The image is fixed in place, in bands of rows on the host's threads. A
+// replacement reads the unmodified 5x5 neighborhood: rows up to two away.
+// Rows within two of a band's edge are read by the next band too, so their
+// replacements wait until every band is done; a row inside a band is written
+// once its band has computed the rows two below it (no later row reads it).
+// Memory: the waiting replacements of four rows per band, and of three rows
+// per band in flight.
 
-class dng_find_constant_pixels_task: public dng_area_task
+static const int32 kFixBandRows = 64;
+
+namespace
 	{
 
-	private:
+	struct dng_constant_pixel_fix
+		{
+		int32 row;
+		int32 column;
+		uint16 value;
+		};
 
-		const dng_image &fImage;
-
-		const uint16 fConstant;
-
-	public:
-
-		std::vector<std::vector<dng_point> > fFound;
-
-		dng_find_constant_pixels_task (const dng_image &image,
-									   uint16 constant)
-
-			:	dng_area_task ()
-			,	fImage    (image)
-			,	fConstant (constant)
-			,	fFound    ()
-
-			{
-			}
-
-		virtual void Start (uint32 threadCount,
-							const dng_point & /* tileSize */,
-							dng_memory_allocator * /* allocator */,
-							dng_abort_sniffer * /* sniffer */)
-			{
-			fFound.resize (threadCount);
-			}
-
-		virtual void Process (uint32 threadIndex,
-							  const dng_rect &tile,
-							  dng_abort_sniffer * /* sniffer */)
-			{
-
-			dng_const_tile_buffer buffer (fImage, tile);
-
-			const int32 colStep = buffer.fColStep;
-
-			const uint32 cols = tile.W ();
-
-			std::vector<dng_point> &found = fFound [threadIndex];
-
-			for (int32 row = tile.t; row < tile.b; row++)
-				{
-
-				const uint16 *sPtr = buffer.ConstPixel_uint16 (row, tile.l, 0);
-
-				// Most rows have none: a branch-free test first.
-
-				bool any = false;
-
-				for (uint32 j = 0; j < cols; j++)
-					{
-					any |= (sPtr [j * colStep] == fConstant);
-					}
-
-				if (!any)
-					{
-					continue;
-					}
-
-				for (uint32 j = 0; j < cols; j++)
-					{
-
-					if (sPtr [j * colStep] == fConstant)
-						{
-						found.push_back (dng_point (row, tile.l + (int32) j));
-						}
-
-					}
-
-				}
-
-			}
-
-	};
+	}
 
 /*****************************************************************************/
 
@@ -199,100 +138,194 @@ void dng_opcode_FixBadPixelsConstant::Apply (dng_host &host,
 
 	const uint16 badPixel = (uint16) fConstant;
 
-	dng_find_constant_pixels_task task (*image, badPixel);
+	const uint32 bandCount = (bounds.H () + kFixBandRows - 1) / kFixBandRows;
 
-	host.PerformAreaTask (task, bounds);
+	std::vector<std::vector<dng_constant_pixel_fix> > waitingFixes (bandCount);
 
-	// Every replacement from the unmodified image, before any is written.
-	// The 5x5 neighborhood outside the bounds repeats the edge 2x2 phase.
+	dng_image &target = *image;
 
-	const int32 kSide = 5;
-
-	uint16 neighborhood [kSide * kSide];
-
-	dng_pixel_buffer buffer;
-
-	buffer.fPlane     = 0;
-	buffer.fPlanes    = 1;
-	buffer.fRowStep   = kSide;
-	buffer.fColStep   = 1;
-	buffer.fPlaneStep = 1;
-	buffer.fPixelType = ttShort;
-	buffer.fPixelSize = (uint32) sizeof (uint16);
-	buffer.fData      = neighborhood;
-
-	std::vector<dng_point> fixedPoints;
-	std::vector<uint16> fixedValues;
-
-	for (const std::vector<dng_point> &found : task.fFound)
+	auto putFix = [&target] (const dng_constant_pixel_fix &fix)
 		{
 
-		for (const dng_point &point : found)
+		dng_pixel_buffer pixel;
+
+		pixel.fArea      = dng_rect (fix.row, fix.column, fix.row + 1, fix.column + 1);
+		pixel.fPlane     = 0;
+		pixel.fPlanes    = 1;
+		pixel.fRowStep   = 1;
+		pixel.fColStep   = 1;
+		pixel.fPlaneStep = 1;
+		pixel.fPixelType = ttShort;
+		pixel.fPixelSize = (uint32) sizeof (uint16);
+		pixel.fData      = (void *) &fix.value;
+
+		target.Put (pixel);
+
+		};
+
+	RunParallelItems (host, bandCount, [&] (uint32 band, uint32 /* thread */)
+		{
+
+		const int32 bandTop    = bounds.t + (int32) band * kFixBandRows;
+		const int32 bandBottom = Min_int32 (bandTop + kFixBandRows, bounds.b);
+
+		// The band's rows and the two rows on each side, unmodified while
+		// they are read (see above).
+
+		const dng_rect readArea (Max_int32 (bandTop - 2, bounds.t),
+								 bounds.l,
+								 Min_int32 (bandBottom + 2, bounds.b),
+								 bounds.r);
+
+		dng_const_tile_buffer source (target, readArea);
+
+		// A pixel two or more pixels inside the bounds reads its
+		// neighborhood from the source; one nearer the edge through Get,
+		// which repeats the edge 2x2 phase outside the bounds.
+
+		const int32 kSide = 5;
+
+		uint16 neighborhood [kSide * kSide];
+
+		dng_pixel_buffer edgeBuffer;
+
+		edgeBuffer.fPlane     = 0;
+		edgeBuffer.fPlanes    = 1;
+		edgeBuffer.fRowStep   = kSide;
+		edgeBuffer.fColStep   = 1;
+		edgeBuffer.fPlaneStep = 1;
+		edgeBuffer.fPixelType = ttShort;
+		edgeBuffer.fPixelSize = (uint32) sizeof (uint16);
+		edgeBuffer.fData      = neighborhood;
+
+		const int32 sourceRowStep = source.fRowStep;
+		const int32 sourceColumnStep = source.fColStep;
+
+		std::vector<dng_constant_pixel_fix> &waiting = waitingFixes [band];
+
+		std::deque<dng_constant_pixel_fix> inFlight;
+
+		for (int32 row = bandTop; row < bandBottom; row++)
 			{
 
-			buffer.fArea = dng_rect (point.v - 2,
-									 point.h - 2,
-									 point.v + 3,
-									 point.h + 3);
+			const uint16 *rowPixels = source.ConstPixel_uint16 (row, bounds.l, 0);
 
-			image->Get (buffer, dng_image::edge_repeat, 2, 2);
+			const uint32 columnCount = bounds.W ();
 
-			const uint16 *sPtr = neighborhood + 2 * kSide + 2;
+			// Most rows have none: a branch-free test first.
 
-			// Green: the four diagonal neighbors. Red/blue: the four
-			// same-color neighbors two pixels away.
+			bool any = false;
 
-			const bool green = IsGreen (point.v, point.h);
-
-			const uint16 neighbors [4] =
+			for (uint32 columnOffset = 0; columnOffset < columnCount; columnOffset++)
 				{
-				green ? sPtr [-kSide - 1] : sPtr [-kSide * 2],
-				green ? sPtr [-kSide + 1] : sPtr [ kSide * 2],
-				green ? sPtr [ kSide - 1] : sPtr [-2],
-				green ? sPtr [ kSide + 1] : sPtr [ 2]
-				};
+				any |= (rowPixels [columnOffset * sourceColumnStep] == badPixel);
+				}
 
-			uint32 count = 0;
-			uint32 total = 0;
+			const bool rowWaits = row < bandTop + 2 || row >= bandBottom - 2;
 
-			for (uint16 value : neighbors)
+			for (uint32 columnOffset = 0; any && columnOffset < columnCount; columnOffset++)
 				{
 
-				if (value != badPixel)
+				if (rowPixels [columnOffset * sourceColumnStep] != badPixel)
 					{
-					count += 1;
-					total += value;
+					continue;
+					}
+
+				const int32 column = bounds.l + (int32) columnOffset;
+
+				const bool inside = row - 2 >= bounds.t && row + 2 < bounds.b &&
+									column - 2 >= bounds.l && column + 2 < bounds.r;
+
+				const uint16 *center = rowPixels + columnOffset * sourceColumnStep;
+
+				int32 rowStep = sourceRowStep;
+				int32 columnStep = sourceColumnStep;
+
+				if (!inside)
+					{
+
+					edgeBuffer.fArea = dng_rect (row - 2, column - 2, row + 3, column + 3);
+
+					target.Get (edgeBuffer, dng_image::edge_repeat, 2, 2);
+
+					center  = neighborhood + 2 * kSide + 2;
+					rowStep = kSide;
+					columnStep = 1;
+
+					}
+
+				// Green: the four diagonal neighbors. Red/blue: the four
+				// same-color neighbors two pixels away.
+
+				const bool green = IsGreen (row, column);
+
+				const uint16 neighbors [4] =
+					{
+					green ? center [-rowStep - columnStep] : center [-rowStep * 2],
+					green ? center [-rowStep + columnStep] : center [ rowStep * 2],
+					green ? center [ rowStep - columnStep] : center [-columnStep * 2],
+					green ? center [ rowStep + columnStep] : center [ columnStep * 2]
+					};
+
+				uint32 count = 0;
+				uint32 total = 0;
+
+				for (uint16 value : neighbors)
+					{
+
+					if (value != badPixel)
+						{
+						count += 1;
+						total += value;
+						}
+
+					}
+
+				if (count == 0)
+					{
+					continue;
+					}
+
+				const uint16 value = (count == 4)		// Most common case.
+								   ? (uint16) ((total + 2) >> 2)
+								   : (uint16) ((total + (count >> 1)) / count);
+
+				if (rowWaits)
+					{
+					waiting.push_back ({row, column, value});
+					}
+				else
+					{
+					inFlight.push_back ({row, column, value});
 					}
 
 				}
 
-			if (count == 4)		// Most common case.
-				{
-				fixedPoints.push_back (point);
-				fixedValues.push_back ((uint16) ((total + 2) >> 2));
-				}
+			// Rows two or more above this one have no reader left in the
+			// band.
 
-			else if (count > 0)
+			while (!inFlight.empty () && inFlight.front ().row <= row - 2)
 				{
-				fixedPoints.push_back (point);
-				fixedValues.push_back ((uint16) ((total + (count >> 1)) / count));
+				putFix (inFlight.front ());
+				inFlight.pop_front ();
 				}
 
 			}
 
-		}
+		for (const dng_constant_pixel_fix &fix : inFlight)
+			{
+			putFix (fix);
+			}
 
-	for (size_t index = 0; index < fixedPoints.size (); index++)
+		});
+
+	for (const std::vector<dng_constant_pixel_fix> &waiting : waitingFixes)
 		{
 
-		buffer.fArea = dng_rect (fixedPoints [index].v,
-								 fixedPoints [index].h,
-								 fixedPoints [index].v + 1,
-								 fixedPoints [index].h + 1);
-
-		buffer.fData = &fixedValues [index];
-
-		image->Put (buffer);
+		for (const dng_constant_pixel_fix &fix : waiting)
+			{
+			putFix (fix);
+			}
 
 		}
 

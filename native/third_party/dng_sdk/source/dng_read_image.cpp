@@ -2004,15 +2004,24 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 	// (on the host's threads), as the threaded tile reader does: the decoder
 	// then takes its bits straight from memory instead of byte by byte
 	// through the stream buffer.
-	// The block holds the tile's bytes, or up to the end of the stream when
-	// the byte count runs past it (the decoder reads no further either way).
-	// The decoder may overwrite the block (a large scan is unstuffed in place).
+	// The block holds the tile's bytes and the two after them (clipped to
+	// the end of the stream): the decoder reading the stream itself may
+	// look two bytes past the byte count, at an end marker the count leaves
+	// out, and still end within it. Reading further fails the strip either
+	// way: past the block with the bad format error the stream route gives
+	// (unless the stream itself ended there), and past the count by the
+	// check below. The decoder may overwrite the block (a large scan is
+	// unstuffed in place).
 
 	if (stream.Data () == NULL)
 		{
 
-		uint32 blockSize = (uint32) Min_uint64 ((uint64) tileByteCount,
-												stream.Length () - tileOffset);
+		const uint32 kEndMarkerBytes = 2;
+
+		const uint64 streamBytesLeft = stream.Length () - tileOffset;
+
+		const uint32 blockSize = (uint32) Min_uint64 ((uint64) tileByteCount + kEndMarkerBytes,
+													  streamBytesLeft);
 
 		AutoPtr<dng_memory_block> tileData (host.Allocate (blockSize));
 
@@ -2022,15 +2031,38 @@ bool dng_read_image::ReadLosslessJPEG (dng_host &host,
 
 		tileStream.SetLittleEndian (stream.LittleEndian ());
 
-		DecodeLosslessJPEG (host,
-							tileStream,
-							spooler,
-							decodedSize,
-							decodedSize,
-							bug16,
-							true);
+		try
+			{
+
+			DecodeLosslessJPEG (host,
+								tileStream,
+								spooler,
+								decodedSize,
+								decodedSize,
+								bug16,
+								true);
+
+			}
+
+		catch (const dng_exception &error)
+			{
+
+			if (error.ErrorCode () == dng_error_end_of_file &&
+				blockSize < streamBytesLeft)
+				{
+				ThrowBadFormat ("Lossless JPEG strip reads past its byte count");
+				}
+
+			throw;
+
+			}
 
 		stream.SetReadPosition (tileOffset + tileStream.Position ());
+
+		if (tileStream.Position () > tileByteCount)
+			{
+			ThrowBadFormat ();
+			}
 
 		return true;
 
@@ -2989,16 +3021,16 @@ class dng_read_tiles_task : public dng_area_task
 			const uint32 kTileBatch = 4;
 			const uint32 kTileBatchTail = 16;
 
+			// The first slot's buffer now, the others when a batch first
+			// reaches them (only images of many tiles do).
+
 			AutoPtr<dng_memory_block> compressedBuffer [kTileBatch];
 			AutoPtr<dng_memory_block> uncompressedBuffer;
 			AutoPtr<dng_memory_block> subTileBlockBuffer;
 
 			if (!fJPEGImage)
 				{
-				for (uint32 slot = 0; slot < kTileBatch; slot++)
-					{
-					compressedBuffer [slot].Reset (fHost.Allocate (fCompressedSize));
-					}
+				compressedBuffer [0].Reset (fHost.Allocate (fCompressedSize));
 				}
 
 			if (fUncompressedSize)
@@ -3048,6 +3080,13 @@ class dng_read_tiles_task : public dng_area_task
 							{
 
 							fJPEGImage->fJPEGData [tileIndex] . Reset (fHost.Allocate (byteCount));
+
+							}
+
+						else if (compressedBuffer [slot].Get () == NULL)
+							{
+
+							compressedBuffer [slot].Reset (fHost.Allocate (fCompressedSize));
 
 							}
 
