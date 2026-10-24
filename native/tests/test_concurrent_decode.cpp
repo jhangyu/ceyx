@@ -10,10 +10,15 @@
 //
 // Usage:
 //   test_concurrent_decode <out_dir> <threads> [--warmup] [--repeat R]
-//                          <dng_file>...
+//                          [--prime P] [--no-dump] <dng_file>...
+// --no-dump skips the first-pass dumps, so a throughput measurement times
+// decodes only (a dump is a full-resolution file write that overlaps the
+// other lanes' decodes when threads > 1). The burst wall time is printed as
+// "BURST threads=<N> decodes=<M> wall_ms=<W>" (join of the last lane).
 // Exit 0 iff every decode succeeded AND every pool is fully checked in.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -349,7 +354,7 @@ int main(int argc, char **argv) {
   if (argc < 4) {
     std::fprintf(stderr,
                  "usage: %s <out_dir> <threads> [--warmup] [--repeat R] "
-                 "[--require-stage3-route] <dng_file>...\n",
+                 "[--require-stage3-route] [--prime P] [--no-dump] <dng_file>...\n",
                  argv[0]);
     return 2;
   }
@@ -362,6 +367,7 @@ int main(int argc, char **argv) {
   // workspace route. Opt-in, because a single-file serial reference process
   // over a non-Bayer file legitimately does not reach it.
   bool requireStage3Route = false;
+  bool dumpOutputs = true;
   int repeat = 1;
   // Number of SERIAL decodes to run, to completion, before
   // the concurrent burst starts. This is the only way to express the shape that
@@ -377,6 +383,8 @@ int main(int argc, char **argv) {
     const std::string a = argv[i];
     if (a == "--warmup") {
       warmupThread = true;
+    } else if (a == "--no-dump") {
+      dumpOutputs = false;
     } else if (a == "--require-stage3-route") {
       requireStage3Route = true;
     } else if (a == "--prime") {
@@ -457,6 +465,7 @@ int main(int argc, char **argv) {
 
   const size_t total = files.size() * static_cast<size_t>(repeat);
   std::vector<std::thread> pool;
+  const auto burstStart = std::chrono::steady_clock::now();
   for (int t = 0; t < threads; ++t) {
     pool.emplace_back([&]() {
       for (;;) {
@@ -492,7 +501,7 @@ int main(int argc, char **argv) {
         // Every slot still DECODES, so the repeats keep exercising pool
         // growth/reuse/eviction exactly as intended; only the dump is
         // first-pass-only, which is all the comparison needs.
-        if (slot < files.size()) {
+        if (dumpOutputs && slot < files.size()) {
           char name[64];
           std::snprintf(name, sizeof(name), "/decode_%zu.raw", i);
           if (!writeRgb(outDir + name, r)) {
@@ -507,6 +516,9 @@ int main(int argc, char **argv) {
     });
   }
   for (auto &th : pool) th.join();
+  std::fprintf(stderr, "BURST threads=%d decodes=%zu wall_ms=%.1f\n", threads, total,
+               std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - burstStart).count());
   decodesDone.store(true, std::memory_order_release);
   if (warmer.joinable()) warmer.join();
 
