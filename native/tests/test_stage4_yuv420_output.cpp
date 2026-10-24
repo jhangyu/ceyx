@@ -35,6 +35,8 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <utility>
@@ -146,20 +148,86 @@ const char *host_arm() {
 #endif
 }
 
+/* The two kinds of destination production callers pass a decode:
+ *   kPoolSlot  — ceyx_pool_aligned_alloc memory (the Dart buffer pool's
+ *                pooled buffers): GPU-visible host memory the kernel writes
+ *                in place, no temporary buffer and no copy-back;
+ *   kPlainHost — ordinary heap memory (unpooled buffers): the decode renders
+ *                into a temporary and copies the result back.
+ * Decodes default to kPoolSlot; Y1 and Y6 put one decode of their identity
+ * pair in kPlainHost, so the copy-back path stays pixel-compared on the RAW
+ * and DNG routes, and Y5's scratch counters read kPlainHost decodes (the
+ * case the scratch would be taken in). Neither kind is zero-filled: a decode
+ * writes every byte, the yuv420 alignment gaps included
+ * (dng_render_halide.cpp zeroes them). */
+enum class Destination { kPoolSlot, kPlainHost };
+
+class DecodeBytes {
+public:
+    DecodeBytes() = default;
+    DecodeBytes(const DecodeBytes &) = delete;
+    DecodeBytes &operator=(const DecodeBytes &) = delete;
+    ~DecodeBytes() { release(); }
+
+    /* False, with a line naming the request, when no memory is available. */
+    bool allocate(size_t byte_count, Destination destination) {
+        release();
+        destination_ = destination;
+        data_ = destination == Destination::kPoolSlot
+                    ? static_cast<uint8_t *>(ceyx_pool_aligned_alloc(byte_count))
+                    : new (std::nothrow) uint8_t[byte_count];
+        size_ = data_ ? byte_count : 0;
+        if (!data_)
+            printf("[harness] %s allocation of %zu bytes failed\n",
+                   destination == Destination::kPoolSlot
+                       ? "ceyx_pool_aligned_alloc"
+                       : "heap",
+                   byte_count);
+        return data_ != nullptr;
+    }
+    uint8_t *data() { return data_; }
+    const uint8_t *data() const { return data_; }
+    size_t size() const { return size_; }
+    uint8_t &operator[](size_t i) { return data_[i]; }
+    const uint8_t &operator[](size_t i) const { return data_[i]; }
+
+private:
+    void release() {
+        if (destination_ == Destination::kPoolSlot)
+            ceyx_pool_aligned_free(data_);
+        else
+            delete[] data_;
+        data_ = nullptr;
+        size_ = 0;
+    }
+
+    Destination destination_ = Destination::kPoolSlot;
+    uint8_t *data_ = nullptr;
+    size_t size_ = 0;
+};
+
+/* The error a decode helper reports when its destination cannot be
+ * allocated (the harness line above names the size). */
+constexpr int32_t kDestinationAllocationFailed = -998;
+
 struct Rgba {
-    std::vector<uint8_t> bytes;
+    DecodeBytes bytes;
     int32_t w = 0;
     int32_t h = 0;
 };
 
 /* Decode a file as RGBA8 through the FORMAT-AGNOSTIC entry (the default path
  * every existing caller uses). */
-bool decode_rgba8_default(const char *path, Rgba *out, int32_t *err) {
+bool decode_rgba8_default(const char *path, Rgba *out, int32_t *err,
+                          Destination destination = Destination::kPoolSlot) {
     int32_t w = 0, h = 0;
     if (ceyx_probe_output_size(path, 0, &w, &h) != 0) return false;
     out->w = w;
     out->h = h;
-    out->bytes.assign(static_cast<size_t>(w) * h * 4, 0);
+    if (!out->bytes.allocate(static_cast<size_t>(w) * h * 4, destination)) {
+        if (err) *err = kDestinationAllocationFailed;
+        return false;
+    }
     DngResult *r =
         ceyx_decode_into_buffer(path, 0, out->bytes.data(), out->bytes.size());
     const bool ok = (r != nullptr && r->error_code == 0);
@@ -171,7 +239,8 @@ bool decode_rgba8_default(const char *path, Rgba *out, int32_t *err) {
 /* Decode a file as RGBA8 through the FORMAT-TAKING entry with an explicit
  * rgba8 request. */
 bool decode_rgba8_format(const char *path, Rgba *out,
-                         CeyxYuv420PlaneDescriptor *planes, int32_t *err) {
+                         CeyxYuv420PlaneDescriptor *planes, int32_t *err,
+                         Destination destination = Destination::kPoolSlot) {
     int32_t w = 0, h = 0;
     int64_t bytes = 0;
     if (ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatRgba8, &w, &h,
@@ -179,7 +248,10 @@ bool decode_rgba8_format(const char *path, Rgba *out,
         return false;
     out->w = w;
     out->h = h;
-    out->bytes.assign(static_cast<size_t>(bytes), 0);
+    if (!out->bytes.allocate(static_cast<size_t>(bytes), destination)) {
+        if (err) *err = kDestinationAllocationFailed;
+        return false;
+    }
     DngResult *r = ceyx_decode_into_buffer_format(path, 0, out->bytes.data(),
                                                   out->bytes.size(),
                                                   kCeyxOutputFormatRgba8,
@@ -191,13 +263,14 @@ bool decode_rgba8_format(const char *path, Rgba *out,
 }
 
 struct Yuv {
-    std::vector<uint8_t> bytes;
+    DecodeBytes bytes;
     CeyxYuv420PlaneDescriptor planes{};
     int32_t w = 0;
     int32_t h = 0;
 };
 
-bool decode_yuv420(const char *path, Yuv *out, int32_t *err) {
+bool decode_yuv420(const char *path, Yuv *out, int32_t *err,
+                   Destination destination = Destination::kPoolSlot) {
     int32_t w = 0, h = 0;
     int64_t bytes = 0;
     if (ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatYuv420, &w, &h,
@@ -205,7 +278,10 @@ bool decode_yuv420(const char *path, Yuv *out, int32_t *err) {
         return false;
     out->w = w;
     out->h = h;
-    out->bytes.assign(static_cast<size_t>(bytes), 0);
+    if (!out->bytes.allocate(static_cast<size_t>(bytes), destination)) {
+        if (err) *err = kDestinationAllocationFailed;
+        return false;
+    }
     memset(&out->planes, 0, sizeof(out->planes));
     out->planes.struct_size = static_cast<uint32_t>(sizeof(out->planes));
     DngResult *r = ceyx_decode_into_buffer_format(
@@ -317,8 +393,26 @@ void run_bands(size_t count, BandFunction band_function) {
     for (std::thread &worker : workers) worker.join();
 }
 
-DeltaStats compare_rgb(const std::vector<uint8_t> &a,
-                       const std::vector<uint8_t> &b, size_t pixels) {
+/* Host-only work (hashing, the host-forward control, comparisons) run on its
+ * own thread while the caller's next decode runs; join() before reading what
+ * it wrote. It never decodes and never touches a route flag, so the decode
+ * it overlaps keeps its own fused-dispatch counter delta. */
+class HostWork {
+public:
+    template <typename Work>
+    explicit HostWork(Work work) : thread_(std::move(work)) {}
+    HostWork(const HostWork &) = delete;
+    HostWork &operator=(const HostWork &) = delete;
+    ~HostWork() { join(); }
+    void join() {
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    std::thread thread_;
+};
+
+DeltaStats compare_rgb(const uint8_t *a, const uint8_t *b, size_t pixels) {
     /* Per-band partials. Each acc[c] is a sum of integers below 2^53, so a
      * double sum is exact in any order and the totals equal the serial ones. */
     struct Partial {
@@ -355,6 +449,42 @@ DeltaStats compare_rgb(const std::vector<uint8_t> &a,
     return s;
 }
 
+/* Byte-for-byte comparison of two same-length spans: the largest |delta|, the
+ * number of differing bytes and the index of the first one (0 when none).
+ * Banded like compare_rgb; the totals equal the serial loop's. */
+struct ByteDiff {
+    int32_t max_abs = 0;
+    size_t diff_count = 0;
+    size_t first_diff = 0;
+};
+
+ByteDiff compare_bytes(const uint8_t *a, const uint8_t *b, size_t count) {
+    std::vector<ByteDiff> partials(kHostBandThreadLimit);
+    run_bands(count, [&](size_t begin, size_t end, size_t band) {
+        ByteDiff &p = partials[band];
+        for (size_t i = begin; i < end; ++i) {
+            const int32_t d =
+                static_cast<int32_t>(a[i]) - static_cast<int32_t>(b[i]);
+            const int32_t ad = d < 0 ? -d : d;
+            if (ad > p.max_abs) p.max_abs = ad;
+            if (ad != 0) {
+                if (p.diff_count == 0) p.first_diff = i;
+                ++p.diff_count;
+            }
+        }
+    });
+    /* Bands are contiguous and in index order, so the first band with a
+     * difference holds the first differing index. */
+    ByteDiff total;
+    for (const ByteDiff &p : partials) {
+        if (p.max_abs > total.max_abs) total.max_abs = p.max_abs;
+        if (total.diff_count == 0 && p.diff_count != 0)
+            total.first_diff = p.first_diff;
+        total.diff_count += p.diff_count;
+    }
+    return total;
+}
+
 /* Build yuv420 planes (plane_spans layout, zero padding) from RGBA8 using the
  * ORACLE's forward direction — the same symbols the kernels build their
  * Halide Exprs from. Used only by Y4a, whose independent authority is
@@ -370,47 +500,47 @@ void oracle_forward_yuv420(const uint8_t *rgba, int32_t w, int32_t h,
     uint8_t *cb_plane = y_plane + spans.offset[1];
     uint8_t *cr_plane = y_plane + spans.offset[2];
 
-    std::vector<uint8_t> cb_full(static_cast<size_t>(w) * h);
-    std::vector<uint8_t> cr_full(static_cast<size_t>(w) * h);
     /* Bands of chroma rows: chroma row cy reads only full rows 2cy and
-     * 2cy+1, which the same band converts first. */
+     * 2cy+1, whose Cb/Cr the band converts into its own two-row buffers
+     * first (row 1 repeats row 0 past an odd bottom edge). */
     run_bands(static_cast<size_t>(ch), [&](size_t band_begin, size_t band_end,
                                            size_t) {
-        const int32_t row_begin = static_cast<int32_t>(band_begin) * 2;
-        const int32_t row_end = static_cast<int32_t>(band_end) * 2 < h
-                                    ? static_cast<int32_t>(band_end) * 2
-                                    : h;
-        for (int32_t yy = row_begin; yy < row_end; ++yy) {
-            for (int32_t xx = 0; xx < w; ++xx) {
-                const size_t i = static_cast<size_t>(yy) * w + xx;
-                const int32_t r = rgba[i * 4 + 0];
-                const int32_t g = rgba[i * 4 + 1];
-                const int32_t b = rgba[i * 4 + 2];
-                y_plane[i] = o::luma_from_rgb(r, g, b);
-                /* libjpeg converts EVERY pixel to Cb/Cr and downsamples the
-                 * CHROMA; it does not average RGB and convert once. The two
-                 * differ by rounding, and "only by rounding" is the size of
-                 * the bound this feeds (t12-baton-1 §5 note 3). */
-                cb_full[i] = o::cb_from_rgb(r, g, b);
-                cr_full[i] = o::cr_from_rgb(r, g, b);
-            }
-        }
+        std::vector<uint8_t> cb_rows(static_cast<size_t>(w) * 2);
+        std::vector<uint8_t> cr_rows(static_cast<size_t>(w) * 2);
         for (int32_t cy = static_cast<int32_t>(band_begin);
              cy < static_cast<int32_t>(band_end); ++cy) {
+            const int32_t y0 = cy * 2;
+            const int32_t row_count = (y0 + 1 < h) ? 2 : 1;
+            for (int32_t row = 0; row < row_count; ++row) {
+                const int32_t yy = y0 + row;
+                for (int32_t xx = 0; xx < w; ++xx) {
+                    const size_t i = static_cast<size_t>(yy) * w + xx;
+                    const int32_t r = rgba[i * 4 + 0];
+                    const int32_t g = rgba[i * 4 + 1];
+                    const int32_t b = rgba[i * 4 + 2];
+                    y_plane[i] = o::luma_from_rgb(r, g, b);
+                    /* libjpeg converts EVERY pixel to Cb/Cr and downsamples
+                     * the CHROMA; it does not average RGB and convert once.
+                     * The two differ by rounding, and "only by rounding" is
+                     * the size of the bound this feeds (t12-baton-1 §5
+                     * note 3). */
+                    cb_rows[static_cast<size_t>(row) * w + xx] =
+                        o::cb_from_rgb(r, g, b);
+                    cr_rows[static_cast<size_t>(row) * w + xx] =
+                        o::cr_from_rgb(r, g, b);
+                }
+            }
+            const size_t bottom = row_count == 2 ? static_cast<size_t>(w) : 0;
             for (int32_t cx = 0; cx < cw; ++cx) {
                 const int32_t x0 = cx * 2;
-                const int32_t y0 = cy * 2;
                 const int32_t x1 = (x0 + 1 < w) ? x0 + 1 : x0;
-                const int32_t y1 = (y0 + 1 < h) ? y0 + 1 : y0;
-                const size_t tl = static_cast<size_t>(y0) * w + x0;
-                const size_t tr = static_cast<size_t>(y0) * w + x1;
-                const size_t bl = static_cast<size_t>(y1) * w + x0;
-                const size_t br = static_cast<size_t>(y1) * w + x1;
                 const size_t ci = static_cast<size_t>(cy) * cw + cx;
-                cb_plane[ci] = o::box_average_2x2(cb_full[tl], cb_full[tr],
-                                                  cb_full[bl], cb_full[br], cx);
-                cr_plane[ci] = o::box_average_2x2(cr_full[tl], cr_full[tr],
-                                                  cr_full[bl], cr_full[br], cx);
+                cb_plane[ci] = o::box_average_2x2(
+                    cb_rows[x0], cb_rows[x1], cb_rows[bottom + x0],
+                    cb_rows[bottom + x1], cx);
+                cr_plane[ci] = o::box_average_2x2(
+                    cr_rows[x0], cr_rows[x1], cr_rows[bottom + x0],
+                    cr_rows[bottom + x1], cx);
             }
         }
     });
@@ -459,7 +589,8 @@ void run_y1(const char *path, const char *route) {
         verdict("Y1", route, host_arm(), false, detail);
         return;
     }
-    if (!decode_rgba8_format(path, &via_format, &planes, &e2)) {
+    if (!decode_rgba8_format(path, &via_format, &planes, &e2,
+                             Destination::kPlainHost)) {
         snprintf(detail, sizeof(detail),
                  "%s: format-entry rgba8 decode failed err=%d", path, e2);
         verdict("Y1", route, host_arm(), false, detail);
@@ -928,7 +1059,30 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
         const char *route = entry.second.c_str();
         SharedRgba &shared_reference = shared_rgba8_default(path);
         const Rgba &reference = shared_reference.rgba;
+        /* The host-forward control (below) reads only the rgba8 reference,
+         * so it runs on a HostWork thread while the yuv420 decode runs.
+         * Converter destinations are not zero-filled: the converter writes
+         * all w*h*4 bytes before anything reads them. */
+        const size_t restored_bytes =
+            static_cast<size_t>(reference.w) * reference.h * 4;
+        std::unique_ptr<uint8_t[]> host_restored;
+        DeltaStats hs;
+        bool host_ok = false;
+        HostWork control([&] {
+            if (!shared_reference.ok) return;
+            const std::vector<uint8_t> &control_yuv =
+                shared_host_forward(shared_reference);
+            host_restored.reset(new uint8_t[restored_bytes]);
+            if (ceyx_yuv420_to_rgba8(control_yuv.data(), control_yuv.size(),
+                                     host_restored.get(), restored_bytes,
+                                     reference.w, reference.h) == 0) {
+                hs = compare_rgb(host_restored.get(), reference.bytes.data(),
+                                 static_cast<size_t>(reference.w) * reference.h);
+                host_ok = true;
+            }
+        });
         const SharedYuv &shared_output = shared_yuv420(path);
+        control.join();
         const Yuv &yuv = shared_output.yuv;
         char detail[1024];
 
@@ -965,20 +1119,11 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
          *   kernel >> host -> the kernel's forward transform diverges, and
          *                     the gap is the size of the defect.
          * Reported on EVERY route, pass or fail, so the comparison is on the
-         * record rather than reconstructed after a surprise. */
+         * record rather than reconstructed after a surprise. The control's
+         * conversion and statistics (hs, host_ok) were computed by the
+         * HostWork thread above. */
         const std::vector<uint8_t> &host_yuv =
             shared_host_forward(shared_reference);
-        std::vector<uint8_t> host_restored(
-            static_cast<size_t>(reference.w) * reference.h * 4, 0);
-        DeltaStats hs;
-        bool host_ok = false;
-        if (ceyx_yuv420_to_rgba8(host_yuv.data(), host_yuv.size(),
-                                 host_restored.data(), host_restored.size(),
-                                 reference.w, reference.h) == 0) {
-            hs = compare_rgb(host_restored, reference.bytes,
-                             static_cast<size_t>(reference.w) * reference.h);
-            host_ok = true;
-        }
 
         /* KERNEL-vs-ORACLE PLANE IDENTITY. Strictly stronger than any bound
          * on the statistics above, and — unlike a bound — completely
@@ -999,29 +1144,28 @@ void run_y4b(const std::vector<std::pair<std::string, std::string>> &corpus) {
         DeltaStats s = hs;
         if (!planes_identical || !host_ok || yuv.w != reference.w ||
             yuv.h != reference.h) {
-            std::vector<uint8_t> restored(
-                static_cast<size_t>(reference.w) * reference.h * 4, 0);
+            /* Zero-filled: on an extent mismatch the converter writes fewer
+             * than restored_bytes and compare_rgb still reads them all. */
+            std::unique_ptr<uint8_t[]> restored(new uint8_t[restored_bytes]());
             const int32_t rc = ceyx_yuv420_to_rgba8(
-                yuv.bytes.data(), yuv.bytes.size(), restored.data(),
-                restored.size(), yuv.w, yuv.h);
+                yuv.bytes.data(), yuv.bytes.size(), restored.get(),
+                restored_bytes, yuv.w, yuv.h);
             if (rc != 0) {
                 snprintf(detail, sizeof(detail), "%s: converter rc=%d", path,
                          rc);
                 verdict("Y4b", route, host_arm(), false, detail);
                 continue;
             }
-            s = compare_rgb(restored, reference.bytes,
+            s = compare_rgb(restored.get(), reference.bytes.data(),
                             static_cast<size_t>(reference.w) * reference.h);
         }
         size_t first_plane_diff = 0;
         size_t plane_diff_count = 0;
         if (!planes_identical && host_yuv.size() == yuv.bytes.size()) {
-            for (size_t i = 0; i < yuv.bytes.size(); ++i) {
-                if (host_yuv[i] != yuv.bytes[i]) {
-                    if (plane_diff_count == 0) first_plane_diff = i;
-                    ++plane_diff_count;
-                }
-            }
+            const ByteDiff diff =
+                compare_bytes(host_yuv.data(), yuv.bytes.data(), yuv.bytes.size());
+            first_plane_diff = diff.first_diff;
+            plane_diff_count = diff.diff_count;
         }
 
         /* The ORIGINAL pre-registered bound, still evaluated so its verdict
@@ -1081,7 +1225,7 @@ void run_y5(const char *path, const char *route) {
 
     Rgba reference;
     int32_t e1 = 0;
-    if (!decode_rgba8_default(path, &reference, &e1)) {
+    if (!decode_rgba8_default(path, &reference, &e1, Destination::kPlainHost)) {
         snprintf(detail, sizeof(detail), "%s: rgba8 control decode failed err=%d",
                  path, e1);
         verdict("Y5", route, host_arm(), false, detail);
@@ -1095,7 +1239,7 @@ void run_y5(const char *path, const char *route) {
 
     Yuv yuv;
     int32_t e2 = 0;
-    if (!decode_yuv420(path, &yuv, &e2)) {
+    if (!decode_yuv420(path, &yuv, &e2, Destination::kPlainHost)) {
         snprintf(detail, sizeof(detail), "%s: yuv420 decode failed err=%d", path,
                  e2);
         verdict("Y5", route, host_arm(), false, detail);
@@ -1150,11 +1294,22 @@ void run_y6() {
         const Rgba &via_default = shared_default.rgba;
         e1 = shared_default.err;
         const bool d1 = shared_default.ok;
-        const bool d2 = decode_rgba8_format(path, &via_format, nullptr, &e2);
-        const bool identical =
-            d1 && d2 && via_default.bytes.size() == via_format.bytes.size() &&
-            memcmp(via_default.bytes.data(), via_format.bytes.data(),
-                   via_default.bytes.size()) == 0;
+        /* The format-entry rgba8 decode and the yuv420 decode below are
+         * independent default-route decodes (no route flag, no shared entry,
+         * no counter read), so they run at the same time, the way an app
+         * decodes several files at once; the default-route reference's hash
+         * is taken meanwhile. Each result is read after its join(). */
+        bool d2 = false;
+        std::thread format_decode([&] {
+            d2 = decode_rgba8_format(path, &via_format, nullptr, &e2,
+                                     Destination::kPlainHost);
+        });
+        uint64_t default_hash = 0;
+        HostWork hash_work([&] {
+            if (d1)
+                default_hash = content_hash64(via_default.bytes.data(),
+                                              via_default.bytes.size());
+        });
 
         /* T12.7: the yuv420 DNG decode must SUCCEED, through the ordinary
          * helper every other case uses (so this asserts the shipped entry,
@@ -1165,6 +1320,12 @@ void run_y6() {
         Yuv yuv;
         int32_t e3 = 0;
         const bool yuv_ok = decode_yuv420(path, &yuv, &e3);
+        format_decode.join();
+        hash_work.join();
+        const bool identical =
+            d1 && d2 && via_default.bytes.size() == via_format.bytes.size() &&
+            memcmp(via_default.bytes.data(), via_format.bytes.data(),
+                   via_default.bytes.size()) == 0;
         namespace o = ceyx::yuv420;
         const int32_t cw = yuv_ok ? o::chroma_extent(yuv.w) : 0;
         const int32_t ch = yuv_ok ? o::chroma_extent(yuv.h) : 0;
@@ -1191,9 +1352,7 @@ void run_y6() {
                  " | yuv420 decode ok=%d err=%d %dx%d chroma=%dx%d "
                  "bytes=%zu (expect %zu) size_ok=%d planes_ok=%d "
                  "yuv_hash64=%016" PRIx64,
-                 path, d1 ? 1 : 0, d2 ? 1 : 0, identical ? 1 : 0,
-                 d1 ? content_hash64(via_default.bytes.data(), via_default.bytes.size())
-                    : 0,
+                 path, d1 ? 1 : 0, d2 ? 1 : 0, identical ? 1 : 0, default_hash,
                  yuv_ok ? 1 : 0, e3, yuv.w, yuv.h, cw, ch, yuv.bytes.size(),
                  spans.total, size_ok ? 1 : 0, planes_ok ? 1 : 0,
                  yuv_ok ? content_hash64(yuv.bytes.data(), yuv.bytes.size()) : 0);
@@ -1340,6 +1499,9 @@ void run_y11() {
         verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
         return;
     }
+    /* The host-forward control is built on a HostWork thread while the
+     * host-source decode runs; it reads only the shared reference. */
+    HostWork control([&] { shared_host_forward(shared_reference); });
 
     /* RAII: the three route flags are cleared on EVERY exit path below,
      * including the early returns. */
@@ -1373,6 +1535,7 @@ void run_y11() {
         return;
     }
 
+    control.join();
     const std::vector<uint8_t> &host_yuv = shared_host_forward(shared_reference);
 
     size_t plane_diff_count = 0;
@@ -1514,14 +1677,11 @@ void run_y7() {
                 spans_ok = false;
                 break;
             }
-            for (size_t i = 0; i < plane_bytes[p]; ++i) {
-                const int32_t d =
-                    static_cast<int32_t>(fused.bytes[offset + i]) -
-                    static_cast<int32_t>(two_stage.bytes[offset + i]);
-                const int32_t a = d < 0 ? -d : d;
-                if (a > max_abs[p]) max_abs[p] = a;
-                if (a != 0) ++diff_count[p];
-            }
+            const ByteDiff diff = compare_bytes(fused.bytes.data() + offset,
+                                                two_stage.bytes.data() + offset,
+                                                plane_bytes[p]);
+            max_abs[p] = diff.max_abs;
+            diff_count[p] = diff.diff_count;
             if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
                                             fused.planes.plane_height[0]).offset[p + 1];
         }
@@ -1651,14 +1811,11 @@ void run_y13() {
                 spans_ok = false;
                 break;
             }
-            for (size_t i = 0; i < plane_bytes[p]; ++i) {
-                const int32_t d =
-                    static_cast<int32_t>(fused.bytes[offset + i]) -
-                    static_cast<int32_t>(two_stage.bytes[offset + i]);
-                const int32_t a = d < 0 ? -d : d;
-                if (a > max_abs[p]) max_abs[p] = a;
-                if (a != 0) ++diff_count[p];
-            }
+            const ByteDiff diff = compare_bytes(fused.bytes.data() + offset,
+                                                two_stage.bytes.data() + offset,
+                                                plane_bytes[p]);
+            max_abs[p] = diff.max_abs;
+            diff_count[p] = diff.diff_count;
             if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
                                             fused.planes.plane_height[0]).offset[p + 1];
         }
@@ -1778,13 +1935,11 @@ void run_y14() {
             spans_ok = false;
             break;
         }
-        for (size_t i = 0; i < plane_bytes[p]; ++i) {
-            const int32_t d = static_cast<int32_t>(fused.bytes[offset + i]) -
-                              static_cast<int32_t>(two_stage.bytes[offset + i]);
-            const int32_t a = d < 0 ? -d : d;
-            if (a > max_abs[p]) max_abs[p] = a;
-            if (a != 0) ++diff_count[p];
-        }
+        const ByteDiff diff = compare_bytes(fused.bytes.data() + offset,
+                                            two_stage.bytes.data() + offset,
+                                            plane_bytes[p]);
+        max_abs[p] = diff.max_abs;
+        diff_count[p] = diff.diff_count;
         if (p < 2) offset = plane_spans(fused.planes.plane_width[0],
                                         fused.planes.plane_height[0]).offset[p + 1];
     }
@@ -2028,6 +2183,63 @@ void run_y12() {
      * so "fusion never engaged anywhere" cannot masquerade as agreement. */
     const uint64_t a_rgba_delta = a_rgba_shared.deltas.bayer;
     const uint64_t a_yuv_delta = a_yuv_shared.deltas.bayer;
+
+    /* Host-only work overlaps the B decodes (HostWork): while both B legs
+     * decode, the A legs' host control and hashes are built; while B_yuv
+     * decodes, B_rgba8's hash, M_rgb (below) and B_rgba8's host control.
+     * Every result is read only after its join(). */
+    uint64_t hash_a_rgba = 0, hash_a_yuv = 0, hash_b_rgba = 0;
+    HostWork a_work([&] {
+        if (!ok1 || !ok3) return;
+        shared_host_forward(a_rgba_shared);
+        hash_a_rgba = content_hash64(a_rgba.bytes.data(), a_rgba.bytes.size());
+        hash_a_yuv = content_hash64(a_yuv.bytes.data(), a_yuv.bytes.size());
+    });
+
+    /* ---- M_rgb: the fused rgba8 kernel against the two-stage rgba8 kernel,
+     * per COLOUR CHANNEL. Alpha is skipped: it is a kernel-written constant
+     * and including it would dilute the diff fraction by a quarter. Computed
+     * whenever the two rgba8 legs have the same extent, and used only under
+     * G2 (below), as before. */
+    struct RgbDelta {
+        int32_t max[3] = {0, 0, 0};
+        size_t diff[3] = {0, 0, 0};
+    };
+    RgbDelta rgb_delta;
+    bool rgb_delta_computed = false;
+    std::vector<uint8_t> host_from_b;
+    const auto b_rgba_host_work = [&] {
+        hash_b_rgba = content_hash64(b_rgba.bytes.data(), b_rgba.bytes.size());
+        if (!ok1 || a_rgba.w != b_rgba.w || a_rgba.h != b_rgba.h ||
+            a_rgba.bytes.size() != b_rgba.bytes.size())
+            return;
+        const size_t rgb_pixels = static_cast<size_t>(a_rgba.w) * a_rgba.h;
+        std::vector<RgbDelta> partials(kHostBandThreadLimit);
+        run_bands(rgb_pixels, [&](size_t begin, size_t end, size_t band) {
+            RgbDelta &p = partials[band];
+            for (size_t i = begin; i < end; ++i) {
+                for (int ch = 0; ch < 3; ++ch) {
+                    const int32_t d =
+                        static_cast<int32_t>(a_rgba.bytes[i * 4 + ch]) -
+                        static_cast<int32_t>(b_rgba.bytes[i * 4 + ch]);
+                    const int32_t ad = d < 0 ? -d : d;
+                    if (ad > p.max[ch]) p.max[ch] = ad;
+                    if (ad != 0) ++p.diff[ch];
+                }
+            }
+        });
+        for (const RgbDelta &p : partials) {
+            for (int ch = 0; ch < 3; ++ch) {
+                if (p.max[ch] > rgb_delta.max[ch]) rgb_delta.max[ch] = p.max[ch];
+                rgb_delta.diff[ch] += p.diff[ch];
+            }
+        }
+        rgb_delta_computed = true;
+        oracle_forward_yuv420(b_rgba.bytes.data(), b_rgba.w, b_rgba.h,
+                              &host_from_b);
+    };
+    std::unique_ptr<HostWork> b_work;
+
     const uint64_t b_before = raw_fused_bayer_render_count();
     uint64_t b_rgba_delta = 0, b_yuv_delta = 0;
     {
@@ -2035,9 +2247,12 @@ void run_y12() {
         ok2 = decode_rgba8_default(path, &b_rgba, &e2);
         const uint64_t after_b_rgba = raw_fused_bayer_render_count();
         b_rgba_delta = after_b_rgba - b_before;
+        if (ok2) b_work.reset(new HostWork(b_rgba_host_work));
         ok4 = decode_yuv420(path, &b_yuv, &e4);
         b_yuv_delta = raw_fused_bayer_render_count() - after_b_rgba;
     }
+    a_work.join();
+    if (b_work) b_work->join();
 
     if (!ok1 || !ok2 || !ok3 || !ok4) {
         snprintf(detail, sizeof(detail),
@@ -2060,23 +2275,15 @@ void run_y12() {
                     a_rgba.bytes.size() == b_rgba.bytes.size() &&
                     a_yuv.bytes.size() == b_yuv.bytes.size();
 
-    /* ---- M_rgb: the fused rgba8 kernel against the two-stage rgba8 kernel,
-     * per COLOUR CHANNEL. Alpha is skipped: it is a kernel-written constant
-     * and including it would dilute the diff fraction by a quarter. */
+    /* M_rgb (computed by b_work above) counts only under G2. */
     int32_t rgb_max[3] = {0, 0, 0};
     size_t rgb_diff[3] = {0, 0, 0};
     size_t pixels = 0;
-    if (g2) {
+    if (g2 && rgb_delta_computed) {
         pixels = static_cast<size_t>(a_rgba.w) * a_rgba.h;
-        for (size_t i = 0; i < pixels; ++i) {
-            for (int ch = 0; ch < 3; ++ch) {
-                const int32_t d =
-                    static_cast<int32_t>(a_rgba.bytes[i * 4 + ch]) -
-                    static_cast<int32_t>(b_rgba.bytes[i * 4 + ch]);
-                const int32_t ad = d < 0 ? -d : d;
-                if (ad > rgb_max[ch]) rgb_max[ch] = ad;
-                if (ad != 0) ++rgb_diff[ch];
-            }
+        for (int ch = 0; ch < 3; ++ch) {
+            rgb_max[ch] = rgb_delta.max[ch];
+            rgb_diff[ch] = rgb_delta.diff[ch];
         }
     }
 
@@ -2089,7 +2296,7 @@ void run_y12() {
         int32_t max_abs[3] = {0, 0, 0};
         bool spans_ok = false;
     };
-    auto compare_planes = [](const std::vector<uint8_t> &kernel,
+    auto compare_planes = [](const DecodeBytes &kernel,
                              const std::vector<uint8_t> &control,
                              const CeyxYuv420PlaneDescriptor &d) {
         PlaneCmp r;
@@ -2099,27 +2306,21 @@ void run_y12() {
             const size_t n = static_cast<size_t>(d.plane_width[p]) *
                              static_cast<size_t>(d.plane_height[p]);
             if (offset + n > kernel.size()) return r;
-            for (size_t i = 0; i < n; ++i) {
-                const int32_t delta =
-                    static_cast<int32_t>(kernel[offset + i]) -
-                    static_cast<int32_t>(control[offset + i]);
-                const int32_t ad = delta < 0 ? -delta : delta;
-                if (ad > r.max_abs[p]) r.max_abs[p] = ad;
-                if (ad != 0) ++r.diff_bytes[p];
-            }
+            const ByteDiff diff =
+                compare_bytes(kernel.data() + offset, control.data() + offset, n);
+            r.max_abs[p] = diff.max_abs;
+            r.diff_bytes[p] = diff.diff_count;
             if (p < 2) offset = plane_spans(d.plane_width[0], d.plane_height[0]).offset[p + 1];
         }
         r.spans_ok = true;
         return r;
     };
 
-    std::vector<uint8_t> host_from_b;
     PlaneCmp m_a, m_b, m_x;
     if (g2) {
+        /* host_from_a and host_from_b were built by a_work and b_work. */
         const std::vector<uint8_t> &host_from_a =
             shared_host_forward(a_rgba_shared);
-        oracle_forward_yuv420(b_rgba.bytes.data(), b_rgba.w, b_rgba.h,
-                              &host_from_b);
         m_a = compare_planes(a_yuv.bytes, host_from_a, a_yuv.planes);
         m_b = compare_planes(b_yuv.bytes, host_from_b, b_yuv.planes);
         m_x = compare_planes(a_yuv.bytes, host_from_b, a_yuv.planes);
@@ -2161,9 +2362,7 @@ void run_y12() {
         m_a.diff_bytes[1], m_a.diff_bytes[2], m_a.max_abs[0], m_a.max_abs[1],
         m_a.max_abs[2], m_x.diff_bytes[0], m_x.diff_bytes[1],
         m_x.diff_bytes[2], m_x.max_abs[0], m_x.max_abs[1], m_x.max_abs[2],
-        content_hash64(a_rgba.bytes.data(), a_rgba.bytes.size()),
-        content_hash64(b_rgba.bytes.data(), b_rgba.bytes.size()),
-        content_hash64(a_yuv.bytes.data(), a_yuv.bytes.size()),
+        hash_a_rgba, hash_b_rgba, hash_a_yuv,
         content_hash64(b_yuv.bytes.data(), b_yuv.bytes.size()));
     verdict("Y12", "bayer-arw", "fused-rgb-provenance", ok, detail);
 }

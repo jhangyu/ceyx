@@ -42,16 +42,23 @@
 // made the fused-orientation work lower correctly on Vulkan after two
 // in-kernel formulations mis-lowered.
 //
-// COST: the colour body runs ONCE per output pixel. build_yuv420_planes
-// routes every plane through one Func, the 2x2 colour block (one packed int32
-// per source pixel of a chroma sample's 2x2 footprint), and
-// schedule_yuv420_planes computes that block per chroma sample and fuses the
-// three plane writes into the same loop nest (compute_with), so the Y plane's
-// four samples and the Cb and Cr box averages all read the same four
-// colour-body results. Before this, each plane was its own kernel and
-// re-evaluated the body (Y once, Cb four times per chroma sample, Cr the same
-// again: 3x per pixel, measured 597 ms vs 110 ms for RGBA8 on Mali for the
-// fused X-Trans kernel).
+// COST: the colour body runs ONCE per output pixel, ONE pixel per GPU thread.
+// build_yuv420_planes evaluates the body into one Func, the colour pixel (one
+// packed int32 per output pixel), and routes every plane through the 2x2
+// colour block that reads it. schedule_yuv420_planes computes the colour
+// pixels of one plane tile (32x32 luma pixels) first, one pixel per GPU
+// thread in four steps, into a fixed 4 KiB int32 GPU shared array per
+// workgroup, then writes the three planes in one loop nest (compute_with),
+// one iteration per chroma sample: the Y plane's four samples and the Cb and
+// Cr box averages read the same four colour pixels. No frame-sized buffer.
+// History, measured on Mali-G925 (fused X-Trans kernel, RGBA8 = 110-130 ms):
+// one kernel per plane re-evaluated the body 3x per pixel (597 ms); one
+// kernel evaluating the body for the whole 2x2 block per thread ran it once
+// per pixel but at a quarter of the threads, four bodies live per thread
+// (222-231 ms; Bayer 130-135 ms vs 45 ms RGBA8). A frame-wide colour pass
+// (4 B/px device buffer) measured 112-124 ms but added ~100 MiB peak device
+// memory per decode; this per-tile pass measured 138-139 ms X-Trans, 39-43 ms
+// Bayer, with no extra memory (lead ruling: the per-tile version).
 
 #include "Halide.h"
 
@@ -94,19 +101,23 @@ inline constexpr int32_t kDbgWideMarker = 0x5A5A5A;
 // operator() exactly like a Func, which is all this function needs. One body,
 // every caller.
 //
-// THE COLOUR BLOCK. block(column, row, x, y) is the colour of source pixel
-// (min(2x+column, w-1), min(2y+row, h-1)) for column, row in {0, 1}: the 2x2
-// footprint of chroma sample (x, y), with the odd-extent edge clamp applied
-// once here. R, G and B are packed into ONE int32 (r | g<<8 | b<<16, each in
-// [0,255] -- the bound the luma proof below already relies on) because Halide
-// CSE is per stored expression: three per-channel Funcs would each re-run the
-// shared demosaic+colour body, which is the 3x this file exists to remove.
-// int32 throughout: a per-thread array below 32 bits is the Vulkan miscompile
-// recorded at schedule_yuv420_planes. The generator stores the returned block
-// and hands it to schedule_yuv420_planes; a generator that stages a producer
-// of the colour body (the split scaled box cell sum) computes it at
-// block.packed_rgb's block.column loop, one source pixel per evaluation.
+// THE COLOUR PIXEL AND THE COLOUR BLOCK. colour_pixel(x, y) is the colour of
+// output pixel (x, y). R, G and B are packed into ONE int32 (r | g<<8 | b<<16,
+// each in [0,255] -- the bound the luma proof below already relies on)
+// because Halide CSE is per stored expression: three per-channel Funcs would
+// each re-run the shared demosaic+colour body. block(column, row, x, y) is
+// colour_pixel(min(2x+column, w-1), min(2y+row, h-1)) for column, row in
+// {0, 1}: the 2x2 footprint of chroma sample (x, y), with the odd-extent edge
+// clamp applied once here. int32 throughout: a per-thread array below 32 bits
+// is the Vulkan miscompile recorded at schedule_yuv420_planes. The generator
+// stores the returned block and hands it to schedule_yuv420_planes; a
+// generator that stages a producer of the colour body (the split scaled box
+// cell sum) computes it at colour_pixel's GPU thread loop
+// (kColourPixelThreadLoop), one output pixel per evaluation.
+inline const char *const kColourPixelThreadLoop = "xi";
+
 struct Yuv420ColourBlock {
+    Halide::Func colour_pixel{"yuv420_colour_pixel"};
     Halide::Func packed_rgb{"yuv420_colour_block"};
     Halide::Var column{"block_column"};
     Halide::Var row{"block_row"};
@@ -126,13 +137,14 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
     namespace o = ceyx::yuv420;
 
     Yuv420ColourBlock block;
+    block.colour_pixel(x, y) = cast<int32_t>(rgb8_r(x, y)) |
+                               (cast<int32_t>(rgb8_g(x, y)) << 8) |
+                               (cast<int32_t>(rgb8_b(x, y)) << 16);
     {
         Expr sx = min(2 * x + block.column, luma_width - 1);
         Expr sy = min(2 * y + block.row, luma_height - 1);
         block.packed_rgb(block.column, block.row, x, y) =
-            cast<int32_t>(rgb8_r(sx, sy)) |
-            (cast<int32_t>(rgb8_g(sx, sy)) << 8) |
-            (cast<int32_t>(rgb8_b(sx, sy)) << 16);
+            block.colour_pixel(sx, sy);
     }
 
     // `index` is a C++ int, resolved at generator time -- this selects one of
@@ -303,8 +315,9 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
 // all three planes are then tiled identically (16x16, GPU blocks/threads or
 // CPU tiles with parallel tile rows) and Cb and Cr are fused into the luma
 // nest at the innermost tile loop (compute_with). The colour block is
-// computed there: four colour-body evaluations per iteration, feeding four Y
-// samples, one Cb and one Cr.
+// computed there: four colour-pixel loads per iteration, feeding four Y
+// samples, one Cb and one Cr. The colour pixel itself is computed before the
+// plane nest, one pixel per GPU thread (see COST at the top of this file).
 //
 // The colour block is a fixed 2x2x1x1 int32 per-thread array whose every index
 // is a constant (the block loops and the luma halves are unrolled), so it
@@ -373,6 +386,27 @@ void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
     cb_plane.compute_with(luma, xi);
     cr_plane.compute_with(luma, xi);
 
+    // The colour pass, per plane tile: its 32x32 colour pixels (the 2x2
+    // footprint of the tile's 16x16 chroma samples, edge clamp included) in a
+    // constant-size int32 GPU shared array, one output pixel per GPU thread
+    // per step. int32 keeps it clear of the sub-32-bit Workgroup miscompile.
+    // CPU targets compute the same tile region, vectorized.
+    Func colour_pixel = block.colour_pixel;
+    if (t.has_gpu_feature()) {
+        Var pixel_xo("xo"), pixel_yo("yo"), pixel_xi(kColourPixelThreadLoop),
+            pixel_yi("yi");
+        colour_pixel.compute_at(luma, xo)
+            .bound_storage(x, 2 * kTileExtent)
+            .bound_storage(y, 2 * kTileExtent)
+            .tile(x, y, pixel_xo, pixel_yo, pixel_xi, pixel_yi, kTileExtent,
+                  kTileExtent, TailStrategy::GuardWithIf)
+            .gpu_threads(pixel_xi, pixel_yi);
+    } else {
+        colour_pixel.compute_at(luma, xo).vectorize(x, 8);
+    }
+
+    // The colour block holds the four colour pixels one plane iteration
+    // reads, loaded once for all three planes.
     Func packed_rgb = block.packed_rgb;
     packed_rgb.compute_at(luma, xi)
         .bound(block.column, 0, 2)
