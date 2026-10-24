@@ -4,10 +4,12 @@
 //
 // Usage: --manifest <path>. Missing corpus files are SKIPped by name; a
 // present file that misbehaves is a FAIL.
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "libraw_frontend.h"
@@ -28,6 +30,43 @@ using raw_test_support::fileExists;
 
 std::vector<Sample> loadManifest(const char* path) {
     return raw_test_support::loadRawManifest(path);
+}
+
+// Unpacks running at the same time; see the lane comment in main().
+constexpr int kConcurrentUnpacks = 2;
+
+// What the corpus checks read from one sample's context, captured on the
+// unpacking thread so the context can close there.
+struct UnpackOutcome {
+    const Sample* sample = nullptr;
+    bool file_missing = false;
+    RawErrorCode rc = kRawSuccess;
+    const char* backend = "";
+    RawFrontend frontend = kRawFrontendLibRaw;
+    double raw_unpack_ms = 0.0;
+    uint32_t vendor_curve_applied = 0;
+    int64_t row_stride_bytes = 0;
+    int64_t raw_repack_bytes = 0;
+    uint32_t width = 0;
+    bool open_after_double_recycle = true;
+};
+
+void unpackAndObserve(UnpackOutcome& outcome) {
+    LibRawFrontendContext ctx;
+    outcome.rc = ctx.open_and_unpack(outcome.sample->path.c_str());
+    const RawDecodeDiagnostics& d = ctx.diagnostics();
+    const RawPlaneView& v = ctx.raw_view().plane;
+    outcome.backend = raw_backend_name(d.unpack_backend);
+    outcome.frontend = d.frontend;
+    outcome.raw_unpack_ms = d.raw_unpack_ms;
+    outcome.vendor_curve_applied = ctx.raw_view().vendor_curve_applied;
+    outcome.row_stride_bytes = v.row_stride_bytes;
+    outcome.raw_repack_bytes = d.raw_repack_bytes;
+    outcome.width = v.width;
+    // recycle() must be idempotent and must close the view.
+    ctx.recycle();
+    ctx.recycle();
+    outcome.open_after_double_recycle = ctx.is_open();
 }
 
 // Round-3 review finding F2: the frontend used to accept ANY non-null
@@ -135,13 +174,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // The borrowed-view and recycle checks run on the first Bayer context the
-    // corpus loop opens, so they cost no extra unpack.
-    bool bayer_lifecycle_checked = false;
+    // One entry per routing class, in manifest order. Missing files are
+    // reported as skips in that same order.
+    std::vector<UnpackOutcome> outcomes;
     std::set<std::string> routing_classes_seen;
     for (const Sample& s : samples) {
         if (!fileExists(s.path)) {
-            test_report::reportSkip("LibRawFrontend", s.id.c_str(), "missing-file");
+            UnpackOutcome missing;
+            missing.sample = &s;
+            missing.file_missing = true;
+            outcomes.push_back(missing);
             continue;
         }
         if (s.id.rfind("malformed_", 0) == 0) continue;  // Task 13 owns these
@@ -151,58 +193,80 @@ int main(int argc, char** argv) {
         const std::string routing_class =
             s.camera + "|" + s.expect_backend + "|" + s.expect_layout;
         if (!routing_classes_seen.insert(routing_class).second) continue;
+        if (s.expect_error != "kRawSuccess" && s.expect_error != "kRawErrLayoutUnsupported") continue;
+        UnpackOutcome pending;
+        pending.sample = &s;
+        outcomes.push_back(pending);
+    }
 
-        LibRawFrontendContext ctx;
-        const RawErrorCode rc = ctx.open_and_unpack(s.path.c_str());
+    // The unpacks are the whole cost of this case. Each LibRaw decoder of the
+    // compressed formats keeps only part of the machine busy (its stream
+    // splits into at most a handful of strips, or an ordered tile chain), so
+    // two unpacks at a time fill it; more than two made every unpack slower.
+    // Every check reads only its own sample's context, which never crosses
+    // threads; the reports below stay on this thread, in manifest order.
+    std::atomic<size_t> next_outcome{0};
+    auto unpack_lane = [&outcomes, &next_outcome]() {
+        for (size_t index; (index = next_outcome.fetch_add(1)) < outcomes.size();) {
+            if (!outcomes[index].file_missing) unpackAndObserve(outcomes[index]);
+        }
+    };
+    std::vector<std::thread> lanes;
+    for (int lane = 1; lane < kConcurrentUnpacks; ++lane) lanes.emplace_back(unpack_lane);
+    unpack_lane();
+    for (std::thread& lane : lanes) lane.join();
+
+    // The borrowed-view and recycle checks run on the first Bayer context the
+    // corpus loop opens, so they cost no extra unpack.
+    bool bayer_lifecycle_checked = false;
+    for (const UnpackOutcome& o : outcomes) {
+        const Sample& s = *o.sample;
+        if (o.file_missing) {
+            test_report::reportSkip("LibRawFrontend", s.id.c_str(), "missing-file");
+            continue;
+        }
         char detail[256];
+        // Both expected outcomes must UNPACK successfully; layout rejection happens later.
+        std::snprintf(detail, sizeof(detail),
+                      "backend=%s pitch=%lld want_backend=%s rc=%s",
+                      o.backend, static_cast<long long>(o.row_stride_bytes),
+                      s.expect_backend.c_str(), raw_error_name(o.rc));
+        const bool ok = (o.rc == kRawSuccess) &&
+                        (s.expect_backend.empty() || s.expect_backend == o.backend);
+        report("", s.id.c_str(), ok, detail);
+        ++checked;
 
-        if (s.expect_error == "kRawSuccess" || s.expect_error == "kRawErrLayoutUnsupported") {
-            // Both cases must UNPACK successfully; layout rejection happens later.
-            const RawDecodeDiagnostics& d = ctx.diagnostics();
-            const char* got = raw_backend_name(d.unpack_backend);
+        if (o.rc == kRawSuccess) {
+            report("frontend-is-libraw", s.id.c_str(),
+                   o.frontend == kRawFrontendLibRaw, "frontend=libraw");
+            report("unpack-timed", s.id.c_str(), o.raw_unpack_ms > 0.0,
+                   "raw_unpack_ms>0");
+        }
+
+        // Round 2 Task 2.4: census the vendor-curve flag for every
+        // successfully-unpacked corpus file (acceptance bullet: census
+        // line per id in route_census.md / round2_vendor_curve.md).
+        if (o.rc == kRawSuccess) {
+            std::printf("[VendorCurveCensus] id=%s vendor_curve_applied=%u\n",
+                        s.id.c_str(), o.vendor_curve_applied);
+        }
+
+        if (s.expect_layout == "bayer2x2" && o.rc == kRawSuccess &&
+            !bayer_lifecycle_checked) {
+            bayer_lifecycle_checked = true;
+            // Borrowed view: no repack, and the stride is LibRaw's raw_pitch verbatim.
             std::snprintf(detail, sizeof(detail),
-                          "backend=%s pitch=%lld want_backend=%s rc=%s",
-                          got, static_cast<long long>(ctx.raw_view().plane.row_stride_bytes),
-                          s.expect_backend.c_str(), raw_error_name(rc));
-            const bool ok = (rc == kRawSuccess) &&
-                            (s.expect_backend.empty() || s.expect_backend == got);
-            report("", s.id.c_str(), ok, detail);
-            ++checked;
+                          "%s repack_bytes=%lld stride=%lld width=%u", s.id.c_str(),
+                          static_cast<long long>(o.raw_repack_bytes),
+                          static_cast<long long>(o.row_stride_bytes), o.width);
+            report("borrowed-view no-repack", nullptr,
+                   o.raw_repack_bytes == 0 &&
+                       o.row_stride_bytes >= static_cast<int64_t>(o.width) * 2,
+                   detail);
 
-            if (rc == kRawSuccess) {
-                report("frontend-is-libraw", s.id.c_str(),
-                       d.frontend == kRawFrontendLibRaw, "frontend=libraw");
-                report("unpack-timed", s.id.c_str(), d.raw_unpack_ms > 0.0,
-                       "raw_unpack_ms>0");
-            }
-
-            // Round 2 Task 2.4: census the vendor-curve flag for every
-            // successfully-unpacked corpus file (acceptance bullet: census
-            // line per id in route_census.md / round2_vendor_curve.md).
-            if (rc == kRawSuccess) {
-                std::printf("[VendorCurveCensus] id=%s vendor_curve_applied=%u\n",
-                            s.id.c_str(), ctx.raw_view().vendor_curve_applied);
-            }
-
-            if (s.expect_layout == "bayer2x2" && rc == kRawSuccess &&
-                !bayer_lifecycle_checked) {
-                bayer_lifecycle_checked = true;
-                // Borrowed view: no repack, and the stride is LibRaw's raw_pitch verbatim.
-                const RawPlaneView& v = ctx.raw_view().plane;
-                std::snprintf(detail, sizeof(detail),
-                              "%s repack_bytes=%lld stride=%lld width=%u", s.id.c_str(),
-                              static_cast<long long>(d.raw_repack_bytes),
-                              static_cast<long long>(v.row_stride_bytes), v.width);
-                report("borrowed-view no-repack", nullptr,
-                       d.raw_repack_bytes == 0 &&
-                           v.row_stride_bytes >= static_cast<int64_t>(v.width) * 2,
-                       detail);
-
-                // recycle() must be idempotent and must close the view.
-                ctx.recycle();
-                ctx.recycle();
-                report("recycle-idempotent", nullptr, !ctx.is_open(), "is_open=false");
-            }
+            // recycle() must be idempotent and must close the view.
+            report("recycle-idempotent", nullptr, !o.open_after_double_recycle,
+                   "is_open=false");
         }
     }
     if (!bayer_lifecycle_checked) {
