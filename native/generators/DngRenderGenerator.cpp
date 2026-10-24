@@ -1254,9 +1254,9 @@ public:
     // The colour block every plane reads (ceyx_yuv420_write.h).
     ceyx::Yuv420ColourBlock colour_block;
 
-    // ONE box and cell sum feed all three planes through the colour block;
-    // the cell sum is computed once per colour-block entry (one destination
-    // point, a fixed 1x1 region).
+    // ONE box and cell sum feed all three planes through the colour pixel;
+    // the cell sum is computed once per colour pixel (one destination point,
+    // a fixed 1x1 region).
     Func box_average{"box_average"};
     Func cell_sum;
 
@@ -1297,12 +1297,13 @@ public:
         Var x("x"), y("y");
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
-        // One cell sum per colour-block entry, inside the unrolled block
-        // loops, so its region is a fixed 1x1 and every per-thread index is a
+        // One cell sum per colour pixel, at the colour pass's GPU thread loop,
+        // so its region is a fixed 1x1 and every per-thread index is a
         // constant: a per-thread array addressed from a data-dependent region
         // min gave wrong chroma on lavapipe while Metal was exact.
         if (get_target().has_gpu_feature()) {
-            cell_sum.compute_at(colour_block.packed_rgb, colour_block.column);
+            cell_sum.compute_at(colour_block.colour_pixel,
+                                Var(ceyx::kColourPixelThreadLoop));
         }
         DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cell_sum, 1);
     }

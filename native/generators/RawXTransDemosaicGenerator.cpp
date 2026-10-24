@@ -73,12 +73,17 @@ public:
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
 
+        // GPU: one 3-lane vector store per pixel, so the 5x5 window is read
+        // once for all three channels. unroll(c) emitted one store per
+        // channel, each carrying its own copy of the window (Halide CSE is
+        // per stored expression; see schedule_rgba8_output in
+        // dng_halide_utils.h for the same defect on the RGBA8 kernels).
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-               .unroll(c);
+               .vectorize(c);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)

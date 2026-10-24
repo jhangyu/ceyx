@@ -281,10 +281,11 @@ public:
 //       shape the rule forbids. A reasoning-only verification reached the
 //       wrong answer for this reason; the rule is now satisfied structurally.
 //   (b) a Func materialised at a GPU loop level becomes a Workgroup
-//       array and this driver miscompiles it below 32 bits, silently. The only
-//       Func staged on the GPU path is the shared int32 colour block, at the
-//       thread level (a per-thread array, see schedule_yuv420_planes);
-//       `normalized` stays inline inside it.
+//       array and this driver miscompiles it below 32 bits, silently. The
+//       Funcs staged on the GPU path are the shared int32 colour pixel (its
+//       own pass, a device buffer) and the shared int32 colour block at the
+//       thread level (a per-thread array), see schedule_yuv420_planes;
+//       `normalized` stays inline inside the colour pixel.
 // =============================================================================
 class RawBayerFusedRenderYuv420
     : public Halide::Generator<RawBayerFusedRenderYuv420> {
@@ -467,7 +468,7 @@ public:
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule. `normalized` stays INLINE
-        // inside the shared colour block on every target (unlike the rgba8
+        // inside the shared colour pixel on every target (unlike the rgba8
         // sibling, which stages it at the CPU dst's row-block), so the three
         // planes keep one body and one schedule.
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
