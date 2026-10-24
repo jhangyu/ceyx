@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <list>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -254,29 +256,6 @@ bool imageToInterleaved(dng_image* image,
     return true;
 }
 
-bool writeInterleavedToImage(dng_image* image,
-                             const std::vector<uint16_t>& data,
-                             uint32_t width,
-                             uint32_t height,
-                             uint32_t planes) {
-    if (!image || image->Width() != width || image->Height() != height || image->Planes() != planes) {
-        return false;
-    }
-
-    dng_pixel_buffer buffer;
-    buffer.fArea = image->Bounds();
-    buffer.fPlane = 0;
-    buffer.fPlanes = planes;
-    buffer.fPixelType = ttShort;
-    buffer.fPixelSize = sizeof(uint16_t);
-    buffer.fData = const_cast<uint16_t*>(data.data());
-    buffer.fRowStep = static_cast<int32>(width * planes);
-    buffer.fColStep = static_cast<int32>(planes);
-    buffer.fPlaneStep = 1;
-    image->Put(buffer);
-    return true;
-}
-
 // The radial / tangential coefficients as the 2-D (coefficient, plane) buffers
 // both warp kernels declare.
 struct WarpCoefficientBuffers {
@@ -306,57 +285,20 @@ struct WarpCoefficientBuffers {
     WarpCoefficientBuffers& operator=(const WarpCoefficientBuffers&) = delete;
 };
 
-bool runWarpHalideAot(const uint16_t* src_interleaved_rgb,
-                      int width,
-                      int height,
-                      int planes,
-                      const WarpRectilinearParams& params,
-                      uint16_t* dst_interleaved_rgb) {
-    if (!src_interleaved_rgb || !dst_interleaved_rgb || width <= 0 || height <= 0 || planes <= 0) {
-        return false;
-    }
-
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-    const TileClippingGrid tile_grid = buildTileClippingGrid(width, height, planes, runtime, params);
-
-    Buffer<uint16_t> src_buf =
-        Buffer<uint16_t>::make_interleaved(const_cast<uint16_t*>(src_interleaved_rgb), width, height, planes);
-    Buffer<uint16_t> dst_buf =
-        Buffer<uint16_t>::make_interleaved(dst_interleaved_rgb, width, height, planes);
-    WarpCoefficientBuffers coefficients(params);
-    Buffer<int32_t> tile_bounds_buf(const_cast<int32_t*>(tile_grid.bounds.data()),
-                                    4,
-                                    tile_grid.tiles_x,
-                                    tile_grid.tiles_y);
-
-    src_buf.set_host_dirty();
-    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice, src_buf.size_in_bytes());
-    tile_bounds_buf.set_host_dirty();
-    dst_buf.set_host_dirty(false);
-
-    const int result = rectilinear_warp(src_buf.raw_buffer(),
-                                        coefficients.rad_buf.raw_buffer(),
-                                        coefficients.tan_buf.raw_buffer(),
-                                        tile_bounds_buf.raw_buffer(),
-                                        static_cast<int32_t>(params.planes),
-                                        static_cast<float>(runtime.center_x),
-                                        static_cast<float>(runtime.center_y),
-                                        static_cast<float>(runtime.norm_radius),
-                                        static_cast<float>(runtime.inv_norm_radius),
-                                        static_cast<float>(runtime.pixel_scale_v),
-                                        static_cast<float>(runtime.pixel_scale_v_inv),
-                                        params.is_rad_nop_all ? 1 : 0,
-                                        params.is_tan_nop_all ? 1 : 0,
-                                        static_cast<int32_t>(tile_grid.tile_width),
-                                        static_cast<int32_t>(tile_grid.tile_height),
-                                        dst_buf.raw_buffer());
-    if (result != 0) {
-        return false;
-    }
-    if (dst_buf.copy_to_host() != 0) return false;
-    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost, dst_buf.size_in_bytes());
-    return true;
-}
+// One OpcodeList3 WarpRectilinear on the device: the kernel's inputs and its
+// device-only interleaved RGB16 output. Everything the kernel reads lives here
+// until the handle is released, because the GPU may still be running it.
+// Held in a std::list so a step never moves (the Buffers point into it).
+struct DeviceWarpStep {
+    TileClippingGrid tile_grid;
+    std::unique_ptr<WarpCoefficientBuffers> coefficients;
+    Buffer<int32_t> tile_bounds_buf;
+    // A host-resident Stage3 source (after a host opcode): gathered here and
+    // uploaded by the kernel call.
+    std::vector<uint16_t> host_source_data;
+    Buffer<uint16_t> host_source;
+    Buffer<uint16_t> output;
+};
 
 }  // namespace
 
@@ -373,6 +315,9 @@ struct DngStage3DeviceHandle {
     // Declared before its binding, so the binding detaches first.
     Buffer<uint16_t> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
+    // OpcodeList3 warps applied after the dispatch; the last one's output is
+    // the current Stage3.
+    std::list<DeviceWarpStep> warp_steps;
 };
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
@@ -428,37 +373,6 @@ WarpRectilinearParams identityWarpRectilinearParams() {
         params.rad_params64[plane][0] = 1.0;
     }
     return params;
-}
-
-bool apply_warp_rectilinear_to_image(dng_negative& negative,
-                                     const dng_opcode_WarpRectilinear& opcode,
-                                     AutoPtr<dng_image>& image) {
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t planes = 0;
-    std::vector<uint16_t> src_data;
-    if (!imageToInterleaved(image.Get(), src_data, width, height, planes)) {
-        return false;
-    }
-
-    WarpRectilinearParams params;
-    if (!extractWarpRectilinearParams(opcode,
-                                      negative.PixelAspectRatio(),
-                                      params)) {
-        return false;
-    }
-
-    std::vector<uint16_t> dst_data(src_data.size());
-    if (!runWarpHalideAot(src_data.data(),
-                          static_cast<int>(width),
-                          static_cast<int>(height),
-                          static_cast<int>(planes),
-                          params,
-                          dst_data.data())) {
-        return false;
-    }
-
-    return writeInterleavedToImage(image.Get(), dst_data, width, height, planes);
 }
 
 DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
@@ -544,7 +458,75 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
 }
 
 halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
-    return handle ? handle->dst_buf.raw_buffer() : nullptr;
+    if (!handle) return nullptr;
+    return handle->warp_steps.empty() ? handle->dst_buf.raw_buffer()
+                                      : handle->warp_steps.back().output.raw_buffer();
+}
+
+bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
+                                  const dng_opcode_WarpRectilinear& opcode,
+                                  double pixel_aspect_ratio,
+                                  dng_image* host_source) {
+    const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
+    if (!handle || device_interface == nullptr) {
+        return false;
+    }
+    WarpRectilinearParams params;
+    if (!extractWarpRectilinearParams(opcode, pixel_aspect_ratio, params)) {
+        return false;
+    }
+
+    DeviceWarpStep& step = handle->warp_steps.emplace_back();
+    halide_buffer_t* source = nullptr;
+    if (host_source != nullptr) {
+        uint32_t host_width = 0, host_height = 0, host_planes = 0;
+        if (!imageToInterleaved(host_source, step.host_source_data, host_width, host_height,
+                                host_planes) ||
+            host_planes != 3) {
+            return false;
+        }
+        step.host_source = Buffer<uint16_t>::make_interleaved(
+            step.host_source_data.data(), static_cast<int>(host_width),
+            static_cast<int>(host_height), 3);
+        step.host_source.set_host_dirty();
+        ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice,
+                                step.host_source.size_in_bytes());
+        source = step.host_source.raw_buffer();
+    } else {
+        source = handle->warp_steps.size() == 1
+                     ? handle->dst_buf.raw_buffer()
+                     : std::prev(handle->warp_steps.end(), 2)->output.raw_buffer();
+    }
+    const int width = source->dim[0].extent;
+    const int height = source->dim[1].extent;
+
+    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
+    step.tile_grid = buildTileClippingGrid(width, height, 3, runtime, params);
+    step.coefficients = std::make_unique<WarpCoefficientBuffers>(params);
+    step.tile_bounds_buf = Buffer<int32_t>(step.tile_grid.bounds.data(), 4,
+                                           step.tile_grid.tiles_x, step.tile_grid.tiles_y);
+    step.tile_bounds_buf.set_host_dirty();
+    step.output = Buffer<uint16_t>::make_interleaved(nullptr, width, height, 3);
+    if (step.output.device_malloc(device_interface) != 0) {
+        return false;
+    }
+
+    return rectilinear_warp(source,
+                            step.coefficients->rad_buf.raw_buffer(),
+                            step.coefficients->tan_buf.raw_buffer(),
+                            step.tile_bounds_buf.raw_buffer(),
+                            static_cast<int32_t>(params.planes),
+                            static_cast<float>(runtime.center_x),
+                            static_cast<float>(runtime.center_y),
+                            static_cast<float>(runtime.norm_radius),
+                            static_cast<float>(runtime.inv_norm_radius),
+                            static_cast<float>(runtime.pixel_scale_v),
+                            static_cast<float>(runtime.pixel_scale_v_inv),
+                            params.is_rad_nop_all ? 1 : 0,
+                            params.is_tan_nop_all ? 1 : 0,
+                            static_cast<int32_t>(step.tile_grid.tile_width),
+                            static_cast<int32_t>(step.tile_grid.tile_height),
+                            step.output.raw_buffer()) == 0;
 }
 
 bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
@@ -553,8 +535,9 @@ bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
     if (!handle || !dst_interleaved_rgb) {
         return false;
     }
-    const int width = handle->dst_buf.width();
-    const int height = handle->dst_buf.height();
+    halide_buffer_t* stage3 = dng_stage3_device_buffer(handle);
+    const int width = stage3->dim[0].extent;
+    const int height = stage3->dim[1].extent;
     if (row_step_elements < width * 3) {
         return false;
     }
@@ -564,12 +547,10 @@ bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
         {0, 3, 1, 0},
     };
     Buffer<uint16_t> host_view(dst_interleaved_rgb, 3, shape);
-    if (halide_buffer_copy(nullptr, handle->dst_buf.raw_buffer(), nullptr,
-                           host_view.raw_buffer()) != 0) {
+    if (halide_buffer_copy(nullptr, stage3, nullptr, host_view.raw_buffer()) != 0) {
         return false;
     }
-    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost,
-                            handle->dst_buf.size_in_bytes());
+    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost, host_view.size_in_bytes());
     return true;
 }
 
