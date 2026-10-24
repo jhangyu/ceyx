@@ -139,6 +139,7 @@ int run_hash(const std::string &out_dir, int file_count, char **files) {
 // 844 MiB right after the release, 18.5 MiB two seconds later), so the
 // reading is taken once two consecutive reads 250 ms apart agree, giving up
 // after 5 s with the last reading.
+// Recorded fixed-wait exception: user ruling R11 2026-10-24, TEST_SUITE_90S_CONTRACT.md.
 uint64_t settled_bytes(const DeviceMemoryInUse &query) {
   uint64_t previous = query.bytes();
   for (int attempt = 0; attempt < 20; ++attempt) {

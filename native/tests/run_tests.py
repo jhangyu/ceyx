@@ -153,6 +153,8 @@ DELAY_EXCEPTIONS = {
     ("native/tests/test_concurrent_raw_decode_wrapped.cpp",
      "std::this_thread::" "sl" "eep_for(std::chrono::milliseconds(50));"):
         "user ruling R5 2026-10-24: the settle window before re-hashing a returned frame stays",
+    ("native/tests/gpu_gate_device_driver.cpp", "us" "l" "eep(250 * 1000);"):
+        "user ruling R11 2026-10-24: the settle wait for driver-delayed GPU frees (Mali) stays",
 }
 
 
