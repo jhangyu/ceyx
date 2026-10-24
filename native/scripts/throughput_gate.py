@@ -67,14 +67,15 @@ SAMPLE_LIMIT_MS = 1000  # user ruling 2026-10-24: every single check finishes wi
 SKIP_RC = 77
 # window = decodes per diagnostic window at {width: n}, sized so a window stays under 1 s on the Mali
 # phone (the four DNG files in one width-1 sample took 1007 ms, so the DNG corpus is two routes);
-# segment = decodes per free-running segment at {width: n}, about 2.5 s on that phone, a multiple of
+# segment = decodes per free-running segment at {width: n}, about 5 s on that phone (the lanes hold one
+# phase, lock-step or drifted, for seconds: 2.5 s segments gave per-run cv 5.2%), a multiple of
 # both the window and the file count.
 ROUTES = {
-    "dng-large": {"window": {1: 2, 2: 4}, "segment": {1: 10, 2: 16},
+    "dng-large": {"window": {1: 2, 2: 4}, "segment": {1: 20, 2: 32},
                   "files": ["image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng"]},
-    "dng-small": {"window": {1: 2, 2: 4}, "segment": {1: 12, 2: 20},
+    "dng-small": {"window": {1: 2, 2: 4}, "segment": {1: 24, 2: 40},
                   "files": ["image_samples/bayer_conc_a.dng", "image_samples/bayer_conc_b.dng"]},
-    "raw": {"window": {1: 4, 2: 4}, "segment": {1: 16, 2: 24}, "files": ["image_samples/raw_sample.arw"]},
+    "raw": {"window": {1: 4, 2: 4}, "segment": {1: 32, 2: 48}, "files": ["image_samples/raw_sample.arw"]},
 }
 REMOTE_ROOT = "/data/local/tmp/ceyx-throughput"
 ANDROID_BUILD = "native/build-android/android-arm64"
