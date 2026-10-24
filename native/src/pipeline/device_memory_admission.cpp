@@ -2,8 +2,6 @@
 
 #include <algorithm>
 
-#include "ceyx_ffi_export.h"
-#include "decode_context.h"
 #include "dng_pipeline.h"
 #include "dng_pipeline_config.h"
 #include "gpu_capability.h"
@@ -20,9 +18,6 @@ constexpr uint64_t kDiscreteUploadDeviceBytesPerPixel = 2;
 std::mutex g_admission_mutex;
 std::condition_variable g_admission_changed;
 uint64_t g_reserved_bytes = 0;
-uint64_t g_active_reservations = 0;
-uint64_t g_reservation_high_water = 0;
-uint64_t g_budget_override_bytes = 0;  // 0 = none; set by the debug entry only
 
 }  // namespace
 
@@ -37,13 +32,8 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels) {
 }
 
 uint64_t device_memory_admission_budget_bytes() {
-  {
-    std::lock_guard<std::mutex> lock(g_admission_mutex);
-    if (g_budget_override_bytes != 0) return g_budget_override_bytes;
-  }
-  // The one call site that reads the budget. ponytail: the record value is
-  // fixed at device creation, the live re-query gpu_device_memory_budget_bytes_now()
-  // replaces this line once the capability gates land.
+  // Fixed at device creation. gpu_capability_record() reads it under the
+  // record's own lock (gpu_capability.cpp state_lock()).
   return gpu_capability_record().device_memory_budget_bytes;
 }
 
@@ -70,40 +60,14 @@ DeviceMemoryReservation::DeviceMemoryReservation(uint64_t bytes)
            g_reserved_bytes + bytes_ <= budget;
   });
   g_reserved_bytes += bytes_;
-  ++g_active_reservations;
-  g_reservation_high_water =
-      std::max(g_reservation_high_water, g_active_reservations);
 }
 
 DeviceMemoryReservation::~DeviceMemoryReservation() {
   {
     std::lock_guard<std::mutex> lock(g_admission_mutex);
     g_reserved_bytes -= bytes_;
-    --g_active_reservations;
   }
   g_admission_changed.notify_all();
 }
 
 }  // namespace ceyx
-
-// Probe surface (not Dart-visible): in-process budget override and the
-// admission high-water marks. override_bytes 0 clears the override.
-extern "C" CEYX_FFI_EXPORT void ceyx_debug_set_device_memory_budget_override(
-    uint64_t override_bytes) {
-  {
-    std::lock_guard<std::mutex> lock(ceyx::g_admission_mutex);
-    ceyx::g_budget_override_bytes = override_bytes;
-  }
-  ceyx::g_admission_changed.notify_all();
-}
-
-extern "C" CEYX_FFI_EXPORT void ceyx_debug_decode_admission_high_water(
-    uint64_t *reservations_out, uint64_t *slots_out) {
-  if (reservations_out) {
-    std::lock_guard<std::mutex> lock(ceyx::g_admission_mutex);
-    *reservations_out = ceyx::g_reservation_high_water;
-  }
-  if (slots_out) {
-    *slots_out = static_cast<uint64_t>(decodeSlotPool().high_water_in_flight());
-  }
-}

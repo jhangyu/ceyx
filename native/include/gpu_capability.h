@@ -138,17 +138,6 @@ GpuCapabilityRecord gpu_capability_record_snapshot();
 // Returns a record with device_selected=false only when no usable GPU exists.
 GpuCapabilityRecord gpu_capability_record();
 
-// In-process form of CEYX_GPU_MEMORY_MODEL for a test binary that cannot
-// re-exec with another environment. Re-resolves the effective unified_memory
-// field only; never re-selects the device and never prints a second line.
-void set_gpu_memory_model_override_for_testing(GpuMemoryModelOverride override_state);
-
-// Bytes this process may use on the device RIGHT NOW. Vulkan: heapBudget of the
-// largest device-local heap, re-queried (VK_EXT_memory_budget). Metal, and
-// Vulkan without that extension: the record's device_memory_budget_bytes.
-// 0 = unknown or no device.
-uint64_t gpu_device_memory_budget_bytes_now();
-
 }  // namespace ceyx
 
 // Bytes the process holds on the selected GPU device. Metal:

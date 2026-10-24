@@ -27,7 +27,6 @@ struct State {
   GpuCapabilityRecord record;
   GpuDevicePreference preference = GpuDevicePreference::kPreferIntegrated;
   bool selection_started = false;
-  bool override_set_explicitly = false;
   GpuMemoryModelOverride override_state = GpuMemoryModelOverride::kNone;
 };
 
@@ -84,9 +83,7 @@ void publish_gpu_capability_record(const GpuCapabilityRecord &record) {
   current.record = record;
   current.record.device_selected = true;
   current.record.preference = current.preference;
-  if (!current.override_set_explicitly) {
-    current.override_state = read_override_from_environment();
-  }
+  current.override_state = read_override_from_environment();
   resolve_effective_locked(current);
 
   const GpuCapabilityRecord &published = current.record;
@@ -120,14 +117,6 @@ void publish_gpu_capability_record(const GpuCapabilityRecord &record) {
 GpuCapabilityRecord gpu_capability_record_snapshot() {
   std::lock_guard<std::mutex> guard(state_lock());
   return state().record;
-}
-
-void set_gpu_memory_model_override_for_testing(GpuMemoryModelOverride override_state) {
-  std::lock_guard<std::mutex> guard(state_lock());
-  State &current = state();
-  current.override_set_explicitly = true;
-  current.override_state = override_state;
-  resolve_effective_locked(current);
 }
 
 }  // namespace ceyx

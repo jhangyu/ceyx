@@ -1174,9 +1174,9 @@ class Stage4Destination {
     bool ready_ = false;
 };
 
-// Stage3->Stage4 device handoff.
-// Android/Vulkan uses a host-side planar repack before Stage4. Other targets
-// keep the original device buffer handoff path.
+// Stage3->Stage4 device handoff: Stage4 reads the Stage3 device buffer
+// directly on every backend (the host planar repack is retired, see the note
+// at the top of this file).
 // R2 sized decode: src_w/src_h are the SOURCE crop extent (DefaultCropArea),
 // dst_w/dst_h the requested OUTPUT extent. When they differ the pre-average
 // scaled kernel runs; when equal the path is bit-identical to before.

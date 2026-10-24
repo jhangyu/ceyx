@@ -208,13 +208,28 @@ extern "C" int dng_metal_pipeline_cache_save(void) {
   return save_locked();
 }
 
-extern "C" int dng_metal_pipeline_cache_status(void) {
-  std::lock_guard<std::mutex> lock(archive_mutex());
+static int status_locked() {  // Caller holds archive_mutex().
   const ArchiveState &current = state();
   return (current.path.empty() ? 0 : kStatusEnabled) |
          (current.archive != nullptr ? kStatusArchiveExists : 0) |
          (current.loaded_from_file ? kStatusLoadedFromFile : 0) |
          (current.unsaved_pipelines ? kStatusUnsavedPipelines : 0);
+}
+
+extern "C" int dng_metal_pipeline_cache_status(void) {
+  std::lock_guard<std::mutex> lock(archive_mutex());
+  return status_locked();
+}
+
+// Loads (or creates) the archive for `device` now instead of at the first
+// pipeline creation, so the warmup can read bit 4 before any dispatch — the
+// counterpart of dng_vk_pipeline_cache_prepare. `device` is the process
+// Metal device (the one halide_metal_acquire_context hands Halide); nullptr
+// (no device) leaves the archive untouched. Returns the status bitmask.
+extern "C" int dng_metal_pipeline_cache_prepare(void *device) {
+  std::lock_guard<std::mutex> lock(archive_mutex());
+  if (device != nullptr) (void)acquire_archive_locked(device);
+  return status_locked();
 }
 
 namespace Halide {
