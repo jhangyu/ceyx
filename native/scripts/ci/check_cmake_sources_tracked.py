@@ -130,6 +130,17 @@ def main():
               "moved.")
         return 1
 
+    # One git call for the whole index instead of one per source reference.
+    listing = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO_ROOT, capture_output=True,
+        text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if listing.returncode != 0:
+        print(f"[FAIL] git ls-files exited {listing.returncode} in {REPO_ROOT}: "
+              f"{listing.stderr.strip()}")
+        return 1
+    tracked = set(listing.stdout.split("\0"))
+
     checked = 0
     skipped = []   # (cmake_rel, line_no, token)
     failures = []  # (cmake_rel, line_no, token, resolved_rel, git_error)
@@ -154,18 +165,11 @@ def main():
                     )
                 except ValueError:
                     resolved_rel = resolved
-                proc = subprocess.run(
-                    ["git", "ls-files", "--error-unmatch", "--",
-                     str(resolved_rel)],
-                    cwd=REPO_ROOT,
-                    capture_output=True,
-                    text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                if proc.returncode != 0:
-                    git_error = (proc.stderr or proc.stdout).strip().splitlines()
+                if Path(resolved_rel).as_posix() not in tracked:
                     failures.append((
                         str(cmake_rel), line_no, token, str(resolved_rel),
-                        git_error[0] if git_error else "git ls-files failed",
+                        f"error: pathspec '{resolved_rel}' did not match "
+                        "any file(s) known to git",
                     ))
 
     print(f"[check_cmake_sources_tracked] scanned {len(cmake_files)} cmake "
