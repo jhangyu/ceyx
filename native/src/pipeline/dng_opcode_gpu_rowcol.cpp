@@ -1,10 +1,153 @@
 // DeltaPerRow, DeltaPerColumn, ScalePerRow, ScalePerColumn on the GPU opcode
 // chain (OL3_GPU_DESIGN.md 3.6-3.9; kernel generators/DngOpcodeRowColGenerator.cpp).
-#include <dng_opcodes.h>
+// The kernel runs in place on the chain's current image.
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
 
+#include <dng_misc_opcodes.h>
+#include <dng_opcodes.h>
+#include <dng_tag_types.h>
+
+#include "HalideBuffer.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_rowcol.h"
+#include "stage3_segment_request.h"
 
-bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode, DngDeviceOpcodeChain &) {
-  return dng_opcode_gpu_unimplemented(opcode);
+using Halide::Runtime::Buffer;
+
+namespace {
+
+constexpr uint32_t kSupportedPlanes = 3;  // the kernel's compiled plane count
+
+// What one family opcode contributes to the kernel: the SDK table, the scale
+// the SDK applies to it, and the axis.
+struct RowColSource {
+  const dng_area_spec *area = nullptr;
+  const real32 *table = nullptr;
+  real32 table_scale = 1.0f;  // Delta*: fScale of the SDK; Scale*: 1 (unused)
+  bool is_scale = false;
+  bool by_column = false;
+};
+
+bool describe(dng_opcode &opcode, RowColSource &out) {
+  switch (opcode.OpcodeID()) {
+    case dngOpcode_DeltaPerRow: {
+      auto &op = static_cast<dng_opcode_DeltaPerRow &>(opcode);
+      // The SDK sets fScale in BufferPixelType when it applies the opcode to a
+      // 16-bit image; ask the SDK itself for the same value.
+      op.BufferPixelType(ttShort);
+      out = {&op.AreaSpec(), op.Table32(), op.TableScale(), false, false};
+      return true;
+    }
+    case dngOpcode_DeltaPerColumn: {
+      auto &op = static_cast<dng_opcode_DeltaPerColumn &>(opcode);
+      op.BufferPixelType(ttShort);
+      out = {&op.AreaSpec(), op.Table32(), op.TableScale(), false, true};
+      return true;
+    }
+    case dngOpcode_ScalePerRow: {
+      auto &op = static_cast<dng_opcode_ScalePerRow &>(opcode);
+      out = {&op.AreaSpec(), op.Table32(), 1.0f, true, false};
+      return true;
+    }
+    case dngOpcode_ScalePerColumn: {
+      auto &op = static_cast<dng_opcode_ScalePerColumn &>(opcode);
+      out = {&op.AreaSpec(), op.Table32(), 1.0f, true, true};
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+// Kernel inputs that must outlive the asynchronous dispatch.
+struct KernelInputs {
+  Buffer<uint32_t> table;
+  Buffer<uint32_t> u16_to_f32;
+  Buffer<uint32_t> thresholds;
+  std::vector<uint32_t> table_storage;
+};
+
+uint32_t floatBits(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+}  // namespace
+
+bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
+                           DngDeviceOpcodeChain &chain) {
+  RowColSource source;
+  if (!describe(opcode, source)) return dng_opcode_gpu_unimplemented(opcode);
+  const DngDeviceImage image = chain.current();
+  if (image.planes != kSupportedPlanes) {
+    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u-plane image, got %u planes\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()), kSupportedPlanes,
+                 static_cast<unsigned>(image.planes));
+    return false;
+  }
+  // The SDK table has ceil(area extent / pitch) entries and an empty area
+  // yields none, so the SDK would read past it; refuse instead.
+  if (source.area->Area().IsEmpty()) {
+    std::fprintf(stderr, "[OpcodeGpu] %s has an empty area: its table has no entries\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()));
+    return false;
+  }
+  DngAreaSpecArgs args;
+  if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel
+
+  const int width = image.buf->dim[0].extent;
+  const int height = image.buf->dim[1].extent;
+  auto inputs = std::make_shared<KernelInputs>();
+  chain.hold(inputs);
+
+  // Expand the SDK table to one entry per buffer row / column; entries the
+  // opcode does not target stay 0 and are never used.
+  inputs->table_storage.assign(static_cast<size_t>(std::max(width, height)), 0);
+  const int32_t begin = source.by_column ? args.left : args.top;
+  const int32_t end = source.by_column ? args.right : args.bottom;
+  const int32_t pitch = source.by_column ? args.col_pitch : args.row_pitch;
+  const int32_t index0 = source.by_column ? args.col_index0 : args.row_index0;
+  for (int32_t at = begin, k = index0; at < end; at += pitch, ++k) {
+    // Delta: the SDK's `table[k] * fScale` (one real32 multiply).
+    inputs->table_storage[at] =
+        floatBits(source.is_scale ? source.table[k] : source.table[k] * source.table_scale);
+  }
+
+  const DngOpcodeGpuConversionTables &conversion = dng_opcode_gpu_conversion_tables();
+  const int table_size = static_cast<int>(std::max(width, height));
+  inputs->table = Buffer<uint32_t>(inputs->table_storage.data(), table_size);
+  inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(conversion.u16_to_f32), 65536);
+  inputs->thresholds =
+      Buffer<uint32_t>(const_cast<uint32_t *>(conversion.f32_to_u16_threshold), 65536);
+  inputs->table.set_host_dirty();
+  inputs->u16_to_f32.set_host_dirty();
+  inputs->thresholds.set_host_dirty();
+
+  // In place: input and output are the same allocation, and each output pixel
+  // reads only its own input pixel.
+  ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("dng_opcode_rowcol", image.buf);
+  request.segmented.push_back(ceyx::stage3_pointwise_input(image.buf));
+  request.fixed.push_back(inputs->table.raw_buffer());
+  request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
+  request.fixed.push_back(inputs->thresholds.raw_buffer());
+  const int rc = ceyx::gpu_run_segmented(
+      request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
+        return dng_opcode_rowcol(crops[1], inputs->table.raw_buffer(),
+                                 inputs->u16_to_f32.raw_buffer(), inputs->thresholds.raw_buffer(),
+                                 args.top, args.left, args.bottom, args.right, args.plane_begin,
+                                 args.plane_end, args.row_pitch, args.col_pitch,
+                                 source.is_scale ? 1 : 0, source.by_column ? 1 : 0, crops[0]);
+      });
+  if (rc != 0) {
+    std::fprintf(stderr, "[OpcodeGpu] %s kernel failed rc=%d\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()), rc);
+    return false;
+  }
+  return true;
 }
