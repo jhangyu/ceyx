@@ -283,6 +283,20 @@ add_custom_target(raw_linear_rgb_fused_render_yuv420_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
 
+# Device-side zero fill of the yuv420 plane gaps (dng_render_halide.cpp
+# Stage4Destination::fill_plane_gaps). Every yuv420 destination runs it, on
+# both Stage-4 families, so it rides the family list below.
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill.h
+    COMMAND dng_render_generator -g ceyx_device_zero_fill -f ceyx_device_zero_fill
+            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_render_generator
+    COMMENT "Generating Halide AOT device zero fill..."
+)
+add_custom_target(ceyx_device_zero_fill_aot_target
+    DEPENDS ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
+
 # THE FUSED FAMILY, AS ONE NAME.
 #
 # runRenderStage4HalideAotFromDevice dispatches BOTH fused entries from the
@@ -301,14 +315,16 @@ set(DNG_FUSED_BAYER_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
+    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_bayer_fused_render_aot_target
     raw_bayer_fused_render_yuv420_aot_target
     raw_xtrans_fused_render_aot_target
     raw_xtrans_fused_render_yuv420_aot_target
     raw_linear_rgb_fused_render_aot_target
-    raw_linear_rgb_fused_render_yuv420_aot_target)
+    raw_linear_rgb_fused_render_yuv420_aot_target
+    ceyx_device_zero_fill_aot_target)
 
 # Generic-RAW fused normalize + X-Trans demosaic AOT kernel.
 add_custom_command(
@@ -577,7 +593,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT})
+    ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_PIPELINE_AOT_TARGETS
     halide_runtime_target
     dng_demosaic_aot_target
@@ -593,7 +610,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     raw_xtrans_demosaic_aot_target
     raw_linear_rgb_normalize_aot_target
     raw_linear_rgb_fused_render_aot_target
-    raw_linear_rgb_fused_render_yuv420_aot_target)
+    raw_linear_rgb_fused_render_yuv420_aot_target
+    ceyx_device_zero_fill_aot_target)
 # Non-split Stage-4 family (macOS/Metal): the fused kernel, the pre-average
 # scaled kernel and their yuv420 siblings, always linked together.
 set(DNG_STAGE4_NONSPLIT_AOT_LIBS

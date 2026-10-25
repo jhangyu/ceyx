@@ -57,6 +57,8 @@
 #include "raw_xtrans_fused_render_yuv420.h"
 #include "raw_linear_rgb_fused_render.h"
 #include "raw_linear_rgb_fused_render_yuv420.h"
+// Zeroes the yuv420 plane gaps on the device (Stage4Destination).
+#include "ceyx_device_zero_fill.h"
 // The yuv420 OUTPUT VARIANT of each Stage-4 family. Each sits
 // under the SAME conditional as its RGBA8 sibling below, because it is the same
 // kernel family with a different destination arity -- selecting between them is
@@ -1115,13 +1117,14 @@ class Stage4Destination {
 
     // The kernels never write the alignment gaps after each plane, and the
     // contract says they read as zero (raw_ffi_api.h). The GPU writes them:
-    // one device copy per gap from a zeroed device buffer into the block
-    // (the slot, or the device output whose copy carries them into the slot),
-    // before the kernels run. A CPU write here would leave dirty cache lines
-    // over the slot (pool slots are GPU-write-only). Each gap starts 4-byte
-    // aligned (Metal's blit-copy rule; the gap end is 256-aligned already);
-    // the few plane bytes that rounding covers are written by the kernels
-    // afterwards.
+    // one zero-fill kernel per gap over a crop of the block (the slot, or the
+    // device output whose copy carries them into the slot), before the
+    // kernels run. A kernel write moves no bytes between host and device; a
+    // CPU write here would leave dirty cache lines over the slot (pool slots
+    // are GPU-write-only). Each crop starts at the 256-byte boundary at or
+    // before the gap (the buffer binding offset rule the plane crops follow;
+    // the gap end is 256-aligned already); the plane bytes that rounding
+    // covers are written by the kernels afterwards, on the same queue.
     //
     // A pool slot that the kernels write in place remembers the layout whose
     // gaps it holds as zero (gpu_host_memory_zero_gap_layout): the kernels
@@ -1142,30 +1145,29 @@ class Stage4Destination {
     }
 
     bool fill_plane_gaps() {
-        constexpr int64_t kCopyAlignmentBytes = 4;
-        constexpr int kZeroSourceBytes =
-            static_cast<int>(ceyx::kYuv420PlaneAlignmentBytes + kCopyAlignmentBytes);
-        // Same shape as the block (one byte row, frame_view): crop and copy
-        // need identical dimensionality.
-        Buffer<uint8_t> zeros(kZeroSourceBytes, 1);
-        zeros.fill(0);
-        if (zeros.copy_to_device(dng_halide_gpu_device_interface()) != 0) return false;
         halide_buffer_t* frame = block();
         for (int index = 0; index < 3; ++index) {
             const int64_t end = layout_.offset[index] +
                                 static_cast<int64_t>(layout_.width[index]) * layout_.height[index];
             const int64_t next = index < 2 ? layout_.offset[index + 1] : layout_.byte_count;
             if (next == end) continue;
-            const int64_t start = end / kCopyAlignmentBytes * kCopyAlignmentBytes;
+            const int64_t start =
+                end / ceyx::kYuv420PlaneAlignmentBytes * ceyx::kYuv420PlaneAlignmentBytes;
+            // One byte row, the block's own shape (frame_view): a crop needs
+            // the block's dimensionality.
             Buffer<uint8_t> gap(static_cast<uint8_t*>(nullptr), static_cast<int>(next - start), 1);
             halide_buffer_t* gap_buffer = gap.raw_buffer();
             gap_buffer->dim[0].min = static_cast<int32_t>(start);
             const int crop_rc = halide_device_crop(nullptr, frame, gap_buffer);
             gap_buffer->dim[0].min = 0;
             if (crop_rc != 0 || gap_buffer->device == 0) return false;
-            const int copy_rc = ceyx::raw_device_arena_copy(zeros.raw_buffer(), gap_buffer);
+            const int fill_rc = ceyx_device_zero_fill(gap_buffer);
             report_cleanup_rc("gap crop release", halide_device_release_crop(nullptr, gap_buffer));
-            if (copy_rc != 0) return false;
+            if (fill_rc != 0) {
+                fprintf(stderr, "[Stage4] yuv420 gap zero fill failed rc=%d (expected 0), bytes %lld..%lld\n",
+                        fill_rc, static_cast<long long>(start), static_cast<long long>(next));
+                return false;
+            }
         }
         return true;
     }
