@@ -136,8 +136,6 @@ if(APPLE AND NOT ANDROID AND NOT (DNG_AOT_TARGET_OVERRIDE AND DNG_AOT_TARGET_OVE
 else()
     set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-no_runtime")
 endif()
-set(DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE "-1" CACHE STRING
-    "Android Stage4 diagnostic stage (-1 full render)")
 
 # =============================================================================
 # AOT custom commands (only when NOT cross-building — cross-build uses prebuilt)
@@ -407,7 +405,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv4
 if(DNG_STAGE4_SPLIT_KERNEL)
     add_custom_command(
         OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split.h
-        COMMAND dng_render_generator -g dng_render_stage4_split -f dng_render_stage4_split -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        COMMAND dng_render_generator -g dng_render_stage4_split -f dng_render_stage4_split -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (Android 3-channel split)..."
     )
@@ -431,7 +429,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # RGB comes from, which is the whole point of the shared helper.
     add_custom_command(
         OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_yuv420.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_yuv420 -f dng_render_stage4_split_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        COMMAND dng_render_generator -g dng_render_stage4_split_yuv420 -f dng_render_stage4_split_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, yuv420 planes)..."
     )
@@ -444,7 +442,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # device route on Vulkan instead of being refused.
     add_custom_command(
         OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_scaled -f dng_render_stage4_split_scaled -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled -f dng_render_stage4_split_scaled -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled)..."
     )
@@ -453,7 +451,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
 
     add_custom_command(
         OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_scaled_yuv420 -f dng_render_stage4_split_scaled_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} diag_stage=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE}
+        COMMAND dng_render_generator -g dng_render_stage4_split_scaled_yuv420 -f dng_render_stage4_split_scaled_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
         DEPENDS dng_render_generator
         COMMENT "Generating Halide AOT Stage4 Render (3-channel split, box-filter scaled, yuv420 planes)..."
     )

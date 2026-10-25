@@ -641,7 +641,7 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
     }
 
     //// 13-14. [CEYX-FORK] Submit on this call's lane and wait for it
-    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer, "copy to device");
     if (error_code != halide_error_code_success) {
         return halide_error_code_device_buffer_copy_failed;
     }
@@ -791,7 +791,7 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
     }
 
     //// 13-14. [CEYX-FORK] Submit on this call's lane and wait for it
-    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer, "copy to host");
     if (error_code != halide_error_code_success) {
         return halide_error_code_copy_to_device_failed;
     }
@@ -1058,7 +1058,7 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
         }
 
         //// [CEYX-FORK] submit on this call's lane and wait for it
-        error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+        error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer, "buffer copy");
         if (error_code != halide_error_code_success) {
             if (to_host) {
                 return halide_error_code_copy_to_host_failed;
@@ -1394,7 +1394,7 @@ WEAK int halide_vulkan_run(void *user_context,
     }
 
     // 6-7. [CEYX-FORK] Submit on this call's lane and wait for exactly this work
-    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
+    error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer, entry_name);
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to submit command buffer!\n";
         return error_code;

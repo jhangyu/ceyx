@@ -54,8 +54,7 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     # Explicit on the library: dng_decoder_native is created in pipeline.cmake,
     # before halide_aot.cmake's add_compile_definitions() runs.
     target_compile_definitions(dng_decoder_native PRIVATE
-        DNG_STAGE4_SPLIT_KERNEL=1
-        DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE=${DNG_RENDER_STAGE4_ANDROID_DIAG_STAGE})
+        DNG_STAGE4_SPLIT_KERNEL=1)
 endif()
 if(APPLE)
     # The Metal context override

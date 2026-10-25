@@ -80,8 +80,8 @@ namespace ceyx {
 // entry points differ only in how they hand back the last three values.
 //
 // Templated for the same reason the wrapper is -- see its comment.
-// The colour tables (curves and hue/saturation maps) arrive in the packed
-// 64-bit layout of stage4_packed_colour_table_layout.h, the one layout every
+// The colour tables (curves and hue/saturation maps) arrive as the float
+// pairs of stage4_packed_colour_table_layout.h, the one layout every
 // Stage-4 kernel reads.
 template <typename SampleFn, typename BufferInput1D, typename BufferInput2D,
           typename PackedInput1D, typename ScalarInput>
@@ -488,7 +488,7 @@ void build_dng_render_stage4_rgb8_exprs(
         // yuv420 class's own header claimed compliance.
         //
         // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it:
-        // dng_render_stage4_split_expr.h:432-436 emits
+        // build_dng_render_stage4_split_rgb8 (dng_render_stage4_split_expr.h) emits
         // cast<int32_t>(encode8(...)) with this same value-identity argument,
         // and that family's yuv420 arm is byte-exact against the host-forward
         // control on device. The FUSED family never received the port. This
