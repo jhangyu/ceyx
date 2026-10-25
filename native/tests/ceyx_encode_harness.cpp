@@ -37,6 +37,7 @@ namespace {
 // dumped files). Counting goes through test_report.h so the run ends with the
 // shared summary line and exit-code rule.
 void Check(bool ok, const char *name, const char *detail = "") {
+  test_report::reportDuration("encode", name);  // each check is its own timed unit
   std::printf("[encode] %s %s %s\n", ok ? "PASS" : "FAIL", name, detail);
   ++test_report::executed;
   if (!ok) ++test_report::failures;

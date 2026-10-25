@@ -307,6 +307,8 @@ static bool testSample(
     }
     cout << "    dimensions: " << handoffOut.width << "x" << handoffOut.height
          << "  rgb_bytes=" << handoffOut.rgb.size() << "\n";
+    // Each decode is its own timed check (the OFF one includes the gates below).
+    test_report::reportDuration("DeviceHandoff", (string(label) + " ON decode").c_str());
 
     // --- Run with handoff DISABLED ---
     setenv(handoffEnvKey, "0", 1);
@@ -343,6 +345,7 @@ static bool testSample(
         cerr << "  [FAIL] " << label << ": PSNR " << psnr
              << " dB < threshold " << psnrThreshold << " dB\n";
     }
+    test_report::reportDuration("DeviceHandoff", (string(label) + " OFF decode and PSNR").c_str());
     return passed;
 }
 
