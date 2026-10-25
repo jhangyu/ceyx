@@ -6,6 +6,7 @@
 // back the allocation.
 #include "gpu_host_memory.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <map>
@@ -262,7 +263,10 @@ int gpu_host_memory_bind_halide_buffer(halide_buffer_t *buffer, const void *addr
 
 void gpu_host_memory_unbind_halide_buffer(halide_buffer_t *buffer) {
   if (buffer == nullptr || buffer->device == 0) return;
-  (void)halide_device_detach_native(nullptr, buffer);
+  const int rc = halide_device_detach_native(nullptr, buffer);
+  if (rc != 0) {
+    fprintf(stderr, "[gpu_host_memory] detach of the wrapped slot failed rc=%d (expected 0)\n", rc);
+  }
 }
 
 }  // namespace ceyx

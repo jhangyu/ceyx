@@ -961,14 +961,18 @@ class Stage4Destination {
     }
 
     ~Stage4Destination() {
+        // The decode already failed (only the success path retires the work),
+        // so the caller gets that error; a failure here is reported loudly.
         if (slot_is_bound_ && !gpu_work_retired_) {
-            (void)halide_device_sync(nullptr, slot_view_.raw_buffer());
+            report_cleanup_rc("slot wait", halide_device_sync(nullptr, slot_view_.raw_buffer()));
         }
         if (consumer_ != nullptr && uses_device_output_ && !gpu_work_retired_) {
-            (void)halide_device_sync(nullptr, device_output_.raw_buffer());
+            report_cleanup_rc("device output wait",
+                              halide_device_sync(nullptr, device_output_.raw_buffer()));
         }
         for (Buffer<uint8_t>& plane : planes_) {
-            (void)halide_device_release_crop(nullptr, plane.raw_buffer());
+            report_cleanup_rc("plane crop release",
+                              halide_device_release_crop(nullptr, plane.raw_buffer()));
         }
         if (slot_is_bound_) {
             ceyx::gpu_host_memory_unbind_halide_buffer(slot_view_.raw_buffer());
@@ -1101,6 +1105,10 @@ class Stage4Destination {
             if (crop_rc != 0 || plane_buffer->device == 0) return false;
         }
         return true;
+    }
+
+    static void report_cleanup_rc(const char* step, int rc) {
+        if (rc != 0) fprintf(stderr, "[Stage4] destination cleanup: %s failed rc=%d (expected 0)\n", step, rc);
     }
 
     uint8_t* caller_ = nullptr;
