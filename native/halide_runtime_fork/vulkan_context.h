@@ -310,7 +310,7 @@ namespace {
 // [CEYX-FORK] Submit one recorded command buffer on the caller's lane and
 // wait for exactly that work (header note 3), then check that it ran to its
 // end (header note 9).
-int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer command_buffer) {
+int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer command_buffer, const char *work_name) {
     if (ctx.lane == nullptr) {
         error(user_context) << "Vulkan: Unable to submit ... no decode lane bound to the context!\n";
         return halide_error_code_internal_error;
@@ -358,7 +358,7 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
     }
     const VkResult completion = vkGetEventStatus(ctx.device, ctx.lane->completion_event);
     if (completion != VK_EVENT_SET) {
-        error(user_context) << "Vulkan: submitted work did not run to completion: the fence signalled but the "
+        error(user_context) << "Vulkan: " << work_name << " did not run to completion: the fence signalled but the "
                             << "completion event is " << vk_get_error_name(completion)
                             << " (expected VK_EVENT_SET); the driver stopped the work, its output is invalid\n";
         return halide_error_code_device_run_failed;
