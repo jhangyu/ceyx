@@ -75,6 +75,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from check_time import timed_call
+
 
 # ---------------------------------------------------------------------------
 # Data model
@@ -845,6 +847,7 @@ def _adb_shell_with_repush_retry(
     return proc
 
 
+@timed_call("Matrix")
 def _run_android_case(
     adb: str,
     serial: str,
@@ -908,6 +911,7 @@ def _run_android_case(
     return result
 
 
+@timed_call("Matrix")
 def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) -> RunResult:
     merged = os.environ.copy()
     merged.update(env)
@@ -924,6 +928,7 @@ def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) ->
     return _parse_test_decode_output(proc.stdout, proc.returncode, case_name)
 
 
+@timed_call("Matrix")
 def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
                   env: dict[str, str], artifact_dir: Path,
                   require_rgb_match: bool = True) -> FfiRunResult:
@@ -1108,6 +1113,7 @@ def _parse_android_ffi_output(
     return results
 
 
+@timed_call("Matrix")
 def _run_android_ffi_case(
     adb: str,
     serial: str,
@@ -1190,6 +1196,7 @@ def _parse_device_handoff_output(
     return results
 
 
+@timed_call("Matrix")
 def _run_device_handoff(
     cwd: Path,
     harness: str,
@@ -1215,6 +1222,7 @@ def _run_device_handoff(
     )
 
 
+@timed_call("Matrix")
 def _run_android_device_handoff(
     adb: str,
     serial: str,
@@ -1254,6 +1262,7 @@ def _run_android_device_handoff(
 # Harness cases
 # ---------------------------------------------------------------------------
 
+@timed_call("Matrix")
 def _run_sized_decode_case(cwd: Path, binary: Path, dng_path: str) -> CfaCheckResult:
     """R2 sized decode gate: AC5 extent, AC5-D crop-vs-scale, AC6 memory.
 
@@ -1302,6 +1311,7 @@ def _run_sized_decode_case(cwd: Path, binary: Path, dng_path: str) -> CfaCheckRe
     )
 
 
+@timed_call("Matrix")
 def _run_stage4_oriented_case(cwd: Path, binary: Path, dng_path: str, repeat: int) -> CfaCheckResult:
     """ceyx-gpu-orient productionization plan Task 5 / gate G-A: production
     Metal fused Stage4 EXIF-orientation gate (native/tests/test_stage4_oriented.cpp).
@@ -1350,6 +1360,7 @@ def _run_stage4_oriented_case(cwd: Path, binary: Path, dng_path: str, repeat: in
     )
 
 
+@timed_call("Matrix")
 def _run_encode_yuv420_case(
     cwd: Path, harness: Path, real_frame: str, dump_dir: Path
 ) -> CfaCheckResult:
@@ -1393,6 +1404,7 @@ def _run_encode_yuv420_case(
                           detail="every dumped yuv420/rgba8 pair agreed")
 
 
+@timed_call("Matrix")
 def _run_cfa_color_case(
     cwd: Path, binary: Path, sample: Path, min_b_minus_r: float
 ) -> CfaCheckResult:

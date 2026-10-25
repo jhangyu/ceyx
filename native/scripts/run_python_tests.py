@@ -32,7 +32,9 @@ def _ci_selftest() -> int:
 
 def _pytest() -> int:
     import pytest
-    return int(pytest.main([str(SCRIPTS / "tests"), str(SCRIPTS / "deps" / "tests"), "-q", "-p", "no:cacheprovider"]))
+    sys.path.insert(0, str(REPO / "native" / "tests"))
+    return int(pytest.main([str(SCRIPTS / "tests"), str(SCRIPTS / "deps" / "tests"), "-q", "-p", "no:cacheprovider",
+                            "-p", "check_time"]))
 
 
 def _test_manifest() -> int:
