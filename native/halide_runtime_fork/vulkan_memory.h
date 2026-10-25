@@ -29,6 +29,16 @@
 //   8. flush_host_writes: vkFlushMappedMemoryRanges over the region after the
 //      CPU wrote it and before the GPU reads it (the rule may pick a cached,
 //      non-coherent type for host-to-device staging and scalar arguments).
+//   9. create_crop adds the crop offset to the head offset of the region being
+//      cropped, not of its owner. Upstream used the owner's, so a crop of a
+//      crop (halide_vulkan_device_crop computes the offset relative to its
+//      source buffer) addressed the owner's bytes at the child offset only.
+//  10. destroy_crop only takes back the use create_crop added; it never
+//      releases the owner. A device_malloc region holds usage_count 0, so
+//      upstream's release (count 1 -> 0, then release_block_region) marked the
+//      still-live owner Available, and the next allocation of the same memory
+//      kind could reuse it while the owner was in use. The owner is released
+//      only by its own device_free.
 // =============================================================================
 
 #include "internal/block_allocator.h"
@@ -572,7 +582,9 @@ MemoryRegion *VulkanMemoryAllocator::create_crop(void *user_context, MemoryRegio
     // point the handle to the owner of the allocated region, and update the head offset
     memory_region->is_owner = false;
     memory_region->handle = (void *)owner;
-    memory_region->range.head_offset = owner->range.head_offset + offset;
+    // [CEYX-FORK] note 9: offset is relative to `region` (the crop's source),
+    // which is itself a crop when cropping a crop.
+    memory_region->range.head_offset = region->range.head_offset + offset;
     return memory_region;
 }
 
@@ -592,12 +604,15 @@ int VulkanMemoryAllocator::destroy_crop(void *user_context, MemoryRegion *region
             return halide_error_code_internal_error;
         }
 
-        // decrement usage count
-        int error_code = region_allocator->release(this, owner);
-        if (error_code != halide_error_code_success) {
-            error(user_context) << "VulkanBlockAllocator: Unable to destroy crop region! Region allocator failed to release memory region!\n";
-            return error_code;
+        // [CEYX-FORK] note 10: take back the use create_crop added, without
+        // RegionAllocator::release, which would also free the live owner.
+        BlockRegion *owner_block_region = reinterpret_cast<BlockRegion *>(owner);
+        if (owner_block_region->usage_count == 0) {
+            error(user_context) << "VulkanMemoryAllocator: Unable to destroy crop region! Owner region "
+                                << (void *)owner << " has usage_count 0, expected >= 1 (one per live crop)\n";
+            return halide_error_code_internal_error;
         }
+        owner_block_region->usage_count--;
     }
 
     // discard the copied region struct

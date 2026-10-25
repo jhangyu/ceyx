@@ -59,6 +59,7 @@
 // dng_pipeline_config.h, RouteConfig category).
 #include "dng_pipeline_config.h"
 #include "dng_timing_utils.h"
+#include "gpu_segmented_dispatch.h"
 
 #include "dng_image.h"
 #include "dng_misc_opcodes.h"
@@ -235,6 +236,56 @@ void publish_device_handoff(DecodeContext &ctx,
     state.valid = true;
 }
 
+// Both polynomial kernels are pointwise: output tile t reads source tile t.
+// Every dispatch of either kernel goes through the shared segmentation helper,
+// so no binding exceeds the device per-binding limit (one tile = today's call).
+// Tile boundaries follow dst's row and column strides so each dst crop starts
+// on an aligned byte offset.
+ceyx::GpuSegmentRequest pointwise_request(const char *kernel,
+                                          halide_buffer_t *src,
+                                          halide_buffer_t *dst,
+                                          std::vector<const halide_buffer_t *> fixed) {
+    ceyx::GpuBindingLimits limits;
+    // A failed query is reported by gpu_run_segmented itself (it refuses);
+    // the granules computed from the zero record are then unused.
+    (void)ceyx::gpu_binding_limits(&limits);
+    const int elem = dst->type.bytes();
+    ceyx::GpuSegmentRequest request;
+    request.kernel = kernel;
+    request.domain = {0, 0, dst->dim[0].extent, dst->dim[1].extent};
+    request.granule_x = ceyx::gpu_segment_alignment_granule(
+        int64_t{dst->dim[0].stride} * elem, limits);
+    request.granule_y = ceyx::gpu_segment_alignment_granule(
+        int64_t{dst->dim[1].stride} * elem, limits);
+    const auto same_tile = [](const ceyx::GpuRect &tile) { return tile; };
+    request.segmented.push_back({src, ceyx::GpuBindingRole::kInput, same_tile});
+    request.segmented.push_back({dst, ceyx::GpuBindingRole::kOutput, same_tile});
+    request.fixed = std::move(fixed);
+    return request;
+}
+
+int dispatch_polynomial(halide_buffer_t *src, halide_buffer_t *coeff,
+                        int32_t degree, float pixel_range,
+                        halide_buffer_t *dst) {
+    return ceyx::gpu_run_segmented(
+        pointwise_request("dng_opcode_polynomial", src, dst, {coeff}),
+        [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
+            return dng_opcode_polynomial(crops[0], coeff, degree, pixel_range,
+                                         crops[1]);
+        });
+}
+
+int dispatch_polynomial3(halide_buffer_t *src, halide_buffer_t *coeff,
+                         halide_buffer_t *degree, float pixel_range,
+                         halide_buffer_t *dst) {
+    return ceyx::gpu_run_segmented(
+        pointwise_request("dng_opcode_polynomial3", src, dst, {coeff, degree}),
+        [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
+            return dng_opcode_polynomial3(crops[0], coeff, degree, pixel_range,
+                                          crops[1]);
+        });
+}
+
 // Time a single explicit copy_to_device upload and record the elapsed
 // milliseconds. Returns the buffer's rc unchanged; the caller keeps full
 // control of error labelling and return semantics (this helper only collapses
@@ -287,8 +338,8 @@ int prewarm_polynomial3_kernel_once(double *prewarm_ms_out) {
         degree.set_host_dirty(true);
 
         auto t0 = std::chrono::high_resolution_clock::now();
-        const int rc = dng_opcode_polynomial3(src, coeff, degree,
-                                              /*pixel_range=*/65535.0f, dst);
+        const int rc = dispatch_polynomial3(src, coeff, degree,
+                                            /*pixel_range=*/65535.0f, dst);
         prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
         auto t1 = std::chrono::high_resolution_clock::now();
         prewarm_ms = dng_timing::elapsed_ms(t0, t1);
@@ -328,10 +379,10 @@ int prewarm_polynomial_kernel_once(double *prewarm_ms_out) {
         coeff.set_host_dirty(true);
 
         auto t0 = std::chrono::high_resolution_clock::now();
-        const int rc = dng_opcode_polynomial(src, coeff,
-                                             /*degree=*/1,
-                                             /*pixel_range=*/65535.0f,
-                                             dst);
+        const int rc = dispatch_polynomial(src, coeff,
+                                           /*degree=*/1,
+                                           /*pixel_range=*/65535.0f,
+                                           dst);
         prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
         auto t1 = std::chrono::high_resolution_clock::now();
         prewarm_ms = dng_timing::elapsed_ms(t0, t1);
@@ -488,11 +539,11 @@ bool run_polynomial_kernel(dng_host &host,
     }
 
     const auto kernel_start = std::chrono::high_resolution_clock::now();
-    const int rc = dng_opcode_polynomial(src_buf,
-                                         coeff,
-                                         static_cast<int32_t>(degree),
-                                         pixel_range,
-                                         *dst_buf);
+    const int rc = dispatch_polynomial(src_buf,
+                                       coeff,
+                                       static_cast<int32_t>(degree),
+                                       pixel_range,
+                                       *dst_buf);
     const auto kernel_end = std::chrono::high_resolution_clock::now();
     if (timing) {
         timing->kernel_ms = dng_timing::elapsed_ms(kernel_start, kernel_end);
@@ -687,8 +738,8 @@ bool run_polynomial3_kernel(dng_host &host,
     }
 
     const auto kernel_start = std::chrono::high_resolution_clock::now();
-    const int rc = dng_opcode_polynomial3(src_buf, coeff, degree,
-                                          pixel_range, dst_buf);
+    const int rc = dispatch_polynomial3(src_buf, coeff, degree,
+                                        pixel_range, dst_buf);
     const auto kernel_end = std::chrono::high_resolution_clock::now();
     if (timing) {
         timing->kernel_ms = dng_timing::elapsed_ms(kernel_start, kernel_end);
@@ -906,8 +957,8 @@ int halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) {
     coeff.set_host_dirty(true);
     degree.set_host_dirty(true);
 
-    const int rc = dng_opcode_polynomial3(src, coeff, degree,
-                                          /*pixel_range=*/65535.0f, dst);
+    const int rc = dispatch_polynomial3(src, coeff, degree,
+                                        /*pixel_range=*/65535.0f, dst);
     const int prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
     if (prewarm_rc != 0) {
         std::fprintf(stderr,

@@ -27,6 +27,7 @@
 #include "decode_context.h"
 #include "device_memory_admission.h"
 #include "dng_render_params.h"
+#include "gpu_segmented_dispatch.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
 #include "raw_gpu_pipeline.h"
@@ -310,6 +311,12 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
 // the over-claiming bug this channel exists to prevent.
 void mapStage4FailureReason(DngResult *result) {
   if (result->error_code == 0) return;   // success: nothing to override
+  // A GPU kernel the shared segmentation helper refused (Stage 2, 3 or 4):
+  // a binding exceeds the device limit and no segmentation fits.
+  if (gpu_segment_refused()) {
+    result->error_code = kCeyxErrGpuBindingLimit;   // -311
+    return;
+  }
   switch (dngRenderStage4LastFailureReason()) {
     case Stage4FailureReason::kOverlap:
       result->error_code = kCeyxOrientErrOverlap;   // -402
