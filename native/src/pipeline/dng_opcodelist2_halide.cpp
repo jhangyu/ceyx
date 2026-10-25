@@ -258,13 +258,16 @@ int measure_device_upload(BufT &buffer,
     return rc;
 }
 
-double prewarm_polynomial3_kernel_once() {
+// Returns the first warm-up's kernel or copy rc (0 on every later call).
+int prewarm_polynomial3_kernel_once(double *prewarm_ms_out) {
+    *prewarm_ms_out = 0.0;
     if (!ol2_prewarm_enabled()) {
-        return 0.0;
+        return 0;
     }
     static std::once_flag once;
     double prewarm_ms = 0.0;
-    std::call_once(once, [&prewarm_ms]() {
+    int prewarm_rc = 0;
+    std::call_once(once, [&prewarm_ms, &prewarm_rc]() {
         constexpr int W = 256;
         constexpr int H = 256;
         Halide::Runtime::Buffer<uint16_t> src =
@@ -286,11 +289,12 @@ double prewarm_polynomial3_kernel_once() {
         auto t0 = std::chrono::high_resolution_clock::now();
         const int rc = dng_opcode_polynomial3(src, coeff, degree,
                                               /*pixel_range=*/65535.0f, dst);
-        dst.copy_to_host();
+        prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
         auto t1 = std::chrono::high_resolution_clock::now();
         prewarm_ms = dng_timing::elapsed_ms(t0, t1);
     });
-    return prewarm_ms;
+    *prewarm_ms_out = prewarm_ms;
+    return prewarm_rc;
 }
 
 // One-shot GPU pre-warm: fire a tiny dng_opcode_polynomial dispatch so that
@@ -298,13 +302,16 @@ double prewarm_polynomial3_kernel_once() {
 // initialised before the first 24MP plane comes through. Empirically this
 // shaves ~30ms off the plane 0 latency (which otherwise pays for both GPU
 // context bring-up and kernel compilation).
-double prewarm_polynomial_kernel_once() {
+// Returns the first warm-up's kernel or copy rc (0 on every later call).
+int prewarm_polynomial_kernel_once(double *prewarm_ms_out) {
+    *prewarm_ms_out = 0.0;
     if (!ol2_prewarm_enabled()) {
-        return 0.0;
+        return 0;
     }
     static std::once_flag once;
     double prewarm_ms = 0.0;
-    std::call_once(once, [&prewarm_ms]() {
+    int prewarm_rc = 0;
+    std::call_once(once, [&prewarm_ms, &prewarm_rc]() {
         // 256×256 is large enough to force Metal pipeline state creation +
         // kernel compilation for the polynomial generator, but cheap enough
         // (~0.5ms on Apple Silicon) that we don't waste time at startup.
@@ -325,11 +332,12 @@ double prewarm_polynomial_kernel_once() {
                                              /*degree=*/1,
                                              /*pixel_range=*/65535.0f,
                                              dst);
-        dst.copy_to_host();
+        prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
         auto t1 = std::chrono::high_resolution_clock::now();
         prewarm_ms = dng_timing::elapsed_ms(t0, t1);
     });
-    return prewarm_ms;
+    *prewarm_ms_out = prewarm_ms;
+    return prewarm_rc;
 }
 
 // Device-resident dst scratch, per decode.
@@ -395,11 +403,16 @@ bool run_polynomial_kernel(dng_host &host,
     }
     // Pre-warm Metal + kernel before any large dispatch. No-op after the
     // first call.
+    double prewarm_ms = 0.0;
+    const int prewarm_rc = prewarm_polynomial_kernel_once(&prewarm_ms);
     if (timing) {
-        timing->prewarm_ms = prewarm_polynomial_kernel_once();
+        timing->prewarm_ms = prewarm_ms;
         timing->t_after_prewarm = std::chrono::high_resolution_clock::now();
-    } else {
-        (void)prewarm_polynomial_kernel_once();
+    }
+    if (prewarm_rc != 0) {
+        std::fprintf(stderr,
+                     "[OpcodeList2Halide] polynomial prewarm rc=%d\n", prewarm_rc);
+        return false;
     }
 
     Halide::Runtime::Buffer<uint16_t> local_dst;
@@ -545,11 +558,16 @@ bool run_polynomial3_kernel(dng_host &host,
         timing->first_call = !g_polynomial3_first_seen.exchange(true);
         timing->t_inner_start = timing->t_func_entry;
     }
+    double prewarm_ms = 0.0;
+    const int prewarm_rc = prewarm_polynomial3_kernel_once(&prewarm_ms);
     if (timing) {
-        timing->prewarm_ms = prewarm_polynomial3_kernel_once();
+        timing->prewarm_ms = prewarm_ms;
         timing->t_after_prewarm = std::chrono::high_resolution_clock::now();
-    } else {
-        (void)prewarm_polynomial3_kernel_once();
+    }
+    if (prewarm_rc != 0) {
+        std::fprintf(stderr,
+                     "[OpcodeList2Halide] polynomial3 prewarm rc=%d\n", prewarm_rc);
+        return false;
     }
 
     // src_buf wraps the dng_image interleaved memory (read-only from Halide's
@@ -800,12 +818,12 @@ void emit_cold_subdivide_log(
 // warmed exactly once per process lifetime.
 // ---------------------------------------------------------------------------
 
-void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) {
+int halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) {
     if (!ol2_prewarm_enabled() || !stage2_opcodelist2_halide_enabled()) {
-        return;
+        return 0;
     }
     if (width <= 0 || height <= 0) {
-        return;
+        return 0;
     }
 
     // Fast path: check cache without the kernel dispatch lock.
@@ -849,7 +867,7 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
     {
         std::lock_guard<std::mutex> lock(cache_mu);
         if (warmed.count(key)) {
-            return;
+            return 0;
         }
     }
 
@@ -890,8 +908,12 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
 
     const int rc = dng_opcode_polynomial3(src, coeff, degree,
                                           /*pixel_range=*/65535.0f, dst);
-    dst.copy_to_host();
-    (void)rc;
+    const int prewarm_rc = rc != 0 ? rc : dst.copy_to_host();
+    if (prewarm_rc != 0) {
+        std::fprintf(stderr,
+                     "[OpcodeList2Halide] polynomial3 size prewarm rc=%d (%dx%d)\n",
+                     prewarm_rc, width, height);
+    }
 
     if (map_poly_timing_enabled()) {
         const auto prewarm_end = std::chrono::high_resolution_clock::now();
@@ -907,6 +929,7 @@ void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height) 
         std::lock_guard<std::mutex> lock(cache_mu);
         warmed.insert(key);
     }
+    return prewarm_rc;
 }
 
 // Public dispatch-failure query and clear functions. Per-decode:
