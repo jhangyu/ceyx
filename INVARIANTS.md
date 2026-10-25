@@ -122,3 +122,23 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: `native/scripts/ci/check_gpu_producer_width.py` runs in the guards job. A producer is derived from the source, not a hand list. A narrow cast or an unreadable definition fails with file:line.
 - **對應測試名**: guard `native/scripts/ci/check_gpu_producer_width.py` (static, no test execution).
 - **裁決出處**: user ruling 2026-10-25, "7. a" answering "restore the automatic 32-bit staging-width check".
+
+## Rulings 2026-10-25 (GPU binding limit, Stage 4 kernel split, CFA phase)
+
+- **行為**: No GPU storage-buffer binding exceeds the device per-binding limit (`ceyx::gpu_binding_limits()`: Vulkan `maxStorageBufferRange`, Metal `maxBufferLength`, lowered by `CEYX_GPU_BINDING_LIMIT_BYTES`). Every GPU dispatch goes through `gpu_run_segmented`: one tile when everything fits (today's dispatch), otherwise output tiles with the source region each tile needs; output is byte-identical to the one-tile run. When no tiling fits, the decode returns `kCeyxErrGpuBindingLimit` (-311) or the entry's existing generic error, never pixels. Cause: Adreno 750 (2^27 limit) silently dropped writes past 128 MiB.
+- **適用平台**: all (one shared planner; each backend only supplies its limit value).
+- **驗證方式**: decode with `CEYX_GPU_BINDING_LIMIT_BYTES=67108864` hashes equal to the run without it on Mac and Mali; `=4096` returns an error; on Adreno, 0x00 and 0xFF pre-filled output slots give identical bytes for 60 MP outputs.
+- **對應測試名**: none in the suite (scratch probe `native/scripts/tmp/a128/probe/`).
+- **裁決出處**: user ruling 2026-10-25 "15c" (full segmentation) and A128-10a (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md:47`).
+
+- **行為**: The Stage 4 viewer route keeps two kernel shapes: Metal uses the fused kernels, Vulkan the three-channel split kernels (`DNG_STAGE4_SPLIT_KERNEL`, selected by the AOT target backend in `native/cmake/halide_aot.cmake`). Both call the one shared colour body. Approved exception to the no-divergence rule until Halide fixes the Vulkan multi-channel Tuple R==G codegen bug; then unify.
+- **適用平台**: macOS Metal vs Vulkan (Android, Windows, Linux).
+- **驗證方式**: split selection comment in `native/cmake/halide_aot.cmake`; retest when Halide is upgraded.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-10-25 "8. a".
+
+- **行為**: A Bayer DNG whose CFA phase cannot be resolved (CFA repeat not 2x2, or no red site) fails the decode with a Stage 3 error that names the reason; there is no RGGB fallback.
+- **適用平台**: all.
+- **驗證方式**: a DNG patched to a 1x4 CFA pattern returns an error (scratch check `native/scripts/tmp/a128/stage3/cfa/`).
+- **對應測試名**: none in the suite.
+- **裁決出處**: user ruling 2026-10-25 "a" (replace the silent RGGB fallback with an error).
