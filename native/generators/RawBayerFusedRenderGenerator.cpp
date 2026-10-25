@@ -114,23 +114,23 @@ public:
     Input<int32_t> orient_a_y{"orient_a_y"};
     Input<int32_t> orient_b_y{"orient_b_y"};
     Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"}; // packed curve, 4098 words
-    Input<Buffer<void, 1>> tone_curve{"tone_curve"}; // packed curve, 4098 words
-    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> exp_ramp{"exp_ramp"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> tone_curve{"tone_curve"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> encode_gamma{"encode_gamma"}; // packed curve, 4098 words
     Input<Buffer<float>> camera_white{"camera_white", 1}; // 3
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2}; // [col, row] 3x3
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 2};   // [col, row] 3x3
-    Input<Buffer<void, 1>> huesat_table{"huesat_table"}; // packed map, 2 words per node
-    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"}; // packed curve, 4098 words
-    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> huesat_table{"huesat_table"}; // packed map, 2 words per node
+    Input<Buffer<float, 1>> huesat_encode{"huesat_encode"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> huesat_decode{"huesat_decode"}; // packed curve, 4098 words
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<void, 1>> look_table{"look_table"}; // packed map, 2 words per node
-    Input<Buffer<void, 1>> look_encode{"look_encode"}; // packed curve, 4098 words
-    Input<Buffer<void, 1>> look_decode{"look_decode"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> look_table{"look_table"}; // packed map, 2 words per node
+    Input<Buffer<float, 1>> look_encode{"look_encode"}; // packed curve, 4098 words
+    Input<Buffer<float, 1>> look_decode{"look_decode"}; // packed curve, 4098 words
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -150,16 +150,6 @@ public:
     // and which has passed the Adreno device gate.
     Func demosaiced{"demosaiced"};
     Func rendered_rgb{"rendered_rgb"};
-
-    // The colour tables take their element type from the target: 64-bit
-    // packed words, or float32 halves of the same bytes where the target has
-    // no 64-bit integers (stage4_packed_colour_table_layout.h).
-    void configure() {
-        ceyx::stage4_colour_table_layout::set_table_element_types(
-            get_target(), exp_ramp, tone_curve, encode_gamma,
-            huesat_table, huesat_encode, huesat_decode,
-            look_table, look_encode, look_decode);
-    }
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -311,23 +301,23 @@ public:
     Input<int32_t> orient_a_y{"orient_a_y"};
     Input<int32_t> orient_b_y{"orient_b_y"};
     Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<void, 1>> exp_ramp{"exp_ramp"};
-    Input<Buffer<void, 1>> tone_curve{"tone_curve"};
-    Input<Buffer<void, 1>> encode_gamma{"encode_gamma"};
+    Input<Buffer<float, 1>> exp_ramp{"exp_ramp"};
+    Input<Buffer<float, 1>> tone_curve{"tone_curve"};
+    Input<Buffer<float, 1>> encode_gamma{"encode_gamma"};
     Input<Buffer<float>> camera_white{"camera_white", 1};
     Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2};
     Input<Buffer<float>> rgb_to_final{"rgb_to_final", 2};
-    Input<Buffer<void, 1>> huesat_table{"huesat_table"};
-    Input<Buffer<void, 1>> huesat_encode{"huesat_encode"};
-    Input<Buffer<void, 1>> huesat_decode{"huesat_decode"};
+    Input<Buffer<float, 1>> huesat_table{"huesat_table"};
+    Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
+    Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
     Input<int32_t> huesat_has_table{"huesat_has_table"};
     Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<void, 1>> look_table{"look_table"};
-    Input<Buffer<void, 1>> look_encode{"look_encode"};
-    Input<Buffer<void, 1>> look_decode{"look_decode"};
+    Input<Buffer<float, 1>> look_table{"look_table"};
+    Input<Buffer<float, 1>> look_encode{"look_encode"};
+    Input<Buffer<float, 1>> look_decode{"look_decode"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -350,16 +340,6 @@ public:
     // sibling. This class must never form a Tuple Func -- see the fix note in
     // generate(). Its absence is the structural guarantee; a future edit that
     // wants one has to add it back and will meet this comment first.
-
-    // The colour tables take their element type from the target: 64-bit
-    // packed words, or float32 halves of the same bytes where the target has
-    // no 64-bit integers (stage4_packed_colour_table_layout.h).
-    void configure() {
-        ceyx::stage4_colour_table_layout::set_table_element_types(
-            get_target(), exp_ramp, tone_curve, encode_gamma,
-            huesat_table, huesat_encode, huesat_decode,
-            look_table, look_encode, look_decode);
-    }
 
     void generate() {
         Var x("x"), y("y"), c("c");

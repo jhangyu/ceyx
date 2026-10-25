@@ -80,8 +80,8 @@ namespace ceyx {
 // entry points differ only in how they hand back the last three values.
 //
 // Templated for the same reason the wrapper is -- see its comment.
-// The colour tables (curves and hue/saturation maps) arrive in the packed
-// 64-bit layout of stage4_packed_colour_table_layout.h, the one layout every
+// The colour tables (curves and hue/saturation maps) arrive as the float
+// pairs of stage4_packed_colour_table_layout.h, the one layout every
 // Stage-4 kernel reads.
 template <typename SampleFn, typename BufferInput1D, typename BufferInput2D,
           typename PackedInput1D, typename ScalarInput>

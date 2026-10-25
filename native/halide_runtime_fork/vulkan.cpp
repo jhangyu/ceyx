@@ -1396,7 +1396,7 @@ WEAK int halide_vulkan_run(void *user_context,
     // 6-7. [CEYX-FORK] Submit on this call's lane and wait for exactly this work
     error_code = vk_submit_and_wait(user_context, ctx, cmds.command_buffer);
     if (error_code != halide_error_code_success) {
-        error(user_context) << "Vulkan: Failed to submit command buffer!\n";
+        error(user_context) << "Vulkan: Failed to run kernel " << entry_name << "!\n";
         return error_code;
     }
 
