@@ -1378,7 +1378,32 @@ public:
     }
 };
 
+// Writes zero to every byte of a byte buffer on the device. The yuv420
+// destination runs it over the alignment gaps after each plane
+// (Stage4Destination::fill_plane_gaps in dng_render_halide.cpp), on crops of
+// its one-row block (bytes x 1): pool slots are GPU-write-only, and a kernel
+// write moves no bytes between host and device. GuardWithIf because a gap is
+// shorter than one tile.
+class DeviceZeroFill : public Halide::Generator<DeviceZeroFill> {
+ public:
+    Output<Buffer<uint8_t>> dst{"dst", 2};
+
+    void generate() {
+        Var i("i"), row("row");
+        dst(i, row) = cast<uint8_t>(0);
+    }
+
+    void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
+        Var i("i"), row("row"), io("io"), ii("ii"), ro("ro"), ri("ri");
+        if (get_target().has_gpu_feature()) {
+            dst.gpu_tile(i, row, io, ro, ii, ri, 64, 1, TailStrategy::GuardWithIf);
+        }
+    }
+};
+
 HALIDE_REGISTER_GENERATOR(DngRenderStage4, dng_render_stage4)
+HALIDE_REGISTER_GENERATOR(DeviceZeroFill, ceyx_device_zero_fill)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4ScaledPreAvg, dng_render_stage4_scaled_preavg)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4Android, dng_render_stage4_split)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4AndroidProbe, dng_render_stage4_split_probe)
