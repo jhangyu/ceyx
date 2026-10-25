@@ -106,6 +106,8 @@ CHECK_LIMITS = {
         (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
     "IdleFunnel F11_decode_memory_returned_after_idle":
         (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
+    "GpuGates worker memory idle shrink":
+        (3.0, "user ruling 2026-10-25 (R2-ext): waits for the Mali driver to return the freed GPU pages (about 0.85 s), not our code"),
 }
 SUMMARY_RE = re.compile(r"^\[([^\]]+) SUMMARY\] executed=(\d+) skipped=(\d+)", re.MULTILINE)
 # Test binaries that print no SUMMARY line: the final line each prints only
