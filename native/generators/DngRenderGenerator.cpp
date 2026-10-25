@@ -255,7 +255,6 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
 public:
-    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
     // Compiles on Metal AND on the Android Vulkan target.
@@ -293,7 +292,6 @@ public:
     Input<Buffer<float, 1>> huesat_table{"huesat_table"};
     Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
     Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
-    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
@@ -302,7 +300,6 @@ public:
     Input<Buffer<float, 1>> look_table{"look_table"};
     Input<Buffer<float, 1>> look_encode{"look_encode"};
     Input<Buffer<float, 1>> look_decode{"look_decode"};
-    Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -336,35 +333,28 @@ public:
         dst.dim(2).set_bounds(0, 4);
         dst.dim(2).set_stride(1);
 
-        // The ~320 lines of Stage-4 colour arithmetic that used
-        // to sit here now live in dng_render_stage4_split_expr.h, because the
-        // yuv420 output variants of this kernel need byte-for-byte the SAME
-        // arithmetic and further copies would drift silently -- there is no
-        // cross-generator equivalence test in this tree that would catch it.
-        // The move was mechanical, not retyped, and it is proven inert: this
-        // generator's AOT archive dng_render_stage4_split.a is byte-identical
-        // across the extraction (SHA-256 frozen before, compared after, gate
-        // proven live by a perturbed constant).
+        // The colour arithmetic is the one shared Stage-4 body
+        // (dng_render_stage4_expr.h), reached through the split family's input
+        // adapter (dng_render_stage4_split_expr.h); the Metal kernels and every
+        // fused kernel call the same body.
         // The ONLY thing a caller varies is what it does with the three 8-bit
         // channel results. finalize() below is this generator's answer
         // (interleaved RGBA8); the yuv420 variants write planes instead.
         ceyx::build_dng_render_stage4_split_rgb8(
-            x, y, diag_stage,
+            x, y,
             [&](Expr column, Expr row, Expr channel) {
                 return ceyx::split_interleaved_source_sample(
-                    src_rgb, src_row_stride_px, column, row, channel);
+                    src_rgb, src_row_stride_px, column + crop_l, row + crop_t, channel);
             },
-            crop_l, crop_t, src_width, src_height, src_scale,
+            src_width - crop_l, src_height - crop_t, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
             camera_to_rgb, rgb_to_final,
             huesat_table, huesat_encode, huesat_decode,
-            huesat_entry_count,
             huesat_hue_div, huesat_sat_div, huesat_val_div,
             huesat_has_table, huesat_has_encoding,
             look_table, look_encode, look_decode,
-            look_entry_count,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
             out8_r, out8_g, out8_b);
@@ -676,8 +666,9 @@ public:
 // selection is the host choosing which AOT entry to call.
 //
 // WHAT IS SHARED, AND WHY THAT IS THE WHOLE POINT
-//   * the colour arithmetic — dng_render_stage4_expr.h (non-split) and
-//     dng_render_stage4_split_expr.h (split).
+//   * the colour arithmetic — dng_render_stage4_expr.h, called directly
+//     (non-split) or through the input adapter dng_render_stage4_split_expr.h
+//     (split).
 //     Each yuv420 class calls the SAME header its RGBA8 sibling calls, so a
 //     colour-science change cannot land on one output format and not the other.
 //   * the plane math — ceyx_yuv420_write.h, ONE implementation used by both
@@ -827,7 +818,6 @@ public:
 class DngRenderStage4SplitYuv420
     : public Halide::Generator<DngRenderStage4SplitYuv420> {
 public:
-    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
@@ -852,7 +842,6 @@ public:
     Input<Buffer<float, 1>> huesat_table{"huesat_table"};
     Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
     Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
-    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
@@ -861,7 +850,6 @@ public:
     Input<Buffer<float, 1>> look_table{"look_table"};
     Input<Buffer<float, 1>> look_encode{"look_encode"};
     Input<Buffer<float, 1>> look_decode{"look_decode"};
-    Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -906,22 +894,20 @@ public:
         // array is materialised.
         Expr out8_r, out8_g, out8_b;
         ceyx::build_dng_render_stage4_split_rgb8(
-            x, y, diag_stage,
+            x, y,
             [&](Expr column, Expr row, Expr channel) {
                 return ceyx::split_interleaved_source_sample(
-                    src_rgb, src_row_stride_px, column, row, channel);
+                    src_rgb, src_row_stride_px, column + crop_l, row + crop_t, channel);
             },
-            crop_l, crop_t, src_width, src_height, src_scale,
+            src_width - crop_l, src_height - crop_t, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
             camera_to_rgb, rgb_to_final,
             huesat_table, huesat_encode, huesat_decode,
-            huesat_entry_count,
             huesat_hue_div, huesat_sat_div, huesat_val_div,
             huesat_has_table, huesat_has_encoding,
             look_table, look_encode, look_decode,
-            look_entry_count,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
             out8_r, out8_g, out8_b);
@@ -957,7 +943,8 @@ public:
 //     same definition the two non-split pre-average kernels use. Pre-average:
 //     the cell is averaged in Stage-3 camera space BEFORE the colour math.
 //   * the colour arithmetic: build_dng_render_stage4_split_rgb8
-//     (dng_render_stage4_split_expr.h), the body the 1:1 split kernels use.
+//     (dng_render_stage4_split_expr.h), the adapter over the shared body that
+//     the 1:1 split kernels use.
 //     Its `sample` seam receives the clamped unoriented OUTPUT coordinate here
 //     (zero offset, output extent), which selects the box cell; box_average
 //     itself is indexed by the destination coordinate.
@@ -980,7 +967,6 @@ public:
 class DngRenderStage4SplitScaled
     : public Halide::Generator<DngRenderStage4SplitScaled> {
 public:
-    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
@@ -1007,7 +993,6 @@ public:
     Input<Buffer<float, 1>> huesat_table{"huesat_table"};
     Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
     Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
-    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
@@ -1016,7 +1001,6 @@ public:
     Input<Buffer<float, 1>> look_table{"look_table"};
     Input<Buffer<float, 1>> look_encode{"look_encode"};
     Input<Buffer<float, 1>> look_decode{"look_decode"};
-    Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -1038,7 +1022,7 @@ public:
         dst.dim(2).set_stride(1);
 
         Expr red, green, blue;
-        cell_sum = build_split_scaled_rgb8(*this, x, y, diag_stage,
+        cell_sum = build_split_scaled_rgb8(*this, x, y,
                                            box_average, red, green, blue);
         write_split_rgba8(dst, x, y, red, green, blue, output_blue_first);
     }
@@ -1066,14 +1050,14 @@ public:
     // is what lets the schedule keep it in per-thread storage.
     template <typename SplitScaledGenerator>
     static Func build_split_scaled_rgb8(SplitScaledGenerator &generator,
-                                        Var x, Var y, int diag_stage,
+                                        Var x, Var y,
                                         Func &box_average, Expr &red,
                                         Expr &green, Expr &blue) {
         Var c("c");
         auto &g = generator;
         Func cell_sum;
         ceyx::build_dng_render_stage4_split_rgb8(
-            x, y, diag_stage,
+            x, y,
             [&](Expr column, Expr row, Expr channel) {
                 // The header calls this once per channel with the same
                 // clamped unoriented coordinate; define the box on the first.
@@ -1092,18 +1076,15 @@ public:
                 }
                 return box_average(x, y, channel);
             },
-            Expr(0), Expr(0),
             max(g.output_width, 1), max(g.output_height, 1), g.src_scale,
             g.orient_a_x, g.orient_b_x, g.orient_c_x,
             g.orient_a_y, g.orient_b_y, g.orient_c_y,
             g.exp_ramp, g.tone_curve, g.encode_gamma, g.camera_white,
             g.camera_to_rgb, g.rgb_to_final,
             g.huesat_table, g.huesat_encode, g.huesat_decode,
-            g.huesat_entry_count,
             g.huesat_hue_div, g.huesat_sat_div, g.huesat_val_div,
             g.huesat_has_table, g.huesat_has_encoding,
             g.look_table, g.look_encode, g.look_decode,
-            g.look_entry_count,
             g.look_hue_div, g.look_sat_div, g.look_val_div,
             g.look_has_table, g.look_has_encoding,
             red, green, blue);
@@ -1143,7 +1124,6 @@ public:
 class DngRenderStage4SplitScaledYuv420
     : public Halide::Generator<DngRenderStage4SplitScaledYuv420> {
 public:
-    GeneratorParam<int32_t> diag_stage{"diag_stage", -1};
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Same inputs, same order, same meaning as dng_render_stage4_split_scaled.
@@ -1171,7 +1151,6 @@ public:
     Input<Buffer<float, 1>> huesat_table{"huesat_table"};
     Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
     Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
-    Input<int32_t> huesat_entry_count{"huesat_entry_count"};
     Input<int32_t> huesat_hue_div{"huesat_hue_div"};
     Input<int32_t> huesat_sat_div{"huesat_sat_div"};
     Input<int32_t> huesat_val_div{"huesat_val_div"};
@@ -1180,7 +1159,6 @@ public:
     Input<Buffer<float, 1>> look_table{"look_table"};
     Input<Buffer<float, 1>> look_encode{"look_encode"};
     Input<Buffer<float, 1>> look_decode{"look_decode"};
-    Input<int32_t> look_entry_count{"look_entry_count"};
     Input<int32_t> look_hue_div{"look_hue_div"};
     Input<int32_t> look_sat_div{"look_sat_div"};
     Input<int32_t> look_val_div{"look_val_div"};
@@ -1214,7 +1192,7 @@ public:
 
         Expr red, green, blue;
         cell_sum = DngRenderStage4SplitScaled::build_split_scaled_rgb8(
-            *this, x, y, diag_stage, box_average, red, green, blue);
+            *this, x, y, box_average, red, green, blue);
 
         // Three single-value INLINE Funcs, no Tuple: the same shape as
         // DngRenderStage4SplitYuv420 (see its comment for the D2 defect).

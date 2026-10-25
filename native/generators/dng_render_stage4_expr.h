@@ -488,7 +488,7 @@ void build_dng_render_stage4_rgb8_exprs(
         // yuv420 class's own header claimed compliance.
         //
         // THE SPLIT STAGE-4 FAMILY ALREADY FIXED THIS and shipped it:
-        // dng_render_stage4_split_expr.h:432-436 emits
+        // build_dng_render_stage4_split_rgb8 (dng_render_stage4_split_expr.h) emits
         // cast<int32_t>(encode8(...)) with this same value-identity argument,
         // and that family's yuv420 arm is byte-exact against the host-forward
         // control on device. The FUSED family never received the port. This

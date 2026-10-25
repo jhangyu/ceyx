@@ -407,8 +407,8 @@ public:
 
         // THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
         // root-cause fix and it is a PORT, not an invention -- the split
-        // Stage-4 family already births int32 at
-        // dng_render_stage4_split_expr.h:432-436, and its yuv420 arm is
+        // Stage-4 family already births int32
+        // (build_dng_render_stage4_split_rgb8), and its yuv420 arm is
         // byte-exact against the host-forward control on device while this one
         // was wrong by up to 137 levels.
         //
