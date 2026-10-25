@@ -25,7 +25,7 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 4, "role": "adapter",
         "contract": "physicalMemoryBytes: the single physical-RAM query (audit A7)"},
     "native/src/ffi/heap_page_return.cpp": {
-        "guard_lines": 16, "role": "adapter",
+        "guard_lines": 12, "role": "adapter",
         "contract": "funnel step 4: allocator page return; step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
     "native/src/pipeline/gpu_host_memory.cpp": {
         "guard_lines": 5, "role": "adapter",

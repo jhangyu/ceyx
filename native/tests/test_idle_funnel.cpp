@@ -304,9 +304,10 @@ int main(int argc, char** argv) {
   constexpr size_t kReturnToleranceBytes = 16 * kMiB;  // run_gpu_gates.py TOLERANCE_MIB_DEFAULT
   constexpr size_t kVisibleUseBytes = 2 * kReturnToleranceBytes;
   // State the first decode creates once and keeps for the life of the process
-  // (GPU runtime, compiled kernels, library tables): measured 39 MB on macOS
-  // (M3 Ultra) and 24 MB on Android (Adreno 750) after the release finished.
-  constexpr size_t kFirstDecodeKeptStateBytes = 64 * kMiB;
+  // (GPU runtime, compiled kernels, library tables), measured after the
+  // release finished: 38-41 MB macOS (M3 Ultra), 15 MB Android Adreno 750,
+  // 60-61 MB Android Mali G925. A second decode does not grow it (F11).
+  constexpr size_t kFirstDecodeKeptStateBytes = 80 * kMiB;
   // F2: after a real decode the GPU runtime exists -> the release step must RUN.
   (void)ceyx_native_idle_shrink(0);  // return the F10/G5 buffers the allocator still holds
   const size_t first_floor = process_resident_bytes();
