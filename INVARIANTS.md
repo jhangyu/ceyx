@@ -114,3 +114,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: pixel diff of the same decode on Metal and on a Vulkan device; the reference hashes in `native/tests/raw_bayer_output_hashes.json` and `kernel_regression_baselines.json` are Metal-only and are checked on macOS only.
 - **對應測試名**: none — no cross-platform hash comparison exists in the suite.
 - **裁決出處**: user ruling C1-7a, 2026-10-25 (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md`).
+
+## Rulings 2026-10-25 (GPU shared-producer width check)
+
+- **行為**: Every producer staged in GPU shared memory (a `compute_at` chain that also calls `gpu_threads`) in `native/generators/` is at least 32 bits wide, and `python3 native/scripts/ci.py guards` checks it automatically from the generator source. This restores the automatic width check and supersedes D21 (which deleted `check_gpu_producer_width.py`) for this check only. Cause: the Adreno 750 Vulkan driver silently miscompiles a sub-32-bit Workgroup array (uint8: all G/B wrong, uint32: zero wrong).
+- **適用平台**: all (the staged-producer type is one definition for every backend).
+- **驗證方式**: `native/scripts/ci/check_gpu_producer_width.py` runs in the guards job. A producer is derived from the source, not a hand list. A narrow cast or an unreadable definition fails with file:line.
+- **對應測試名**: guard `native/scripts/ci/check_gpu_producer_width.py` (static, no test execution).
+- **裁決出處**: user ruling 2026-10-25, "7. a" answering "restore the automatic 32-bit staging-width check".

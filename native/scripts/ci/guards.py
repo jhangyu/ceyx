@@ -174,6 +174,9 @@ GUARDS: tuple[tuple[str, ...], ...] = (
     # git-tracked source plus parity_registry.py. Lint, not a test, so it is
     # allowed in compile-only CI.
     ("native/scripts/ci/check_platform_parity.py",),
+    # GPU shared-memory producer width (user ruling 2026-10-25, 7.a): static
+    # scan of native/generators/ source, so it is allowed in compile-only CI.
+    ("native/scripts/ci/check_gpu_producer_width.py",),
     # EIGHTEENTH, added by Phase 2 (lead18 ruling): the rendered == committed
     # assertion, which is contract acceptance 3's first clause. It belongs
     # HERE rather than in a hand-written build.yml step, on this module's own
