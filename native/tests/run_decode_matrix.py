@@ -952,13 +952,12 @@ def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) ->
     return _parse_test_decode_output(proc.stdout, proc.returncode, case_name)
 
 
-@timed_call("Matrix")
 def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
                   env: dict[str, str], artifact_dir: Path,
                   require_rgb_match: bool = True) -> FfiRunResult:
     merged = os.environ.copy()
     merged.update(env)
-    proc = subprocess.run(
+    proc = _run_timed_child(sample_name, lambda: subprocess.run(
         [harness, dng_path, "1", "--save-raw", str(artifact_dir),
          "--repo-root", str(cwd)],
         cwd=str(cwd),
@@ -967,7 +966,7 @@ def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
         text=True,
         env=merged,
         check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ), echoed=False)
     output = proc.stdout
     stage2_probe: dict[str, float] = {}
     opcode2_probe: dict[str, float] = {}
@@ -1137,7 +1136,6 @@ def _parse_android_ffi_output(
     return results
 
 
-@timed_call("Matrix")
 def _run_android_ffi_case(
     adb: str,
     serial: str,
@@ -1159,9 +1157,9 @@ def _run_android_ffi_case(
         f"{_shell_export_prefix(env)}"
         f"{shlex.quote(remote_bin)} {shlex.quote(remote_dng_path)} {repeat_count}"
     )
-    proc = _adb_shell_with_repush_retry(
+    proc = _run_timed_child(sample_name, lambda: _adb_shell_with_repush_retry(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
-    )
+    ), echoed=True)
     results = _parse_android_ffi_output(proc.stdout, proc.returncode, sample_name, repeat_count)
     return results
 
@@ -1411,16 +1409,14 @@ def _run_encode_yuv420_case(
         _record_skip("encode-yuv420", "harness-case-skipped")
         return CfaCheckResult(name=_ENCODE_CASE_NAME, status="SKIP",
                               detail="ceyx_encode_harness skipped a case")
-    verify_proc = _run_timed_child("verify_yuv420_encode", lambda: subprocess.run(
-        [sys.executable, _VERIFY_YUV420_SCRIPT, str(dump_dir)],
-        cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ), echoed=True)
-    verify_output = verify_proc.stdout
-    print(verify_output, end="" if verify_output.endswith("\n") else "\n")
-    if verify_proc.returncode != 0:
+    # In this process, so no interpreter start is timed: each verify check is its own unit.
+    spec = importlib.util.spec_from_file_location("verify_yuv420_encode", cwd / _VERIFY_YUV420_SCRIPT)
+    verify_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify_module)
+    verify_rc = verify_module.verify(dump_dir)
+    if verify_rc != 0:
         return CfaCheckResult(name=_ENCODE_CASE_NAME, status="FAIL",
-                              detail=f"verify_yuv420_encode exit={verify_proc.returncode}")
+                              detail=f"verify_yuv420_encode exit={verify_rc}")
     return CfaCheckResult(name=_ENCODE_CASE_NAME, status="PASS",
                           detail="every dumped yuv420/rgba8 pair agreed")
 

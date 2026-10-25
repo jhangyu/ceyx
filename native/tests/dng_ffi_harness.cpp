@@ -20,6 +20,7 @@ functions:
 #include "dng_ffi_api.h"
 #include "ceyx_decode_into.h"
 #include "raw_ffi_api.h"
+#include "test_report.h"
 
 #include <chrono>
 #include <cmath>
@@ -351,12 +352,18 @@ int main(int argc, char **argv) {
               << std::fixed << std::setprecision(2) << result->decode_ms
               << " process_ms=" << result->process_ms << " wall_ms=" << wallMs
               << " err=" << result->error_code << "\n";
+    // Each step of a run is its own timed check (test_report.h time line).
+    const std::string runLabel = "FFI " + prefix + " run " + std::to_string(run);
+    test_report::reportDuration("Ffi", (runLabel + " decode and contract").c_str());
 
     if (saveRaw && !writeAndCompareRgb(*result, artifactDir, prefix)) {
       freeCallerOwnedResult(result);
       return 1;
     }
     freeCallerOwnedResult(result);
+    if (saveRaw) {
+      test_report::reportDuration("Ffi", (runLabel + " RGB match").c_str());
+    }
   }
 
   std::cout << "[Pool] PASS caller_owned_dst=1 native_allocations=0 after "

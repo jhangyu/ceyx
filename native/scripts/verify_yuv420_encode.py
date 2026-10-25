@@ -26,9 +26,13 @@ log is distinguishable from a green run.
 
 import sys
 import pathlib
+import time
 
 import numpy as np
 from PIL import Image
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tests"))
+from check_time import emit  # noqa: E402 -- lives in native/tests, found through the path above
 
 # Two encoders, one frame, same quality: the only legitimate difference is
 # rounding inside the two chroma routes. 3.0 LSB mean is far below any real
@@ -37,21 +41,22 @@ MAE_LIMIT = 3.0
 # A real photo or gradient; a collapsed/flat frame sits near 0.
 STDDEV_FLOOR = 3.0
 
-failures = 0
+def verify(d: pathlib.Path) -> int:
+    """Exit code of the gate over the pairs in `d`. run_decode_matrix.py calls
+    this in its own process; each check is its own timed unit (the time since
+    the previous check, or since this call)."""
+    failures = 0
+    last_mark = time.monotonic()
 
+    def check(ok: bool, name: str, detail: str = "") -> None:
+        nonlocal failures, last_mark
+        now = time.monotonic()
+        emit("Verify", name, now - last_mark)
+        last_mark = now
+        print(f"[verify] {'PASS' if ok else 'FAIL'} {name} {detail}")
+        if not ok:
+            failures += 1
 
-def check(ok: bool, name: str, detail: str = "") -> None:
-    global failures
-    print(f"[verify] {'PASS' if ok else 'FAIL'} {name} {detail}")
-    if not ok:
-        failures += 1
-
-
-def main() -> int:
-    if len(sys.argv) < 2:
-        print("usage: verify_yuv420_encode.py <dump-dir>", file=sys.stderr)
-        return 2
-    d = pathlib.Path(sys.argv[1])
     pairs = sorted(d.glob("*_yuv420.jpg"))
     if not pairs:
         # Loud, never silent: an empty glob would otherwise be a green run that
@@ -83,6 +88,13 @@ def main() -> int:
 
     print(f"[verify] failures={failures}")
     return 0 if failures == 0 else 1
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: verify_yuv420_encode.py <dump-dir>", file=sys.stderr)
+        return 2
+    return verify(pathlib.Path(sys.argv[1]))
 
 
 if __name__ == "__main__":
