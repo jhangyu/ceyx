@@ -54,6 +54,7 @@ GATES: dict[str, str] = {
     "test_stage4_oriented_android": PHONE,
     "test_stage4_yuv420_output_android": PHONE,
     "gpu_gate_device_driver_android": PHONE,
+    "test_idle_funnel_android": PHONE,
     # Built, never run, by CI.
     "orient_capability_probe": "ci-build:native/scripts/ci/orientation.py",
     # Run by hand, outside the test suite.
