@@ -16,6 +16,8 @@
 #include <cfloat>
 #include <limits.h>
 
+#include "ceyx_fdlibm.h"
+
 #include "dng_1d_table.h"
 #include "dng_assertions.h"
 #include "dng_bottlenecks.h"
@@ -811,7 +813,8 @@ real64 dng_warp_params_fisheye::Evaluate (uint32 plane,
 										  real64 r) const
 	{
 
-	const real64 t = atan (r);
+	// ceyx: vendored fdlibm atan, identical on every platform (third_party/fdlibm/README.md).
+	const real64 t = ceyx_fdlibm_atan (r);
 
 	const dng_vector &K = fRadParams [plane];
 
