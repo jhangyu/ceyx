@@ -54,6 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "native" / "tests"))
+import check_time  # noqa: E402
 import run_decode_matrix  # noqa: E402
 import run_gpu_gates  # noqa: E402
 import run_tests  # noqa: E402
@@ -156,7 +157,9 @@ def make_device_child(device, sink):
         binary = ROOT / device.build_dir / DRIVER
         corpus = [ROOT / f for f in args.corpus]
         argv = [binary, "transfer", *corpus] if mode == "transfer" else [binary, "memory", args.repeats, *corpus]
+        started = time.monotonic()
         proc = device.shell(device.launch_command(argv), check=False)
+        sink.append(check_time.format_line("GpuGates", f"device worker mode={mode}", time.monotonic() - started))
         sink.append(proc.stdout + proc.stderr)
         payload = None
         for line in proc.stdout.splitlines():

@@ -80,6 +80,8 @@ import platform
 import subprocess
 import sys
 
+from check_time import timed
+
 SKIP_RC = 77
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
 # User ruling R14 2026-10-24 (TEST_SUITE_90S_CONTRACT.md): only Windows and
@@ -255,8 +257,9 @@ def run_child(args, mode, forced):
         env[ENV_NAME] = "discrete"
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", "--mode", mode,
            "--repeats", str(args.repeats), "--build-dir", args.build_dir, "--corpus", *args.corpus]
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with timed("GpuGates", f"worker mode={mode} forced={forced}"):
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     payload = None
     for line in proc.stdout.splitlines():
         if line.startswith("WORKER_JSON="):
