@@ -277,12 +277,6 @@ void gpu_host_memory_set_zero_gap_layout(const void *host, uint64_t layout) {
   if (found != registry().end()) found->second.zero_gap_layout = layout;
 }
 
-int gpu_host_memory_flush_host_writes(const void *address, size_t bytes) {
-  GpuDeviceAllocation range;
-  if (!find_device_range(address, bytes, &range)) return 0;
-  return gpu_device_allocation_flush_host_writes(range, bytes);
-}
-
 int gpu_host_memory_invalidate_host_cache(const void *address, size_t bytes) {
   GpuDeviceAllocation range;
   if (!find_device_range(address, bytes, &range)) return 0;

@@ -67,14 +67,11 @@ bool gpu_host_memory_overlaps_gpu_slot(const void *address, size_t bytes);
 uint64_t gpu_host_memory_zero_gap_layout(const void *host);
 void gpu_host_memory_set_zero_gap_layout(const void *host, uint64_t layout);
 
-// Host cache handoffs over [address, address+bytes) of a live allocation:
-// invalidate after GPU writes have retired, before the CPU reads. Flush makes
-// CPU writes visible to the device; no production path calls it, because
-// pool slots are GPU-write-only (gpu_host_memory_overlaps_gpu_slot). Only
-// test probes that poison a slot to emulate stale memory use it. 0 on
-// success, also for memory with no device buffer (no GPU touches it); else
-// the backend's error code.
-int gpu_host_memory_flush_host_writes(const void *address, size_t bytes);
+// Host cache handoff over [address, address+bytes) of a live allocation:
+// invalidate after GPU writes have retired, before the CPU reads. Pool slots
+// are GPU-write-only (gpu_host_memory_overlaps_gpu_slot), so no flush exists.
+// 0 on success, also for memory with no device buffer (no GPU touches it);
+// else the backend's error code.
 int gpu_host_memory_invalidate_host_cache(const void *address, size_t bytes);
 
 // Binds the device side of `buffer` (buffer->host == address) to the
