@@ -16,6 +16,7 @@
 // Binary exit code: 1 if any case failed, else 2 if no case executed, else 0.
 #pragma once
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -76,6 +77,7 @@ inline int runTestCases(const char* binary, const char* setup, const TestCase* c
         test_report::executed = 0;
         test_report::skipped = 0;
         test_report::skipped_case_names.clear();
+        test_report::lastMark = std::chrono::steady_clock::now();  // the previous case's work is not this case's first check
 
         std::vector<std::string> storage;
         storage.emplace_back(invocation.test_case->name);
@@ -86,6 +88,10 @@ inline int runTestCases(const char* binary, const char* setup, const TestCase* c
 
         const int rc = invocation.test_case->run(static_cast<int>(storage.size()), case_argv.data());
         std::fflush(stderr);
+        // A case that never calls CHECK has no finer unit: the whole case is its one check.
+        if (test_report::executed + test_report::skipped == 0) {
+            test_report::reportDuration(invocation.test_case->name, "whole-case");
+        }
         const bool skip = rc == 2 || rc == 77;
         const bool fail = !skip && rc != 0;
         if (skip) {

@@ -54,6 +54,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "native" / "tests"))
+import check_time  # noqa: E402
 import run_decode_matrix  # noqa: E402
 import run_gpu_gates  # noqa: E402
 import run_tests  # noqa: E402
@@ -155,13 +156,23 @@ def make_device_child(device, sink):
                                f"run_gpu_gates.DISCRETE_MODE_PLATFORMS {sorted(run_gpu_gates.DISCRETE_MODE_PLATFORMS)}")
         binary = ROOT / device.build_dir / DRIVER
         corpus = [ROOT / f for f in args.corpus]
-        argv = [binary, "transfer", *corpus] if mode == "transfer" else [binary, "memory", args.repeats, *corpus]
+        # The driver stops its after-idle wait at the first reading within the gate's tolerance.
+        argv = ([binary, "transfer", *corpus] if mode == "transfer"
+                else [binary, "memory", args.repeats, args.tolerance_mib, *corpus])
+        started = time.monotonic()
         proc = device.shell(device.launch_command(argv), check=False)
+        # The driver times each of its steps (one line each, covering its whole run);
+        # what is left of the adb wall time (adb, process spawn and exit) is its own unit.
+        steps = sum(float(seconds) for _name, seconds in run_tests.CHECK_TIME_RE.findall(proc.stdout))
+        sink.append(check_time.format_line("GpuGates", f"worker {mode} process overhead",
+                                           time.monotonic() - started - steps))
         sink.append(proc.stdout + proc.stderr)
         payload = None
         for line in proc.stdout.splitlines():
             if line.startswith("WORKER_JSON="):
                 payload = json.loads(line[len("WORKER_JSON="):])
+        if payload is not None and "after_idle_reading" in payload:
+            sink.append(f"idle-memory after_idle reading: {payload['after_idle_reading']}")
         if payload is not None and mode == "transfer":
             # Keys back to local paths, as run_gpu_gates.judge_transfer looks them up.
             payload["files"] = {str(local): payload["files"][remote_key]

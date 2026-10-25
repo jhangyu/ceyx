@@ -38,7 +38,11 @@ exception is DELAY_EXCEPTIONS).
 Limits (non-zero exit when exceeded): the whole run TOTAL_BUDGET_SECONDS of
 wall time; each case CASE_LIMIT_SECONDS unless CASE_LIMITS records a larger
 limit and why its shared setup makes it one case. Every Dart test is a case.
-The slowest SLOWEST_SHOWN cases are always listed.
+The slowest SLOWEST_SHOWN cases are always listed. Each check a test binary
+times with `[CHECK TIME]` lines (test_report.h) is also limited to
+CASE_LIMIT_SECONDS; a check run repeatedly may reach REPEATED_CHECK_MAX_SECONDS
+when its median stays under the limit. Offenders are `[TESTS CHECK OVER LIMIT]`
+lines and count in over_limit.
 
 From the command line, every line printed is also written to <artifact-dir>/run_tests.log: one
 `[CASE ...]` line per case with its rc, duration and command, one
@@ -67,6 +71,7 @@ import os
 import platform
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
@@ -86,6 +91,24 @@ LOSSY = "image_samples/lossy_dng_sample.dng"
 RAW_SAMPLE = "image_samples/raw_sample.arw"
 XTRANS_SAMPLE = "image_samples/raw_corpus/fuji_xt3.raf"
 LINEAR_RGB_SAMPLE = "image_samples/raw_corpus/sigma_sd_quattro_h_19.x3f"
+# One per check, printed by test_report.h: "[CHECK TIME] <Prefix> <name> seconds=<s>".
+CHECK_TIME_RE = re.compile(r"^\[CHECK TIME\] (.+) seconds=([0-9.]+)$", re.MULTILINE)
+# A check over CASE_LIMIT_SECONDS passes only when it ran at least twice, its
+# median is under CASE_LIMIT_SECONDS and its max is within this (user ruling 2026-10-25).
+REPEATED_CHECK_MAX_SECONDS = 3.0
+# Checks allowed over CASE_LIMIT_SECONDS: "<Prefix> <name>" as printed on the
+# [CHECK TIME] line -> (max seconds, why). Each is a recorded user ruling, not a
+# general raise.
+CHECK_LIMITS = {
+    "IdleFunnel F7_idle_slot_free_returns_process_memory":
+        (3.0, "user ruling 2026-10-25: re-reads process memory until the OS finishes the asynchronous GPU memory release (macOS and Mali drivers, 1-2 s)"),
+    "IdleFunnel F12_first_decode_memory_returned_after_idle":
+        (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
+    "IdleFunnel F11_decode_memory_returned_after_idle":
+        (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
+    "GpuGates worker memory idle shrink":
+        (3.0, "user ruling 2026-10-25 (R2-ext): waits for the Mali driver to return the freed GPU pages (about 0.85 s), not our code"),
+}
 SUMMARY_RE = re.compile(r"^\[([^\]]+) SUMMARY\] executed=(\d+) skipped=(\d+)", re.MULTILINE)
 # Test binaries that print no SUMMARY line: the final line each prints only
 # after every check of the run passed (proves the exit 0 is not a vacuous run).
@@ -178,6 +201,7 @@ class GroupContext:
     judge: Callable = strict_judge
     inner_skips: list = field(default_factory=list)  # (where, name)
     timings: list = field(default_factory=list)  # (item, seconds) of every case
+    check_times: list = field(default_factory=list)  # (item, check name, seconds) of every timed check
     dist_equivalence_args: list = field(default_factory=list)  # library group: run_dist_equivalence.py argv
     last_command: str = ""  # the argv of the latest run(), for the case line
 
@@ -486,6 +510,7 @@ def phone_group(ctx) -> tuple:
             if status == "SKIP":
                 ctx.inner_skips.append((item, "declared skip"))
             ctx.timings.append((item, float(seconds)))
+            record_check_times(ctx, item, (REPO / case_log).read_text(encoding="utf-8", errors="replace"))
             ctx.emit(f"[CASE {item}] rc={rc} {float(seconds):.1f}s -> {status} log={REPO / case_log}")
             counts[("PASS", "SKIP", "FAIL").index(status)] += 1
         rc = proc.wait()
@@ -570,11 +595,14 @@ def delay_waits(root: Path = REPO) -> list:
     """Error lines for fixed-delay waits in the test directories, and for
     recorded exceptions that no longer match a line."""
     found, unused = [], set(DELAY_EXCEPTIONS)
-    for directory in TEST_DIRS:
-        for path in sorted((root / directory).rglob("*")):
-            if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
-                continue
-            relative = path.relative_to(root).as_posix()
+    listing = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *TEST_DIRS],
+                             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             creationflags=NO_WINDOW)
+    if listing.returncode != 0:
+        return [f"cannot list the non-ignored test files: git ls-files rc={listing.returncode} {listing.stderr.strip()}"]
+    for relative in sorted(set(listing.stdout.split("\0")) - {""}):
+        path = root / relative
+        if path.is_file() and path.suffix in SOURCE_SUFFIXES:
             for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
                 if not DELAY_PATTERN.search(line):
                     continue
@@ -600,6 +628,10 @@ def preflight(ctx) -> bool:
 # ---------------------------------------------------------------------------
 # Runner.
 # ---------------------------------------------------------------------------
+def record_check_times(ctx, item: str, text: str):
+    ctx.check_times += [(item, m.group(1), float(m.group(2))) for m in CHECK_TIME_RE.finditer(text)]
+
+
 def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
     if rc == SKIP_RC:
         reason = next((line for line in reversed(text.splitlines()) if "SKIP" in line), "declared skip")
@@ -613,6 +645,7 @@ def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
                 rc, text = 1, text + f"\nFAIL: exit 0 but the pass line {pass_line!r} is missing (vacuous run)"
         elif not executed or max(executed) == 0:
             rc, text = 1, text + "\nFAIL: exit 0 but no SUMMARY line with executed > 0 (vacuous run)"
+    record_check_times(ctx, item, text)
     for m in SUMMARY_RE.finditer(text):
         if int(m.group(3)) > 0:
             ctx.inner_skips.append((item, f"{m.group(1)} skipped={m.group(3)}"))
@@ -689,6 +722,35 @@ def over_limit(ctx) -> int:
     return len(over)
 
 
+def slow_checks(check_times) -> list:
+    """(item, name, count, median, max) of each check over its limit: max above
+    CASE_LIMIT_SECONDS unless it ran repeatedly with median below it and max
+    within REPEATED_CHECK_MAX_SECONDS."""
+    by_check: dict = {}
+    for item, name, seconds in check_times:
+        by_check.setdefault((item, name), []).append(seconds)
+    slow = []
+    for (item, name), runs in sorted(by_check.items()):
+        longest, middle = max(runs), statistics.median(runs)
+        if name in CHECK_LIMITS:
+            if longest > CHECK_LIMITS[name][0]:
+                slow.append((item, name, len(runs), middle, longest))
+            continue
+        repeated_ok = len(runs) > 1 and middle < CASE_LIMIT_SECONDS and longest <= REPEATED_CHECK_MAX_SECONDS
+        if longest > CASE_LIMIT_SECONDS and not repeated_ok:
+            slow.append((item, name, len(runs), middle, longest))
+    return slow
+
+
+def over_limit_checks(ctx) -> int:
+    slow = slow_checks(ctx.check_times)
+    for item, name, count, middle, longest in slow:
+        ctx.emit(f"[TESTS CHECK OVER LIMIT] {item}: {name} count={count} median={middle:.3f}s max={longest:.3f}s "
+                 f"(limit {CASE_LIMIT_SECONDS:.1f}s; repeated: median < {CASE_LIMIT_SECONDS:.1f}s and "
+                 f"max <= {REPEATED_CHECK_MAX_SECONDS:.1f}s)")
+    return len(slow)
+
+
 PIPELINE_CACHE_ENV = "DNG_VK_PIPELINE_CACHE_PATH"  # Vulkan pipeline cache file (memory-only when unset)
 
 
@@ -721,7 +783,7 @@ def run_groups(ctx, names) -> int:
     executed, skipped, failed = (sum(counts[i] for counts in totals) for i in range(3))
     for where, name in ctx.inner_skips:
         ctx.emit(f"[TESTS SKIP] {where}: {name}")
-    over = over_limit(ctx)
+    over = over_limit(ctx) + over_limit_checks(ctx)
     ctx.emit(f"[TESTS SUMMARY] executed={executed} skipped={len(ctx.inner_skips)} failed={failed} over_limit={over}")
     if failed or over:
         return 1

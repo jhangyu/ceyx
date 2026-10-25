@@ -19,6 +19,7 @@
 #include "dng_ffi_api.h"
 #include "dng_render_params.h"
 #include "HalideBuffer.h"
+#include "test_report.h"
 
 // A host-backed interleaved RGB16 source for the Stage4 runner: the shape the
 // OpcodeList3 host step hands it. Every call below is refused before any GPU
@@ -525,6 +526,12 @@ static void caseStage4FailureReasonRedState(const char *good_path,
         "[%s] B-1 kCeyxOrientErrKernel drifted from -403", label);
 }
 
+// One timed check: the failures counted since `failuresBefore` decide it.
+static void reportStage(const char *name, int failuresBefore) {
+  test_report::report("CeyxDecodeInto", name, g_failures.load() == failuresBefore,
+                      "failure lines are on stderr");
+}
+
 int test_ceyx_decode_into_main(int argc, char** argv) {
   struct Sample { const char *path; const char *label; };
   const Sample samples[] = {
@@ -551,6 +558,7 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
   // probe, then fails before Stage4 with the stale kOverlap still set).
   // Optional: without argv[6] this one case is documented-not-exercised
   // rather than skipped silently.
+  const int redstateFailuresBefore = g_failures.load();
   {
     const char *dng_any = argc > 1 ? argv[1] : nullptr;
     const char *raw_any = argc > 3 ? argv[3] : nullptr;
@@ -558,13 +566,25 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
     caseStage4FailureReasonRedState(dng_any, raw_any, upstream_fail,
                                     "b1-redstate");
   }
+  reportStage("b1-redstate", redstateFailuresBefore);
 
   // One thread per sample class: the classes share no buffers or state (every
   // assertion is about one call's result and the caller's own buffer), the
   // library serves concurrent decodes, and the slowest class (the linear-RGB
   // file, whose every call unpacks a full X3F) then sets the wall time
   // instead of the sum of all five.
-  std::vector<std::thread> sample_threads;
+  // Each stage runs on all samples in parallel and is joined and timed as its
+  // own check, so the slowest class sets each stage's time, not the whole case.
+  using SampleStage = void (*)(const char *, const char *);
+  struct Stage { const char *name; SampleStage run; };
+  const Stage stages[] = {
+    {"refusals", caseRefusals},
+    {"ownership", caseOwnership},   // also AC15.6 at maxDim 0
+    {"failure-leaves-buffer-alone", caseFailureLeavesBufferAlone},
+    {"agreement", [](const char *path, const char *label) { caseAgreement(path, 2800, label); }},
+    {"oriented-extents", caseOrientedExtents},   // also AC-2.1
+    {"oriented-refusals", caseOrientedRefusals},
+  };
   for (const auto &s : samples) {
     if (!s.path) {
       // A GAP is a FAILURE, not a note. AC15.6 says a partial pass is not
@@ -577,18 +597,18 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
       std::fprintf(stderr, "[GAP] class=%s not exercised. REPORT THIS.\n",
                    s.label);
       ++g_failures;
-      continue;
     }
-    sample_threads.emplace_back([s]() {
-      caseRefusals(s.path, s.label);
-      caseOwnership(s.path, s.label);   // also AC15.6 at maxDim 0
-      caseFailureLeavesBufferAlone(s.path, s.label);
-      caseAgreement(s.path, 2800, s.label);
-      caseOrientedExtents(s.path, s.label);   // also AC-2.1
-      caseOrientedRefusals(s.path, s.label);
-    });
   }
-  for (std::thread &t : sample_threads) t.join();
+  for (const Stage &stage : stages) {
+    const int failuresBefore = g_failures.load();
+    std::vector<std::thread> sample_threads;
+    for (const auto &s : samples) {
+      if (!s.path) continue;
+      sample_threads.emplace_back([s, stage]() { stage.run(s.path, s.label); });
+    }
+    for (std::thread &t : sample_threads) t.join();
+    reportStage(stage.name, failuresBefore);
+  }
   std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures.load());
   return g_failures == 0 ? 0 : 1;
 }

@@ -46,6 +46,7 @@
 #include "ceyx_encode_api.h"
 #include "ceyx_yuv420_oracle.h"
 #include "raw_ffi_api.h"
+#include "test_report.h"
 /* T12.6 / Y7-B0: raw_fused_bayer_render_count(), the pipeline's own
  * fused-dispatch counter. Taken from the real header rather than re-declared
  * locally, so a signature change breaks the build instead of silently linking
@@ -97,8 +98,16 @@ int g_fail = 0;
 int g_na = 0;
 
 /* A case's verdict line. `route` and `arm` are MANDATORY — see the header. */
+/* The per-check time line run_tests.py judges: the time since the previous verdict. */
+void time_check(const char *ycase, const char *route, const char *arm) {
+    char name[160];
+    snprintf(name, sizeof(name), "%s route=%s arm=%s", ycase, route, arm);
+    test_report::reportDuration("Stage4Yuv420", name);
+}
+
 void verdict(const char *ycase, const char *route, const char *arm, bool ok,
              const char *detail) {
+    time_check(ycase, route, arm);
     printf("[%s] route=%s arm=%s -> %s | %s\n", ycase, route, arm,
            ok ? "PASS" : "FAIL", detail);
     if (ok) {
@@ -110,6 +119,7 @@ void verdict(const char *ycase, const char *route, const char *arm, bool ok,
 
 void verdict_na(const char *ycase, const char *route, const char *arm,
                 const char *reason) {
+    time_check(ycase, route, arm);
     /* An N/A is recorded WITH ITS REASON and never omitted (plan T12.4 note
      * 1: an empty cell is a FAIL). */
     printf("[%s] route=%s arm=%s -> N/A | %s\n", ycase, route, arm, reason);

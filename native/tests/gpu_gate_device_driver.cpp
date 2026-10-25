@@ -7,15 +7,16 @@
 // no on-device child.
 //
 // Usage:
-//   gpu_gate_device_driver memory <repeats> <file>...
+//   gpu_gate_device_driver memory <repeats> <tolerance MiB> <file>...
 //       Device memory in use once the GPU device exists, before the first
 //       decode, after <repeats> passes
 //       over the files, and after ceyx_native_idle_shrink(0) once the reading
-//       has settled. Device memory in
+//       is within floor + tolerance or 5 s have passed (see idle_reading). Device memory in
 //       use = this process's GPU memory total from Android GPU memory
 //       accounting (see DeviceMemoryInUse).
 //       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
-//       after_idle_bytes, files; or {"unavailable": reason}.
+//       after_idle_bytes, after_idle_reading (which rule ended the wait),
+//       files; or {"unavailable": reason}.
 //   gpu_gate_device_driver transfer <file>...
 //       Per file, rgba8 then yuv420: one warm-up decode (not counted),
 //       counter reset, one counted decode, then ceyx_debug_gpu_transfer_counters.
@@ -23,10 +24,13 @@
 //       "bytes": [host_to_device, device_to_host, device_to_device, cpu_copy],
 //       "yuv420": {"rc", "px", "yuv_bytes", "bytes"}}}}
 // Every decode writes a pool slot (ceyx_pool_aligned_alloc), as the host worker does.
+// Each step prints its own "[CHECK TIME] GpuGates worker <mode> <step>" line
+// (see step_done); run_tests.py judges each one.
 // Exit 0 when the JSON line was printed; decode failures are reported in it.
 
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -39,8 +43,22 @@
 #include "gpu_capability.h"
 #include "gpu_transfer_counters.h"
 #include "raw_ffi_api.h"
+#include "test_report.h"
 
 namespace {
+
+// Every step is its own timed check: one "[CHECK TIME] GpuGates worker <mode>
+// <step>" line (test_report.h), timed from the end of the previous step, the
+// first one ("gpu init") from process start. The lines cover the whole run, so
+// the host times only what is left (adb, process spawn and exit) as its own unit.
+void step_done(const std::string &mode, const std::string &step) {
+  test_report::reportDuration("GpuGates", ("worker " + mode + " " + step).c_str());
+}
+
+std::string base_name(const char *path) {
+  const std::string text = path;
+  return text.substr(text.rfind('/') + 1);
+}
 
 std::string json_string(const std::string &text) {
   std::string quoted = "\"";
@@ -109,19 +127,29 @@ class DeviceMemoryInUse {
 };
 
 // The driver reports freed GPU memory asynchronously (measured on Mali:
-// 844 MiB right after the release, 18.5 MiB two seconds later), so the
-// reading is taken once two consecutive reads 250 ms apart agree, giving up
-// after 5 s with the last reading.
+// 976 MiB right after the release, 6.8 MiB about 0.85 s later), so the
+// reading is re-taken every kIdleReadIntervalMs until it is within
+// `within_bytes` (the gate's floor + tolerance), giving up after
+// kIdleWaitCapMs with the last reading. The gate passes iff the reading is
+// within that bound and the memory only decreases here, so neither exit can
+// change the verdict: a reading that never gets within it fails at the cap.
+// `rule` names which exit ended the wait.
 // Recorded fixed-wait exception: user ruling R11 2026-10-24, TEST_SUITE_90S_CONTRACT.md.
-uint64_t settled_bytes(const DeviceMemoryInUse &query) {
-  uint64_t previous = query.bytes();
-  for (int attempt = 0; attempt < 20; ++attempt) {
-    usleep(250 * 1000);
-    const uint64_t current = query.bytes();
-    if (current == previous) return current;
-    previous = current;
+constexpr int kIdleReadIntervalMs = 50;
+constexpr int kIdleWaitCapMs = 5000;
+uint64_t idle_reading(const DeviceMemoryInUse &query, uint64_t within_bytes, const char **rule) {
+  const auto started = std::chrono::steady_clock::now();
+  uint64_t current = query.bytes();
+  *rule = "first reading within tolerance";
+  while (current > within_bytes) {
+    if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(kIdleWaitCapMs)) {
+      *rule = "last reading after 5 s";
+      break;
+    }
+    usleep(kIdleReadIntervalMs * 1000);
+    current = query.bytes();
   }
-  return previous;
+  return current;
 }
 
 // yuv420 decode into a pool slot. Returns the decode rc; `pixels` = width *
@@ -151,6 +179,10 @@ std::string counters_json(const uint64_t (&bytes)[4]) {
 // Per file, rgba8 then yuv420: one warm-up decode (not counted), counter
 // reset, the counted decode.
 int run_transfer(int file_count, char **files) {
+  // GPU device creation is its own step, not part of the first file's decodes.
+  uint64_t device_bytes = 0;
+  (void)ceyx_debug_gpu_device_allocated_bytes(&device_bytes);
+  step_done("transfer", "gpu init");
   std::string json = "{\"files\": {";
   std::vector<uint8_t> output;
   for (int index = 0; index < file_count; ++index) {
@@ -161,6 +193,7 @@ int run_transfer(int file_count, char **files) {
     uint64_t bytes[4] = {};
     uint64_t counts[4] = {};
     ceyx_debug_gpu_transfer_counters(bytes, counts);
+    step_done("transfer", "transfer " + base_name(files[index]) + " rgba8");
     uint64_t yuv_pixels = 0;
     int64_t yuv_bytes = 0;
     decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
@@ -168,6 +201,7 @@ int run_transfer(int file_count, char **files) {
     const int32_t yuv_rc = decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
     uint64_t yuv_counters[4] = {};
     ceyx_debug_gpu_transfer_counters(yuv_counters, counts);
+    step_done("transfer", "transfer " + base_name(files[index]) + " yuv420");
     json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " + std::to_string(rc) +
             ", \"px\": " + std::to_string(pixels) + ", \"bytes\": " + counters_json(bytes) +
             ", \"yuv420\": {\"rc\": " + std::to_string(yuv_rc) + ", \"px\": " + std::to_string(yuv_pixels) +
@@ -177,9 +211,10 @@ int run_transfer(int file_count, char **files) {
   return 0;
 }
 
-int run_memory(int repeats, int file_count, char **files) {
+int run_memory(int repeats, double tolerance_mib, int file_count, char **files) {
   DeviceMemoryInUse query;
   if (query.unavailable() != nullptr) {
+    step_done("memory", "gpu init");
     std::printf("WORKER_JSON={\"unavailable\": %s, \"files\": {}}\n",
                 json_string(query.unavailable()).c_str());
     return 0;
@@ -190,21 +225,27 @@ int run_memory(int repeats, int file_count, char **files) {
   uint64_t device_bytes = 0;
   (void)ceyx_debug_gpu_device_allocated_bytes(&device_bytes);
   const uint64_t floor_bytes = query.bytes();
+  step_done("memory", "gpu init");
   std::vector<int32_t> rcs(static_cast<size_t>(file_count), 0);
   std::vector<uint8_t> output;
   for (int pass = 0; pass < repeats; ++pass) {
     for (int index = 0; index < file_count; ++index) {
       rcs[static_cast<size_t>(index)] = decode_file(files[index], output);
+      step_done("memory", "decode " + base_name(files[index]));
     }
   }
   std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
   const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
-  const uint64_t after_idle_bytes = settled_bytes(query);
+  const char *after_idle_reading = nullptr;
+  const uint64_t after_idle_bytes = idle_reading(
+      query, floor_bytes + static_cast<uint64_t>(tolerance_mib * 1048576.0), &after_idle_reading);
+  step_done("memory", "idle shrink");
   std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
                      ", \"after_decode_bytes\": " + std::to_string(after_decode_bytes) +
                      ", \"shrink_released_bytes\": " + std::to_string(released) +
                      ", \"after_idle_bytes\": " + std::to_string(after_idle_bytes) +
+                     ", \"after_idle_reading\": " + json_string(after_idle_reading) +
                      ", \"files\": {";
   for (int index = 0; index < file_count; ++index) {
     json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " +
@@ -219,18 +260,20 @@ int run_memory(int repeats, int file_count, char **files) {
 int main(int argc, char **argv) {
   if (argc < 3) {
     std::fprintf(stderr,
-                 "usage: %s memory <repeats> <file>... | transfer <file>...\n",
+                 "usage: %s memory <repeats> <tolerance MiB> <file>... | transfer <file>...\n",
                  argv[0]);
     return 2;
   }
   const std::string mode = argv[1];
   int rc = 2;
-  if (mode == "memory") {
-    rc = run_memory(std::atoi(argv[2]), argc - 3, argv + 3);
+  if (mode == "memory" && argc >= 4) {
+    rc = run_memory(std::atoi(argv[2]), std::strtod(argv[3], nullptr), argc - 4, argv + 4);
   } else if (mode == "transfer") {
     rc = run_transfer(argc - 2, argv + 2);
   }
   std::fflush(stdout);
   ceyx_native_release_gpu();
+  step_done(mode, "release gpu");
+  std::fflush(stdout);
   return rc;
 }
