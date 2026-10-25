@@ -43,6 +43,7 @@
 // sees the same per-lane line. Gate and schema: raw_timing_log.h.
 #include "raw_timing_log.h"
 #include "raw_xtrans_demosaic.h"
+#include "stage3_segment_request.h"
 
 namespace {
 
@@ -606,11 +607,21 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
         return kRawErrKernelFailed;
     }
     Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
-    if (!use_fused_bayer_render &&
-        raw_bayer_demosaic(src_buf, red_x, red_y, black_buf,
-                           computeInvRange(input), static_cast<int32_t>(w),
-                           static_cast<int32_t>(h), stage3) != 0) {
-        return kRawErrKernelFailed;
+    if (!use_fused_bayer_render) {
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request("raw_bayer_demosaic", stage3.raw_buffer());
+        // 3x3 bilinear taps, CFA repeat 2.
+        request.segmented.push_back(ceyx::stage3_cfa_input(src_buf.raw_buffer(), 1, 2));
+        request.fixed.push_back(black_buf.raw_buffer());
+        const float inv_range = computeInvRange(input);
+        if (ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                 halide_buffer_t* const* crops) {
+                return raw_bayer_demosaic(crops[1], red_x, red_y, black_buf, inv_range,
+                                          static_cast<int32_t>(w), static_cast<int32_t>(h),
+                                          crops[0]);
+            }) != 0) {
+            return kRawErrKernelFailed;
+        }
     }
 
     RenderParams params;
@@ -859,11 +870,22 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
         return kRawErrKernelFailed;
     }
     Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
-    if (!use_fused_xtrans_render &&
-        raw_xtrans_demosaic(src_buf, cfa_buf, black_buf,
-                            computeInvRange(input), static_cast<int32_t>(w),
-                            static_cast<int32_t>(h), stage3) != 0) {
-        return kRawErrKernelFailed;
+    if (!use_fused_xtrans_render) {
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request("raw_xtrans_demosaic", stage3.raw_buffer());
+        // 5x5 window, CFA repeat 6.
+        request.segmented.push_back(ceyx::stage3_cfa_input(src_buf.raw_buffer(), 2, 6));
+        request.fixed.push_back(cfa_buf.raw_buffer());
+        request.fixed.push_back(black_buf.raw_buffer());
+        const float inv_range = computeInvRange(input);
+        if (ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                 halide_buffer_t* const* crops) {
+                return raw_xtrans_demosaic(crops[1], cfa_buf, black_buf, inv_range,
+                                           static_cast<int32_t>(w), static_cast<int32_t>(h),
+                                           crops[0]);
+            }) != 0) {
+            return kRawErrKernelFailed;
+        }
     }
 
     // X-Trans fusion: on the fused route the source handed to Stage-4 is the
@@ -1002,9 +1024,18 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
         return kRawErrKernelFailed;
     }
     Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
-    if (!use_fused_linear_rgb_render && raw_linear_rgb_normalize(src_buf, black_buf,
-                                 computeInvRangeLinearRgb(input), stage3) != 0) {
-        return kRawErrKernelFailed;
+    if (!use_fused_linear_rgb_render) {
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request("raw_linear_rgb_normalize", stage3.raw_buffer());
+        request.segmented.push_back(ceyx::stage3_pointwise_input(src_buf.raw_buffer()));
+        request.fixed.push_back(black_buf.raw_buffer());
+        const float inv_range = computeInvRangeLinearRgb(input);
+        if (ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                 halide_buffer_t* const* crops) {
+                return raw_linear_rgb_normalize(crops[1], black_buf, inv_range, crops[0]);
+            }) != 0) {
+            return kRawErrKernelFailed;
+        }
     }
 
     // Foveon fusion: on the fused route the source handed to Stage-4 is the

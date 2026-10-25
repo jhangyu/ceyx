@@ -38,10 +38,10 @@
 // row/col roles down.
 //
 // On success writes the red site's (column, row) parity and returns true.
-// When the phase cannot be determined it writes the RGGB fallback (0, 0),
-// sets `*reason_out` (when non-null) to a static explanation string and
-// returns false — callers should log the reason but must not fail the decode:
-// a plausible phase beats refusing to open the file.
+// When the phase cannot be determined it writes (0, 0), sets `*reason_out`
+// (when non-null) to a static explanation string and returns false. Callers
+// must fail the decode with that reason: a guessed phase gives wrong colours
+// with no error.
 inline bool dng_resolve_cfa_phase(const dng_mosaic_info *mosaic,
                                   int &red_x,
                                   int &red_y,
