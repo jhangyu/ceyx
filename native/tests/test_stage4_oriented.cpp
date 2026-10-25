@@ -61,6 +61,7 @@
 #include "HalideBuffer.h"
 
 #include "ceyx_orient.h"
+#include "test_report.h"
 #include "dng_pipeline_config.h"
 #include "dng_render_halide.h"
 #include "dng_render_params.h"
@@ -396,6 +397,8 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
                                              spec.dst_h, o, &ref_w, &ref_h);
 
         outcome.executed++;
+        test_report::reportDuration("Stage4Oriented",
+                                    (std::string(spec.label) + " o=" + std::to_string(o)).c_str());
         if (r.kernel_rc != 0 || r.copy_rc != 0 || orc != 0) {
             cout << "CASE case=" << spec.label << " o=" << o << " size=" << ow
                  << "x" << oh << " kernel=" << spec.kernel_name

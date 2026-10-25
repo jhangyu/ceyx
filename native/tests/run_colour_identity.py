@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 
+from check_time import timed
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CORPUS_DEFAULT = ["image_samples/lossless_dng_sample.dng", "image_samples/bayer_conc_a.dng",
                   "image_samples/bayer_conc_b.dng", "image_samples/lossy_dng_sample.dng"]
@@ -43,8 +45,9 @@ def decode(binary, out_dir, threads, files, repeat):
     for decode_<i>.raw, i = argument position (not completion order), or None on failure."""
     os.makedirs(out_dir, exist_ok=True)
     cmd = [binary, out_dir, str(threads), *(["--repeat", str(repeat)] if repeat > 1 else []), *files]
-    proc = subprocess.run(cmd, capture_output=True, text=True,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    with timed("ColourIdentity", f"decode threads={threads}"):
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     print(f"[{threads} thread(s)] rc={proc.returncode} cmd={' '.join(cmd)}")
     if proc.returncode != 0:
         print(proc.stdout[-2000:] + proc.stderr[-2000:])
