@@ -162,7 +162,9 @@ class CeyxDisplaySurface {
       final textureId = await _channel.invokeMethod<int>('register', {
         'surface': handle.address,
       });
-      return CeyxDisplaySurface._(handle, textureId!, width, height);
+      final surface = CeyxDisplaySurface._(handle, textureId!, width, height);
+      _live.add(surface);
+      return surface;
     } catch (_) {
       _bindings.release(handle);
       rethrow;
@@ -269,13 +271,34 @@ class CeyxDisplaySurface {
     await _channel.invokeMethod<void>('refresh', {'textureId': textureId});
   }
 
-  /// Unregisters the texture, then frees the native surface.
+  /// Unregisters the texture, then frees the native surface. The native
+  /// surface is freed even when the unregister call fails; that error is
+  /// rethrown after.
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    await _channel.invokeMethod<void>('unregister', {'textureId': textureId});
-    _bindings.release(_handle);
+    try {
+      await _channel.invokeMethod<void>('unregister', {'textureId': textureId});
+    } finally {
+      _bindings.release(_handle);
+      _live.remove(this);
+    }
   }
+
+  /// Surfaces created and not yet disposed. A surface has no GC safety net,
+  /// so one missing [dispose] keeps its GPU image for the process lifetime;
+  /// the shared test teardown fails a test that ends with this non-empty.
+  static final Set<CeyxDisplaySurface> _live = <CeyxDisplaySurface>{};
+
+  /// Live (created, not disposed) surfaces on this isolate.
+  @visibleForTesting
+  static Set<CeyxDisplaySurface> get debugLiveSurfaces =>
+      Set<CeyxDisplaySurface>.unmodifiable(_live);
+
+  @override
+  String toString() =>
+      'CeyxDisplaySurface(texture $textureId, ${_width}x$_height, '
+      'disposed: $_disposed)';
 
   void _checkAlive() {
     if (_disposed) throw StateError('CeyxDisplaySurface used after dispose');
