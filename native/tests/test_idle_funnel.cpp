@@ -309,6 +309,10 @@ int main(int argc, char** argv) {
   // 60-61 MB Android Mali G925. A second decode does not grow it (F11).
   constexpr size_t kFirstDecodeKeptStateBytes = 80 * kMiB;
   // F2: after a real decode the GPU runtime exists -> the release step must RUN.
+  // Step 5 stays off from here, as in F7: it would page out live memory too
+  // (Windows working-set trim, Linux/Android MADV_PAGEOUT), so a leak would
+  // read as returned. F10/G5 measure step 5 itself.
+  set_skip_cold_handoff(true);
   (void)ceyx_native_idle_shrink(0);  // return the F10/G5 buffers the allocator still holds
   const size_t first_floor = process_resident_bytes();
   if (!decode_one(argv[1])) {
