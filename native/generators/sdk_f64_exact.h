@@ -25,6 +25,8 @@
 //   to_i32                       C (int32) cast: truncation toward zero; out
 //                                of range saturates and NaN gives 0 (AArch64
 //                                fcvtzs, the CPU the SDK reference runs on)
+//   atan                         the vendored fdlibm atan the SDK calls
+//                                (third_party/fdlibm), operation by operation
 //
 // The algorithm is written once over an integer back end `Ops`: HalideOps
 // (Halide Expr, for generators) and a host back end with uint32_t (used by
@@ -278,9 +280,67 @@ public:
                                     value))));
     }
 
+    // atan of the vendored fdlibm (third_party/fdlibm/s_atan.c), which the
+    // DNG SDK calls on every platform: the same IEEE operations in the same
+    // order. The four reductions share one division num / den, num = P*x - Q,
+    // den = R*x + S, with (P, Q, R, S) per interval id:
+    //   id 0  (2.0*x - 1) / (2.0 + x)      (2, 1, 1, 2)
+    //   id 1  (x - 1) / (x + 1)            (1, 1, 1, 1)
+    //   id 2  (x - 1.5) / (1 + 1.5*x)      (1, 1.5, 1.5, 1)
+    //   id 3  -1.0 / x                     (0, 1, 1, 0)
+    // Multiplying by 1 or 0 and adding 0 are exact here (x is finite and
+    // positive), and addition commutes, so each quotient equals fdlibm's.
+    F64 atan(F64 x) {
+        x = bind(x);
+        U ix = bind(x.hi & k(kMagnitudeHi));
+        B negative = ops.bind_bool((x.hi & k(kSignHi)) != k(0));
+        F64 ax = bind(F64{ix, x.lo});  // fabs(x)
+        B id0 = ops.bind_bool(ix < k(0x3fe60000u));  // |x| < 11/16 (given >= 7/16)
+        B id1 = ops.bind_bool(ix < k(0x3ff30000u));  // |x| < 19/16
+        B id2 = ops.bind_bool(ix < k(0x40038000u));  // |x| < 39/16
+        auto pick = [&](uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3) {
+            return bind(sel(id0, c64(v0), sel(id1, c64(v1), sel(id2, c64(v2), c64(v3)))));
+        };
+        F64 p = pick(kTwo, kOne, kOne, 0), q = pick(kOne, kOne, kOneHalf3, kOne);  // R equals Q, S equals P
+        F64 reduced = div(sub(mul(p, ax), q), add(mul(q, ax), p));
+        B small = ops.bind_bool(ix < k(0x3fdc0000u));  // |x| < 7/16: id = -1, no reduction
+        F64 t = bind(sel(small, x, reduced));
+        F64 z = mul(t, t);
+        F64 w = mul(z, z);
+        F64 s1 = mul(z, add(c64(kAT[0]), mul(w, add(c64(kAT[2]), mul(w, add(c64(kAT[4]), mul(w, add(c64(kAT[6]),
+                     mul(w, add(c64(kAT[8]), mul(w, c64(kAT[10]))))))))))));
+        F64 s2 = mul(w, add(c64(kAT[1]), mul(w, add(c64(kAT[3]), mul(w, add(c64(kAT[5]),
+                     mul(w, add(c64(kAT[7]), mul(w, c64(kAT[9]))))))))));
+        F64 u = mul(t, add(s1, s2));
+        F64 hi = pick(kAtanHi[0], kAtanHi[1], kAtanHi[2], kAtanHi[3]);
+        F64 lo = pick(kAtanLo[0], kAtanLo[1], kAtanLo[2], kAtanLo[3]);
+        F64 zr = bind(sub(hi, sub(sub(u, lo), t)));
+        F64 reduced_result = sel(negative, F64{zr.hi ^ k(kSignHi), zr.lo}, zr);
+        // |x| >= 2^66: +-(atanhi[3] + atanlo[3]), which rounds to +-atanhi[3]
+        // (|atanlo[3]| is below half an ulp of atanhi[3]); NaN -> NaN.
+        F64 big = F64{(x.hi & k(kSignHi)) | k(uint32_t(kAtanHi[3] >> 32)), k(uint32_t(kAtanHi[3]))};
+        return bind(sel(ix >= k(0x44100000u), sel(is_nan(x), default_nan(), big),
+                        sel(ix < k(0x3e400000u), x,  // |x| < 2^-27: x
+                            sel(small, sub(t, u), reduced_result))));
+    }
+
     F64 bind(F64 v) { return {ops.bind(v.hi), ops.bind(v.lo)}; }
 
 private:
+    // fdlibm s_atan.c constants (bit patterns from its hex comments).
+    static constexpr uint64_t kOne = 0x3FF0000000000000ull;
+    static constexpr uint64_t kTwo = 0x4000000000000000ull;
+    static constexpr uint64_t kOneHalf3 = 0x3FF8000000000000ull;  // 1.5
+    static constexpr uint64_t kAtanHi[4] = {0x3FDDAC670561BB4Full, 0x3FE921FB54442D18ull, 0x3FEF730BD281F69Bull,
+                                            0x3FF921FB54442D18ull};
+    static constexpr uint64_t kAtanLo[4] = {0x3C7A2B7F222F65E2ull, 0x3C81A62633145C07ull, 0x3C7007887AF0CBBDull,
+                                            0x3C91A62633145C07ull};
+    static constexpr uint64_t kAT[11] = {0x3FD555555555550Dull, 0xBFC999999998EBC4ull, 0x3FC24924920083FFull,
+                                         0xBFBC71C6FE231671ull, 0x3FB745CDC54C206Eull, 0xBFB3B0F2AF749A6Dull,
+                                         0x3FB10D66A0D03D51ull, 0xBFADDE2D52DEFD9Aull, 0x3FA97B4B24760DEBull,
+                                         0xBFA2B4442C6A6C2Full, 0x3F90AD3AE322DA11ull};
+    F64 c64(uint64_t v) { return {k(uint32_t(v >> 32)), k(uint32_t(v))}; }
+
     static constexpr uint32_t kSignHi = 0x80000000u;
     static constexpr uint32_t kMagnitudeHi = 0x7FFFFFFFu;
     static constexpr uint32_t kInfinityHi = 0x7FF00000u;
