@@ -1,0 +1,693 @@
+--- a/src/x3f/x3f_utils_patched.cpp
++++ b/src/x3f/x3f_utils_patched.cpp
+@@ -43,9 +43,12 @@
+ 
+ #include "../../internal/x3f_tools.h"
+ 
+-/* CEYX X2: 3-plane parallel TRUE decode (see true_decode below). */
++/* CEYX X2 and Ceyx project patch 22: parallel TRUE decode (see
++   ceyx_true_decode_planes below). */
++#include <atomic>
+ #include <exception>
+ #include <thread>
++#include <vector>
+ 
+ /* extern */ int legacy_offset = 0;
+ /* extern */ bool_t auto_legacy_offset = 1;
+@@ -1097,6 +1100,31 @@
+   int bits;
+   uint8_t *rd;
+ } ceyx_bitwin_t;
++
++/* Fill the window from the canonical (byte, offset) position; the window is
++   dead (bits == -1) when too close to `end` to hold the offset bits. */
++static inline void ceyx_win_seed(ceyx_bitwin_t *W, uint8_t *byte, int off,
++                                 const uint8_t *end)
++{
++  W->rd = byte;
++  W->win = 0;
++  W->bits = 0;
++  while (W->bits <= 56 && W->rd < end)
++  {
++    W->win |= (uint64_t)(*W->rd) << (56 - W->bits);
++    W->bits += 8;
++    W->rd++;
++  }
++  if (W->bits >= off)
++  {
++    W->win <<= off;
++    W->bits -= off;
++  }
++  else
++  {
++    W->bits = -1; /* window dead: BS (already in sync) takes over */
++  }
++}
+ 
+ static inline int32_t ceyx_get_true_diff_win(bit_state_t *BS,
+                                              x3f_hufftree_t *HTP,
+@@ -1145,25 +1173,7 @@
+       ceyx_bs_store(BS, byte, off);
+       diff = get_true_diff(BS, HTP);
+       ceyx_bs_pos(BS, &byte, &off);
+-
+-      W->rd = byte;
+-      W->win = 0;
+-      W->bits = 0;
+-      while (W->bits <= 56 && W->rd < end)
+-      {
+-        W->win |= (uint64_t)(*W->rd) << (56 - W->bits);
+-        W->bits += 8;
+-        W->rd++;
+-      }
+-      if (W->bits >= off)
+-      {
+-        W->win <<= off;
+-        W->bits -= off;
+-      }
+-      else
+-      {
+-        W->bits = -1; /* window dead: BS (already in sync) takes over */
+-      }
++      ceyx_win_seed(W, byte, off, end);
+       return diff;
+     }
+   }
+@@ -1182,11 +1192,52 @@
+ 
+ /* TODO: write more about the compression */
+ 
++/* Plane geometry of one TRUE colour plane, shared by the serial decoder and
++   the speculative parallel decoder (Ceyx project patch 22). */
++typedef struct ceyx_true_plane_layout_s
++{
++  uint32_t rows;
++  uint32_t cols;      /* symbols per row in the stream */
++  x3f_area16_t *area; /* output area; area->columns <= cols */
++  uint16_t *dst;      /* first output slot of this plane */
++} ceyx_true_plane_layout_t;
++
++static ceyx_true_plane_layout_t ceyx_true_plane_layout(x3f_image_data_t *ID,
++                                                       int color)
++{
++  x3f_true_t *TRU = ID->tru;
++  x3f_quattro_t *Q = ID->quattro;
++  ceyx_true_plane_layout_t layout;
++
++  layout.rows = ID->rows;
++  layout.cols = ID->columns;
++  layout.area = &TRU->x3rgb16;
++  layout.dst = layout.area->data + color;
++
++  if (ID->type_format == X3F_IMAGE_RAW_QUATTRO ||
++      ID->type_format == X3F_IMAGE_RAW_SDQ ||
++      ID->type_format == X3F_IMAGE_RAW_SDQH ||
++      ID->type_format == X3F_IMAGE_RAW_SDQH2)
++  {
++    layout.rows = Q->plane[color].rows;
++    layout.cols = Q->plane[color].columns;
++
++    if (Q->quattro_layout && color == 2)
++    {
++      layout.area = &Q->top16;
++      layout.dst = layout.area->data;
++    }
++  }
++
++  if (layout.rows != layout.area->rows || layout.cols < layout.area->columns)
++    throw LIBRAW_EXCEPTION_IO_CORRUPT;
++  return layout;
++}
++
+ static void true_decode_one_color(x3f_image_data_t *ID, int color,
+                                   const ceyx_true_lut_t *ceyx_lut)
+ {
+   x3f_true_t *TRU = ID->tru;
+-  x3f_quattro_t *Q = ID->quattro;
+   uint32_t seed = TRU->seed[color]; /* TODO : Is this correct ? */
+   int row;
+ 
+@@ -1194,10 +1245,11 @@
+   bit_state_t BS;
+ 
+   int32_t row_start_acc[2][2];
+-  uint32_t rows = ID->rows;
+-  uint32_t cols = ID->columns;
+-  x3f_area16_t *area = &TRU->x3rgb16;
+-  uint16_t *dst = area->data + color;
++  const ceyx_true_plane_layout_t layout = ceyx_true_plane_layout(ID, color);
++  uint32_t rows = layout.rows;
++  uint32_t cols = layout.cols;
++  x3f_area16_t *area = layout.area;
++  uint16_t *dst = layout.dst;
+ 
+   set_bit_state(&BS, TRU->plane_address[color]);
+ 
+@@ -1216,27 +1268,6 @@
+   row_start_acc[1][0] = seed;
+   row_start_acc[1][1] = seed;
+ 
+-  if (ID->type_format == X3F_IMAGE_RAW_QUATTRO ||
+-      ID->type_format == X3F_IMAGE_RAW_SDQ ||
+-      ID->type_format == X3F_IMAGE_RAW_SDQH ||
+-      ID->type_format == X3F_IMAGE_RAW_SDQH2)
+-  {
+-    rows = Q->plane[color].rows;
+-    cols = Q->plane[color].columns;
+-
+-    if (Q->quattro_layout && color == 2)
+-    {
+-      area = &Q->top16;
+-      dst = area->data;
+-    }
+-  }
+-  else
+-  {
+-  }
+-
+-  if (rows != area->rows || cols < area->columns)
+-    throw LIBRAW_EXCEPTION_IO_CORRUPT;
+-
+   for (row = 0; row < (int)rows; row++)
+   {
+     int col;
+@@ -1265,52 +1296,480 @@
+   }
+ }
+ 
+-/* CEYX X2: the three TRUE colour planes are decoded in parallel.
+-   Each plane owns every piece of mutable state it touches: its own
+-   bit_state_t, its own row_start_acc/acc, its own bitstream
+-   (TRU->plane_address[color], disjoint 16-byte-aligned regions) and its own
+-   output slots (interleaved `color` lane of TRU->x3rgb16, or Q->top16 for the
+-   binned Quattro plane 2). The only shared state is read-only: the Huffman
+-   tree, the LUT built from it, and the image dimensions.
++/* ---- Ceyx project patch 22: speculative parallel TRUE plane decode -------
++   The serial plane decode is one Huffman symbol chain; the largest plane
++   (the Quattro top layer) bounds the whole TRUE decode. The symbol decoder is
++   a pure function of the stream bit position -> (diff, next bit position), and
++   a Huffman stream self-synchronises: a parse started at an arbitrary bit soon
++   lands on a symbol start of the true parse, and from there both parses are
++   identical. So each plane stream is cut into byte chunks and decoded as:
+ 
+-   true_decode_one_color() can throw LIBRAW_EXCEPTION_IO_CORRUPT, and an
+-   exception escaping a std::thread would call std::terminate, so each worker
+-   captures its exception and the joiner rethrows the first one - preserving
+-   the serial version's error behaviour. */
+-static void true_decode(x3f_info_t * /*I*/, x3f_directory_entry_t *DE)
+-{
+-  x3f_directory_entry_header_t *DEH = &DE->header;
+-  x3f_image_data_t *ID = &DEH->data_subsection.image_data;
+-  int color;
+-
+-  ceyx_true_lut_t lut;
+-  ceyx_build_true_lut(&ID->tru->tree, &lut);
+-
+-  std::exception_ptr errors[3] = {nullptr, nullptr, nullptr};
+-  std::thread workers[3];
+-
+-  for (color = 0; color < 3; color++)
++   A (parallel) every chunk is parsed from its first byte to the first symbol
++     start at or past its limit, keeping its diffs (16 bits), its first symbol
++     starts and its end position.
++   B (serial, per plane) the true parse enters chunk k at the previous chunk's
++     true end and is continued symbol by symbol until its position equals a
++     recorded start of chunk k; from that symbol on chunk k's diffs are the
++     true ones. A chunk that never synchronises is decoded serially here, and
++     the plane tail after the last chunk limit (kept clear of the block end so
++     a speculative parse never reads past it) is decoded serially up to the
++     plane's symbol count, exactly as the serial loop reads it. The result is
++     the plane's diff sequence as an ordered list of segments.
++   C (serial, per plane) the row-start values (columns 0 and 1, chained over
++     rows of equal parity) are summed from those diffs.
++   D (parallel) bands of rows turn the diffs into the stored samples:
++     value(c) = value(c - 2) + diff(c). One task writes every plane that
++     shares an output area for its rows, so no two threads write one row.
++   The serial loop stores `value` truncated to 16 bits and addition modulo
++   2^16 commutes with that truncation, so 16-bit diffs and sums give every
++   stored sample of the serial decoder. The diffs cost two bytes per symbol
++   until the planes are written.
++
++   Planes too small to split, a degenerate tree whose root is a leaf (a symbol
++   could consume no bit), or a plane whose stated extent leaves the block keep
++   the serial decoder. Workers capture exceptions; the caller rethrows the
++   first after every worker is joined. */
++static const int CEYX_TRUE_THREAD_LIMIT = 8;
++/* More chunks than threads balance the big and little cores of a phone. */
++static const int CEYX_TRUE_CHUNKS_PER_THREAD = 4;
++static const uint64_t CEYX_TRUE_MIN_CHUNK_BYTES = 256 * 1024;
++/* Recorded symbol starts per chunk; synchronisation takes a few symbols. */
++static const size_t CEYX_TRUE_SYNC_STARTS = 1024;
++/* Bytes before the plane end that no speculative parse starts a symbol in;
++   larger than the longest symbol (8 code bits + 255 diff bits). */
++static const uint64_t CEYX_TRUE_TAIL_BYTES = 64;
++static const uint32_t CEYX_TRUE_BAND_ROWS = 32;
++
++static int ceyx_true_thread_count()
++{
++  const unsigned hardware_threads = std::thread::hardware_concurrency();
++  int thread_count = int(hardware_threads ? hardware_threads : 1u);
++  return thread_count > CEYX_TRUE_THREAD_LIMIT ? CEYX_TRUE_THREAD_LIMIT
++                                               : thread_count;
++}
++
++/* Runs task_function(0 .. task_count - 1) on a bounded std::thread pool; the
++   calling thread takes part. */
++template <typename TaskFunction>
++static void ceyx_true_run_tasks(int task_count, TaskFunction task_function)
++{
++  int thread_count = ceyx_true_thread_count();
++  if (thread_count > task_count)
++    thread_count = task_count;
++  if (thread_count <= 1)
+   {
+-    workers[color] = std::thread([ID, color, &lut, &errors]() {
+-      try
+-      {
+-        true_decode_one_color(ID, color, &lut);
+-      }
+-      catch (...)
+-      {
+-        errors[color] = std::current_exception();
+-      }
+-    });
++    for (int task = 0; task < task_count; task++)
++      task_function(task);
++    return;
+   }
++  std::atomic<int> next_task(0);
++  std::vector<std::exception_ptr> thread_errors(size_t(thread_count), nullptr);
++  auto run_thread = [&](int thread_index) {
++    try
++    {
++      for (int task = next_task.fetch_add(1); task < task_count;
++           task = next_task.fetch_add(1))
++        task_function(task);
++    }
++    catch (...)
++    {
++      thread_errors[size_t(thread_index)] = std::current_exception();
++      next_task.store(task_count);
++    }
++  };
++  std::vector<std::thread> workers;
++  workers.reserve(size_t(thread_count - 1));
++  try
++  {
++    for (int thread_index = 1; thread_index < thread_count; thread_index++)
++      workers.emplace_back(run_thread, thread_index);
++  }
++  catch (...)
++  {
++    next_task.store(task_count);
++    for (size_t index = 0; index < workers.size(); index++)
++      workers[index].join();
++    throw;
++  }
++  run_thread(0);
++  for (size_t index = 0; index < workers.size(); index++)
++    workers[index].join();
++  for (size_t index = 0; index < thread_errors.size(); index++)
++    if (thread_errors[index])
++      std::rethrow_exception(thread_errors[index]);
++}
+ 
+-  for (color = 0; color < 3; color++)
+-    workers[color].join();
++typedef struct ceyx_true_cursor_s
++{
++  bit_state_t bit_state;
++  ceyx_bitwin_t window;
++  uint8_t *base; /* bit 0 of the plane stream */
++  const uint8_t *end;
++  x3f_hufftree_t *tree;
++  const ceyx_true_lut_t *lut;
++} ceyx_true_cursor_t;
+ 
+-  for (color = 0; color < 3; color++)
+-    if (errors[color])
+-      std::rethrow_exception(errors[color]);
++static void ceyx_true_cursor_seek(ceyx_true_cursor_t *cursor, uint64_t bit)
++{
++  uint8_t *byte = cursor->base + (bit >> 3);
++  const int offset = int(bit & 7);
++
++  ceyx_bs_store(&cursor->bit_state, byte, offset);
++  ceyx_win_seed(&cursor->window, byte, offset, cursor->end);
+ }
+ 
++static inline uint64_t ceyx_true_cursor_bit(const ceyx_true_cursor_t *cursor)
++{
++  if (cursor->window.bits >= 0)
++    return uint64_t(cursor->window.rd - cursor->base) * 8 -
++           uint64_t(cursor->window.bits);
++  uint8_t *byte;
++  int offset;
++  ceyx_bs_pos(&cursor->bit_state, &byte, &offset);
++  return uint64_t(byte - cursor->base) * 8 + uint64_t(offset);
++}
++
++static inline uint16_t ceyx_true_cursor_diff(ceyx_true_cursor_t *cursor)
++{
++  return uint16_t(ceyx_get_true_diff_win(&cursor->bit_state, cursor->tree,
++                                         cursor->lut, cursor->end,
++                                         &cursor->window));
++}
++
++typedef struct ceyx_true_chunk_s
++{
++  uint64_t begin_bit;
++  uint64_t limit_bit;
++  /* Phase A */
++  std::vector<uint64_t> starts;
++  std::vector<uint16_t> diffs;
++  uint64_t end_bit;
++  /* Phase B: true diffs before the sync symbol (or the whole chunk) */
++  std::vector<uint16_t> fix_diffs;
++} ceyx_true_chunk_t;
++
++/* `count` consecutive diffs of the plane from symbol `index` on. */
++typedef struct ceyx_true_segment_s
++{
++  uint64_t index;
++  const uint16_t *diffs;
++  uint64_t count;
++} ceyx_true_segment_t;
++
++typedef struct ceyx_true_plane_s
++{
++  ceyx_true_plane_layout_t layout;
++  uint8_t *base;
++  uint64_t byte_count;
++  uint64_t symbol_count;
++  bool parallel;
++  std::vector<ceyx_true_chunk_t> chunks;
++  std::vector<uint16_t> tail_diffs;
++  std::vector<ceyx_true_segment_t> segments;
++  std::vector<uint16_t> row_starts; /* values of columns 0 and 1 per row */
++} ceyx_true_plane_t;
++
++static size_t ceyx_true_find_segment(const ceyx_true_plane_t &plane,
++                                     uint64_t index)
++{
++  size_t low = 0;
++  size_t high = plane.segments.size();
++  while (high - low > 1)
++  {
++    const size_t middle = (low + high) / 2;
++    if (plane.segments[middle].index <= index)
++      low = middle;
++    else
++      high = middle;
++  }
++  return low;
++}
++
++static uint16_t ceyx_true_diff_at(const ceyx_true_plane_t &plane,
++                                  uint64_t index)
++{
++  const ceyx_true_segment_t &segment =
++      plane.segments[ceyx_true_find_segment(plane, index)];
++  return segment.diffs[index - segment.index];
++}
++
++/* Phase B for one plane: the ordered segment list of its diff sequence. */
++static void ceyx_true_splice_plane(ceyx_true_plane_t &plane,
++                                   ceyx_true_cursor_t cursor)
++{
++  const uint64_t symbol_count = plane.symbol_count;
++  std::vector<ceyx_true_segment_t> &segments = plane.segments;
++  uint64_t index = 0;
++  uint64_t bit = 0;
++
++  for (size_t k = 0; k < plane.chunks.size() && index < symbol_count; k++)
++  {
++    ceyx_true_chunk_t &chunk = plane.chunks[k];
++    size_t start = 0;
++    bool synchronised = k == 0; /* chunk 0 starts on the true parse */
++
++    if (!synchronised)
++    {
++      ceyx_true_cursor_seek(&cursor, bit);
++      while (bit < chunk.limit_bit && index + chunk.fix_diffs.size() < symbol_count)
++      {
++        while (start < chunk.starts.size() && chunk.starts[start] < bit)
++          start++;
++        if (start < chunk.starts.size() && chunk.starts[start] == bit)
++        {
++          synchronised = true;
++          break;
++        }
++        chunk.fix_diffs.push_back(ceyx_true_cursor_diff(&cursor));
++        bit = ceyx_true_cursor_bit(&cursor);
++      }
++      if (!chunk.fix_diffs.empty())
++      {
++        ceyx_true_segment_t segment = {index, chunk.fix_diffs.data(),
++                                       uint64_t(chunk.fix_diffs.size())};
++        segments.push_back(segment);
++        index += segment.count;
++      }
++    }
++    if (synchronised && index < symbol_count)
++    {
++      uint64_t count = uint64_t(chunk.diffs.size()) - start;
++      if (count > symbol_count - index)
++        count = symbol_count - index;
++      ceyx_true_segment_t segment = {index, chunk.diffs.data() + start, count};
++      segments.push_back(segment);
++      index += count;
++      bit = chunk.end_bit;
++    }
++  }
++
++  if (index < symbol_count)
++  {
++    ceyx_true_cursor_seek(&cursor, bit);
++    plane.tail_diffs.reserve(size_t(symbol_count - index));
++    while (index + plane.tail_diffs.size() < symbol_count)
++      plane.tail_diffs.push_back(ceyx_true_cursor_diff(&cursor));
++    ceyx_true_segment_t segment = {index, plane.tail_diffs.data(),
++                                   uint64_t(plane.tail_diffs.size())};
++    segments.push_back(segment);
++  }
++}
++
++/* Phase D for one row of one plane. */
++static void ceyx_true_write_row(const ceyx_true_plane_t &plane, uint32_t row)
++{
++  const ceyx_true_plane_layout_t &layout = plane.layout;
++  const uint32_t stored_columns = layout.area->columns;
++  const uint32_t channels = layout.area->channels;
++  uint16_t *slot = layout.dst + uint64_t(row) * stored_columns * channels;
++  uint16_t acc[2];
++  uint32_t col;
++
++  for (col = 0; col < 2 && col < stored_columns; col++)
++  {
++    acc[col] = plane.row_starts[size_t(row) * 2 + col];
++    slot[col * channels] = acc[col];
++  }
++  if (col < 2)
++    return;
++
++  uint64_t index = uint64_t(row) * layout.cols + 2;
++  size_t segment_index = ceyx_true_find_segment(plane, index);
++  while (col < stored_columns)
++  {
++    const ceyx_true_segment_t &segment = plane.segments[segment_index++];
++    const uint64_t offset = index - segment.index;
++    uint64_t run = segment.count - offset;
++    if (run > stored_columns - col)
++      run = stored_columns - col;
++    const uint16_t *diffs = segment.diffs + offset;
++    for (uint64_t n = 0; n < run; n++, col++)
++    {
++      const uint16_t value = uint16_t(acc[col & 1] + diffs[n]);
++      acc[col & 1] = value;
++      slot[col * channels] = value;
++    }
++    index += run;
++  }
++}
++
++static void ceyx_true_decode_planes(x3f_image_data_t *ID,
++                                    const ceyx_true_lut_t *lut)
++{
++  x3f_true_t *TRU = ID->tru;
++  const uint8_t *data_begin = (const uint8_t *)ID->data;
++  const uint8_t *data_end = data_begin + ID->data_size;
++  const x3f_huffnode_t *root = &TRU->tree.nodes[0];
++  const bool root_is_leaf = root->branch[0] == NULL && root->branch[1] == NULL;
++  ceyx_true_plane_t planes[TRUE_PLANES];
++  std::vector<int> serial_colors;
++  uint64_t parallel_bytes = 0;
++  int color;
++
++  for (color = 0; color < TRUE_PLANES; color++)
++  {
++    ceyx_true_plane_t &plane = planes[color];
++
++    plane.layout = ceyx_true_plane_layout(ID, color);
++    plane.base = TRU->plane_address[color];
++    plane.byte_count = TRU->plane_size.element[color];
++    plane.symbol_count = uint64_t(plane.layout.rows) * plane.layout.cols;
++    plane.parallel = !root_is_leaf && plane.symbol_count > 0 &&
++                     plane.byte_count >= 2 * CEYX_TRUE_MIN_CHUNK_BYTES &&
++                     plane.base >= data_begin && plane.base <= data_end &&
++                     plane.byte_count <= uint64_t(data_end - plane.base);
++    if (plane.parallel)
++      parallel_bytes += plane.byte_count;
++    else
++      serial_colors.push_back(color);
++  }
++
++  /* Phase A tasks: whole serial planes first, then every chunk. */
++  struct chunk_task_t
++  {
++    int color;
++    size_t chunk;
++  };
++  std::vector<chunk_task_t> chunk_tasks;
++  const int chunk_target =
++      ceyx_true_thread_count() * CEYX_TRUE_CHUNKS_PER_THREAD;
++  for (color = 0; color < TRUE_PLANES; color++)
++  {
++    ceyx_true_plane_t &plane = planes[color];
++    if (!plane.parallel)
++      continue;
++    uint64_t chunk_count =
++        (uint64_t(chunk_target) * plane.byte_count + parallel_bytes / 2) /
++        parallel_bytes;
++    if (chunk_count > plane.byte_count / CEYX_TRUE_MIN_CHUNK_BYTES)
++      chunk_count = plane.byte_count / CEYX_TRUE_MIN_CHUNK_BYTES;
++    if (chunk_count < 1)
++      chunk_count = 1;
++    plane.chunks.resize(size_t(chunk_count));
++    for (uint64_t k = 0; k < chunk_count; k++)
++    {
++      ceyx_true_chunk_t &chunk = plane.chunks[size_t(k)];
++      chunk.begin_bit = plane.byte_count * k / chunk_count * 8;
++      chunk.limit_bit =
++          k + 1 < chunk_count
++              ? plane.byte_count * (k + 1) / chunk_count * 8
++              : (plane.byte_count - CEYX_TRUE_TAIL_BYTES) * 8;
++      chunk.end_bit = chunk.begin_bit;
++      chunk_task_t task = {color, size_t(k)};
++      chunk_tasks.push_back(task);
++    }
++  }
++
++  auto make_cursor = [&](const ceyx_true_plane_t &plane) {
++    ceyx_true_cursor_t cursor;
++    cursor.base = plane.base;
++    cursor.end = data_end;
++    cursor.tree = &TRU->tree;
++    cursor.lut = lut;
++    return cursor;
++  };
++
++  /* Phase A: speculative chunk parses; serial planes decode whole. */
++  const int serial_count = int(serial_colors.size());
++  ceyx_true_run_tasks(serial_count + int(chunk_tasks.size()), [&](int task) {
++    if (task < serial_count)
++    {
++      true_decode_one_color(ID, serial_colors[size_t(task)], lut);
++      return;
++    }
++    const chunk_task_t &chunk_task = chunk_tasks[size_t(task - serial_count)];
++    ceyx_true_plane_t &plane = planes[chunk_task.color];
++    ceyx_true_chunk_t &chunk = plane.chunks[chunk_task.chunk];
++    ceyx_true_cursor_t cursor = make_cursor(plane);
++    const uint64_t chunk_bytes = (chunk.limit_bit - chunk.begin_bit) / 8;
++    uint64_t bit = chunk.begin_bit;
++
++    ceyx_true_cursor_seek(&cursor, bit);
++    chunk.starts.reserve(CEYX_TRUE_SYNC_STARTS);
++    chunk.diffs.reserve(size_t(chunk_bytes + chunk_bytes / 8));
++    while (bit < chunk.limit_bit)
++    {
++      if (chunk.diffs.size() < CEYX_TRUE_SYNC_STARTS)
++        chunk.starts.push_back(bit);
++      chunk.diffs.push_back(ceyx_true_cursor_diff(&cursor));
++      bit = ceyx_true_cursor_bit(&cursor);
++    }
++    chunk.end_bit = bit;
++  });
++
++  /* Phases B and C: splice each plane, then its row-start values. */
++  for (color = 0; color < TRUE_PLANES; color++)
++  {
++    ceyx_true_plane_t &plane = planes[color];
++    if (!plane.parallel)
++      continue;
++    const ceyx_true_plane_layout_t &layout = plane.layout;
++    const uint16_t seed = uint16_t(TRU->seed[color]);
++    uint16_t row_start_acc[2][2] = {{seed, seed}, {seed, seed}};
++
++    ceyx_true_splice_plane(plane, make_cursor(plane));
++    plane.row_starts.assign(size_t(layout.rows) * 2, 0);
++    for (uint32_t row = 0; row < layout.rows; row++)
++      for (uint32_t col = 0; col < 2 && col < layout.cols; col++)
++      {
++        const uint16_t value = uint16_t(
++            row_start_acc[row & 1][col] +
++            ceyx_true_diff_at(plane, uint64_t(row) * layout.cols + col));
++        row_start_acc[row & 1][col] = value;
++        plane.row_starts[size_t(row) * 2 + col] = value;
++      }
++  }
++
++  /* Phase D: bands of rows per output area, every plane of that area. */
++  struct row_band_t
++  {
++    x3f_area16_t *area;
++    uint32_t row_begin;
++    uint32_t row_end;
++  };
++  std::vector<row_band_t> bands;
++  for (color = 0; color < TRUE_PLANES; color++)
++  {
++    const ceyx_true_plane_t &plane = planes[color];
++    bool area_seen = false;
++    if (!plane.parallel)
++      continue;
++    for (int other = 0; other < color; other++)
++      if (planes[other].parallel && planes[other].layout.area == plane.layout.area)
++        area_seen = true;
++    if (area_seen)
++      continue;
++    for (uint32_t row = 0; row < plane.layout.rows; row += CEYX_TRUE_BAND_ROWS)
++    {
++      row_band_t band;
++      band.area = plane.layout.area;
++      band.row_begin = row;
++      band.row_end = plane.layout.rows - row < CEYX_TRUE_BAND_ROWS
++                         ? plane.layout.rows
++                         : row + CEYX_TRUE_BAND_ROWS;
++      bands.push_back(band);
++    }
++  }
++  ceyx_true_run_tasks(int(bands.size()), [&](int task) {
++    const row_band_t &band = bands[size_t(task)];
++    for (uint32_t row = band.row_begin; row < band.row_end; row++)
++      for (int plane_color = 0; plane_color < TRUE_PLANES; plane_color++)
++        if (planes[plane_color].parallel &&
++            planes[plane_color].layout.area == band.area)
++          ceyx_true_write_row(planes[plane_color], row);
++  });
++}
++
++static void true_decode(x3f_info_t * /*I*/, x3f_directory_entry_t *DE)
++{
++  x3f_directory_entry_header_t *DEH = &DE->header;
++  x3f_image_data_t *ID = &DEH->data_subsection.image_data;
++
++  ceyx_true_lut_t lut;
++  ceyx_build_true_lut(&ID->tru->tree, &lut);
++  ceyx_true_decode_planes(ID, &lut);
++}
++
+ /* Decode use the huffman tree */
+ 
+ static int32_t get_huffman_diff(bit_state_t *BS, x3f_hufftree_t *HTP)

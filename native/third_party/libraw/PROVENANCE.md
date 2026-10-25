@@ -163,6 +163,7 @@ gate patch exists.
 | 19.x3f-quattro-row-bands.patch | e93c2d3c463117123b41b84ed6daa72f1021491d2ab26d2e92e14b51bc734a79 |
 | 20.nikon-he-team-ceiling.patch | bffd209153a09a8b8c4dd8b9b3f89b5acb2103d13992f86a1b200a7bdf236379 |
 | 21.fuji-bytewise-bit-reader.patch | 5733d3e44af82de5f37759de76a04c037e405b3e103ad0a5a7ddd6fd26f0d2ab |
+| 22.x3f-true-speculative-parallel.patch | 9ce120b62bb46fab5c241d8e4cd00b79a115c0aaff959d32becc4fdc717b1047 |
 
 Patches 20 and 21 cut decode CPU under load; neither changes a decoded
 pixel (raw-plane FNV-1a of every corpus file, including three X-T5 RAFs and
@@ -180,6 +181,17 @@ both Nikon HE samples, identical before and after).
   results are unchanged (bitDiff checked exhaustively against the loop over
   value2 0..2048, value1 0..2^21). Single-thread fuji_xt5.raf decode:
   1047 ms -> 814 ms.
+
+Patch 22 (`src/x3f/x3f_utils_patched.cpp`) decodes each Foveon TRUE plane
+stream in parallel byte chunks. Every chunk is parsed speculatively from its
+first byte; the true parse is then continued into each chunk until it lands on
+one of the chunk's recorded symbol starts (Huffman self-synchronisation, a few
+symbols in practice), and from there the chunk's diffs are the serial
+decoder's. Rows are then summed in parallel in 16-bit arithmetic, which equals
+the serial loop's truncated store. Planes that are too small, a tree whose
+root is a leaf, or a plane extent outside the block keep the serial decoder.
+Decoded output is byte-identical (both Quattro corpus files hash the same
+before and after on Mac and on the Mali phone).
 
 R4 item 2 (2026-09-05): `src/metadata/normalize_model.cpp:406` declared a
 function-local `static const char *orig;` inside `LibRaw::GetNormalizedModel()`
