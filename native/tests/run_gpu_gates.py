@@ -69,7 +69,14 @@ declares a skip (in `all` it is left out).
                 declared a skip, else 0.
 
 The children are this same script with --worker, so the library is loaded in
-the process whose allocations are measured.
+the process whose allocations are measured. Each child times its own checks
+(check_time.py `[CHECK TIME] GpuGates worker <mode> <check>` lines, forwarded by
+the parent): "library load", "gpu init" (GPU device creation + floor read), one
+"decode <file>" per decode (the burst repeats each), one
+"transfer <file> rgba8|yuv420" per counted transfer, and "idle shrink"; the
+parent adds "process overhead" = the child's wall time minus those units. The
+forced-discrete child's names end in " forced-discrete". The phone driver
+(gpu_gate_device_driver.cpp) prints the same names.
 """
 import argparse
 import ctypes
@@ -79,8 +86,9 @@ import os
 import platform
 import subprocess
 import sys
+import time
 
-from check_time import timed
+from check_time import emit, timed
 
 SKIP_RC = 77
 ENV_NAME = "CEYX_GPU_MEMORY_MODEL"
@@ -207,44 +215,60 @@ def device_allocated_bytes(lib):
     return value.value if lib.ceyx_debug_gpu_device_allocated_bytes(ctypes.byref(value)) == 0 else None
 
 
-def transfer_decodes(lib, files):
+def unit_name(mode, check):
+    """[CHECK TIME] name of one unit of a child (the phone driver prints the same names); the
+    forced-discrete child appends its label."""
+    label = " forced-discrete" if os.environ.get(ENV_NAME) == "discrete" else ""
+    return f"worker {mode} {check}{label}"
+
+
+def transfer_decodes(lib, files, mode):
     """Per file, rgba8 then yuv420: a warm-up decode (not counted), counter reset, the counted decode."""
     out = {}
     for f in files:
-        (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f, False))
-        (yuv_rc, yuv_px, yuv_bytes), yuv_counters = counted_transfer(lib, lambda: decode_file_yuv420(lib, f))
+        name = os.path.basename(f)
+        with timed("GpuGates", unit_name(mode, f"transfer {name} rgba8")):
+            (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f, False))
+        with timed("GpuGates", unit_name(mode, f"transfer {name} yuv420")):
+            (yuv_rc, yuv_px, yuv_bytes), yuv_counters = counted_transfer(lib, lambda: decode_file_yuv420(lib, f))
         out[f] = {"rc": rc, "px": width * height, "bytes": counters,
                   "yuv420": {"rc": yuv_rc, "px": yuv_px, "yuv_bytes": yuv_bytes, "bytes": yuv_counters}}
     return out
 
 
 def worker(args):
-    lib = load_library(library_path(args.build_dir))
+    mode = args.mode
+    with timed("GpuGates", unit_name(mode, "library load")):
+        lib = load_library(library_path(args.build_dir))
+    with timed("GpuGates", unit_name(mode, "gpu init")):
+        floor = device_allocated_bytes(lib)  # creates the GPU device
     files = [os.path.join(ROOT, f) for f in args.corpus]
     out = {"files": {}}
-    if args.mode == "hash":
+    if mode == "hash":
         for f in files:
-            rc, digest, _w, _h = decode_file(lib, f, True)
+            with timed("GpuGates", unit_name(mode, f"decode {os.path.basename(f)}")):
+                rc, digest, _w, _h = decode_file(lib, f, True)
             out["files"][f] = {"rc": rc, "sha256": digest}
-    elif args.mode == "transfer":
-        out["files"] = transfer_decodes(lib, files)
+    elif mode == "transfer":
+        out["files"] = transfer_decodes(lib, files, mode)
     else:  # memory, or all = memory with the hashes and the transfer decodes folded in
-        floor = device_allocated_bytes(lib)
         if floor is None:
             out["unavailable"] = f"ceyx_debug_gpu_device_allocated_bytes answered -1 on {platform.system()}"
         out["floor_bytes"] = floor
         # bit-exact reads the first-pass digests, and only where it compares two children.
-        compared = args.mode == "all" and len(forced_modes(args.system)) > 1
+        compared = mode == "all" and len(forced_modes(args.system)) > 1
         for repeat in range(args.repeats):
             for f in files:
-                rc, digest, _w, _h = decode_file(lib, f, compared and repeat == 0)
+                with timed("GpuGates", unit_name(mode, f"decode {os.path.basename(f)}")):
+                    rc, digest, _w, _h = decode_file(lib, f, compared and repeat == 0)
                 entry = out["files"].setdefault(f, {"rc": rc, "sha256": digest})
                 entry["rc"] = entry["rc"] or rc
-        if args.mode == "all":
-            out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_ROUTES.values()])
+        if mode == "all":
+            out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_ROUTES.values()], mode)
         out["after_decode_bytes"] = device_allocated_bytes(lib)
-        out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0)
-        out["after_idle_bytes"] = device_allocated_bytes(lib)
+        with timed("GpuGates", unit_name(mode, "idle shrink")):
+            out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0)
+            out["after_idle_bytes"] = device_allocated_bytes(lib)
     print("WORKER_JSON=" + json.dumps(out), flush=True)
     lib.ceyx_native_release_gpu()
     return 0
@@ -257,13 +281,19 @@ def run_child(args, mode, forced):
         env[ENV_NAME] = "discrete"
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", "--mode", mode,
            "--repeats", str(args.repeats), "--build-dir", args.build_dir, "--corpus", *args.corpus]
-    with timed("GpuGates", f"worker mode={mode} forced={forced}"):
-        proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    payload = None
+    started = time.monotonic()
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    whole = time.monotonic() - started
+    payload, units = None, 0.0
     for line in proc.stdout.splitlines():
         if line.startswith("WORKER_JSON="):
             payload = json.loads(line[len("WORKER_JSON="):])
+        elif line.startswith("[CHECK TIME] "):  # the child times each of its checks
+            print(line, flush=True)
+            units += float(line.rsplit("seconds=", 1)[1])
+    label = " forced-discrete" if forced else ""
+    emit("GpuGates", f"worker {mode} process overhead{label}", whole - units)
     return proc.returncode, payload, proc.stderr
 
 
