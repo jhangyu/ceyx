@@ -608,7 +608,8 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
     if (!use_fused_bayer_render &&
         raw_bayer_demosaic(src_buf, red_x, red_y, black_buf,
-                           computeInvRange(input), stage3) != 0) {
+                           computeInvRange(input), static_cast<int32_t>(w),
+                           static_cast<int32_t>(h), stage3) != 0) {
         return kRawErrKernelFailed;
     }
 
@@ -860,7 +861,8 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     Halide::Runtime::Buffer<const uint16_t>& src_buf = source.kernel_source();
     if (!use_fused_xtrans_render &&
         raw_xtrans_demosaic(src_buf, cfa_buf, black_buf,
-                            computeInvRange(input), stage3) != 0) {
+                            computeInvRange(input), static_cast<int32_t>(w),
+                            static_cast<int32_t>(h), stage3) != 0) {
         return kRawErrKernelFailed;
     }
 

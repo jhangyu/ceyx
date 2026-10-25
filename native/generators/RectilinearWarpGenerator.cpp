@@ -55,9 +55,12 @@ public:
 
         warp_terms = coords.per_pixel;
 
-        // Clamped integer view of src for bicubic sampling.
-        src_clamped(x, y, c) = cast<int32_t>(src(clamp(x, 0, src.dim(0).extent() - 1),
-                                               clamp(y, 0, src.dim(1).extent() - 1),
+        // Clamped integer view of src for bicubic sampling. Clamps to the
+        // bounds of the buffer passed in: the host passes either the whole
+        // frame or a row band that contains every tap of the output tile and
+        // reaches the frame edge wherever a tap does, so the clamp is exact.
+        src_clamped(x, y, c) = cast<int32_t>(src(clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1),
+                                               clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1),
                                                clamp(c, 0, src.dim(2).extent() - 1)));
 
         // Bicubic 4×4 interpolation (shared with DngDemosaicWarp).

@@ -141,7 +141,8 @@ int raw_bayer_demosaic_aot(const uint16_t* src, uint32_t width, uint32_t height,
     dst_buf.set_host_dirty(false);
 
     const int rc = raw_bayer_demosaic(src_buf, red_x, red_y, black_buf,
-                                      inv_range, dst_buf);
+                                      inv_range, static_cast<int32_t>(width),
+                                      static_cast<int32_t>(height), dst_buf);
     if (rc != 0) return 0;
     if (dst_buf.copy_to_host() != 0) return 0;
     return 1;
@@ -243,7 +244,9 @@ int raw_xtrans_demosaic_aot(const uint16_t* src, uint32_t width, uint32_t height
     black_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
 
-    if (raw_xtrans_demosaic(src_buf, cfa_buf, black_buf, inv_range, dst_buf) != 0) {
+    if (raw_xtrans_demosaic(src_buf, cfa_buf, black_buf, inv_range,
+                            static_cast<int32_t>(width), static_cast<int32_t>(height),
+                            dst_buf) != 0) {
         return 0;
     }
     if (dst_buf.copy_to_host() != 0) return 0;

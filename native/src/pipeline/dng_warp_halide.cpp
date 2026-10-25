@@ -500,6 +500,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         result = dng_demosaic_bilinear(const_cast<halide_buffer_t*>(source),
                                        normalizeCfaPhase(red_x),
                                        normalizeCfaPhase(red_y),
+                                       width, height,
                                        handle->dst_buf.raw_buffer());
     } else {
         const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
@@ -529,6 +530,8 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                    static_cast<int32_t>(handle->tile_grid->tile_height),
                                    normalizeCfaPhase(red_x),
                                    normalizeCfaPhase(red_y),
+                                   width, height,
+                                   0, width - 1, 0, height - 1,
                                    handle->dst_buf.raw_buffer());
     }
     if (result != 0) {

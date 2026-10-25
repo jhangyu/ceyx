@@ -11,6 +11,10 @@ public:
     // AOT kernel is compiled once but CFAPattern varies per DNG file.
     Input<int32_t> red_x{"red_x"};
     Input<int32_t> red_y{"red_y"};
+    // Full mosaic extent: the host may pass a row/column crop of the mosaic
+    // (segmented dispatch), so the CFA edge wrap must not use the crop extent.
+    Input<int32_t> mosaic_width{"mosaic_width"};
+    Input<int32_t> mosaic_height{"mosaic_height"};
     Output<Buffer<uint16_t>> dst{"dst", 3}; // x, y, RGB channel
 
     void generate() {
@@ -21,8 +25,8 @@ public:
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
 
-        Expr width = src.dim(0).extent();
-        Expr height = src.dim(1).extent();
+        Expr width = mosaic_width;
+        Expr height = mosaic_height;
 
         auto sample = [&](Expr sx, Expr sy) {
             Expr mx = map_repeat_coord(sx, width);

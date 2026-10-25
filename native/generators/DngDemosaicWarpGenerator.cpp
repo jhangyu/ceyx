@@ -26,10 +26,21 @@ public:
     // AOT kernel is compiled once but CFAPattern varies per DNG file.
     Input<int32_t> red_x{"red_x"};
     Input<int32_t> red_y{"red_y"};
+    // Full mosaic extent: the host may pass a row/column crop of the mosaic
+    // (segmented dispatch), so the CFA edge wrap must not use the crop extent.
+    Input<int32_t> mosaic_width{"mosaic_width"};
+    Input<int32_t> mosaic_height{"mosaic_height"};
+    // Inclusive bounds of the region of the demosaiced frame the bicubic taps
+    // of this output tile read (whole frame for an unsegmented dispatch).
+    Input<int32_t> tap_x_min{"tap_x_min"};
+    Input<int32_t> tap_x_max{"tap_x_max"};
+    Input<int32_t> tap_y_min{"tap_y_min"};
+    Input<int32_t> tap_y_max{"tap_y_max"};
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
 
     Func demosaic{"demosaic"};
+    Func demosaic_local{"demosaic_local"};
     Func rgb_clamped{"rgb_clamped"};
     std::vector<Func> warp_terms;  // per-pixel warp terms (compute_warp_polynomial)
 
@@ -42,8 +53,8 @@ public:
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
 
-        Expr width = src.dim(0).extent();
-        Expr height = src.dim(1).extent();
+        Expr width = mosaic_width;
+        Expr height = mosaic_height;
 
         // Bilinear demosaic (shared with DngDemosaicGenerator).
         auto cfa_sample = [&](Expr sx, Expr sy) {
@@ -52,6 +63,11 @@ public:
             return src(mx, my);
         };
         demosaic(x, y, c) = build_demosaic_expr(x, y, c, cfa_sample, red_x, red_y);
+        // Local-origin view of the tap region: the materialized frame covers
+        // only [tap_x_min, tap_x_max] x [tap_y_min, tap_y_max] and its
+        // allocation min stays literal 0 (see the W6 H6 note in schedule()).
+        // CFA parity still uses absolute coordinates.
+        demosaic_local(x, y, c) = demosaic(x + tap_x_min, y + tap_y_min, c);
 
         // Warp polynomial distortion (shared with RectilinearWarp).
         const WarpCoords coords = compute_warp_polynomial(
@@ -68,9 +84,9 @@ public:
         warp_terms = coords.per_pixel;
 
         // Clamped integer view of demosaic output for bicubic sampling.
-        rgb_clamped(x, y, c) = cast<int32_t>(demosaic(clamp(x, 0, src.dim(0).extent() - 1),
-                                                    clamp(y, 0, src.dim(1).extent() - 1),
-                                                    clamp(c, 0, 2)));
+        rgb_clamped(x, y, c) = cast<int32_t>(demosaic_local(clamp(x, tap_x_min, tap_x_max) - tap_x_min,
+                                                          clamp(y, tap_y_min, tap_y_max) - tap_y_min,
+                                                          clamp(c, 0, 2)));
 
         // Bicubic 4×4 interpolation (shared with RectilinearWarp).
         Expr value = build_warp_bicubic_expr(
@@ -99,7 +115,7 @@ public:
             // W6 X1a/X3a confirmed the buffer-head mechanism; this restores Android
             // Vulkan to 102.72 dB, bit-exact with macOS Metal on both platforms.
             Var dxo("dxo"), dyo("dyo"), dxi("dxi"), dyi("dyi");
-            demosaic.compute_root()
+            demosaic_local.compute_root()
                     .bound(c, 0, 3)
                     .reorder(c, x, y)
                     .align_bounds(x, 8, 0)
