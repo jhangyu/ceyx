@@ -31,6 +31,7 @@
 
 #include "ceyx_ffi_export.h"
 #include "heap_page_return.h"
+#include "gpu_host_memory.h"
 
 // ---------------------------------------------------------------------------
 // rgb_to_rgba_neon is RETIRED. pipeline.rgba_ptr is
@@ -441,6 +442,9 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor,
   size_t discarded = 0;
   if (idle_slots != nullptr && idle_slot_bytes != nullptr) {
     for (int32_t i = 0; i < idle_slot_count; ++i) {
+      // Discarded contents are undefined on some OSes (DiscardVirtualMemory),
+      // so the slot no longer holds known-zero yuv420 gaps.
+      ceyx::gpu_host_memory_set_zero_gap_layout(idle_slots[i], 0);
       discarded += ceyx::discard_idle_pages(idle_slots[i],
                                             static_cast<size_t>(idle_slot_bytes[i]));
     }

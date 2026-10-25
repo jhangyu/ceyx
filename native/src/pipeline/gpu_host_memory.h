@@ -18,7 +18,7 @@
 //   Vulkan — a VkBuffer bound to HOST_VISIBLE memory (HOST_CACHED preferred),
 //            mapped for the lifetime of the allocation.
 // The memory is CPU cached wherever the device allows; the GPU/CPU handoffs
-// go through gpu_host_memory_flush_host_writes / _invalidate_host_cache
+// go through gpu_host_memory_invalidate_host_cache (slots are GPU-write-only)
 // (HOST MEMORY MODEL, raw_persistent_device_arena.h).
 //
 // Thread safety: every function may be called from any thread.
@@ -52,12 +52,29 @@ void gpu_host_memory_free(void *host);
 bool gpu_host_memory_find(const void *address, size_t bytes, GpuHostAllocation *out,
                           size_t *offset_out);
 
+// true when any byte of [address, address+bytes) lies in a live allocation
+// with a device buffer: a GPU-visible pool slot. Pool slots are GPU-write-only
+// (no CPU code writes one, so the CPU cache never holds a dirty line over the
+// GPU's output and no flush precedes GPU writes); every native entry that
+// CPU-writes caller memory refuses such a destination through this check.
+bool gpu_host_memory_overlaps_gpu_slot(const void *address, size_t bytes);
+
+// The yuv420 layout whose alignment gaps are known to be zero in the slot that
+// starts at `host` (0 = none; also for memory that is not a slot). Exact
+// because slots are GPU-write-only: only a decode changes a slot's bytes, and
+// the Stage4 destination records and clears this around every decode; the idle
+// page discard clears it too (discarded contents are undefined on some OSes).
+// The value is a caller-chosen nonzero key for the layout.
+uint64_t gpu_host_memory_zero_gap_layout(const void *host);
+void gpu_host_memory_set_zero_gap_layout(const void *host, uint64_t layout);
+
 // Host cache handoffs over [address, address+bytes) of a live allocation:
-// flush after CPU writes, before GPU work reads or writes the range (a dirty
-// CPU cache line written back later would overwrite GPU results); invalidate
-// after GPU writes have retired, before the CPU reads. 0 on success, also for
-// memory with no device buffer (no GPU touches it); else the backend's error
-// code.
+// invalidate after GPU writes have retired, before the CPU reads. Flush makes
+// CPU writes visible to the device; no production path calls it, because
+// pool slots are GPU-write-only (gpu_host_memory_overlaps_gpu_slot). Only
+// test probes that poison a slot to emulate stale memory use it. 0 on
+// success, also for memory with no device buffer (no GPU touches it); else
+// the backend's error code.
 int gpu_host_memory_flush_host_writes(const void *address, size_t bytes);
 int gpu_host_memory_invalidate_host_cache(const void *address, size_t bytes);
 

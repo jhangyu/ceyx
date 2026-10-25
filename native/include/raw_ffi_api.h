@@ -527,7 +527,8 @@ DngResult *ceyx_decode_into_buffer_oriented_format(
  * w*h*4 interleaved RGBA8 with alpha 255. Conversion follows the
  * oracle in ceyx_yuv420_oracle.h: full-range BT.601, 2x2 box-average chroma.
  * Returns 0, or kCeyxErrDstTooSmall when dst_capacity < w*h*4, or -1 for a
- * null pointer or a non-positive extent. */
+ * null pointer, a non-positive extent, or a `dst` inside a GPU-visible pool
+ * slot (pool slots are GPU-write-only; give the converter host memory). */
 int32_t ceyx_yuv420_to_rgba8(const uint8_t *src, size_t src_capacity,
                              uint8_t *dst, size_t dst_capacity, int32_t width,
                              int32_t height);

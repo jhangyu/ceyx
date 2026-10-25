@@ -898,6 +898,13 @@ extern "C" int dngRenderStage4KernelFailureInjectionIsArmed() {
 // binding offset, so the planes are written in place. The device block has
 // the same layout, so the discrete copy is one copy of the whole block.
 //
+// Pool slots are GPU-write-only: every byte of the frame, the yuv420 gaps
+// included, is written by GPU work, and no CPU code writes a slot (the
+// converter refuses one, ceyx_yuv420_to_rgba8). So the CPU cache never holds a
+// dirty line over a slot, and the only host-cache handoff is the invalidate
+// after the GPU work retires (vkInvalidateMappedMemoryRanges: contents are
+// undefined only for host-WRITTEN ranges invalidated without a flush).
+//
 // GPU work against a slot retires before the slot is released: after a
 // kernel failure the Metal command buffer may already be committed and still
 // writing the slot, and the caller may reuse the slot as soon as the decode
@@ -950,14 +957,20 @@ class Stage4Destination {
             return;
         }
         slot_is_bound_ = true;
-        // Earlier CPU writes to the slot (another route, the yuv420 gap fill)
-        // must not reach memory after the GPU writes it.
-        if (ceyx::gpu_host_memory_flush_host_writes(slot, byte_count_) != 0) return;
+        // No flush before the GPU writes: pool slots are GPU-write-only (the
+        // CPU never writes one), so the CPU cache holds no dirty line over
+        // the slot that a later write-back could lay over the GPU's output.
         if (!ceyx::gpu_capability_record().unified_memory &&
             !bind_device_output(arena, width, height)) {
             return;
         }
-        ready_ = !yuv420_ || crop_planes(width, height);
+        if (!yuv420_) {
+            // rgba8 writes over the bytes a yuv420 layout keeps as gaps.
+            if (temporary_.host == nullptr) ceyx::gpu_host_memory_set_zero_gap_layout(slot, 0);
+            ready_ = true;
+            return;
+        }
+        ready_ = crop_planes(width, height) && zero_plane_gaps(slot, width, height);
     }
 
     ~Stage4Destination() {
@@ -1044,17 +1057,6 @@ class Stage4Destination {
         for (Buffer<uint8_t>& plane : planes_) {
             plane.raw_buffer()->set_device_dirty(false);
         }
-        if (yuv420_) {
-            // The kernels never write the alignment gaps; zero them so the
-            // whole destination is deterministic (raw_ffi_api.h).
-            uint8_t* const frame = slot_view_.raw_buffer()->host;
-            for (int index = 0; index < 3; ++index) {
-                const int64_t end = layout_.offset[index] +
-                                    static_cast<int64_t>(layout_.width[index]) * layout_.height[index];
-                const int64_t next = index < 2 ? layout_.offset[index + 1] : layout_.byte_count;
-                std::memset(frame + end, 0, static_cast<size_t>(next - end));
-            }
-        }
         if (temporary_.host != nullptr) {
             std::memcpy(caller_, temporary_.host, byte_count_);
             ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kCpuCopy, byte_count_);
@@ -1109,6 +1111,63 @@ class Stage4Destination {
 
     static void report_cleanup_rc(const char* step, int rc) {
         if (rc != 0) fprintf(stderr, "[Stage4] destination cleanup: %s failed rc=%d (expected 0)\n", step, rc);
+    }
+
+    // The kernels never write the alignment gaps after each plane, and the
+    // contract says they read as zero (raw_ffi_api.h). The GPU writes them:
+    // one device copy per gap from a zeroed device buffer into the block
+    // (the slot, or the device output whose copy carries them into the slot),
+    // before the kernels run. A CPU write here would leave dirty cache lines
+    // over the slot (pool slots are GPU-write-only). Each gap starts 4-byte
+    // aligned (Metal's blit-copy rule; the gap end is 256-aligned already);
+    // the few plane bytes that rounding covers are written by the kernels
+    // afterwards.
+    //
+    // A pool slot that the kernels write in place remembers the layout whose
+    // gaps it holds as zero (gpu_host_memory_zero_gap_layout): the kernels
+    // never write the gaps, so a reused slot with the same layout skips the
+    // fill. The record is cleared first and set only after the fill, so a
+    // failed fill leaves no claim behind. Other destinations (the discrete
+    // device output, whose copy carries the gaps into the slot, and the
+    // temporary for non-slot callers) are filled on every decode.
+    bool zero_plane_gaps(const uint8_t* slot, int width, int height) {
+        const bool in_place_slot = !uses_device_output_ && temporary_.host == nullptr;
+        const uint64_t layout_key =
+            (static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) | static_cast<uint32_t>(height);
+        if (in_place_slot && ceyx::gpu_host_memory_zero_gap_layout(slot) == layout_key) return true;
+        if (temporary_.host == nullptr) ceyx::gpu_host_memory_set_zero_gap_layout(slot, 0);
+        if (!fill_plane_gaps()) return false;
+        if (in_place_slot) ceyx::gpu_host_memory_set_zero_gap_layout(slot, layout_key);
+        return true;
+    }
+
+    bool fill_plane_gaps() {
+        constexpr int64_t kCopyAlignmentBytes = 4;
+        constexpr int kZeroSourceBytes =
+            static_cast<int>(ceyx::kYuv420PlaneAlignmentBytes + kCopyAlignmentBytes);
+        // Same shape as the block (one byte row, frame_view): crop and copy
+        // need identical dimensionality.
+        Buffer<uint8_t> zeros(kZeroSourceBytes, 1);
+        zeros.fill(0);
+        if (zeros.copy_to_device(dng_halide_gpu_device_interface()) != 0) return false;
+        halide_buffer_t* frame = block();
+        for (int index = 0; index < 3; ++index) {
+            const int64_t end = layout_.offset[index] +
+                                static_cast<int64_t>(layout_.width[index]) * layout_.height[index];
+            const int64_t next = index < 2 ? layout_.offset[index + 1] : layout_.byte_count;
+            if (next == end) continue;
+            const int64_t start = end / kCopyAlignmentBytes * kCopyAlignmentBytes;
+            Buffer<uint8_t> gap(static_cast<uint8_t*>(nullptr), static_cast<int>(next - start), 1);
+            halide_buffer_t* gap_buffer = gap.raw_buffer();
+            gap_buffer->dim[0].min = static_cast<int32_t>(start);
+            const int crop_rc = halide_device_crop(nullptr, frame, gap_buffer);
+            gap_buffer->dim[0].min = 0;
+            if (crop_rc != 0 || gap_buffer->device == 0) return false;
+            const int copy_rc = ceyx::raw_device_arena_copy(zeros.raw_buffer(), gap_buffer);
+            report_cleanup_rc("gap crop release", halide_device_release_crop(nullptr, gap_buffer));
+            if (copy_rc != 0) return false;
+        }
+        return true;
     }
 
     uint8_t* caller_ = nullptr;

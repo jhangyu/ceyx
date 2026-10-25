@@ -83,3 +83,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: grep `kCeyxOutputFormatRgba8` in `decode_into_display_surface.cpp`; the plugin default output format is `CeyxOutputFormat.rgba8` (`plugin/lib/src/decode_pool.dart:1049`).
 - **對應測試名**: none — grep.
 - **裁決出處**: user statement 2026-10-25 (the full-resolution viewer outputs RGBA8, not yuv420, because Dart/Flutter only supports RGB8) plus the Flutter 3.44.6 SDK and engine header doc evidence above.
+
+## Rulings 2026-10-25 (pool slot writes)
+
+- **行為**: Pool slots (GPU-visible host memory from `ceyx_pool_aligned_alloc`) are GPU-write-only. No CPU code writes a slot: the Dart pool warm-up only allocates (`plugin/lib/src/native_buffer_pool.dart` `warmUpFor`), the pool hands out slot memory only as read-only views (`viewOf`), and `ceyx_yuv420_to_rgba8` refuses a slot destination through `ceyx::gpu_host_memory_overlaps_gpu_slot` (`native/src/ffi/raw_ffi_api.cpp`). The yuv420 alignment gaps are written by GPU device copies (`Stage4Destination::fill_plane_gaps`, `native/src/pipeline/dng_render_halide.cpp`). So no host-cache flush precedes the GPU writes; the invalidate after the GPU work stays. Each slot records the yuv420 layout whose gaps it holds as zero, and the GPU gap fill runs only when that layout changes (`zero_plane_gaps`); an rgba8 decode and the idle page discard clear the record.
+- **適用平台**: all (Metal and Vulkan; macOS, Android, Windows, Linux).
+- **驗證方式**: no CPU writer to a slot in ceyx native, ceyx Dart, or Halcyon (grep audit); 0xFF-poisoned reused-slot output hashes equal the 0x00 run on Mac, Mali and Adreno, rgba8 and yuv420; yuv420 gap bytes read zero.
+- **對應測試名**: `test_stage4_yuv420_output`, `test_yuv420_to_rgba` (`native/tests`); `native_buffer_pool_test.dart` (`plugin/test`).
+- **裁決出處**: user rulings 2026-10-25 S1 (option d: GPU-write-only slots, then drop the pre-write flush) and S1-9a (keep GPU-write-only slots; gap fill only on a layout change).

@@ -319,9 +319,8 @@ class DngDecoderService {
     if (result != 0) {
       throw DngDecodeException(result, 'Native warmup failed');
     }
-    // Replaces the native warmup's former pool touch
-    // (warmPipelinePoolsForSize), deleted with the native pools. The pages
-    // that matter are now the Dart pool's, so the Dart pool commits them.
+    // Allocates the first Dart pool slot ahead of the first decode (it writes
+    // nothing into it: pool slots are GPU-write-only).
     // Run on the CALLING isolate (not the spawned worker above):
     // CeyxNativeBufferPool.shared lives on the main isolate only.
     await CeyxNativeBufferPool.shared.warmUpFor(width * height * 4);

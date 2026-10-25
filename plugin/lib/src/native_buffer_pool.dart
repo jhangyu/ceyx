@@ -438,18 +438,15 @@ class CeyxNativeBufferPool {
   /// same size is a no-op. `null` before the first successful warm.
   int? _warmedBytes;
 
-  /// Pre-commits the pages of one pooled buffer at [bytes], so the first real
-  /// decode does not pay the ~96MB first-touch page-fault. Replaces the
-  /// native warmup's step-2 pool touch (`warmPipelinePoolsForSize`), deleted
-  /// with the native pools. Idempotent per size: a second call at the
-  /// same size is a no-op, because the pages are already committed.
+  /// Allocates one pooled buffer at [bytes] ahead of the first real decode,
+  /// so that decode does not pay the slot allocation. Idempotent per size: a
+  /// second call at the same size is a no-op.
   ///
-  /// Fills the WHOLE buffer rather than touching one byte per page: page size
-  /// differs across the two platforms this pool runs on (Apple Silicon uses
-  /// 16KiB pages; Android ARM64 commonly uses 4KiB, but is not guaranteed
-  /// to), so a single stride assumption would silently under-commit on
-  /// whichever platform guessed wrong while still reporting success. A full
-  /// fill is stride-independent and correct on both.
+  /// Writes NOTHING into the buffer. Pool slots are GPU-write-only (native
+  /// `gpu_host_memory.h`): a CPU write would leave dirty cache lines over the
+  /// slot, and the decode no longer flushes them before the GPU writes. The
+  /// former whole-buffer zero fill (a first-touch page commit) is gone for
+  /// that reason; the GPU's own writes commit the pages.
   ///
   /// Never blocks a real decode: if [acquire] would have to wait (pool at
   /// cap, nothing idle), the warm is skipped outright rather than queued
@@ -459,8 +456,6 @@ class CeyxNativeBufferPool {
     if (bytes <= 0 || bytes == _warmedBytes) return;
     final buffer = acquireOrNull(bytes);
     if (buffer == null) return;
-    final pointer = Pointer<Uint8>.fromAddress(buffer.address);
-    pointer.asTypedList(buffer.capacity).fillRange(0, buffer.capacity, 0);
     release(buffer);
     _warmedBytes = bytes;
   }
@@ -643,6 +638,12 @@ class CeyxNativeBufferPool {
   /// never owns the bytes. `release` disarms the safety net BEFORE returning
   /// the slot, so a later collection of the view cannot reclaim the slot under
   /// its next owner.
+  ///
+  /// The view is READ-ONLY (a write throws [UnsupportedError]): pool slots
+  /// are GPU-write-only (native `gpu_host_memory.h`), and this is the only
+  /// view of pool memory the pool hands out. The safety net stays on the
+  /// underlying external list, which the read-only view and every sub-view
+  /// of it keep reachable.
   ({Uint8List bytes, void Function() release}) viewOf(
     CeyxNativeBuffer buffer,
     int length,
@@ -655,7 +656,7 @@ class CeyxNativeBufferPool {
       buffer.checkoutGeneration,
     ), detach: bytes);
     return (
-      bytes: bytes,
+      bytes: bytes.asUnmodifiableView(),
       release: () {
         _viewSafetyNet.detach(bytes);
         noteSafetyNetDetach();
