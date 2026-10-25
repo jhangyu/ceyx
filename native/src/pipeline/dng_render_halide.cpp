@@ -42,7 +42,6 @@
 #include "dng_render_params.h"
 #include "raw_persistent_device_arena.h"
 #include "dng_rect.h"
-#include "dng_render_stage4.h"
 // The fused Bayer demosaic+render AOT entry. Included
 // unconditionally -- it is built for every backend (no platform guard), which
 // is the whole point of the parity design.
@@ -62,7 +61,10 @@
 // under the SAME conditional as its RGBA8 sibling below, because it is the same
 // kernel family with a different destination arity -- selecting between them is
 // a FORMAT decision made here on the host, never an Expr inside a kernel.
+#if !defined(DNG_STAGE4_SPLIT_KERNEL)
+#include "dng_render_stage4.h"
 #include "dng_render_stage4_yuv420.h"
+#endif
 // THE sizing arithmetic for CeyxOutputFormat (raw_ffi_api.h's frozen contract).
 // Open-coding the yuv420 layout byte count here would be a defect by contract.
 #include "ceyx_output_format_size.h"

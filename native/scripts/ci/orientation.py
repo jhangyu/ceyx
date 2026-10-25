@@ -109,7 +109,7 @@ from deps.assertions import AssertionFailed, ndk_tool
 REQUIRED_SYMBOLS: dict = {
     "linux": ("dng_render_stage4_split",),
     "windows": ("dng_render_stage4_split",),
-    "android": ("dng_render_stage4", "dng_render_stage4_split"),
+    "android": ("dng_render_stage4_split",),
 }
 
 REQUIRED_COEFFS: tuple = (

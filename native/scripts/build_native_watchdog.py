@@ -402,7 +402,7 @@ def build_android(args, native_dir: Path, cores: int) -> int:
         "dng_demosaic_bilinear.a", "dng_demosaic_bilinear.h",
         "dng_demosaic_warp.a", "dng_demosaic_warp.h",
         "rectilinear_warp.a", "rectilinear_warp.h",
-        "dng_render_stage4.a", "dng_render_stage4.h",
+        "dng_render_stage4_split.a", "dng_render_stage4_split.h",
         "dng_opcode_polynomial.a", "dng_opcode_polynomial.h",
         "dng_opcode_polynomial3.a", "dng_opcode_polynomial3.h",
     ]
