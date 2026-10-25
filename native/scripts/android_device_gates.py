@@ -132,6 +132,49 @@ def authorized_serials(adb):
     return serials
 
 
+UNLOCK_MESSAGE = ("GATE android-device FAIL: phone {serial} is not ready ({why}); "
+                  "unlock the phone and keep the screen on, then run again")
+# AOSP: PowerManagerService dump prints "mWakefulness=Awake|Asleep|Dozing|Dreaming" (`dumpsys power`);
+# PhoneWindowManager dump prints "isKeyguardShowing=true|false" and KeyguardServiceDelegate prints
+# "showing=true|false" (`dumpsys window policy`). Formats vary by Android version: an answer that
+# matches none is an error, never "unlocked".
+WAKEFULNESS_RE = re.compile(r"mWakefulness=(\w+)")
+KEYGUARD_RES = (re.compile(r"isKeyguardShowing=(true|false)"),
+                re.compile(r"KeyguardServiceDelegate[\s\S]*?\bshowing=(true|false)"))
+
+
+def phone_not_ready(power_text, policy_text):
+    """Why the phone cannot be timed now, or "" when the screen is on and the keyguard is not showing.
+    Raises ValueError when the dumpsys text has neither answer (unknown format)."""
+    wake = WAKEFULNESS_RE.search(power_text)
+    if not wake:
+        raise ValueError("dumpsys power has no mWakefulness= line")
+    keyguard = next((m for m in (r.search(policy_text) for r in KEYGUARD_RES) if m), None)
+    if not keyguard:
+        raise ValueError("dumpsys window policy has no isKeyguardShowing= or KeyguardServiceDelegate showing= line")
+    reasons = []
+    if wake.group(1) != "Awake":
+        reasons.append(f"screen is {wake.group(1)}")
+    if keyguard.group(1) == "true":
+        reasons.append("lock screen is showing")
+    return ", ".join(reasons)
+
+
+def ensure_unlocked(device):
+    """Wake the screen (a wake key only; the phone is never unlocked here), then require screen on
+    and keyguard gone. Returns 0, or 1 after printing what the user must do."""
+    device.shell("input keyevent KEYCODE_WAKEUP")
+    try:
+        why = phone_not_ready(device.shell("dumpsys power").stdout, device.shell("dumpsys window policy").stdout)
+    except ValueError as exc:
+        print(UNLOCK_MESSAGE.format(serial=device.serial, why=f"cannot read its state: {exc}"))
+        return 1
+    if why:
+        print(UNLOCK_MESSAGE.format(serial=device.serial, why=why))
+        return 1
+    return 0
+
+
 def capability_lines(text):
     return [line[line.index(CAPABILITY_MARK):] for line in text.splitlines() if CAPABILITY_MARK in line]
 
@@ -356,6 +399,9 @@ def main(argv=None, announce=announce_setup):
         announce(f"GATE android-device FAIL: {detail}; build it with: {BUILD_COMMAND}")
         return 1
     device = Device(args.adb, serial, args.build_dir)
+    if ensure_unlocked(device) != 0:
+        announce(f"GATE android-device FAIL: phone {serial} is locked or asleep")
+        return 1
     log_dir = ROOT / args.log_dir
     os.makedirs(log_dir, exist_ok=True)
     pushed = stage(device, args)
