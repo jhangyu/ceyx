@@ -236,7 +236,7 @@ int run_memory(int repeats, double tolerance_mib, int file_count, char **files) 
   }
   std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
-  const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  const int64_t released = ceyx_native_idle_shrink(0);
   const char *after_idle_reading = nullptr;
   const uint64_t after_idle_bytes = idle_reading(
       query, floor_bytes + static_cast<uint64_t>(tolerance_mib * 1048576.0), &after_idle_reading);

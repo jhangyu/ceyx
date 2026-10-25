@@ -75,6 +75,7 @@ DEVICE_TESTS = {
     "kernels": ("ceyx_kernel_tests_android", ()),
     "stage4-oriented": ("test_stage4_oriented_android", ("image_samples/lossless_dng_sample.dng", "--repeat", "1")),
     "stage4-yuv420": ("test_stage4_yuv420_output_android", ()),
+    "idle-funnel": ("test_idle_funnel_android", ("image_samples/raw_sample.arw",)),
 }
 # Samples the device tests open by repo-relative path; they run from REMOTE_ROOT, where stage() pushes them.
 DEVICE_TEST_SAMPLES = ("image_samples/lossless_dng_sample.dng", "image_samples/lossy_dng_sample.dng",

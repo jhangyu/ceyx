@@ -147,6 +147,8 @@ CASE_LIMITS = {
                               "ruling R14) x the gates over the decode corpus"),
     "memory:test_concurrent_raw_decode_wrapped": (3.5, "4 lanes x 2 files x 2 phases of concurrent RAW decodes"),
     "library:test_raw_render_params": (2.5, "one Adobe SDK DNG parse + decode shared by every colour check"),
+    "memory:test_idle_funnel": (5.0, "two real decodes; F12 and F11 each wait up to 3 s (user ruling 2026-10-25, "
+                                     "option b) while the GPU driver returns freed memory, ~1.6 s each on macOS"),
     "memory:colour-identity": (2.0, "two processes decoding the same files serially and in parallel"),
     "tooling:python-tests": (4.0, "one interpreter: ci selftest + ~270 pytest tests (slowest 0.23 s) + manifest"),
     "tooling:ci-guards": (4.0, "twelve repo-static guards over the whole tree in one process"),
@@ -154,6 +156,8 @@ CASE_LIMITS = {
     "phone:idle-memory/default": (8.0, "one driver process measuring device memory after the corpus decodes"),
     "phone:transfer-bytes/default": (11.0, "one driver process counting transfer bytes over the routes"),
     "phone:stage4-oriented/default": (3.0, "one process: a downscaled Stage1-3 decode once, then 32 orientation checks"),
+    "phone:idle-funnel/default": (5.5, "one process: two real decodes plus two 256 MiB cold-page hand-offs "
+                                       "(~0.6 s each); device wall time 3.4-4.3 s on both phones"),
     "phone:kernels/default": (2.0, "one process: four kernel test sources on the device"),
     "phone:stage4-yuv420/default": (55.0, "one process: 27 checks on one GPU device; a cold Vulkan pipeline "
                                           "cache compiles every pipeline on the CPU (~44 s cold, ~24 s warm)"),
@@ -182,6 +186,11 @@ DELAY_EXCEPTIONS = {
         "user ruling R5 2026-10-24: the settle window before re-hashing a returned frame stays",
     ("native/tests/gpu_gate_device_driver.cpp", "us" "l" "eep(250 * 1000);"):
         "user ruling R11 2026-10-24: the settle wait for driver-delayed GPU frees (Mali) stays",
+    ("native/tests/test_memory_instrument.h",
+     "std::this_thread::" "sl" "eep_for(std::min<Clock::duration>(interval, kReturnObservationCap - "
+     "(Clock::now() - start)));"):
+        "user ruling 2026-10-25, option b: the one helper that re-reads process memory at doubling "
+        "intervals (3 s cap) while the macOS and Mali GPU drivers finish returning freed memory",
 }
 
 

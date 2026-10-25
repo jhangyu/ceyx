@@ -131,7 +131,7 @@ def load_library(path):
                                                    ctypes.c_size_t, ctypes.c_int32, ctypes.c_void_p]
     lib.ceyx_decode_into_buffer_format.restype = ctypes.POINTER(DngResult)
     lib.dng_free_result.argtypes = [ctypes.POINTER(DngResult)]
-    lib.ceyx_native_idle_shrink.argtypes = [ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32]
+    lib.ceyx_native_idle_shrink.argtypes = [ctypes.c_int32]
     lib.ceyx_native_idle_shrink.restype = ctypes.c_int64
     lib.ceyx_native_release_gpu.argtypes = []
     lib.ceyx_native_release_gpu.restype = None
@@ -243,7 +243,7 @@ def worker(args):
         if args.mode == "all":
             out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_ROUTES.values()])
         out["after_decode_bytes"] = device_allocated_bytes(lib)
-        out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0, None, None, 0)
+        out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0)
         out["after_idle_bytes"] = device_allocated_bytes(lib)
     print("WORKER_JSON=" + json.dumps(out), flush=True)
     lib.ceyx_native_release_gpu()

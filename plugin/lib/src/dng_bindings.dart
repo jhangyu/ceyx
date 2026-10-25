@@ -162,18 +162,8 @@ typedef CeyxPoolAlignedFreeDart =
 // native side to release device regions of every arena lane above `floor`;
 // the return value is the BYTE COUNT released (0 means "nothing to release",
 // which is SUCCESS, not an error -- see native/include/raw_ffi_api.h).
-typedef CeyxNativeIdleShrinkNative = ffi.Int64 Function(
-  ffi.Int32 floor,
-  ffi.Pointer<ffi.Pointer<ffi.Void>> idleSlots,
-  ffi.Pointer<ffi.Uint64> idleSlotBytes,
-  ffi.Int32 idleSlotCount,
-);
-typedef CeyxNativeIdleShrinkDart = int Function(
-  int floor,
-  ffi.Pointer<ffi.Pointer<ffi.Void>> idleSlots,
-  ffi.Pointer<ffi.Uint64> idleSlotBytes,
-  int idleSlotCount,
-);
+typedef CeyxNativeIdleShrinkNative = ffi.Int64 Function(ffi.Int32 floor);
+typedef CeyxNativeIdleShrinkDart = int Function(int floor);
 
 /// `void ceyx_native_release_gpu(void)`: TERMINAL release of the native
 /// GPU context at process exit. Called once, at decode quiescence, as the last

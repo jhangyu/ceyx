@@ -75,7 +75,7 @@ void main() {
 
   setUp(() {
     calls = 0;
-    CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (floor, addresses, bytes) {
+    CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (floor) {
       calls++;
       return 0;
     };

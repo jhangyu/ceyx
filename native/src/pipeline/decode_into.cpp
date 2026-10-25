@@ -29,7 +29,6 @@
 #include "dng_render_params.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
-#include "../ffi/heap_page_return.h"
 #include "raw_gpu_pipeline.h"
 
 #include "ceyx_ffi_export.h"
@@ -130,10 +129,6 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
     result->error_code = kCeyxErrDstTooSmall;
     return false;
   }
-
-  // The slot may have been discarded by idle funnel
-  // step 4a; re-arm it before phase 3's first write (no-op off macOS).
-  ceyx::prepare_slot_reuse(const_cast<uint8_t *>(dst), dst_capacity);
   return true;
 }
 

@@ -60,7 +60,7 @@ int main() {
     uint64_t calls = 1, contexts_done = 1, physical = 1;
     const int32_t probe_rc =
         ceyx_debug_dng_slot_residency_counters(&calls, &contexts_done, &physical);
-    ceyx_native_idle_shrink(2, nullptr, nullptr, 0);
+    ceyx_native_idle_shrink(2);
     CHECK("D0_probe_answers_without_constructing_the_pool",
           probe_rc == 0 && physical == 0 && calls == 0 && contexts_done == 0 &&
               !dng_decode_slot_pool_exists(),
@@ -153,7 +153,7 @@ int main() {
     uint64_t calls_before = 0, contexts_before = 0, physical_after = 0;
     ceyx_debug_dng_slot_residency_counters(&calls_before, &contexts_before,
                                            &physical_after);
-    ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+    ceyx_native_idle_shrink(0);
     uint64_t calls_after = 0, contexts_after = 0;
     ceyx_debug_dng_slot_residency_counters(&calls_after, &contexts_after,
                                            nullptr);

@@ -546,6 +546,12 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
         # Halide runtime build environment: runtime_internal.h rejects hosted
         # compiles; COMPILING_HALIDE_RUNTIME selects the runtime typedefs.
         target_compile_definitions(halide_runtime PRIVATE COMPILING_HALIDE_RUNTIME)
+        # The upstream loader lookup (upstream/vulkan_interface.h) picks the
+        # loader file name by the runtime's WINDOWS define: without it a
+        # Windows build looks for libvulkan.so.1 and never finds a GPU.
+        if(WIN32)
+            target_compile_definitions(halide_runtime PRIVATE WINDOWS)
+        endif()
         # Consumers call the fork's pipeline-cache entries only on this backend.
         target_compile_definitions(halide_runtime INTERFACE CEYX_HALIDE_VULKAN_BACKEND=1)
         if(MSVC)

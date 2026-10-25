@@ -25,8 +25,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 4, "role": "adapter",
         "contract": "physicalMemoryBytes: the single physical-RAM query (audit A7)"},
     "native/src/ffi/heap_page_return.cpp": {
-        "guard_lines": 16, "role": "adapter",
-        "contract": "funnel step 4: idle-slot page discard (4a) + slot reuse re-arm + allocator page return (4b); step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
+        "guard_lines": 12, "role": "adapter",
+        "contract": "funnel step 4: allocator page return; step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
     "native/src/pipeline/gpu_host_memory.cpp": {
         "guard_lines": 5, "role": "adapter",
         "contract": "GPU-visible pool slot memory: Metal no-copy shared buffer over mmap pages / Vulkan HOST_VISIBLE mapped VkBuffer through the arena allocation helper, plus the plain aligned host allocator (Windows _aligned_malloc / POSIX posix_memalign); one registry, find and bind path for every backend"},
