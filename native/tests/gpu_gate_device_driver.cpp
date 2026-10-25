@@ -11,7 +11,7 @@
 //       Device memory in use once the GPU device exists, before the first
 //       decode, after <repeats> passes
 //       over the files, and after ceyx_native_idle_shrink(0) once the reading
-//       is within floor + tolerance or has settled (see settled_bytes). Device memory in
+//       is within floor + tolerance or 5 s have passed (see idle_reading). Device memory in
 //       use = this process's GPU memory total from Android GPU memory
 //       accounting (see DeviceMemoryInUse).
 //       JSON: floor_bytes, after_decode_bytes, shrink_released_bytes,
@@ -30,6 +30,7 @@
 
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -127,28 +128,28 @@ class DeviceMemoryInUse {
 
 // The driver reports freed GPU memory asynchronously (measured on Mali:
 // 976 MiB right after the release, 6.8 MiB about 0.85 s later), so the
-// reading is taken once it is within `within_bytes` (the gate's floor +
-// tolerance: the gate passes iff the reading is within it, and the memory only
-// decreases here, so stopping there cannot change the verdict), or else once
-// two consecutive reads 250 ms apart agree, giving up after 5 s with the last
-// reading. `rule` names which one ended the wait.
+// reading is re-taken every kIdleReadIntervalMs until it is within
+// `within_bytes` (the gate's floor + tolerance), giving up after
+// kIdleWaitCapMs with the last reading. The gate passes iff the reading is
+// within that bound and the memory only decreases here, so neither exit can
+// change the verdict: a reading that never gets within it fails at the cap.
+// `rule` names which exit ended the wait.
 // Recorded fixed-wait exception: user ruling R11 2026-10-24, TEST_SUITE_90S_CONTRACT.md.
-uint64_t settled_bytes(const DeviceMemoryInUse &query, uint64_t within_bytes, const char **rule) {
-  uint64_t previous = query.bytes();
+constexpr int kIdleReadIntervalMs = 50;
+constexpr int kIdleWaitCapMs = 5000;
+uint64_t idle_reading(const DeviceMemoryInUse &query, uint64_t within_bytes, const char **rule) {
+  const auto started = std::chrono::steady_clock::now();
+  uint64_t current = query.bytes();
   *rule = "first reading within tolerance";
-  if (previous <= within_bytes) return previous;
-  for (int attempt = 0; attempt < 20; ++attempt) {
-    usleep(250 * 1000);
-    const uint64_t current = query.bytes();
-    if (current <= within_bytes) return current;
-    if (current == previous) {
-      *rule = "settled above tolerance";
-      return current;
+  while (current > within_bytes) {
+    if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(kIdleWaitCapMs)) {
+      *rule = "last reading after 5 s";
+      break;
     }
-    previous = current;
+    usleep(kIdleReadIntervalMs * 1000);
+    current = query.bytes();
   }
-  *rule = "last reading after 5 s";
-  return previous;
+  return current;
 }
 
 // yuv420 decode into a pool slot. Returns the decode rc; `pixels` = width *
@@ -237,7 +238,7 @@ int run_memory(int repeats, double tolerance_mib, int file_count, char **files) 
   const uint64_t after_decode_bytes = query.bytes();
   const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
   const char *after_idle_reading = nullptr;
-  const uint64_t after_idle_bytes = settled_bytes(
+  const uint64_t after_idle_bytes = idle_reading(
       query, floor_bytes + static_cast<uint64_t>(tolerance_mib * 1048576.0), &after_idle_reading);
   step_done("memory", "idle shrink");
   std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
