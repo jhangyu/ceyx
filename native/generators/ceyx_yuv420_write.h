@@ -94,8 +94,12 @@ inline constexpr int32_t kDbgWideMarker = 0x5A5A5A;
 // cannot diverge in HOW yuv420 is written, which is the whole point of the
 // file.
 //
-// luma_width / luma_height are the ORIENTED output extents, used only to clamp
-// the odd-extent edge block.
+// luma_width / luma_height are the FULL ORIENTED output extents, used only to
+// clamp the odd-extent edge block. tile_x0 / tile_y0 are the absolute luma
+// origin of the planes being written (both even; 0, 0 for a whole frame): the
+// planes are indexed from 0 (schedule_yuv420_planes) and plane pixel (x, y) is
+// output pixel (x + tile_x0, y + tile_y0), so a host segment writes one tile of
+// each plane through min-0 crops.
 // PlaneOut is templated only because a generator's `Output<Buffer<uint8_t>>` is
 // not a `Halide::Func` and does not convert to one; it is definable with
 // operator() exactly like a Func, which is all this function needs. One body,
@@ -130,6 +134,8 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
                                       Halide::Func rgb8_b,
                                       Halide::Expr luma_width,
                                       Halide::Expr luma_height,
+                                      Halide::Expr tile_x0,
+                                      Halide::Expr tile_y0,
                                       PlaneOut &y_plane,
                                       PlaneOut &cb_plane,
                                       PlaneOut &cr_plane) {
@@ -137,12 +143,17 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
     namespace o = ceyx::yuv420;
 
     Yuv420ColourBlock block;
-    block.colour_pixel(x, y) = cast<int32_t>(rgb8_r(x, y)) |
-                               (cast<int32_t>(rgb8_g(x, y)) << 8) |
-                               (cast<int32_t>(rgb8_b(x, y)) << 16);
+    // colour_pixel is indexed in the tile's LOCAL coordinates; the clamp is
+    // the full-frame edge expressed locally (tile origin even, so the luma
+    // parity and chroma pairing match the absolute frame's).
+    Expr ax = x + tile_x0;
+    Expr ay = y + tile_y0;
+    block.colour_pixel(x, y) = cast<int32_t>(rgb8_r(ax, ay)) |
+                               (cast<int32_t>(rgb8_g(ax, ay)) << 8) |
+                               (cast<int32_t>(rgb8_b(ax, ay)) << 16);
     {
-        Expr sx = min(2 * x + block.column, luma_width - 1);
-        Expr sy = min(2 * y + block.row, luma_height - 1);
+        Expr sx = min(2 * x + block.column, luma_width - tile_x0 - 1);
+        Expr sy = min(2 * y + block.row, luma_height - tile_y0 - 1);
         block.packed_rgb(block.column, block.row, x, y) =
             block.colour_pixel(sx, sy);
     }
@@ -344,7 +355,11 @@ void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
     // The frozen plane contract (raw_ffi_api.h: origin 0, chroma extents
     // ceil(w/2) x ceil(h/2), exactly what every host binding passes) stated to
     // Halide, so the three loop nests provably have the same bounds and fuse
-    // without per-plane guards.
+    // without per-plane guards. A host segment passes min-0 crops of one tile
+    // and the tile origin as build_yuv420_planes' tile_x0/tile_y0.
+    // The luma min stays 0: leaving it free (chroma min = luma min / 2) fails
+    // to compile for dng_render_stage4_scaled_preavg_yuv420 with "Symbol not
+    // found: y_plane.s0.x.x_pair.fused.xo.block_id_x.loop_extent" (Halide v21).
     for (int dim = 0; dim < 2; ++dim) {
         Expr chroma_extent = (y_plane.dim(dim).extent() + 1) / 2;
         y_plane.dim(dim).set_min(0);

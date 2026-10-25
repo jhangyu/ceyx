@@ -21,7 +21,9 @@ namespace ceyx {
 
 // The input-side interleaved gather every split kernel reads its source
 // with. `column`/`row` are absolute coordinates in the flat-1D interleaved
-// buffer, i.e. any crop offset is already added.
+// buffer, i.e. any crop offset is already added. The clamp is to the bound
+// element range [min, min + extent - 1], so a host segment may bind only the
+// elements its output tile reads (whole buffer: min 0, the full range).
 template <typename SrcInput1D, typename IntScalar>
 Halide::Expr split_interleaved_source_sample(SrcInput1D& src_rgb,
                                              IntScalar& src_row_stride_px,
@@ -30,8 +32,9 @@ Halide::Expr split_interleaved_source_sample(SrcInput1D& src_rgb,
                                              Halide::Expr channel) {
     using namespace Halide;
     Expr base = (row * src_row_stride_px + column) * 3;
-    Expr max_idx = src_rgb.dim(0).extent() - 1;
-    return src_rgb(clamp(base + channel, 0, max_idx));
+    Expr min_idx = src_rgb.dim(0).min();
+    Expr max_idx = min_idx + src_rgb.dim(0).extent() - 1;
+    return src_rgb(clamp(base + channel, min_idx, max_idx));
 }
 
 // The shared colour body on the split family's inputs. `sample(column, row,

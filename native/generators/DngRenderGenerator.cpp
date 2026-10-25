@@ -51,6 +51,13 @@ public:
     Input<int32_t> look_has_encoding{"look_has_encoding"};
     // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
     Input<int32_t> output_blue_first{"output_blue_first"};
+    // The Stage-3 buffer is bound WHOLE (or as a segment crop) at absolute
+    // coordinates; the kernel reads the source crop at (crop_l, crop_t) of
+    // extent src_w x src_h, as the split and fused families do.
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<int32_t> src_w{"src_w"};
+    Input<int32_t> src_h{"src_h"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
     Func staged_rgb{"staged_rgb"};
@@ -69,7 +76,7 @@ public:
         dst.dim(2).set_stride(1);
 
         Func src_f("src_f");
-        src_f(x, y, c) = src(x, y, c);
+        src_f(x, y, c) = src(x + crop_l, y + crop_t, c);
         // The ~420 lines of Stage-4 colour arithmetic that
         // used to sit here now live in dng_render_stage4_expr.h, because the
         // fused Bayer-demosaic+render kernel needs byte-for-byte the SAME
@@ -87,7 +94,7 @@ public:
             [&](Expr sample_x, Expr sample_y, int channel) {
                 return src_f(sample_x, sample_y, channel);
             },
-            src.dim(0).extent(), src.dim(1).extent(), src_scale,
+            src_w, src_h, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
@@ -511,6 +518,13 @@ public:
     Input<int32_t> look_has_encoding{"look_has_encoding"};
     // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
     Input<int32_t> output_blue_first{"output_blue_first"};
+    // The Stage-3 buffer is bound WHOLE (or as a segment crop) at absolute
+    // coordinates; the kernel reads the source crop at (crop_l, crop_t) of
+    // extent src_w x src_h, as the split and fused families do.
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<int32_t> src_w{"src_w"};
+    Input<int32_t> src_h{"src_h"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
     Func staged_rgb{"staged_rgb"};
@@ -527,7 +541,7 @@ public:
         dst.dim(2).set_stride(1);
 
         Func src_f("src_f");
-        src_f(x, y, c) = src(x, y, c);
+        src_f(x, y, c) = src(x + crop_l, y + crop_t, c);
 
         // ---- box-filter downscale of the Stage3 source -----------------
         // The shared definition (dng_halide_utils.h). box_avg's (x, y) is the
@@ -542,7 +556,7 @@ public:
             [&](Expr column, Expr row, Expr channel) {
                 return src_f(column, row, channel);
             },
-            src.dim(0).extent(), src.dim(1).extent(), out_w, out_h);
+            src_w, src_h, out_w, out_h);
         // ---- end box filter -------------------------------------------
 
         // THE SEAM, as in DngRenderStage4ScaledPreAvgYuv420: the OUTPUT
@@ -682,6 +696,20 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // The Stage-3 buffer is bound WHOLE (or as a segment crop) at absolute
+    // coordinates; the kernel reads the source crop at (crop_l, crop_t) of
+    // extent src_w x src_h, as the split and fused families do.
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<int32_t> src_w{"src_w"};
+    Input<int32_t> src_h{"src_h"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
     // Y, Cb, Cr. Extents are set by the caller: w x h and ceil(w/2) x ceil(h/2).
 #ifdef CEYX_DBGVK_WIDE32
@@ -715,13 +743,13 @@ public:
         cr_plane.dim(0).set_stride(1);
 
         Func src_f("src_f");
-        src_f(x, y, c) = src(x, y, c);
+        src_f(x, y, c) = src(x + crop_l, y + crop_t, c);
         ceyx::build_dng_render_stage4_rgb(
             x, y,
             [&](Expr sample_x, Expr sample_y, int channel) {
                 return src_f(sample_x, sample_y, channel);
             },
-            src.dim(0).extent(), src.dim(1).extent(), src_scale,
+            src_w, src_h, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
             orient_a_y, orient_b_y, orient_c_y,
             exp_ramp, tone_curve, encode_gamma, camera_white,
@@ -746,12 +774,11 @@ public:
         rgb8_g(x, y) = rendered_rgb(x, y)[1];
         rgb8_b(x, y) = rendered_rgb(x, y)[2];
 
-        // The luma plane's extents ARE the oriented output extents, so the
-        // odd-extent edge clamp reads them from there rather than from a
-        // separate scalar the host could get wrong.
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 
@@ -803,6 +830,13 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
 #ifdef CEYX_DBGVK_WIDE32
     Output<Buffer<int32_t>> y_plane{"y_plane", 2};
@@ -866,8 +900,10 @@ public:
         rgb8_b(x, y) = out8_b;
 
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 
@@ -1112,6 +1148,13 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
 #ifdef CEYX_DBGVK_WIDE32
     Output<Buffer<int32_t>> y_plane{"y_plane", 2};
@@ -1150,8 +1193,10 @@ public:
         rgb8_b(x, y) = blue;
 
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 
@@ -1277,6 +1322,20 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // The Stage-3 buffer is bound WHOLE (or as a segment crop) at absolute
+    // coordinates; the kernel reads the source crop at (crop_l, crop_t) of
+    // extent src_w x src_h, as the split and fused families do.
+    Input<int32_t> crop_l{"crop_l"};
+    Input<int32_t> crop_t{"crop_t"};
+    Input<int32_t> src_w{"src_w"};
+    Input<int32_t> src_h{"src_h"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
     // Y, Cb, Cr. Extents are set by the caller: w x h and ceil(w/2) x ceil(h/2).
 #ifdef CEYX_DBGVK_WIDE32
@@ -1310,7 +1369,7 @@ public:
         cr_plane.dim(0).set_stride(1);
 
         Func src_f("src_f");
-        src_f(x, y, c) = src(x, y, c);
+        src_f(x, y, c) = src(x + crop_l, y + crop_t, c);
 
         // ---- box-filter downscale of the Stage3 source ---------------------
         // The shared definition (dng_halide_utils.h). box_avg's (x, y) is the
@@ -1323,7 +1382,7 @@ public:
             [&](Expr column, Expr row, Expr channel) {
                 return src_f(column, row, channel);
             },
-            src.dim(0).extent(), src.dim(1).extent(), out_w, out_h);
+            src_w, src_h, out_w, out_h);
         // ---- end box filter -----------------------------------------------
 
         // THE SEAM. src_extent_0/1 feed nothing in the header but the
@@ -1359,12 +1418,11 @@ public:
         rgb8_g(x, y) = cast<int32_t>(enc_g);
         rgb8_b(x, y) = cast<int32_t>(enc_b);
 
-        // The luma plane's extents ARE the oriented output extents, so the
-        // odd-extent edge clamp reads them from there rather than from a
-        // separate scalar the host could get wrong.
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 
