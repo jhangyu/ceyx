@@ -58,12 +58,39 @@
 #include "dng_halide_device.h"
 #include "dng_opcodelist2_halide.h"
 #include "dng_pipeline_config.h"
+#include "test_report.h"
 
 using namespace std;
 using namespace std::chrono;
 namespace fs = std::filesystem;
 
 fs::path gArtifactDir;
+
+// Every stage below ends with one "[CHECK TIME] Decode <label> / <mode> <stage>"
+// line (test_report.h), so each stage is its own timed check. <label> is
+// DNG_TEST_DECODE_CHECK_LABEL (run_decode_matrix.py passes the case name, which
+// keeps the names of one run unique).
+constexpr const char kReportPrefix[] = "Decode";
+
+// Splits Stage3 into two timed checks: the SDK applies OpcodeList3 right after
+// it interpolates, so entering that list ends the demosaic check.
+class StageTimedHost : public ConcurrentDngHost {
+public:
+    using ConcurrentDngHost::ConcurrentDngHost;
+    string modeLabel;
+
+    void ApplyOpcodeList(dng_opcode_list& list, dng_negative& negative,
+                         AutoPtr<dng_image>& image) override {
+        if (&list == &negative.OpcodeList3()) {
+            test_report::reportDuration(kReportPrefix, (modeLabel + " Stage3 demosaic").c_str());
+        }
+        ConcurrentDngHost::ApplyOpcodeList(list, negative, image);
+    }
+};
+
+void reportStage(const string& modeLabel, const char* stage) {
+    test_report::reportDuration(kReportPrefix, (modeLabel + " " + stage).c_str());
+}
 
 fs::path defaultArtifactDir() {
     const char* envDir = std::getenv("DNG_TEST_DECODE_ARTIFACT_DIR");
@@ -366,7 +393,7 @@ void maybeDumpDemosaicPreWarp(dng_host& host, dng_negative& negative, const stri
 
 // Stage-by-stage test for one DNG file
 // Returns StagePSNR with failed=true if the test aborted before producing PSNR values.
-StagePSNR testDNG(dng_host& host,
+StagePSNR testDNG(StageTimedHost& host,
                   const string& dngPath,
                   const string& prefix,
                   bool generateBaseline,
@@ -379,6 +406,7 @@ StagePSNR testDNG(dng_host& host,
     failedResult.failed = true;
 
     auto totalStart = high_resolution_clock::now();
+    const string& modeLabel = host.modeLabel;
 
     try {
         dng_file_stream stream(dngPath.c_str());
@@ -431,6 +459,7 @@ StagePSNR testDNG(dng_host& host,
         auto parseNegativeEnd = high_resolution_clock::now();
         timing.parse_negative_ms =
             duration_cast<microseconds>(parseNegativeEnd - parseNegativeStart).count() / 1000.0;
+        reportStage(modeLabel, "setup and parse");
 
         // Baseline storage for PSNR comparison
         vector<uint16_t> baseline_stage1, baseline_stage2, baseline_stage3;
@@ -474,6 +503,7 @@ StagePSNR testDNG(dng_host& host,
                 }
             }
         }
+        reportStage(modeLabel, "Stage1");
 
         // === Stage 2: BuildStage2Image ===
         // The PSNR compare reads the HOST Stage2 image, so the device-resident
@@ -520,6 +550,7 @@ StagePSNR testDNG(dng_host& host,
                 }
             }
         }
+        reportStage(modeLabel, "Stage2");
 
         // P16 P2-2 env-gated probe: dump pre-warp demosaic (Halide vs SDK) then exit.
         maybeDumpDemosaicPreWarp(host, *negative, filePrefix);
@@ -692,6 +723,7 @@ StagePSNR testDNG(dng_host& host,
                      << " (" << stage3Elements * 2 << " bytes)\n";
             }
         }
+        reportStage(modeLabel, "Stage3");
 
         // === Render ===
         // Pre-allocate the output RGB buffer BEFORE Stage4 timing starts so the
@@ -841,6 +873,7 @@ StagePSNR testDNG(dng_host& host,
                      << " (" << rgbData.size() << " bytes)\n";
             }
         }
+        reportStage(modeLabel, "Stage4");
 
         auto totalEnd = high_resolution_clock::now();
         timing.wall_total_ms = duration_cast<microseconds>(totalEnd - totalStart).count() / 1000.0;
@@ -1007,10 +1040,14 @@ int main(int argc, char** argv) {
         thresholds.stage4 = (renderMode == RenderMode::kHalideGpu) ? 75.0 : 999.0;
     }
 
+    const char* checkLabel = std::getenv("DNG_TEST_DECODE_CHECK_LABEL");
+    const string modeLabel = (checkLabel != nullptr && checkLabel[0] != '\0' ? string(checkLabel) + " / " : string()) +
+                             (generateBaseline ? "baseline" : "test");
     StagePSNR lastPsnr;
     try {
         constexpr uint32_t kOptimizedAreaThreads = PipelineConfig::kDefaultAreaThreads;
-        ConcurrentDngHost host(kOptimizedAreaThreads);
+        StageTimedHost host(kOptimizedAreaThreads);
+        host.modeLabel = modeLabel;
         cout << "Area task threads: " << host.PerformAreaTaskThreads() << "\n";
         for (int i = 0; i < repeat; ++i) {
             if (repeat > 1) {
@@ -1050,6 +1087,7 @@ int main(int argc, char** argv) {
         check("Stage2", lastPsnr.stage2_psnr, thresholds.stage2);
         check("Stage3", lastPsnr.stage3_psnr, thresholds.stage3);
         check("Stage4", lastPsnr.render_psnr, thresholds.stage4);
+        reportStage(modeLabel, "PSNR gate");
         if (!gatePassed) {
             cerr << "[PSNR GATE] FAIL — one or more stages below threshold; exiting 1\n";
             return 1;

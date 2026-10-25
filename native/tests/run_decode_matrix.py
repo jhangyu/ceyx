@@ -71,11 +71,35 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-from check_time import timed_call
+from check_time import emit, timed, timed_call
+
+# A child's own per-check time line (test_report.h): "[CHECK TIME] <Prefix> <name> seconds=<s>".
+_CHILD_CHECK_TIME_RE = re.compile(r"^\[CHECK TIME\] (.+) seconds=([0-9.]+)$", re.MULTILINE)
+
+
+def _run_timed_child(label: str, run: Callable[[], subprocess.CompletedProcess],
+                     *, echoed: bool) -> subprocess.CompletedProcess:
+    """Run one child process so that each check inside it is its own timed unit:
+    the child's [CHECK TIME] lines (printed here unless the whole output is
+    echoed, by `run` or by the caller), plus `Matrix <label> process start and exit` for the wall
+    time those checks do not cover (spawn, library load, exit; the adb round
+    trip on a phone). The child's check names must be unique in the run."""
+    started = time.monotonic()
+    proc = run()
+    wall = time.monotonic() - started
+    lines = _CHILD_CHECK_TIME_RE.finditer(proc.stdout)
+    inner = 0.0
+    for m in lines:
+        if not echoed:
+            print(m.group(0), flush=True)
+        inner += float(m.group(2))
+    emit("Matrix", f"{label} process start and exit", wall - inner)
+    return proc
 
 
 # ---------------------------------------------------------------------------
@@ -847,7 +871,6 @@ def _adb_shell_with_repush_retry(
     return proc
 
 
-@timed_call("Matrix")
 def _run_android_case(
     adb: str,
     serial: str,
@@ -873,13 +896,14 @@ def _run_android_case(
     remote_artifacts = f"{remote_dir}/artifacts"
     remote_bin = f"{remote_dir}/test_decode_android"
 
-    _adb_cmd(adb, serial, "shell",
-             f"rm -f {shlex.quote(remote_artifacts)}/*.raw", check=False)
+    with timed("Matrix", f"{case_name} clear remote artifacts"):
+        _adb_cmd(adb, serial, "shell",
+                 f"rm -f {shlex.quote(remote_artifacts)}/*.raw", check=False)
 
     def shell_cmd(remote_args: list[str], env: dict[str, str]) -> str:
         exports = " ; ".join(
             f"export {k}={shlex.quote(v)}"
-            for k, v in env.items()
+            for k, v in {**env, "DNG_TEST_DECODE_CHECK_LABEL": case_name}.items()
         )
         args_str = " ".join(shlex.quote(a) for a in remote_args)
         return (
@@ -889,19 +913,19 @@ def _run_android_case(
             f"{shlex.quote(remote_bin)} {args_str}"
         )
 
-    baseline = _adb_shell_with_repush_retry(
+    baseline = _run_timed_child(f"{case_name} baseline", lambda: _adb_shell_with_repush_retry(
         adb, serial, shell_cmd(baseline_args, baseline_env),
         local_bin=local_bin, remote_bin=remote_bin,
-    )
+    ), echoed=True)
     if baseline.returncode != 0:
         raise RuntimeError(
             f"[{case_name} baseline] exit={baseline.returncode}\n{baseline.stdout}"
         )
 
-    proc = _adb_shell_with_repush_retry(
+    proc = _run_timed_child(f"{case_name} test", lambda: _adb_shell_with_repush_retry(
         adb, serial, shell_cmd(test_args, test_env),
         local_bin=local_bin, remote_bin=remote_bin,
-    )
+    ), echoed=True)
     result = _parse_test_decode_output(
         proc.stdout,
         proc.returncode,
@@ -911,12 +935,12 @@ def _run_android_case(
     return result
 
 
-@timed_call("Matrix")
 def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) -> RunResult:
     merged = os.environ.copy()
     merged.update(env)
     merged["DNG_TEST_DECODE_ARTIFACT_DIR"] = str(cwd)
-    proc = subprocess.run(
+    merged["DNG_TEST_DECODE_CHECK_LABEL"] = case_name
+    proc = _run_timed_child(case_name, lambda: subprocess.run(
         cmd,
         cwd=str(cwd),
         stdout=subprocess.PIPE,
@@ -924,7 +948,7 @@ def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) ->
         text=True,
         env=merged,
         check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ), echoed=False)
     return _parse_test_decode_output(proc.stdout, proc.returncode, case_name)
 
 
@@ -1196,7 +1220,6 @@ def _parse_device_handoff_output(
     return results
 
 
-@timed_call("Matrix")
 def _run_device_handoff(
     cwd: Path,
     harness: str,
@@ -1206,7 +1229,7 @@ def _run_device_handoff(
 ) -> list[DeviceHandoffResult]:
     merged = os.environ.copy()
     merged.update(env)
-    proc = subprocess.run(
+    proc = _run_timed_child("Device Handoff", lambda: subprocess.run(
         [harness, lossless, lossy],
         cwd=str(cwd),
         stdout=subprocess.PIPE,
@@ -1214,7 +1237,7 @@ def _run_device_handoff(
         text=True,
         env=merged,
         check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ), echoed=False)
     return _parse_device_handoff_output(
         proc.stdout, proc.returncode,
         ("Lossless / Stage3-Stage4", "Lossy / Stage2-Stage4"),
@@ -1222,7 +1245,6 @@ def _run_device_handoff(
     )
 
 
-@timed_call("Matrix")
 def _run_android_device_handoff(
     adb: str,
     serial: str,
@@ -1247,9 +1269,9 @@ def _run_android_device_handoff(
         f"{_shell_export_prefix(env)}"
         f"{shlex.quote(remote_bin)} {shlex.quote(remote_lossless)} {shlex.quote(remote_lossy)}"
     )
-    proc = _adb_shell_with_repush_retry(
+    proc = _run_timed_child("Android Device Handoff", lambda: _adb_shell_with_repush_retry(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
-    )
+    ), echoed=True)
     output = proc.stdout
     return _parse_device_handoff_output(
         output, proc.returncode,
@@ -1360,7 +1382,6 @@ def _run_stage4_oriented_case(cwd: Path, binary: Path, dng_path: str, repeat: in
     )
 
 
-@timed_call("Matrix")
 def _run_encode_yuv420_case(
     cwd: Path, harness: Path, real_frame: str, dump_dir: Path
 ) -> CfaCheckResult:
@@ -1371,11 +1392,11 @@ def _run_encode_yuv420_case(
     if dump_dir.exists():
         shutil.rmtree(dump_dir)
     dump_dir.mkdir(parents=True)
-    harness_proc = subprocess.run(
+    harness_proc = _run_timed_child("encode harness", lambda: subprocess.run(
         [str(harness), real_frame, str(dump_dir)],
         cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ), echoed=True)
     harness_output = harness_proc.stdout
     print(harness_output, end="" if harness_output.endswith("\n") else "\n")
     summaries = [
@@ -1390,11 +1411,11 @@ def _run_encode_yuv420_case(
         _record_skip("encode-yuv420", "harness-case-skipped")
         return CfaCheckResult(name=_ENCODE_CASE_NAME, status="SKIP",
                               detail="ceyx_encode_harness skipped a case")
-    verify_proc = subprocess.run(
+    verify_proc = _run_timed_child("verify_yuv420_encode", lambda: subprocess.run(
         [sys.executable, _VERIFY_YUV420_SCRIPT, str(dump_dir)],
         cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    ), echoed=True)
     verify_output = verify_proc.stdout
     print(verify_output, end="" if verify_output.endswith("\n") else "\n")
     if verify_proc.returncode != 0:
