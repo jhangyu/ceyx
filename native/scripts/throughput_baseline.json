@@ -1,0 +1,178 @@
+{
+  "vulkan|Mali-G925-Immortalis MC12|unified": {
+    "dng-large": {
+      "median": {
+        "1": 6.158,
+        "2": 9.53
+      },
+      "runs": [
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 62.948,
+          "img_per_s": {
+            "1": 6.16,
+            "2": 9.55
+          },
+          "recorded_utc": "2026-10-25T00:38:04Z",
+          "start_temperature_c": 36.259
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 61.562,
+          "img_per_s": {
+            "1": 6.158,
+            "2": 9.308
+          },
+          "recorded_utc": "2026-10-25T01:20:16Z",
+          "start_temperature_c": 34.037
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 62.135,
+          "img_per_s": {
+            "1": 6.054,
+            "2": 9.131
+          },
+          "recorded_utc": "2026-10-25T01:56:17Z",
+          "start_temperature_c": 34.778
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 63.569,
+          "img_per_s": {
+            "1": 6.089,
+            "2": 10.174
+          },
+          "recorded_utc": "2026-10-25T02:44:17Z",
+          "start_temperature_c": 36.092
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 65.958,
+          "img_per_s": {
+            "1": 6.279,
+            "2": 9.53
+          },
+          "recorded_utc": "2026-10-25T02:47:50Z",
+          "start_temperature_c": 36.713
+        }
+      ]
+    },
+    "dng-small": {
+      "median": {
+        "1": 6.924,
+        "2": 12.053
+      },
+      "runs": [
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 59.268,
+          "img_per_s": {
+            "1": 6.924,
+            "2": 12.15
+          },
+          "recorded_utc": "2026-10-25T00:56:17Z",
+          "start_temperature_c": 33.942
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 60.487,
+          "img_per_s": {
+            "1": 6.758,
+            "2": 12.158
+          },
+          "recorded_utc": "2026-10-25T01:32:19Z",
+          "start_temperature_c": 35.543
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 63.258,
+          "img_per_s": {
+            "1": 7.407,
+            "2": 12.053
+          },
+          "recorded_utc": "2026-10-25T02:08:17Z",
+          "start_temperature_c": 34.682
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 60.821,
+          "img_per_s": {
+            "1": 7.248,
+            "2": 11.85
+          },
+          "recorded_utc": "2026-10-25T03:01:28Z",
+          "start_temperature_c": 35.949
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 52.124,
+          "img_per_s": {
+            "1": 6.089,
+            "2": 10.341
+          },
+          "recorded_utc": "2026-10-25T03:27:30Z",
+          "start_temperature_c": 36.212
+        }
+      ]
+    },
+    "raw": {
+      "median": {
+        "1": 15.047,
+        "2": 22.629
+      },
+      "runs": [
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 55.899,
+          "img_per_s": {
+            "1": 15.335,
+            "2": 22.629
+          },
+          "recorded_utc": "2026-10-25T01:08:09Z",
+          "start_temperature_c": 34.706
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 59.483,
+          "img_per_s": {
+            "1": 15.251,
+            "2": 23.063
+          },
+          "recorded_utc": "2026-10-25T01:44:10Z",
+          "start_temperature_c": 36.116
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 60.033,
+          "img_per_s": {
+            "1": 15.047,
+            "2": 22.948
+          },
+          "recorded_utc": "2026-10-25T02:20:09Z",
+          "start_temperature_c": 34.682
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 53.558,
+          "img_per_s": {
+            "1": 9.501,
+            "2": 18.235
+          },
+          "recorded_utc": "2026-10-25T03:40:24Z",
+          "start_temperature_c": 36.57
+        },
+        {
+          "commit": "84423bd304397b12ae7aed70c66b98ec4a28690d",
+          "end_temperature_c": 48.445,
+          "img_per_s": {
+            "1": 9.166,
+            "2": 16.165
+          },
+          "recorded_utc": "2026-10-25T03:58:26Z",
+          "start_temperature_c": 36.474
+        }
+      ]
+    }
+  }
+}
