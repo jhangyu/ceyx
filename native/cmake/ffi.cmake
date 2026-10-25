@@ -57,6 +57,16 @@ if(DNG_STAGE4_SPLIT_KERNEL)
         DNG_STAGE4_SPLIT_KERNEL=1)
 endif()
 if(APPLE)
+    # Standing guard: every ceyx strong override of a weak Halide Metal runtime
+    # symbol (queue pool, device copies, command-buffer failure reporting,
+    # precompiled kernel libraries) is the definition this image links, and
+    # Halide's runtime object still has the weak function it replaces, so a
+    # Halide bump cannot silently drop one (scripts/check_metal_overrides.py).
+    # Declared here, after halide_aot.cmake defines DNG_HALIDE_RUNTIME_OBJECT.
+    add_custom_command(TARGET dng_decoder_native POST_BUILD
+        COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_metal_overrides.py
+                ${DNG_HALIDE_RUNTIME_OBJECT} $<TARGET_FILE:dng_decoder_native>
+        COMMENT "Checking ceyx Metal runtime overrides are linked")
     # The Metal context override
     # (src/pipeline/dng_metal_context.cpp) is listed explicitly here, Apple-only,
     # so the queue pool's platform scope is visible in the build system and not

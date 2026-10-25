@@ -63,6 +63,9 @@ REGISTRY: dict[str, dict] = {
     "native/src/pipeline/libraw_frontend.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "LibRaw open on Windows wide path"},
+    "native/src/pipeline/metal_command_buffer_status.cpp": {
+        "guard_lines": 1, "role": "adapter",
+        "contract": "Metal adapter of GPU failure reporting: a failed command buffer is returned (halide_error + device_run_failed) by the thread's next GPU wait, as the Vulkan runtime returns it from the run itself"},
     "native/src/pipeline/raw_gpu_timing_probe.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "GPU timing probe backend binding"},

@@ -492,7 +492,14 @@ bool run_polynomial_kernel(dng_host &host,
     }
 
     const auto copy_start = std::chrono::high_resolution_clock::now();
-    dst_buf->copy_to_host();
+    // The wait for the kernel: a failed GPU run is returned here.
+    const int copy_rc = dst_buf->copy_to_host();
+    if (copy_rc != 0) {
+        std::fprintf(stderr,
+                     "[OpcodeList2Halide] polynomial copy_to_host rc=%d (degree=%u %dx%d)\n",
+                     copy_rc, static_cast<unsigned>(degree), width, height);
+        return false;
+    }
     const auto copy_end = std::chrono::high_resolution_clock::now();
     if (timing) {
         timing->copy_to_host_ms = dng_timing::elapsed_ms(copy_start, copy_end);

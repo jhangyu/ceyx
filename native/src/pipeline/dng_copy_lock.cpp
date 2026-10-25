@@ -16,7 +16,9 @@
 //   Halide::Runtime::Internal::copy_to_host_already_locked   (C++ mangled)
 //   copy_to_device_already_locked                            (extern "C")
 //   halide_buffer_copy_already_locked                        (extern "C")
-// The ONLY delta is which lock is taken before entering them.
+// The deltas are which lock is taken before entering them, and the
+// command-buffer failure check after them (metal_command_buffer_status.h),
+// which is also why halide_device_sync is overridden here.
 //
 // =============================================================================
 // WHAT UPSTREAM'S LOCK ACTUALLY PROTECTS
@@ -121,6 +123,7 @@
 #if defined(__APPLE__) && !defined(CEYX_COPY_LOCK_DISABLED)
 
 #include "dng_copy_lock.h"
+#include "metal_command_buffer_status.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -145,6 +148,8 @@ extern "C" int copy_to_device_already_locked(
 extern "C" int halide_buffer_copy_already_locked(
     void *user_context, halide_buffer_t *src,
     const halide_device_interface_t *dst_device_interface, halide_buffer_t *dst);
+
+extern "C" int halide_metal_device_sync(void *user_context, halide_buffer_t *buf);
 
 namespace {
 
@@ -259,6 +264,12 @@ extern "C" const char *ceyx_copy_lock_v1(void) { return "ceyx_copy_lock_v1"; }
 
 extern "C" {
 
+// Every entry below that can wait on the GPU ends with
+// ceyx::metal_take_command_buffer_failure: Halide's Metal runtime returns
+// success after its wait even when a kernel this thread committed failed
+// (metal_command_buffer_status.h). That is the one addition to the upstream
+// bodies besides the lock.
+
 // Upstream: device_interface.cpp:141-150.
 int halide_copy_to_host(void *user_context, struct halide_buffer_t *buf) {
     StripeLock lock(buf);
@@ -266,14 +277,34 @@ int halide_copy_to_host(void *user_context, struct halide_buffer_t *buf) {
     if (result) {
         return result;
     }
-    return Halide::Runtime::Internal::copy_to_host_already_locked(user_context, buf);
+    const int copied = Halide::Runtime::Internal::copy_to_host_already_locked(user_context, buf);
+    return copied ? copied : ceyx::metal_take_command_buffer_failure(user_context);
 }
 
 // Upstream: device_interface.cpp:207-212.
 int halide_copy_to_device(void *user_context, struct halide_buffer_t *buf,
                           const struct halide_device_interface_t *device_interface) {
     StripeLock lock(buf);
-    return copy_to_device_already_locked(user_context, buf, device_interface);
+    const int copied = copy_to_device_already_locked(user_context, buf, device_interface);
+    return copied ? copied : ceyx::metal_take_command_buffer_failure(user_context);
+}
+
+// Upstream: device_interface.cpp:216-232, which takes no lock; overridden only
+// for the failure check. Upstream dispatches through the opaque
+// device_interface->impl; an Apple image links one GPU module, Metal
+// (cmake/halide_aot.cmake), so its impl->device_sync is halide_metal_device_sync.
+int halide_device_sync(void *user_context, struct halide_buffer_t *buf) {
+    const int result = validate_buf(user_context, buf, "halide_device_sync");
+    if (result) {
+        return result;
+    }
+    if (buf->device_interface == nullptr) {
+        return halide_error_no_device_interface(user_context);
+    }
+    if (halide_metal_device_sync(user_context, buf)) {
+        return halide_error_code_device_sync_failed;
+    }
+    return ceyx::metal_take_command_buffer_failure(user_context);
 }
 
 // Upstream: device_interface.cpp:611-625. Two buffers, so two stripes.
@@ -284,8 +315,9 @@ int halide_buffer_copy(void *user_context, struct halide_buffer_t *src,
     // UseModule(dst_device_interface); see the note above for why that is
     // omitted and why it is inert in an AOT build.
     StripeLock2 lock(src, dst);
-    return halide_buffer_copy_already_locked(user_context, src, dst_device_interface,
-                                             dst);
+    const int copied = halide_buffer_copy_already_locked(user_context, src,
+                                                         dst_device_interface, dst);
+    return copied ? copied : ceyx::metal_take_command_buffer_failure(user_context);
 }
 
 }  // extern "C"
