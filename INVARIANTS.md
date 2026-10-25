@@ -75,3 +75,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - D19, tracked paths outside docs/ (PLAN.md:83): "docs/legal/* and docs/images/* move to tracked paths outside docs/ (e.g. LICENSES/, assets/), every reference updated; then docs/ has no tracked file." Done in 2995d258.
 - D21, producer-width check (PLAN.md:85): "Delete check_gpu_producer_width.py (never ran) and its wiring/tests." Deleted in 2995d258 (`native/tests/check_gpu_producer_width.py`).
 - Throughput baseline spread limit (`MAX_CV` in `native/scripts/throughput_gate.py:65`) is 0.05, relaxed from 0.03 in 4a2df4b7 (user ruling 2026-10-23, `docs/logs/2026-10-23/dgpu_preflight/IMPL_CONTRACT.md:23`): "User ruling 2026-10-23: throughput baseline record threshold relaxed from cv 3% to cv 5% (host is shared with other sessions/services)."
+
+## Rulings 2026-10-25 (viewer pixel format)
+
+- **行為**: The full-resolution viewer renders RGBA8 into the native GPU display surface on every platform (`native/src/pipeline/decode_into_display_surface.cpp:80` passes `kCeyxOutputFormatRgba8`; plugin textures: macOS `FlutterTexture`, Android `ImageReader` `PixelFormat.RGBA_8888`, Windows `kFlutterDesktopPixelFormatRGBA8888`, Linux `FlTextureGL`). It does not use yuv420. Verified qualification: Dart image APIs accept no YUV (`dart:ui` `PixelFormat` = rgba8888, bgra8888, rgbaFloat32, rFloat32), Windows accepts only RGBA8888/BGRA8888, Linux accepts only GL_RGBA8 ("Flutter only accepts textures in GL_RGBA8 format"), Android `pushImage` documents no pixel format, and macOS `FlutterTexture` also accepts `kCVPixelFormatType_420YpCbCr8BiPlanar*` (NV12). RGBA8 is the one format every platform accepts. Evidence: `native/scripts/tmp/viewer-format/FINDINGS.md` (gitignored, working tree only).
+- **適用平台**: all (macOS, Android, Windows, Linux).
+- **驗證方式**: grep `kCeyxOutputFormatRgba8` in `decode_into_display_surface.cpp`; the plugin default output format is `CeyxOutputFormat.rgba8` (`plugin/lib/src/decode_pool.dart:1049`).
+- **對應測試名**: none — grep.
+- **裁決出處**: user statement 2026-10-25 (the full-resolution viewer outputs RGBA8, not yuv420, because Dart/Flutter only supports RGB8) plus the Flutter 3.44.6 SDK and engine header doc evidence above.
