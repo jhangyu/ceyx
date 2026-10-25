@@ -31,6 +31,13 @@
 //   8. vk_create_context destroys and clears the instance when device
 //      selection or device creation fails, so a later acquire retries
 //      instead of returning a context without a device (upstream crash).
+//   9. Completion check. A driver may cut a submission it judges too long
+//      (the Adreno kernel driver stops a dispatch at 2 s) and still signal the
+//      fence, leaving partial output; the device loss only surfaces at the
+//      next submit. Every submit therefore ends with the lane's completion
+//      command buffer, which sets the lane's completion event after all
+//      earlier work on the queue; vk_submit_and_wait fails the call when the
+//      fence signals but the event is not set.
 // =============================================================================
 
 #include "printer.h"
@@ -80,6 +87,11 @@ struct VulkanLane {
     uint32_t index;
     bool in_use;
     VkFence fence;
+    // Completion check (header note 9): set by completion_command_buffer,
+    // which completion_pool owns.
+    VkEvent completion_event;
+    VkCommandPool completion_pool;
+    VkCommandBuffer completion_command_buffer;
 };
 
 WEAK VulkanLane vulkan_lanes[vulkan_maximum_lane_count];
@@ -93,9 +105,80 @@ WEAK halide_mutex vulkan_queue_submit_locks[vulkan_maximum_lane_count];
 
 namespace {
 
-// Takes a free lane, waiting while all are busy. Creates the lane fence on
-// first use. Returns nullptr only if the fence cannot be created.
-VulkanLane *vk_acquire_lane(void *user_context, VulkanMemoryAllocator *allocator) {
+void vk_release_lane(VulkanLane *lane) {
+    ScopedMutexLock lock(&vulkan_lane_lock);
+    lane->in_use = false;
+    halide_cond_signal(&vulkan_lane_available);
+}
+
+// Creates the lane's completion event and the command buffer that sets it
+// after all earlier work on the queue (header note 9). The command buffer is
+// recorded once and resubmitted: a lane runs one submit at a time and waits
+// for it. Handles created before a failure stay in the lane for
+// vk_destroy_lanes.
+bool vk_create_lane_completion_check(void *user_context, VulkanMemoryAllocator *allocator,
+                                     uint32_t queue_family_index, VulkanLane *lane) {
+    VkDevice device = allocator->current_device();
+    VkEventCreateInfo event_info = {
+        VK_STRUCTURE_TYPE_EVENT_CREATE_INFO,  // struct type
+        nullptr,                              // pointer to struct extending this
+        0                                     // flags
+    };
+    VkResult result = vkCreateEvent(device, &event_info, allocator->callbacks(), &(lane->completion_event));
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkCreateEvent returned " << vk_get_error_name(result) << "\n";
+        lane->completion_event = VK_NULL_HANDLE;
+        return false;
+    }
+    VkCommandPoolCreateInfo pool_info = {
+        VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,  // struct type
+        nullptr,                                     // pointer to struct extending this
+        0,                                           // flags: one buffer, recorded once
+        queue_family_index                           // the compute family every lane queue belongs to
+    };
+    result = vkCreateCommandPool(device, &pool_info, allocator->callbacks(), &(lane->completion_pool));
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkCreateCommandPool returned " << vk_get_error_name(result) << "\n";
+        lane->completion_pool = VK_NULL_HANDLE;
+        return false;
+    }
+    VkCommandBufferAllocateInfo buffer_info = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,  // struct type
+        nullptr,                                         // pointer to struct extending this
+        lane->completion_pool,                           // command pool for allocation
+        VK_COMMAND_BUFFER_LEVEL_PRIMARY,                 // command buffer level
+        1                                                // number to allocate
+    };
+    result = vkAllocateCommandBuffers(device, &buffer_info, &(lane->completion_command_buffer));
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkAllocateCommandBuffers returned " << vk_get_error_name(result) << "\n";
+        lane->completion_command_buffer = VK_NULL_HANDLE;
+        return false;
+    }
+    VkCommandBufferBeginInfo begin_info = {
+        VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,  // struct type
+        nullptr,                                      // pointer to struct extending this
+        0,                                            // flags: resubmitted, never simultaneously
+        nullptr                                       // inheritance info (primary buffer)
+    };
+    result = vkBeginCommandBuffer(lane->completion_command_buffer, &begin_info);
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkBeginCommandBuffer returned " << vk_get_error_name(result) << "\n";
+        return false;
+    }
+    vkCmdSetEvent(lane->completion_command_buffer, lane->completion_event, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    result = vkEndCommandBuffer(lane->completion_command_buffer);
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkEndCommandBuffer returned " << vk_get_error_name(result) << "\n";
+        return false;
+    }
+    return true;
+}
+
+// Takes a free lane, waiting while all are busy. Creates the lane fence and
+// completion check on first use. Returns nullptr only if they cannot be
+// created.
+VulkanLane *vk_acquire_lane(void *user_context, VulkanMemoryAllocator *allocator, uint32_t queue_family_index) {
     VulkanLane *lane = nullptr;
     {
         ScopedMutexLock lock(&vulkan_lane_lock);
@@ -123,29 +206,36 @@ VulkanLane *vk_acquire_lane(void *user_context, VulkanMemoryAllocator *allocator
         if (result != VK_SUCCESS) {
             error(user_context) << "Vulkan: vkCreateFence returned " << vk_get_error_name(result) << "\n";
             lane->fence = VK_NULL_HANDLE;
-            ScopedMutexLock lock(&vulkan_lane_lock);
-            lane->in_use = false;
-            halide_cond_signal(&vulkan_lane_available);
+            vk_release_lane(lane);
             return nullptr;
         }
+    }
+    if (lane->completion_command_buffer == VK_NULL_HANDLE &&
+        !vk_create_lane_completion_check(user_context, allocator, queue_family_index, lane)) {
+        vk_release_lane(lane);
+        return nullptr;
     }
     return lane;
 }
 
-void vk_release_lane(VulkanLane *lane) {
-    ScopedMutexLock lock(&vulkan_lane_lock);
-    lane->in_use = false;
-    halide_cond_signal(&vulkan_lane_available);
-}
-
-// Destroys every lane fence. Caller holds thread_lock and guarantees no call
-// is in flight (device release contract).
+// Destroys every lane fence and completion check. Caller holds thread_lock
+// and guarantees no call is in flight (device release contract).
 void vk_destroy_lanes(void *user_context, VkDevice device, const VkAllocationCallbacks *alloc_callbacks) {
     ScopedMutexLock lock(&vulkan_lane_lock);
     for (uint32_t i = 0; i < vulkan_maximum_lane_count; ++i) {
         if (vulkan_lanes[i].fence != VK_NULL_HANDLE) {
             vkDestroyFence(device, vulkan_lanes[i].fence, alloc_callbacks);
             vulkan_lanes[i].fence = VK_NULL_HANDLE;
+        }
+        if (vulkan_lanes[i].completion_pool != VK_NULL_HANDLE) {
+            // Destroying the pool frees its command buffer.
+            vkDestroyCommandPool(device, vulkan_lanes[i].completion_pool, alloc_callbacks);
+            vulkan_lanes[i].completion_pool = VK_NULL_HANDLE;
+            vulkan_lanes[i].completion_command_buffer = VK_NULL_HANDLE;
+        }
+        if (vulkan_lanes[i].completion_event != VK_NULL_HANDLE) {
+            vkDestroyEvent(device, vulkan_lanes[i].completion_event, alloc_callbacks);
+            vulkan_lanes[i].completion_event = VK_NULL_HANDLE;
         }
         vulkan_lanes[i].in_use = false;
     }
@@ -186,7 +276,7 @@ public:
         }
         // [CEYX-FORK] Bind this call to a lane and use the lane's queue.
         if ((error == halide_error_code_success) && (allocator != nullptr) && (vulkan_queue_count > 0)) {
-            lane = vk_acquire_lane(user_context, allocator);
+            lane = vk_acquire_lane(user_context, allocator, queue_family_index);
             if (lane == nullptr) {
                 error = halide_error_code_generic_error;
             } else {
@@ -218,13 +308,22 @@ public:
 namespace {
 
 // [CEYX-FORK] Submit one recorded command buffer on the caller's lane and
-// wait for exactly that work (header note 3).
-int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer command_buffer) {
+// wait for exactly that work (header note 3), then check that it ran to its
+// end (header note 9).
+int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer command_buffer, const char *work_name) {
     if (ctx.lane == nullptr) {
         error(user_context) << "Vulkan: Unable to submit ... no decode lane bound to the context!\n";
         return halide_error_code_internal_error;
     }
 
+    // The completion event is reset here and set by the second buffer once all
+    // earlier work on the queue has completed.
+    VkResult result = vkResetEvent(ctx.device, ctx.lane->completion_event);
+    if (result != VK_SUCCESS) {
+        error(user_context) << "Vulkan: vkResetEvent returned " << vk_get_error_name(result) << "\n";
+        return halide_error_code_generic_error;
+    }
+    VkCommandBuffer command_buffers[2] = {command_buffer, ctx.lane->completion_command_buffer};
     VkSubmitInfo submit_info =
         {
             VK_STRUCTURE_TYPE_SUBMIT_INFO,  // struct type
@@ -232,13 +331,12 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
             0,                              // wait semaphore count
             nullptr,                        // semaphores
             nullptr,                        // pipeline stages where semaphore waits occur
-            1,                              // how many command buffers to execute
-            &command_buffer,                // the command buffers
+            2,                              // how many command buffers to execute
+            command_buffers,                // the command buffers
             0,                              // number of semaphores to signal
             nullptr                         // the semaphores to signal
         };
 
-    VkResult result = VK_SUCCESS;
     {
         ScopedMutexLock lock(&vulkan_queue_submit_locks[ctx.lane->index % vulkan_queue_count]);
         result = vkQueueSubmit(ctx.queue, 1, &submit_info, ctx.lane->fence);
@@ -257,6 +355,13 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
     if (reset_result != VK_SUCCESS) {
         error(user_context) << "Vulkan: vkResetFences returned " << vk_get_error_name(reset_result) << "\n";
         return halide_error_code_generic_error;
+    }
+    const VkResult completion = vkGetEventStatus(ctx.device, ctx.lane->completion_event);
+    if (completion != VK_EVENT_SET) {
+        error(user_context) << "Vulkan: " << work_name << " did not run to completion: the fence signalled but the "
+                            << "completion event is " << vk_get_error_name(completion)
+                            << " (expected VK_EVENT_SET); the driver stopped the work, its output is invalid\n";
+        return halide_error_code_device_run_failed;
     }
     return halide_error_code_success;
 }
