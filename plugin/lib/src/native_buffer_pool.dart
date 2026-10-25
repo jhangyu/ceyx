@@ -490,7 +490,6 @@ class CeyxNativeBufferPool {
     if (bytes > maxBufferBytes) {
       // Outside the pool entirely: takes no slot, is freed on release.
       debugUnpooledAllocations++;
-      debugCheckedOut++;
       final buffer = CeyxNativeBuffer._(
         malloc<Uint8>(bytes).address,
         bytes,
@@ -502,15 +501,14 @@ class CeyxNativeBufferPool {
       // dylib's own free. `_returnToFreeList` already routes `!pooled` to
       // `_disposeBuffer`, and `_disposeBuffer` removes the entry, so this is
       // the only line that was missing.
-      buffer._checkoutGeneration++;
+      _checkOut(buffer);
       _byAddress[buffer.address] = buffer;
       return buffer;
     }
 
     final reused = _takeIdleFitting(bytes);
     if (reused != null) {
-      debugCheckedOut++;
-      reused._checkoutGeneration++;
+      _checkOut(reused);
       return reused;
     }
 
@@ -547,9 +545,8 @@ class CeyxNativeBufferPool {
       'address 0x${address.toRadixString(16)} is already owned by this pool',
     );
     debugAdoptions++;
-    debugCheckedOut++;
     final buffer = CeyxNativeBuffer._(address, bytes, false);
-    buffer._checkoutGeneration++;
+    _checkOut(buffer);
     _byAddress[address] = buffer;
     return buffer;
   }
@@ -580,10 +577,53 @@ class CeyxNativeBufferPool {
     if (buffer.checkoutGeneration != generation) return false;
     if (!identical(_byAddress[buffer.address], buffer)) return false;
     debugFinalizerReleases++;
+    // A firing is a defect: some path dropped a view without its explicit
+    // release, so idle reclaim waited for a GC. With asserts on (tests,
+    // debug builds) it is printed as an error and recorded for
+    // [debugTakeReleaseDefects], which fails the running test.
+    assert(() {
+      final defect =
+          'safety net reclaimed a buffer that was never released: '
+          '${buffer._describeWithSite()}';
+      _safetyNetFirings.add(defect);
+      // ignore: avoid_print
+      print('ERROR CeyxNativeBufferPool: $defect');
+      return true;
+    }());
     debugCheckedOut--;
     buffer._released = true;
     _returnToFreeList(buffer);
     return true;
+  }
+
+  /// Safety-net firings not yet taken by [debugTakeReleaseDefects]; filled
+  /// only when asserts are on.
+  static final List<String> _safetyNetFirings = <String>[];
+
+  /// Every explicit-release defect since the previous call, one message per
+  /// defect naming the buffer and its acquiring site: each buffer still
+  /// checked out in any pool on this isolate (reported once per checkout),
+  /// and each safety-net firing. The shared test teardown fails the test when
+  /// this is non-empty. Reads state only; leaked buffers stay checked out,
+  /// because their holder may still read them.
+  @visibleForTesting
+  static List<String> debugTakeReleaseDefects() {
+    final defects = List<String>.of(_safetyNetFirings);
+    _safetyNetFirings.clear();
+    _instances.removeWhere((WeakReference<CeyxNativeBufferPool> ref) {
+      final pool = ref.target;
+      if (pool == null) return true;
+      for (final buffer in pool._byAddress.values) {
+        if (buffer.released ||
+            buffer._leakReportedGeneration == buffer._checkoutGeneration) {
+          continue;
+        }
+        buffer._leakReportedGeneration = buffer._checkoutGeneration;
+        defects.add('still checked out: ${buffer._describeWithSite()}');
+      }
+      return false;
+    });
+    return defects;
   }
 
   /// The one return-only safety net for every pixel view this pool hands out.
@@ -651,8 +691,7 @@ class CeyxNativeBufferPool {
       if (buffer.capacity >= waiter.bytes) {
         _waiting.remove(waiter);
         buffer._released = false;
-        debugCheckedOut++;
-        buffer._checkoutGeneration++;
+        _checkOut(buffer, site: waiter.site);
         waiter.completer.complete(buffer);
         return;
       }
@@ -671,8 +710,7 @@ class CeyxNativeBufferPool {
       final fitting = _takeIdleFitting(waiter.bytes);
       if (fitting != null) {
         _waiting.removeFirst();
-        debugCheckedOut++;
-        fitting._checkoutGeneration++;
+        _checkOut(fitting, site: waiter.site);
         waiter.completer.complete(fitting);
         continue;
       }
@@ -681,7 +719,9 @@ class CeyxNativeBufferPool {
       _live--;
       _byAddress.remove(victim.address);
       _waiting.removeFirst();
-      waiter.completer.complete(_allocatePooled(waiter.bytes));
+      waiter.completer.complete(
+        _allocatePooled(waiter.bytes, site: waiter.site),
+      );
     }
   }
 
@@ -696,7 +736,7 @@ class CeyxNativeBufferPool {
     return null;
   }
 
-  CeyxNativeBuffer _allocatePooled(int bytes) {
+  CeyxNativeBuffer _allocatePooled(int bytes, {StackTrace? site}) {
     // Hysteresis input: any pooled allocation counts as a grow, including the
     // resize-a-victim path (free one, allocate one). That path leaves `_live`
     // unchanged, so calling it a grow is conservative — it delays a shrink,
@@ -704,7 +744,6 @@ class CeyxNativeBufferPool {
     _lastGrowAt = debugClock();
     _live++;
     debugAllocations++;
-    debugCheckedOut++;
     // ponytail: one allocation per POOL SLOT for the process lifetime, not one
     // per decode. Bucketing beyond "capacity >= bytes" is not justified until
     // a mixed-resolution folder is measured to thrash it.
@@ -720,9 +759,22 @@ class CeyxNativeBufferPool {
       true,
       alignedAllocated: wasAligned,
     );
-    buffer._checkoutGeneration++;
+    _checkOut(buffer, site: site);
     _byAddress[buffer.address] = buffer;
     return buffer;
+  }
+
+  /// The one place a buffer becomes checked out: counts it, starts a new
+  /// checkout generation and, when asserts are on (tests, debug builds),
+  /// records where it was acquired so a leak report can name the site.
+  /// [site] is the waiter's acquire call when the checkout completes a wait.
+  void _checkOut(CeyxNativeBuffer buffer, {StackTrace? site}) {
+    debugCheckedOut++;
+    buffer._checkoutGeneration++;
+    assert(() {
+      buffer._checkoutSite = site ?? StackTrace.current;
+      return true;
+    }());
   }
 
   void _disposeBuffer(CeyxNativeBuffer buffer) {
@@ -995,6 +1047,34 @@ class CeyxNativeBuffer {
 
   int _checkoutGeneration = 0;
 
+  /// Where the current checkout was acquired. Recorded only when asserts are
+  /// on (tests, debug builds); null in release builds.
+  StackTrace? _checkoutSite;
+
+  /// The checkout generation [CeyxNativeBufferPool.debugTakeReleaseDefects]
+  /// last reported as leaked, so one leak fails one test, not every later one.
+  int _leakReportedGeneration = 0;
+
+  /// This buffer plus the first frames of its acquiring site, for defect
+  /// messages.
+  String _describeWithSite() {
+    final site = _checkoutSite;
+    if (site == null) return toString();
+    final frames = site
+        .toString()
+        .split('\n')
+        .where(
+          (frame) =>
+              frame.trim().isNotEmpty &&
+              !frame.contains('native_buffer_pool.dart'),
+        )
+        .take(_kReportedSiteFrames)
+        .join('\n    ');
+    return '$this acquired at:\n    $frames';
+  }
+
+  static const int _kReportedSiteFrames = 12;
+
   /// Increments on every checkout. The pool REUSES buffer instances
   /// (`_takeIdleFitting` hands the same object back), so object identity cannot
   /// distinguish one checkout from the next — this can. A safety net captured
@@ -1012,8 +1092,16 @@ class CeyxNativeBuffer {
 }
 
 class _Waiter {
-  _Waiter(this.bytes);
+  _Waiter(this.bytes) {
+    assert(() {
+      site = StackTrace.current;
+      return true;
+    }());
+  }
 
   final int bytes;
+
+  /// Where [CeyxNativeBufferPool.acquire] was called; asserts-on only.
+  StackTrace? site;
   final Completer<CeyxNativeBuffer> completer = Completer<CeyxNativeBuffer>();
 }

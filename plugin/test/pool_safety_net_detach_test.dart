@@ -60,6 +60,13 @@ void main() {
     expect(acted, isTrue);
     expect(pool.debugFinalizerReleases, 1);
     expect(pool.debugCheckedOut, 0);
+    // The firing is a defect the shared teardown fails on; taking it here
+    // proves it is recorded with the buffer and its acquiring site.
+    final defects = CeyxNativeBufferPool.debugTakeReleaseDefects();
+    expect(defects, hasLength(1));
+    expect(defects.single, contains('safety net reclaimed'));
+    expect(defects.single, contains(buffer.address.toRadixString(16)));
+    expect(defects.single, contains('pool_safety_net_detach_test.dart'));
     pool.debugDisposeIdle();
   });
 }
