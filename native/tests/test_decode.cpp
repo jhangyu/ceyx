@@ -679,6 +679,9 @@ StagePSNR testDNG(StageTimedHost& host,
             cerr << "ERROR: Stage3 contract check failed\n";
             return failedResult;
         }
+        // Decode + contract, baseline save/compare and artifact emit are each a
+        // timed check: together they pass 1 s on a phone (146 MB read + write).
+        reportStage(modeLabel, "Stage3");
 
         string filename = fixedStageArtifactName(filePrefix, "stage3");
         if (generateBaseline) {
@@ -695,6 +698,7 @@ StagePSNR testDNG(StageTimedHost& host,
             }
             saveRawFile(filename, stage3View, stage3Elements * sizeof(uint16_t));
             cout << "  Saved baseline: " << filename << " (" << stage3Elements * 2 << " bytes)\n";
+            reportStage(modeLabel, "Stage3 baseline save");
         } else {
             vector<uint16_t> refData(stage3Elements);
             string refFilename = fixedStageArtifactName(filePrefix, "stage3");
@@ -717,6 +721,7 @@ StagePSNR testDNG(StageTimedHost& host,
             } else {
                 cout << "  WARNING: Could not load baseline file: " << refFilename << "\n";
             }
+            reportStage(modeLabel, "Stage3 baseline compare");
 
             // Emit Halide Stage3 artifact with distinct filename for SHA-256 gate.
             // Only in test mode (Halide path) after contract PASS.
@@ -725,9 +730,9 @@ StagePSNR testDNG(StageTimedHost& host,
                 saveRawFile(halideStage3File, stage3View, stage3Elements * sizeof(uint16_t));
                 cout << "  [ArtifactEmit] " << halideStage3File
                      << " (" << stage3Elements * 2 << " bytes)\n";
+                reportStage(modeLabel, "Stage3 artifact emit");
             }
         }
-        reportStage(modeLabel, "Stage3");
 
         // === Render ===
         // Pre-allocate the output RGB buffer BEFORE Stage4 timing starts so the
@@ -845,6 +850,9 @@ StagePSNR testDNG(StageTimedHost& host,
             cerr << "ERROR: Stage4 contract check failed\n";
             return failedResult;
         }
+        // Same split as Stage3: render + contract, baseline save/compare (with
+        // the PPM write) and artifact emit are each a timed check.
+        reportStage(modeLabel, "Stage4");
 
         // Save PPM
         string ppmFilename = fixedStageArtifactName(filePrefix, "ppm");
@@ -858,6 +866,7 @@ StagePSNR testDNG(StageTimedHost& host,
         if (generateBaseline) {
             saveRawFile(renderFilename, rgbData.data(), rgbData.size());
             cout << "  Saved baseline: " << renderFilename << " (" << rgbData.size() << " bytes)\n";
+            reportStage(modeLabel, "Stage4 baseline save");
         } else {
             vector<uint8_t> refData(rgbData.size());
             string refFilename = fixedStageArtifactName(filePrefix, "render");
@@ -867,6 +876,7 @@ StagePSNR testDNG(StageTimedHost& host,
             } else {
                 cout << "  WARNING: Could not load baseline file: " << refFilename << "\n";
             }
+            reportStage(modeLabel, "Stage4 baseline compare");
 
             // Emit Halide Stage4 RGB artifact with distinct filename for SHA-256 gate.
             // Only in test mode after contract PASS.
@@ -876,8 +886,8 @@ StagePSNR testDNG(StageTimedHost& host,
                 cout << "  [ArtifactEmit] " << halideStage4File
                      << " (" << rgbData.size() << " bytes)\n";
             }
+            reportStage(modeLabel, "Stage4 artifact emit");
         }
-        reportStage(modeLabel, "Stage4");
 
         auto totalEnd = high_resolution_clock::now();
         timing.wall_total_ms = duration_cast<microseconds>(totalEnd - totalStart).count() / 1000.0;
