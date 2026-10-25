@@ -313,11 +313,16 @@ int main(int argc, char** argv) {
   std::atomic<int> hash_mismatches{0};
   std::atomic<int> successful_decodes{0};
   std::atomic<int> in_place_decodes{0};
+  // One pass = every lane decodes every file once, joined before the next
+  // pass, so each pass is its own timed check (the whole run exceeds 1 s).
+  for (int pass = 0; pass < repeat; ++pass) {
+  const int successes_before_pass = successful_decodes.load();
+  const int failures_before_pass = decode_failures.load();
   std::vector<std::thread> workers;
   workers.reserve(static_cast<size_t>(thread_count));
   for (int t = 0; t < thread_count; ++t) {
     workers.emplace_back([&, t]() {
-      for (int pass = 0; pass < repeat; ++pass) {
+      {
         for (size_t i = 0; i < corpus.size(); ++i) {
           // Staggered start: lanes working on DIFFERENT frames at the same
           // instant make a cross-lane fence/ordering defect show up as a wrong
@@ -353,6 +358,14 @@ int main(int argc, char** argv) {
     });
   }
   for (auto& worker : workers) worker.join();
+  char pass_name[64];
+  std::snprintf(pass_name, sizeof(pass_name), "concurrent_pass_%d_slot_decodes_succeeded", pass);
+  CHECK(pass_name,
+        decode_failures.load() == failures_before_pass &&
+            successful_decodes.load() - successes_before_pass ==
+                thread_count * static_cast<int>(corpus.size()),
+        "every lane's slot decode in this pass must succeed");
+  }
 
   const uint64_t readback_bytes = device_readback_bytes();
   const int expected_decodes =
