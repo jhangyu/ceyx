@@ -102,6 +102,8 @@ REPEATED_CHECK_MAX_SECONDS = 3.0
 CHECK_LIMITS = {
     "IdleFunnel F7_idle_slot_free_returns_process_memory":
         (3.0, "user ruling 2026-10-25: re-reads process memory until the OS finishes the asynchronous GPU memory release (macOS and Mali drivers, 1-2 s)"),
+    "IdleFunnel F12_first_decode_memory_returned_after_idle":
+        (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
     "IdleFunnel F11_decode_memory_returned_after_idle":
         (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
 }
@@ -506,6 +508,7 @@ def phone_group(ctx) -> tuple:
             if status == "SKIP":
                 ctx.inner_skips.append((item, "declared skip"))
             ctx.timings.append((item, float(seconds)))
+            record_check_times(ctx, item, (REPO / case_log).read_text(encoding="utf-8", errors="replace"))
             ctx.emit(f"[CASE {item}] rc={rc} {float(seconds):.1f}s -> {status} log={REPO / case_log}")
             counts[("PASS", "SKIP", "FAIL").index(status)] += 1
         rc = proc.wait()
@@ -623,6 +626,10 @@ def preflight(ctx) -> bool:
 # ---------------------------------------------------------------------------
 # Runner.
 # ---------------------------------------------------------------------------
+def record_check_times(ctx, item: str, text: str):
+    ctx.check_times += [(item, m.group(1), float(m.group(2))) for m in CHECK_TIME_RE.finditer(text)]
+
+
 def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
     if rc == SKIP_RC:
         reason = next((line for line in reversed(text.splitlines()) if "SKIP" in line), "declared skip")
@@ -636,7 +643,7 @@ def verdict(ctx, item: str, case: Case, rc: int, text: str, log: Path) -> str:
                 rc, text = 1, text + f"\nFAIL: exit 0 but the pass line {pass_line!r} is missing (vacuous run)"
         elif not executed or max(executed) == 0:
             rc, text = 1, text + "\nFAIL: exit 0 but no SUMMARY line with executed > 0 (vacuous run)"
-    ctx.check_times += [(item, m.group(1), float(m.group(2))) for m in CHECK_TIME_RE.finditer(text)]
+    record_check_times(ctx, item, text)
     for m in SUMMARY_RE.finditer(text):
         if int(m.group(3)) > 0:
             ctx.inner_skips.append((item, f"{m.group(1)} skipped={m.group(3)}"))
