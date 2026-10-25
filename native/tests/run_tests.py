@@ -96,6 +96,15 @@ CHECK_TIME_RE = re.compile(r"^\[CHECK TIME\] (.+) seconds=([0-9.]+)$", re.MULTIL
 # A check over CASE_LIMIT_SECONDS passes only when it ran at least twice, its
 # median is under CASE_LIMIT_SECONDS and its max is within this (user ruling 2026-10-25).
 REPEATED_CHECK_MAX_SECONDS = 3.0
+# Checks allowed over CASE_LIMIT_SECONDS: "<Prefix> <name>" as printed on the
+# [CHECK TIME] line -> (max seconds, why). Each is a recorded user ruling, not a
+# general raise.
+CHECK_LIMITS = {
+    "IdleFunnel F7_idle_slot_free_returns_process_memory":
+        (3.0, "user ruling 2026-10-25: re-reads process memory until the OS finishes the asynchronous GPU memory release (macOS and Mali drivers, 1-2 s)"),
+    "IdleFunnel F11_decode_memory_returned_after_idle":
+        (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
+}
 SUMMARY_RE = re.compile(r"^\[([^\]]+) SUMMARY\] executed=(\d+) skipped=(\d+)", re.MULTILINE)
 # Test binaries that print no SUMMARY line: the final line each prints only
 # after every check of the run passed (proves the exit 0 is not a vacuous run).
@@ -714,6 +723,10 @@ def slow_checks(check_times) -> list:
     slow = []
     for (item, name), runs in sorted(by_check.items()):
         longest, middle = max(runs), statistics.median(runs)
+        if name in CHECK_LIMITS:
+            if longest > CHECK_LIMITS[name][0]:
+                slow.append((item, name, len(runs), middle, longest))
+            continue
         repeated_ok = len(runs) > 1 and middle < CASE_LIMIT_SECONDS and longest <= REPEATED_CHECK_MAX_SECONDS
         if longest > CASE_LIMIT_SECONDS and not repeated_ok:
             slow.append((item, name, len(runs), middle, longest))
