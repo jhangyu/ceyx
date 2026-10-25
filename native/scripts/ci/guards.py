@@ -82,6 +82,8 @@ else:  # pragma: no cover -- direct `python3 native/scripts/ci/guards.py`
     import run  # type: ignore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO_ROOT / "native" / "tests"))
+import check_time  # noqa: E402  -- the per-check time line run_tests.py judges (path set on the line above)
 
 #: The bind mount's host path is the sole host-dependent field in the
 #: rendered command; the printed form carries this token in its place so the
@@ -461,6 +463,7 @@ def run_checks(repo_root: Path = REPO_ROOT) -> int:
         # reader comparing two runs should be able to see WHERE the time went
         # rather than inferring it.
         print(f"GUARDS_SECONDS({label})={elapsed:.1f}", flush=True)
+        check_time.emit("Guards", label, elapsed)
         durations.append((label, elapsed))
         print(f"GUARDS_RC({label})={result.returncode}", flush=True)
         if result.returncode != 0:
