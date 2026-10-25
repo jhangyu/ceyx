@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -89,6 +90,7 @@
 #include "dng_halide_device.h"
 #include "render_parameter_upload_cache.h"
 #include "gpu_capability.h"
+#include "gpu_segmented_dispatch.h"
 #include "gpu_host_memory.h"
 #include "gpu_transfer_counters.h"
 
@@ -1562,12 +1564,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // by every other kernel.
     const int mosaic_width = fused_mosaic_source ? stage3_device_buf->dim[0].extent : 0;
     const int mosaic_height = fused_mosaic_source ? stage3_device_buf->dim[1].extent : 0;
-    halide_buffer_t* const stage4_rgba = rgba_kernel_output;
-    halide_buffer_t* const stage4_y_plane = y_plane_buf.raw_buffer();
-    halide_buffer_t* const stage4_cb_plane = cb_plane_buf.raw_buffer();
-    halide_buffer_t* const stage4_cr_plane = cr_plane_buf.raw_buffer();
-    const int stage4_tile_x0 = 0;
-    const int stage4_tile_y0 = 0;
     g_last_caller_destination_wrap_was_used = destination.kernel_writes_caller_pages();
     noteStage4RgbaScratchBytes(destination.rgba_scratch_bytes());
 
@@ -1612,6 +1608,114 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     bind_parameter(Identity::kLookTable, look_table_buf.raw_buffer());
     bind_parameter(Identity::kLookEncode, look_encode_buf.raw_buffer());
     bind_parameter(Identity::kLookDecode, look_decode_buf.raw_buffer());
+
+    // ======================================================================
+    // THE segmented Stage-4 dispatch (gpu_segmented_dispatch.h), one call per
+    // runner call on every backend. When every binding fits the device limit
+    // the plan is one tile and the kernel receives the buffers above
+    // unchanged: today's dispatch. Otherwise the oriented output is cut into
+    // tiles; each tile binds the rows (flat sources: elements) of the source
+    // that its pixels read, and its own crop of the destination. The family
+    // arms below choose only the source buffer and the kernel chain.
+    //
+    // A tile's pixels read the source through the orientation affine (and the
+    // box filter on scaled kernels) from the tile grown to the 32-pixel GPU
+    // block grid of its origin: a block may evaluate its colour producer past
+    // the tile's last row/column (the yuv420 colour block covers 32x32 luma,
+    // rgba8 blocks are 16x16), so the source region covers whole blocks.
+    constexpr int64_t kStage4BlockFootprint = 32;
+    const auto stage4_round_up = [](int64_t value, int64_t step) {
+        return (value + step - 1) / step * step;
+    };
+    const auto stage4_source_rect = [&](const ceyx::GpuRect& tile) {
+        const ceyx::GpuRect grown{
+            tile.x0, tile.y0,
+            std::min<int64_t>(tile.x0 + stage4_round_up(tile.x1 - tile.x0, kStage4BlockFootprint),
+                              out_w_oriented),
+            std::min<int64_t>(tile.y0 + stage4_round_up(tile.y1 - tile.y0, kStage4BlockFootprint),
+                              out_h_oriented)};
+        const ceyx::GpuRect unoriented =
+            ceyx::gpu_region_orient_source(grown, orient_coeffs, dst_w, dst_h);
+        return scaled ? ceyx::gpu_region_box_source(unoriented, src_w, src_h, dst_w, dst_h)
+                      : unoriented;
+    };
+    // `source` is the buffer the chosen kernel reads: the 2-D CFA mosaic
+    // (fused Bayer / X-Trans: demosaic taps and CFA wraps over the FULL
+    // mosaic), a flat 1-D interleaved RGB frame with `flat_row_elements`
+    // elements per row (fused linear RGB; split Stage 3), or the 3-D Stage-3
+    // frame. All read at absolute coordinates offset by crop_l/crop_t.
+    const auto run_stage4_segmented = [&](const char* kernel, halide_buffer_t* source,
+                                          int64_t flat_row_elements,
+                                          const auto& stage4_kernel) -> int {
+        const auto source_region = [&, source, flat_row_elements](const ceyx::GpuRect& tile) {
+            const ceyx::GpuRect s = stage4_source_rect(tile);
+            const ceyx::GpuRect a{s.x0 + crop_l, s.y0 + crop_t, s.x1 + crop_l, s.y1 + crop_t};
+            if (fused_mosaic_source != nullptr) {
+                // 3x3 Bayer taps (repeat 2), 5x5 X-Trans window (repeat 6).
+                return fused_xtrans ? ceyx::gpu_region_expand_cfa(a, 2, 6, mosaic_width, mosaic_height)
+                                    : ceyx::gpu_region_expand_cfa(a, 1, 2, mosaic_width, mosaic_height);
+            }
+            if (source->dimensions == 1) {
+                return ceyx::GpuRect{a.y0 * flat_row_elements + a.x0 * 3, 0,
+                                     (a.y1 - 1) * flat_row_elements + (a.x1 - 1) * 3 + 3, 1};
+            }
+            return a;
+        };
+        ceyx::GpuBindingLimits limits;
+        // A failed query leaves the floor alignment for the granules below;
+        // gpu_run_segmented repeats the query and refuses the dispatch.
+        (void)ceyx::gpu_binding_limits(&limits);
+        ceyx::GpuSegmentRequest request;
+        request.kernel = kernel;
+        request.domain = {0, 0, out_w_oriented, out_h_oriented};
+        request.segmented.push_back({source, ceyx::GpuBindingRole::kInput, source_region});
+        if (yuv420_output) {
+            // Every plane crop starts on an aligned byte: luma rows/columns
+            // and the halved chroma ones, origins even.
+            const ceyx::Yuv420PlaneLayout layout =
+                ceyx::yuv420_plane_layout(out_w_oriented, out_h_oriented);
+            const int64_t luma_rows = ceyx::gpu_segment_alignment_granule(layout.width[0], limits);
+            const int64_t chroma_rows = ceyx::gpu_segment_alignment_granule(layout.width[1], limits);
+            request.granule_y = std::lcm(std::lcm<int64_t>(2, luma_rows), 2 * chroma_rows);
+            request.granule_x = 2 * ceyx::gpu_segment_alignment_granule(1, limits);
+            const auto luma = [](const ceyx::GpuRect& tile) { return tile; };
+            const auto chroma = [](const ceyx::GpuRect& tile) {
+                return ceyx::GpuRect{tile.x0 / 2, tile.y0 / 2, (tile.x1 + 1) / 2, (tile.y1 + 1) / 2};
+            };
+            request.segmented.push_back({y_plane_buf.raw_buffer(), ceyx::GpuBindingRole::kOutput, luma});
+            request.segmented.push_back({cb_plane_buf.raw_buffer(), ceyx::GpuBindingRole::kOutput, chroma});
+            request.segmented.push_back({cr_plane_buf.raw_buffer(), ceyx::GpuBindingRole::kOutput, chroma});
+        } else {
+            request.granule_y = ceyx::gpu_segment_alignment_granule(int64_t{out_w_oriented} * 4, limits);
+            request.granule_x = ceyx::gpu_segment_alignment_granule(4, limits);
+            request.segmented.push_back({rgba_kernel_output, ceyx::GpuBindingRole::kOutput,
+                                         [](const ceyx::GpuRect& tile) { return tile; }});
+        }
+        for (halide_buffer_t* table :
+             {exp_buf.raw_buffer(), tone_buf.raw_buffer(), gamma_buf.raw_buffer(),
+              cw_buf.raw_buffer(), c2r_buf.raw_buffer(), r2f_buf.raw_buffer(),
+              hs_table_buf.raw_buffer(), hs_encode_buf.raw_buffer(), hs_decode_buf.raw_buffer(),
+              look_table_buf.raw_buffer(), look_encode_buf.raw_buffer(),
+              look_decode_buf.raw_buffer()}) {
+            request.fixed.push_back(table);
+        }
+        return ceyx::gpu_run_segmented(
+            request, [&](const ceyx::GpuRect& tile, halide_buffer_t* const* crops) -> int {
+                if (!yuv420_output) {
+                    return stage4_kernel(crops[0], crops[1], nullptr, nullptr, nullptr, 0, 0);
+                }
+                // The yuv420 kernels index every plane from 0 and take the
+                // tile origin as scalars (ceyx_yuv420_write.h): the crop
+                // keeps its device offset, its minimum goes back to 0, as
+                // for the whole-frame plane views (Stage4Destination).
+                for (int plane = 1; plane <= 3; ++plane) {
+                    crops[plane]->dim[0].min = 0;
+                    crops[plane]->dim[1].min = 0;
+                }
+                return stage4_kernel(crops[0], nullptr, crops[1], crops[2], crops[3],
+                                     static_cast<int>(tile.x0), static_cast<int>(tile.y0));
+            });
+    };
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // G2: dst_width scalar retired — the RGBA dst buffer extents carry the
@@ -1667,8 +1771,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // the single interleaved destination replaced by the three plane views, and
     // both entries come from one generator file sharing one colour body and one
     // plane-write body.
-    halide_buffer_t* const stage4_src = &src_flat;
-    const int result =
+    const auto stage4_kernel = [&](halide_buffer_t* const stage4_src,
+                                   halide_buffer_t* const stage4_rgba,
+                                   halide_buffer_t* const stage4_y_plane,
+                                   halide_buffer_t* const stage4_cb_plane,
+                                   halide_buffer_t* const stage4_cr_plane,
+                                   const int stage4_tile_x0,
+                                   const int stage4_tile_y0) -> int {
+        return
         (yuv420_output && fused_xtrans)
         ? raw_xtrans_fused_render_yuv420(
               stage4_src,
@@ -2038,6 +2148,24 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         params.look_has_table,
         params.look_has_encoding,
         output_blue_first, stage4_rgba);
+    };
+    // The kernel the chain above selects, for the segmentation log only.
+    const char* const stage4_kernel_name =
+        (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
+        : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
+        : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
+        : (yuv420_output && scaled) ? "dng_render_stage4_split_scaled_yuv420"
+        : yuv420_output ? "dng_render_stage4_split_yuv420"
+        : fused_xtrans ? "raw_xtrans_fused_render"
+        : fused_linear_rgb_source ? "raw_linear_rgb_fused_render"
+        : fused_mosaic_source ? "raw_bayer_fused_render"
+        : scaled ? "dng_render_stage4_split_scaled"
+        : "dng_render_stage4_split";
+    const int result = run_stage4_segmented(
+        stage4_kernel_name, &src_flat,
+        fused_linear_rgb_source ? int64_t{fused_linear_rgb_source->src_row_stride_elements}
+                                : int64_t{src_row_stride_px} * 3,
+        stage4_kernel);
     auto t2_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
 #else
@@ -2091,8 +2219,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // arm's new branch above -- same selector, same order, same argument list
     // modulo this family's source buffer. Neither is a platform guard: both
     // branches exist on both families and are chosen by format alone.
-    halide_buffer_t* const stage4_src = src_buf.raw_buffer();
-    const int result =
+    const auto stage4_kernel = [&](halide_buffer_t* const stage4_src,
+                                   halide_buffer_t* const stage4_rgba,
+                                   halide_buffer_t* const stage4_y_plane,
+                                   halide_buffer_t* const stage4_cb_plane,
+                                   halide_buffer_t* const stage4_cr_plane,
+                                   const int stage4_tile_x0,
+                                   const int stage4_tile_y0) -> int {
+        return
         (yuv420_output && fused_xtrans)
         ? raw_xtrans_fused_render_yuv420(stage4_src,
                                          fused_cfa_buf.raw_buffer(),
@@ -2449,6 +2583,23 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_has_table,
                                          params.look_has_encoding,
                                          output_blue_first, crop_l, crop_t, src_w, src_h, stage4_rgba);
+    };
+    // The kernel the chain above selects, for the segmentation log only.
+    const char* const stage4_kernel_name =
+        (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
+        : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
+        : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
+        : (yuv420_output && scaled) ? "dng_render_stage4_scaled_preavg_yuv420"
+        : yuv420_output ? "dng_render_stage4_yuv420"
+        : fused_xtrans ? "raw_xtrans_fused_render"
+        : fused_linear_rgb_source ? "raw_linear_rgb_fused_render"
+        : fused_mosaic_source ? "raw_bayer_fused_render"
+        : scaled ? "dng_render_stage4_scaled_preavg"
+        : "dng_render_stage4";
+    const int result = run_stage4_segmented(
+        stage4_kernel_name, src_buf.raw_buffer(),
+        fused_linear_rgb_source ? int64_t{fused_linear_rgb_source->src_row_stride_elements} : 0,
+        stage4_kernel);
 #endif
     // Test-only, disarmed in every production configuration.
     // Placed HERE — after the dispatch above has already committed a Metal
