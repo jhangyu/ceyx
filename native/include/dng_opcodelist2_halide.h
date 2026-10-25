@@ -85,4 +85,5 @@ void halide_stage2_ol2_clear_dispatch_failure(dng_host &host);
 //
 // Takes the host: besides the Metal warm-up it pre-grows the
 // poly3 scratch, which is now per-decode state on the host's DecodeContext.
-void halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height);
+// Returns the warm-up dispatch's kernel or copy rc (0 = success or no-op).
+int halide_prewarm_polynomial3_for_size(dng_host &host, int width, int height);

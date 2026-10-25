@@ -915,8 +915,13 @@ bool decodeStages(ConcurrentDngHost &host,
   // Bayer images (no MapPolynomial in OpcodeList2) and on repeated decodes of
   // the same size (per-size cache in halide_prewarm_polynomial3_for_size).
   if (!isBayer) {
-    halide_prewarm_polynomial3_for_size(
+    const int prewarmRc = halide_prewarm_polynomial3_for_size(
         host, static_cast<int>(inputWidth), static_cast<int>(inputHeight));
+    if (prewarmRc != 0) {
+      result.error_code = kDngErrOl2DispatchFailed;
+      std::cerr << "[Pipeline] OL2 prewarm failed rc=" << prewarmRc << "\n";
+      return false;
+    }
   }
 
   {
