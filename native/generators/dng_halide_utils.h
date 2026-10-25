@@ -24,16 +24,17 @@
 // Pure refactor — AOT outputs must be bit-exact vs pre-W6 (matrix PSNR
 // numbers must not move; `nm -gU` must show no new/missing exports).
 //
-// M-3 dedup (W3): `build_demosaic_expr`, `compute_warp_polynomial`, and
-// `build_warp_bicubic_expr` extract the 43-line demosaic and 100-line
-// warp+bicubic blocks that were duplicated across the fused and fallback
-// generators.  The warp helper parameterizes the sample source via a
-// std::function so the fused generator passes its demosaic Func while
-// the standalone warp passes its src Func.
+// `build_demosaic_expr` and `build_exact_warp_expr` hold the demosaic and the
+// exact SDK warp shared by the fused and standalone generators. The warp
+// helper parameterizes the sample source via a std::function so the fused
+// generator passes its demosaic Func while the standalone warp passes its
+// src Func.
 // ---------------------------------------------------------------------------
 
 #include "Halide.h"
-#include "warp_fixed_point.h"
+#include "../include/dng_warp_halide.h"
+#include "sdk_f32_exact.h"
+#include "sdk_f64_exact.h"
 #include <functional>
 #include <map>
 #include <set>
@@ -111,10 +112,6 @@ inline void widen_boolean_kernel_arguments(Halide::Pipeline pipeline) {
 // boundary logic in `map_repeat_coord` so that out-of-range sample
 // coordinates wrap onto a same-color CFA site instead of the nearest pixel.
 constexpr int kCfaRepeat = 2;
-
-// Resample subsample table size used by bicubic phase indexing (32 phases).
-constexpr int kResampleSubsampleBits2D = 5;
-constexpr int kResampleSubsampleCount2D = 1 << kResampleSubsampleBits2D;
 
 inline Halide::Expr positive_modulo(Halide::Expr v, Halide::Expr m) {
     return ((v % m) + m) % m;
@@ -289,189 +286,155 @@ inline Halide::Expr build_xtrans_demosaic_expr(
     return Halide::cast<uint16_t>(Halide::clamp(Halide::floor(value + 0.5f), 0.0f, 65535.0f));
 }
 
-// Intermediate warp coordinate result.
-struct WarpCoords {
-    Halide::Expr base_x, base_y;
-    Halide::Expr frac_x_idx, frac_y_idx;
-    std::vector<Halide::Func> per_pixel;  // channel-independent terms, see compute_warp_polynomial
+// ---------------------------------------------------------------------------
+// The DNG SDK's WarpRectilinear, bit for bit: the ONE warp expression of the
+// standalone kernel (rectilinear_warp, opcode chain) and the fused Bayer
+// kernel (dng_demosaic_warp). It repeats SDK dng_filter_warp
+// (dng_lens_correction.cpp) per output pixel and channel:
+//   GetSrcPixelPosition        real64, operation by operation (sdk_f64_exact.h);
+//                              per-row / per-column terms come precomputed
+//                              from the host (same SDK operations)
+//   ProcessArea                sInt = (int32) floor(sPos), sFct =
+//                              (int32) ((sPos - sInt) * 32), resample offset,
+//                              clip to the SDK tile's [hMin, hMax] x [vMin, vMax]
+//                              (fraction 0 when clipped), then
+//                              total += w[j] * s[j] over the 4 x 4 taps in
+//                              row-major order in real32 (sdk_f32_exact.h),
+//                              Pin_real32, and the SDK float -> uint16 store.
+// Argument layout: ceyx_exact_warp in include/dng_warp_halide.h. `mode` selects
+// the SDK branch (radial only / tangential only / both); the caller
+// specializes the output on it so a kernel evaluates one branch.
+// ---------------------------------------------------------------------------
+struct ExactWarpBindings {
+    std::function<Halide::Expr(Halide::Expr word)> param;                    // uint32
+    std::function<Halide::Expr(int word, Halide::Expr y)> row;               // uint32, buffer row y
+    std::function<Halide::Expr(int word, Halide::Expr x)> col;               // uint32, buffer column x
+    std::function<Halide::Expr(Halide::Expr index)> weight;                  // float bits
+    std::function<Halide::Expr(Halide::Expr sample)> to_float;               // uint16 -> float bits
+    Halide::Func thresholds;                                                 // f32_to_u16_by_thresholds
+    std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
+    Halide::Expr tiles_x, tiles_y, tile_width, tile_height;
+    Halide::Expr mode;
+    Halide::Expr origin_x, origin_y;  // SDK bounds.l / bounds.t of the image
+    // The uint16 sample at buffer coordinates; the caller clamps to the image
+    // (the SDK reads its source buffer with edge_repeat).
+    std::function<Halide::Expr(Halide::Expr x, Halide::Expr y, Halide::Expr c)> sample;
 };
 
-// The warp coefficients of each output channel, as scalar kernel arguments,
-// channel-major: radial[channel * kWarpRadialTerms + term] and
-// tangential[channel * kWarpTangentialTerms + term]. The host resolves which
-// opcode plane serves each channel. Scalars, not buffers: a GPU thread then
-// reads them from the argument block instead of issuing a memory load per
-// coefficient and channel.
-constexpr int kWarpChannels = 3;
-constexpr int kWarpRadialTerms = 4;
-constexpr int kWarpTangentialTerms = 2;
+// ProcessArea's first-tap position of output pixel (x, y) and channel c, in
+// buffer coordinates, before clipping: base = (int32) floor(sPos) + offset -
+// origin and fract = (int32) ((sPos - floor) * 32), per axis.
+struct ExactWarpTap {
+    Halide::Expr base_x, fract_x, base_y, fract_y;
+};
 
-template <typename Coefficients>
-Halide::Expr warp_channel_coefficient(const Coefficients& values, int terms, int term,
-                                      Halide::Expr channel) {
-    return Halide::select(channel == 0, values[term],
-                          channel == 1, values[terms + term],
-                          values[2 * terms + term]);
-}
-
-// floor(a / 2^k) for a signed int32 `a`, the same on every backend. Halide
-// v21's Vulkan codegen lowers `signed >> unsigned amount` (which is what
-// `a >> 15` becomes) to a LOGICAL shift (CodeGen_Vulkan_Dev.cpp, shift_right),
-// so a negative value would come out as a large positive one on Vulkan only.
-// Here the sign bit is flipped (a + 2^31, as uint32), the unsigned value is
-// shifted, and 2^(31 - k) is subtracted back. 1 <= k <= 31.
-inline Halide::Expr warp_floor_shift(Halide::Expr a, Halide::Expr k) {
-    Halide::Expr biased = Halide::cast<uint32_t>(a) ^ Halide::Internal::make_const(Halide::UInt(32), 0x80000000u);
-    Halide::Expr shift = Halide::cast<uint32_t>(k);
-    return Halide::cast<int32_t>(biased >> shift) -
-           Halide::cast<int32_t>(Halide::Internal::make_const(Halide::UInt(32), 0x80000000u) >> shift);
-}
-
-// floor(a * b / 2^q) in 32-bit integer arithmetic, exact: a and b are split
-// into 15-bit limbs so no partial product leaves int32 (Halide's Metal backend
-// has no 64-bit integers). Requires |a|, |b| <= 2^29, 15 <= q <= 30 and a
-// result below 2^29 in magnitude.
-inline Halide::Expr warp_mul_shift(Halide::Expr a, Halide::Expr b, Halide::Expr q) {
-    Halide::Expr a_high = warp_floor_shift(a, 15), a_low = a & 0x7FFF;
-    Halide::Expr b_high = warp_floor_shift(b, 15), b_low = b & 0x7FFF;
-    Halide::Expr middle = a_high * b_low + a_low * b_high;
-    Halide::Expr low = (a_low * b_low) >> 15;
-    // Left shifts of negative values are avoided: multiply by the power of two.
-    return (a_high * b_high) * (1 << (30 - q)) + warp_floor_shift(middle + low, q - 15);
-}
-
-// Radial + tangential lens distortion polynomial -> bicubic base/phase, in the
-// integer formats of warp_fixed_point.h. `rad_access(term, channel)` /
-// `tan_access(term, channel)` return the radial (4, term 0 as k0 - 1) and
-// tangential (2) coefficients of an output channel. One formula covers the
-// radial-only, tangential-only and combined cases (a radial no-op has
-// ratio - 1 == 0, a tangential no-op has zero terms):
-//   src = dst + radius * (u * (ratio - 1) + tangential)
-// per axis, with u = (dst - center) / radius; the y radius and inverse radius
-// carry the pixel aspect scale. The channel-independent terms (u, v, rr and
-// the tangential products) are Funcs of (x, y) returned in `per_pixel`, so a
-// GPU schedule computes them once per pixel for all three channels
-// (compute_at the output's innermost thread loop).
-inline WarpCoords compute_warp_polynomial(
-    Halide::Var x, Halide::Var y,
-    Halide::Expr channel,
-    Halide::Expr center_x, Halide::Expr center_y,
-    Halide::Expr inv_radius_x, Halide::Expr inv_shift_x,
-    Halide::Expr inv_radius_y, Halide::Expr inv_shift_y,
-    Halide::Expr radius_x, Halide::Expr radius_y,
-    std::function<Halide::Expr(int, Halide::Expr)> rad_access,
-    std::function<Halide::Expr(int, Halide::Expr)> tan_access)
-{
+inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
+                                          Halide::Var c, const ExactWarpBindings& in) {
     using Halide::Expr;
-    using Halide::Func;
-    using namespace ceyx_warp;
-    const int to_coefficient = kNormalizedBits - kCoefficientBits;
-    auto mul = [&](Expr a, Expr b) { return warp_mul_shift(a, b, kCoefficientBits); };
+    namespace ew = ceyx_exact_warp;
+    using Builder = ceyx_f64::Builder;
+    using F64 = Builder::F64;
+    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto select64 = [](Expr cond, F64 t, F64 f) {
+        return F64{Halide::select(cond, t.hi, f.hi), Halide::select(cond, t.lo, f.lo)};
+    };
+    auto row = [&](int i) { return b.bind(Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y))); };
+    auto col = [&](int i) { return b.bind(Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x))); };
+    Expr plane_base = c * ew::kPlaneWords;
+    auto plane = [&](int i) {
+        return Builder::from_bits(in.param(plane_base + 2 * i), in.param(plane_base + 2 * i + 1));
+    };
+    auto global = [&](int i) {
+        return Builder::from_bits(in.param(ew::kGlobalWordOffset + 2 * i),
+                                  in.param(ew::kGlobalWordOffset + 2 * i + 1));
+    };
 
-    Func u("warp_u"), v("warp_v"), rr("warp_rr"), uu("warp_uu"), vv("warp_vv");
-    u(x, y) = warp_mul_shift((x << kOffsetBits) - center_x, inv_radius_x, inv_shift_x);
-    v(x, y) = warp_mul_shift((y << kOffsetBits) - center_y, inv_radius_y, inv_shift_y);
-    rr(x, y) = Halide::min(warp_mul_shift(u(x, y), u(x, y), kNormalizedBits) +
-                               warp_mul_shift(v(x, y), v(x, y), kNormalizedBits),
-                           1 << kNormalizedBits);
-    Expr uc = warp_floor_shift(u(x, y), to_coefficient), vc = warp_floor_shift(v(x, y), to_coefficient);
-    uu(x, y) = mul(uc, uc);
-    vv(x, y) = mul(vc, vc);
+    // GetSrcPixelPosition.
+    const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2), sqr_v = row(3), sqr2_v = row(4);
+    const F64 diff_h = col(0), norm_h = col(1), sqr_h = col(2), sqr2_h = col(3);
+    const F64 one{u32(0x3FF00000u), u32(0)};
+    const F64 rr = b.min_sdk(b.add(sqr_v, sqr_h), one);
+    const F64 k0 = plane(0), k1 = plane(1), k2 = plane(2), k3 = plane(3);
+    const F64 kt0 = plane(4), kt1 = plane(5), kt0x2 = plane(6), kt1x2 = plane(7);
+    const F64 center_h = global(0), center_v = global(1), radius = global(2), scale_v_inv = global(3);
+    const F64 ratio = b.add(k0, b.mul(rr, b.add(k1, b.mul(rr, b.add(k2, b.mul(rr, k3))))));
+    // EvaluateTangential(plane, rr, diffNormScaled, diffNormSqr).
+    const F64 tan_v = b.add(b.mul(kt0, b.add(rr, sqr2_v)), b.mul(b.mul(kt1x2, norm_h), scaled_v));
+    const F64 tan_h = b.add(b.mul(kt1, b.add(rr, sqr2_h)), b.mul(b.mul(kt0x2, norm_h), scaled_v));
+    const F64 radial_h = b.mul(diff_h, ratio);
+    const F64 radial_v = b.mul(diff_v, ratio);
+    const F64 tangential_h = b.add(diff_h, b.mul(radius, tan_h));
+    const F64 tangential_v = b.add(diff_v, b.mul(b.mul(radius, tan_v), scale_v_inv));
+    const F64 both_h = b.mul(radius, b.add(b.mul(norm_h, ratio), tan_h));
+    const F64 both_v = b.mul(radius, b.add(b.mul(norm_v, ratio), b.mul(tan_v, scale_v_inv)));
+    const Expr is_radial = in.mode == ew::kModeRadial, is_tangential = in.mode == ew::kModeTangential;
+    const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
+    const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
 
-    auto rad = [&](int term) { return rad_access(term, channel); };
-    auto tan = [&](int term) { return tan_access(term, channel); };
-    auto by_rr = [&](Expr value) { return warp_mul_shift(rr(x, y), value, kNormalizedBits); };
-    Expr ratio_minus_one = rad(0) + by_rr(rad(1) + by_rr(rad(2) + by_rr(rad(3))));
-
-    Expr rrc = warp_floor_shift(rr(x, y), to_coefficient);
-    Expr tan_h = mul(tan(1), rrc + 2 * uu(x, y)) + 2 * mul(mul(tan(0), uc), vc);
-    Expr tan_v = mul(tan(0), rrc + 2 * vv(x, y)) + 2 * mul(mul(tan(1), uc), vc);
-
-    // Q29 * Q27 >> 29 = Q27; Q14 radius * Q27 >> 26 = Q15 displacement.
-    const int to_displacement = kRadiusBits + kCoefficientBits - kDisplacementBits;
-    Expr disp_x = warp_mul_shift(radius_x,
-                                 warp_mul_shift(u(x, y), ratio_minus_one, kNormalizedBits) + tan_h,
-                                 to_displacement);
-    Expr disp_y = warp_mul_shift(radius_y,
-                                 warp_mul_shift(v(x, y), ratio_minus_one, kNormalizedBits) + tan_v,
-                                 to_displacement);
-
-    const int phase_shift = kDisplacementBits - kResampleSubsampleBits2D;
-    WarpCoords coords;
-    coords.frac_x_idx = warp_floor_shift(disp_x, phase_shift) & (kResampleSubsampleCount2D - 1);
-    coords.frac_y_idx = warp_floor_shift(disp_y, phase_shift) & (kResampleSubsampleCount2D - 1);
-    coords.base_x = x + warp_floor_shift(disp_x, kDisplacementBits) - 1;
-    coords.base_y = y + warp_floor_shift(disp_y, kDisplacementBits) - 1;
-    coords.per_pixel = {u, v, rr, uu, vv};
-    return coords;
+    // ProcessArea: integer and fractional parts, resample offset, buffer coordinates.
+    const F64 subsamples{u32(0x40400000u), u32(0)};  // 32.0
+    auto decompose = [&](F64 s, Expr origin, Expr& base, Expr& fract) {
+        Expr whole = b.ops.bind(b.to_i32(b.floor(s)));
+        fract = Halide::cast<int32_t>(b.to_i32(b.mul(b.sub(s, b.from_i32(whole)), subsamples)));
+        base = Halide::cast<int32_t>(whole) + ew::kTapOffset - origin;
+    };
+    ExactWarpTap tap;
+    decompose(src_h, in.origin_x, tap.base_x, tap.fract_x);
+    decompose(src_v, in.origin_y, tap.base_y, tap.fract_y);
+    return tap;
 }
 
-// The four bicubic tap weights (a = -0.75) of phase `phase` (0..31) at tap
-// offsets -1, 0, 1, 2, scaled by 2^17 = 4 * 32^3. With t = n / 32 the kernel
-// is (5n^3 - 288n^2 + 131072) / 2^17 for |t| < 1 and
-// (-3n^3 + 480n^2 - 24576n + 393216) / 2^17 for 1 <= |t| < 2: exact integers
-// whose sum is exactly 2^17 for every phase.
-inline void warp_cubic_weights(Halide::Expr phase, Halide::Expr weights[4]) {
-    auto inner = [](Halide::Expr n) { return ((5 * n - 288) * n) * n + 131072; };
-    auto outer = [](Halide::Expr n) { return ((-3 * n + 480) * n - 24576) * n + 393216; };
-    weights[0] = outer(kResampleSubsampleCount2D + phase);
-    weights[1] = inner(phase);
-    weights[2] = inner(kResampleSubsampleCount2D - phase);
-    weights[3] = outer(2 * kResampleSubsampleCount2D - phase);
-}
-
-// Bicubic 4x4 interpolation with tile-bounds clamping, in 32-bit integer
-// arithmetic. `sample_source(x, y, c)` returns the uint16 sample widened to
-// int32 (the demosaic Func for the fused kernel, the src Func for the
-// standalone warp). Returns the interpolated value rounded half up (int32);
-// the caller clamps it to the output range.
-inline Halide::Expr build_warp_bicubic_expr(
-    Halide::Var x, Halide::Var y, Halide::Var c,
-    const WarpCoords& coords,
-    Halide::Expr tile_width, Halide::Expr tile_height,
-    std::function<Halide::Expr(int, Halide::Expr, Halide::Expr)> tile_bounds_access,
-    Halide::Expr tile_bounds_x_extent, Halide::Expr tile_bounds_y_extent,
-    std::function<Halide::Expr(Halide::Expr, Halide::Expr, Halide::Expr)> sample_source)
-{
+// ProcessArea from the first tap on: clip, 4 x 4 real32 resample, Pin_real32,
+// uint16 store.
+inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
+                                        Halide::Var c, const ExactWarpBindings& in,
+                                        const ExactWarpTap& tap) {
     using Halide::Expr;
-    using namespace ceyx_warp;
-    Expr safe_tile_w = Halide::max(tile_width, 1);
-    Expr safe_tile_h = Halide::max(tile_height, 1);
-    Expr tile_x = Halide::clamp(x / safe_tile_w, 0, tile_bounds_x_extent - 1);
-    Expr tile_y = Halide::clamp(y / safe_tile_h, 0, tile_bounds_y_extent - 1);
+    namespace ew = ceyx_exact_warp;
+    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    Expr base_x = tap.base_x, fract_x = tap.fract_x, base_y = tap.base_y, fract_y = tap.fract_y;
 
-    Expr min_base_x = tile_bounds_access(0, tile_x, tile_y);
-    Expr max_base_x = tile_bounds_access(1, tile_x, tile_y);
-    Expr min_base_y = tile_bounds_access(2, tile_x, tile_y);
-    Expr max_base_y = tile_bounds_access(3, tile_x, tile_y);
+    // Clip to the clip window of the SDK tile holding this output pixel.
+    Expr tile_x = Halide::clamp(x / Halide::max(in.tile_width, 1), 0, in.tiles_x - 1);
+    Expr tile_y = Halide::clamp(y / Halide::max(in.tile_height, 1), 0, in.tiles_y - 1);
+    Expr h_min = in.tile_bounds(0, tile_x, tile_y), h_max = in.tile_bounds(1, tile_x, tile_y);
+    Expr v_min = in.tile_bounds(2, tile_x, tile_y), v_max = in.tile_bounds(3, tile_x, tile_y);
+    Expr clipped_x = base_x < h_min || base_x > h_max;
+    Expr clipped_y = base_y < v_min || base_y > v_max;
+    base_x = b.ops.bind_any(Halide::clamp(base_x, h_min, h_max));
+    base_y = b.ops.bind_any(Halide::clamp(base_y, v_min, v_max));
+    fract_x = Halide::select(clipped_x, 0, fract_x);
+    fract_y = Halide::select(clipped_y, 0, fract_y);
+    // Weights32(sFct) = table + fract.v * rowStep + fract.h * colStep. A
+    // fraction of 32 (sPos within 2^-48 below an integer, so the subtraction
+    // rounds up to 1.0) reads the next phase like the SDK; the clamp only
+    // guards the last entry, where the SDK reads past its table.
+    // ponytail: that one unreachable-in-practice case is not reproduced.
+    Expr weight_base = b.ops.bind_any(Halide::clamp(
+        (fract_y * ew::kSubsamples + fract_x) * ew::kWeightsPerPhase, 0,
+        ew::kWeightCount - ew::kWeightsPerPhase));
 
-    Expr clipped_x = coords.base_x < min_base_x || coords.base_x > max_base_x;
-    Expr clipped_y = coords.base_y < min_base_y || coords.base_y > max_base_y;
-
-    Expr base_x_clamped = Halide::clamp(coords.base_x, min_base_x, max_base_x);
-    Expr base_y_clamped = Halide::clamp(coords.base_y, min_base_y, max_base_y);
-
-    Expr wx[4], wy[4];
-    warp_cubic_weights(Halide::select(clipped_x, 0, coords.frac_x_idx), wx);
-    warp_cubic_weights(Halide::select(clipped_y, 0, coords.frac_y_idx), wy);
-
-    // A row is sum(w * s) with 17-bit weights and 16-bit samples, up to 2^34:
-    // the sample is split into bytes, each byte sum fits int32, and the row is
-    // carried as high * 256 + low. Shifted to Q12 (exact, 256 * high is a
-    // multiple of 2^5) it fits int32 (< 2^29); the column weights go in as Q28.
-    const int low_shift = kCubicWeightBits - kRowBits;
-    Expr total = 0;
-    for (int j = 0; j < 4; ++j) {
-        Expr high = 0, low = 0;
-        for (int i = 0; i < 4; ++i) {
-            Expr sample = sample_source(base_x_clamped + i, base_y_clamped + j, c);
-            high = high + wx[i] * (sample >> 8);
-            low = low + wx[i] * (sample & 0xFF);
+    // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
+    // starting from the first product differs only in the sign of a zero
+    // total, which every later non-zero addend and the final store ignore.
+    Expr total;
+    for (int i = 0; i < ew::kTaps; ++i) {
+        for (int j = 0; j < ew::kTaps; ++j) {
+            Expr s = b.ops.bind(in.to_float(in.sample(base_x + j, base_y + i, c)));
+            Expr w = b.ops.bind(in.weight(weight_base + (i * ew::kTaps + j)));
+            Expr product = b.ops.bind(ceyx_f32::f32_mul(w, s));
+            total = total.defined() ? b.ops.bind(ceyx_f32::f32_add(total, product)) : product;
         }
-        Expr row = high * (1 << (8 - low_shift)) + warp_floor_shift(low, low_shift);
-        total = total + warp_mul_shift(row, wy[j] * (1 << (28 - kCubicWeightBits)), 28);
     }
-    return warp_floor_shift(total + (1 << (kRowBits - 1)), kRowBits);
+    Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne)));
+    return ceyx_f32::f32_to_u16_by_thresholds(pinned, in.thresholds);
+}
+
+inline Halide::Expr build_exact_warp_expr(Halide::Var x, Halide::Var y, Halide::Var c,
+                                          const ExactWarpBindings& in) {
+    ceyx_f64::Builder b;
+    const ExactWarpTap tap = exact_rectilinear_tap(b, x, y, c, in);
+    return b.wrap(exact_warp_resample(b, x, y, c, in, tap));
 }
 
 // The ONE box-filter downscale of the Stage-4 source, shared by every scaled

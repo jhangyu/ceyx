@@ -16,6 +16,10 @@ struct WarpRectilinearParams {
     bool is_tan_nop_all = false;
 };
 
+// False when the opcode cannot run as a 3-plane warp exactly like the SDK:
+// plane count other than 1 or 3, or a no-op (the SDK skips a no-op opcode in
+// AboutToApply). The caller then leaves the opcode to the opcode chain, whose
+// AboutToApply gives the SDK's skip or error.
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   double pixelAspectRatio,
                                   WarpRectilinearParams& params);
@@ -23,11 +27,49 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
 // No radial or tangential distortion. Drives the fused kernel at warmup.
 WarpRectilinearParams identityWarpRectilinearParams();
 
+// Word layout of the exact warp kernels' arguments, shared by the host
+// (dng_warp_halide.cpp) and the generators (dng_halide_utils.h). Every real64
+// is two uint32 words: high word (sign, exponent, top fraction bits), then low
+// word. Every real32 is one word of float bits.
+namespace ceyx_exact_warp {
+constexpr int kChannels = 3;
+// Per output channel: K0..K3, kt0, kt1, 2*kt0, 2*kt1 (real64).
+constexpr int kPlaneDoubles = 8;
+constexpr int kPlaneWords = 2 * kPlaneDoubles;
+// center.h, center.v, fNormRadius, fPixelScaleVInv (real64).
+constexpr int kGlobalDoubles = 4;
+constexpr int kGlobalWords = 2 * kGlobalDoubles;
+// The parameter buffer: kChannels plane blocks, then the globals.
+constexpr int kGlobalWordOffset = kChannels * kPlaneWords;
+constexpr int kParamWords = kGlobalWordOffset + kGlobalWords;
+// Per destination row: diff.v, diffNorm.v, diffNormScaled.v, diffNormSqr.v,
+// 2 * diffNormSqr.v (real64).
+constexpr int kRowDoubles = 5;
+// Per destination column: diff.h, diffNorm.h (= diffNormScaled.h),
+// diffNormSqr.h, 2 * diffNormSqr.h (real64).
+constexpr int kColDoubles = 4;
+// SDK dng_filter_warp::GetSrcPixelPosition branches.
+constexpr int kModeRadial = 0;      // fIsTanNOP
+constexpr int kModeTangential = 1;  // fIsRadNOP
+constexpr int kModeBoth = 2;
+// dng_resample_weights_2d of the bicubic kernel: 32 x 32 phases of 4 x 4
+// real32 weights, entry = (fract.v * 32 + fract.h) * 16 + row * 4 + column.
+constexpr int kSubsamples = 32;
+constexpr int kTaps = 4;
+constexpr int kWeightsPerPhase = kTaps * kTaps;
+constexpr int kWeightCount = kSubsamples * kSubsamples * kWeightsPerPhase;
+// dng_resample_weights_2d::Offset() and Radius() of the bicubic kernel.
+constexpr int kTapOffset = -1;
+constexpr int kRadius = 2;
+}  // namespace ceyx_exact_warp
+
 // Opaque handle forward-declaration needs the Halide C runtime type.
 struct halide_buffer_t;
 
 // Stage3 on the device. `warp` == nullptr runs the bilinear demosaic; a
-// non-null `warp` runs the fused demosaic + WarpRectilinear kernel. The output
+// non-null `warp` runs the fused demosaic + WarpRectilinear kernel, whose
+// output equals the DNG SDK's WarpRectilinear Apply on the demosaiced image
+// (SDK bounds origin 0). The output
 // is an interleaved RGB16 buffer that exists only on the device
 // (host == nullptr), owned by the handle. `src_bayer` must stay valid until
 // the handle is released. `red_x` / `red_y` are the CFA phase (see

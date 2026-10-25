@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <future>
 #include <limits>
 #include <memory>
@@ -17,7 +18,6 @@
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
-#include "../../generators/warp_fixed_point.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "rectilinear_warp.h"
@@ -25,14 +25,21 @@
 
 #include <dng_host.h>
 #include <dng_lens_correction.h>
+#include <dng_memory.h>
 #include <dng_negative.h>
 #include <dng_pixel_buffer.h>
 #include <dng_rect.h>
+#include <dng_resample.h>
 #include <dng_utils.h>
+
+// This file is compiled with -ffp-contract=off (cmake/pipeline.cmake), like
+// the DNG SDK: the real64 code below repeats SDK arithmetic operation by
+// operation, so it must round exactly where the SDK rounds.
 
 namespace {
 
 using Halide::Runtime::Buffer;
+namespace ew = ceyx_exact_warp;
 
 // CFA phase normalization: red_x / red_y are the column / row parity of the
 // red CFA site (see dng_mosaic_halide.h). Anything outside {0,1} is a caller
@@ -41,60 +48,92 @@ inline int normalizeCfaPhase(int v) {
     return (v == 1) ? 1 : 0;
 }
 
-struct WarpRuntimeParams {
-    double center_x = 0.0;
-    double center_y = 0.0;
-    double norm_radius = 1.0;
-    double inv_norm_radius = 1.0;
-    double pixel_scale_v = 1.0;
-    double pixel_scale_v_inv = 1.0;
+// The state of the SDK's dng_filter_warp after its constructor
+// (SDK dng_lens_correction.cpp dng_filter_warp::dng_filter_warp) for a
+// 3-plane image with SDK bounds `bounds`.
+struct SdkWarpGeometry {
+    dng_rect bounds;
+    real64 center_h = 0.0;
+    real64 center_v = 0.0;
+    real64 norm_radius = 1.0;
+    real64 inv_norm_radius = 1.0;
+    real64 pixel_scale_v = 1.0;
+    real64 pixel_scale_v_inv = 1.0;
+    bool rad_nop = false;
+    bool tan_nop = false;
+    // After PropagateToAllPlanes(3).
+    real64 rad[ew::kChannels][4] = {};
+    real64 tan[ew::kChannels][2] = {};
 };
 
-struct TileClippingGrid {
-    int tile_width = 1;
-    int tile_height = 1;
-    int tiles_x = 1;
-    int tiles_y = 1;
-    std::vector<int32_t> bounds;  // [kind(4), tile_x, tile_y]
-
-    int32_t get(int kind, int tx, int ty) const {
-        const size_t idx = static_cast<size_t>(kind) +
-                           4u * (static_cast<size_t>(tx) + static_cast<size_t>(tiles_x) * ty);
-        return bounds[idx];
-    }
-};
-
-WarpRuntimeParams buildRuntimeParams(int width, int height, const WarpRectilinearParams& params) {
-    WarpRuntimeParams runtime;
-
-    const dng_rect bounds(0, 0, height, width);
-    runtime.center_x = Lerp_real64(static_cast<double>(bounds.l),
-                                   static_cast<double>(bounds.r),
-                                   params.center_h64);
-    runtime.center_y = Lerp_real64(static_cast<double>(bounds.t),
-                                   static_cast<double>(bounds.b),
-                                   params.center_v64);
-
-    runtime.pixel_scale_v = 1.0 / params.pixel_aspect_ratio64;
-    runtime.pixel_scale_v_inv = params.pixel_aspect_ratio64;
-
+SdkWarpGeometry buildSdkWarpGeometry(const dng_rect& bounds, const WarpRectilinearParams& params) {
+    SdkWarpGeometry g;
+    g.bounds = bounds;
+    g.pixel_scale_v = 1.0 / params.pixel_aspect_ratio64;
+    g.pixel_scale_v_inv = 1.0 / g.pixel_scale_v;
+    g.rad_nop = params.is_rad_nop_all;
+    g.tan_nop = params.is_tan_nop_all;
+    g.center_h = Lerp_real64(static_cast<real64>(bounds.l), static_cast<real64>(bounds.r),
+                             params.center_h64);
+    g.center_v = Lerp_real64(static_cast<real64>(bounds.t), static_cast<real64>(bounds.b),
+                             params.center_v64);
     dng_rect square_bounds(bounds);
     square_bounds.b = square_bounds.t +
-                      Round_int32(runtime.pixel_scale_v * static_cast<double>(square_bounds.H()));
-
+                      Round_int32(g.pixel_scale_v * static_cast<real64>(square_bounds.H()));
     const dng_point_real64 square_center(
-        Lerp_real64(static_cast<double>(square_bounds.t),
-                    static_cast<double>(square_bounds.b),
+        Lerp_real64(static_cast<real64>(square_bounds.t), static_cast<real64>(square_bounds.b),
                     params.center_v64),
-        Lerp_real64(static_cast<double>(square_bounds.l),
-                    static_cast<double>(square_bounds.r),
+        Lerp_real64(static_cast<real64>(square_bounds.l), static_cast<real64>(square_bounds.r),
                     params.center_h64));
-
-    runtime.norm_radius = MaxDistancePointToRect(square_center, square_bounds);
-    runtime.inv_norm_radius = 1.0 / runtime.norm_radius;
-    return runtime;
+    g.norm_radius = MaxDistancePointToRect(square_center, square_bounds);
+    g.inv_norm_radius = 1.0 / g.norm_radius;
+    for (int plane = 0; plane < ew::kChannels; ++plane) {
+        const int from = plane < static_cast<int>(params.planes) ? plane : 0;
+        for (int i = 0; i < 4; ++i) g.rad[plane][i] = params.rad_params64[from][i];
+        for (int i = 0; i < 2; ++i) g.tan[plane][i] = params.tan_params64[from][i];
+    }
+    return g;
 }
 
+// SDK dng_filter_warp::GetSrcPixelPosition with the rectilinear
+// EvaluateRatio / EvaluateTangential, operation by operation.
+dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, real64 dst_v, real64 dst_h,
+                                     int plane) {
+    const real64 diff_v = dst_v - g.center_v;
+    const real64 diff_h = dst_h - g.center_h;
+    const real64 norm_v = diff_v * g.inv_norm_radius;
+    const real64 norm_h = diff_h * g.inv_norm_radius;
+    const real64 scaled_v = norm_v * g.pixel_scale_v;
+    const real64 scaled_h = norm_h;
+    const real64 sqr_v = scaled_v * scaled_v;
+    const real64 sqr_h = scaled_h * scaled_h;
+    const real64 rr = Min_real64(sqr_v + sqr_h, 1.0);
+    const real64* k = g.rad[plane];
+    const real64 kt0 = g.tan[plane][0];
+    const real64 kt1 = g.tan[plane][1];
+    real64 d_h;
+    real64 d_v;
+    if (g.tan_nop) {
+        const real64 ratio = k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
+        d_h = diff_h * ratio;
+        d_v = diff_v * ratio;
+    } else {
+        const real64 tan_v = kt0 * (rr + 2.0 * sqr_v) + (2.0 * kt1 * scaled_h * scaled_v);
+        const real64 tan_h = kt1 * (rr + 2.0 * sqr_h) + (2.0 * kt0 * scaled_h * scaled_v);
+        if (g.rad_nop) {
+            d_h = diff_h + (g.norm_radius * tan_h);
+            d_v = diff_v + (g.norm_radius * tan_v * g.pixel_scale_v_inv);
+        } else {
+            const real64 ratio = k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
+            d_h = g.norm_radius * (norm_h * ratio + tan_h);
+            d_v = g.norm_radius * (norm_v * ratio + tan_v * g.pixel_scale_v_inv);
+        }
+    }
+    return dng_point_real64(g.center_v + d_v, g.center_h + d_h);
+}
+
+// SDK dng_area_task::FindTileSize for one axis of a task without repeating
+// tiles or unit cell: at most 256, equalised over the tile count.
 int computeSdkTileExtent(int extent) {
     if (extent <= 0) {
         return 1;
@@ -104,62 +143,28 @@ int computeSdkTileExtent(int extent) {
     return std::max(1, (extent + count - 1) / count);
 }
 
-inline int warpPlaneIndex(int channel, const WarpRectilinearParams& params) {
-    if (params.planes == 0 || params.planes == 1) {
-        return 0;
+// Per SDK tile (anchored at the bounds' top-left, SDK dng_tile_iterator), the
+// clip window of ProcessArea in buffer coordinates:
+// [hMin, hMax] x [vMin, vMax] of the first tap (after the resample offset).
+struct TileClippingGrid {
+    int tile_width = 1;
+    int tile_height = 1;
+    int tiles_x = 1;
+    int tiles_y = 1;
+    std::vector<int32_t> bounds;  // [kind(4), tile_x, tile_y]: hMin, hMax, vMin, vMax
+
+    int32_t get(int kind, int tx, int ty) const {
+        const size_t idx = static_cast<size_t>(kind) +
+                           4u * (static_cast<size_t>(tx) + static_cast<size_t>(tiles_x) * ty);
+        return bounds[idx];
     }
-    if (channel >= 0 && channel < static_cast<int>(params.planes)) {
-        return channel;
-    }
-    return 0;
-}
+};
 
-void getSrcPixelPosition(double dst_x,
-                         double dst_y,
-                         int plane,
-                         const WarpRuntimeParams& runtime,
-                         const WarpRectilinearParams& params,
-                         double& src_x,
-                         double& src_y) {
-    const double* rad = params.rad_params64[plane];
-    const double* tan = params.tan_params64[plane];
-    const double diff_x = dst_x - runtime.center_x;
-    const double diff_y = dst_y - runtime.center_y;
-    const double diff_norm_x = diff_x * runtime.inv_norm_radius;
-    const double diff_norm_y = diff_y * runtime.inv_norm_radius;
-    const double diff_scaled_x = diff_norm_x;
-    const double diff_scaled_y = diff_norm_y * runtime.pixel_scale_v;
-    const double rr = std::min(diff_scaled_x * diff_scaled_x + diff_scaled_y * diff_scaled_y, 1.0);
-
-    const double ratio = rad[0] + rr * (rad[1] + rr * (rad[2] + rr * rad[3]));
-
-    const double tan_v = tan[0] * (rr + 2.0 * diff_scaled_y * diff_scaled_y) +
-                         2.0 * tan[1] * diff_scaled_x * diff_scaled_y;
-    const double tan_h = tan[1] * (rr + 2.0 * diff_scaled_x * diff_scaled_x) +
-                         2.0 * tan[0] * diff_scaled_x * diff_scaled_y;
-
-    if (params.is_tan_nop_all) {
-        src_x = runtime.center_x + (dst_x - runtime.center_x) * ratio;
-        src_y = runtime.center_y + (dst_y - runtime.center_y) * ratio;
-        return;
-    }
-
-    if (params.is_rad_nop_all) {
-        src_x = dst_x + runtime.norm_radius * tan_h;
-        src_y = dst_y + runtime.norm_radius * tan_v * runtime.pixel_scale_v_inv;
-        return;
-    }
-
-    src_x = runtime.center_x + runtime.norm_radius * (diff_norm_x * ratio + tan_h);
-    src_y = runtime.center_y +
-            runtime.norm_radius * (diff_norm_y * ratio + tan_v * runtime.pixel_scale_v_inv);
-}
-
-TileClippingGrid buildTileClippingGrid(int width,
-                                       int height,
-                                       int dst_planes,
-                                       const WarpRuntimeParams& runtime,
-                                       const WarpRectilinearParams& params) {
+// SDK dng_filter_warp::SrcArea of each tile, then ProcessArea's
+// hMin = srcArea.l, hMax = srcArea.r - wCount - 1 (same for v).
+TileClippingGrid buildTileClippingGrid(const SdkWarpGeometry& g, int distinct_planes) {
+    const int width = g.bounds.W();
+    const int height = g.bounds.H();
     TileClippingGrid grid;
     grid.tile_width = computeSdkTileExtent(width);
     grid.tile_height = computeSdkTileExtent(height);
@@ -167,69 +172,39 @@ TileClippingGrid buildTileClippingGrid(int width,
     grid.tiles_y = std::max(1, (height + grid.tile_height - 1) / grid.tile_height);
     grid.bounds.assign(static_cast<size_t>(4 * grid.tiles_x * grid.tiles_y), 0);
 
-    constexpr int kKernelRadius = 2;
-    constexpr int kBicubicWidth = 4;
-
     // Each row of tiles writes only its own bounds entries, so the rows run on
     // separate threads (a 60 MP frame evaluates millions of edge positions).
     const auto build_tile_row = [&](int ty) {
-        const int t = ty * grid.tile_height;
-        const int b = std::min(height, t + grid.tile_height);
+        const int32 t = g.bounds.t + ty * grid.tile_height;
+        const int32 b = std::min(g.bounds.b, t + grid.tile_height);
         for (int tx = 0; tx < grid.tiles_x; ++tx) {
-            const int l = tx * grid.tile_width;
-            const int r = std::min(width, l + grid.tile_width);
-
-            int32_t xMin = std::numeric_limits<int32_t>::max();
-            int32_t xMax = std::numeric_limits<int32_t>::min();
-            int32_t yMin = std::numeric_limits<int32_t>::max();
-            int32_t yMax = std::numeric_limits<int32_t>::min();
-
-            for (int plane = 0; plane < dst_planes; ++plane) {
-                const int p = warpPlaneIndex(plane, params);
-
-                for (int c = l; c < r; ++c) {
-                    double sx = 0.0;
-                    double sy = 0.0;
-                    getSrcPixelPosition(static_cast<double>(c), static_cast<double>(t), p, runtime, params, sx, sy);
-                    yMin = std::min(yMin, static_cast<int32_t>(std::floor(sy)));
-
-                    getSrcPixelPosition(static_cast<double>(c),
-                                        static_cast<double>(b - 1),
-                                        p,
-                                        runtime,
-                                        params,
-                                        sx,
-                                        sy);
-                    yMax = std::max(yMax, static_cast<int32_t>(std::ceil(sy)));
+            const int32 l = g.bounds.l + tx * grid.tile_width;
+            const int32 r = std::min(g.bounds.r, l + grid.tile_width);
+            int32 x_min = std::numeric_limits<int32>::max();
+            int32 x_max = std::numeric_limits<int32>::min();
+            int32 y_min = std::numeric_limits<int32>::max();
+            int32 y_max = std::numeric_limits<int32>::min();
+            // Planes with the same parameters give the same positions.
+            for (int plane = 0; plane < distinct_planes; ++plane) {
+                for (int32 c = l; c < r; ++c) {
+                    y_min = Min_int32(y_min, static_cast<int32>(floor(
+                                                 sdkSrcPixelPosition(g, t, c, plane).v)));
+                    y_max = Max_int32(y_max, static_cast<int32>(ceil(
+                                                 sdkSrcPixelPosition(g, b - 1, c, plane).v)));
                 }
-
-                for (int rr = t; rr < b; ++rr) {
-                    double sx = 0.0;
-                    double sy = 0.0;
-                    getSrcPixelPosition(static_cast<double>(l), static_cast<double>(rr), p, runtime, params, sx, sy);
-                    xMin = std::min(xMin, static_cast<int32_t>(std::floor(sx)));
-
-                    getSrcPixelPosition(static_cast<double>(r - 1),
-                                        static_cast<double>(rr),
-                                        p,
-                                        runtime,
-                                        params,
-                                        sx,
-                                        sy);
-                    xMax = std::max(xMax, static_cast<int32_t>(std::ceil(sx)));
+                for (int32 row = t; row < b; ++row) {
+                    x_min = Min_int32(x_min, static_cast<int32>(floor(
+                                                 sdkSrcPixelPosition(g, row, l, plane).h)));
+                    x_max = Max_int32(x_max, static_cast<int32>(ceil(
+                                                 sdkSrcPixelPosition(g, row, r - 1, plane).h)));
                 }
             }
-
-            const int32_t hMin = xMin - kKernelRadius;
-            const int32_t vMin = yMin - kKernelRadius;
-            const int32_t hMax = xMax + kKernelRadius - kBicubicWidth;
-            const int32_t vMax = yMax + kKernelRadius - kBicubicWidth;
-
+            // srcArea = [min - radius, max + radius + 1); hMax = srcArea.r - taps - 1.
             const size_t base = 4u * (static_cast<size_t>(tx) + static_cast<size_t>(grid.tiles_x) * ty);
-            grid.bounds[base + 0] = hMin;
-            grid.bounds[base + 1] = hMax;
-            grid.bounds[base + 2] = vMin;
-            grid.bounds[base + 3] = vMax;
+            grid.bounds[base + 0] = x_min - ew::kRadius - g.bounds.l;
+            grid.bounds[base + 1] = x_max + ew::kRadius + 1 - ew::kTaps - 1 - g.bounds.l;
+            grid.bounds[base + 2] = y_min - ew::kRadius - g.bounds.t;
+            grid.bounds[base + 3] = y_max + ew::kRadius + 1 - ew::kTaps - 1 - g.bounds.t;
         }
     };
 
@@ -246,119 +221,138 @@ TileClippingGrid buildTileClippingGrid(int width,
     for (std::future<void>& band_result : band_results) {
         band_result.get();
     }
-
     return grid;
 }
 
-// `value` as an int32 with `fraction_bits` fraction bits. Fails loudly when
-// |value| is not below `limit`, the range the kernel's format allows
-// (generators/warp_fixed_point.h).
-bool toFixedPoint(double value, int fraction_bits, double limit, const char* name, int32_t& out) {
-    if (!std::isfinite(value) || !(std::fabs(value) < limit)) {
-        std::fprintf(stderr,
-                     "[Warp] %s = %.17g is outside the kernel's fixed-point range "
-                     "(|value| < %.17g expected)\n",
-                     name, value, limit);
-        return false;
-    }
-    out = static_cast<int32_t>(std::llround(std::ldexp(value, fraction_bits)));
-    return true;
+void putDouble(real64 value, uint32_t* words) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    words[0] = static_cast<uint32_t>(bits >> 32);
+    words[1] = static_cast<uint32_t>(bits);
 }
 
-// 1 / radius (or pixel_scale_v / radius) as a mantissa in [2^28, 2^29) and the
-// shift that turns a Q15 offset into a Q29 normalized offset:
-// u = offset * mantissa >> shift.
-bool toInverseRadius(double inverse, const char* name, int32_t& mantissa, int32_t& shift) {
-    using namespace ceyx_warp;
-    int exponent = 0;
-    std::frexp(inverse, &exponent);  // inverse = f * 2^exponent, f in [0.5, 1)
-    int scale = kInverseMantissaBits + 1 - exponent;
-    double scaled = std::round(std::ldexp(inverse, scale));
-    if (scaled >= std::ldexp(1.0, kInverseMantissaBits + 1)) {
-        scale -= 1;
-        scaled = std::round(std::ldexp(inverse, scale));
-    }
-    shift = kOffsetBits + scale - kNormalizedBits;
-    if (!std::isfinite(inverse) || inverse <= 0.0 || shift < 15 || shift > 30) {
-        std::fprintf(stderr,
-                     "[Warp] %s = %.17g gives inverse shift %d (15..30 expected)\n",
-                     name, inverse, shift);
-        return false;
-    }
-    mantissa = static_cast<int32_t>(scaled);
-    return true;
+// The SDK's bicubic dng_resample_weights_2d (dng_filter_warp::Initialize),
+// built by the SDK itself, as float bits in kernel order. Never changes.
+const std::vector<uint32_t>& sdkBicubicWeights() {
+    static const std::vector<uint32_t>* table = [] {
+        dng_resample_weights_2d weights;
+        weights.Initialize(dng_resample_bicubic::Get(), gDefaultDNGMemoryAllocator);
+        auto* out = new std::vector<uint32_t>(ew::kWeightCount);
+        for (int v = 0; v < ew::kSubsamples; ++v) {
+            for (int h = 0; h < ew::kSubsamples; ++h) {
+                const real32* w = weights.Weights32(dng_point(v, h));
+                std::memcpy(out->data() + (v * ew::kSubsamples + h) * ew::kWeightsPerPhase, w,
+                            sizeof(real32) * ew::kWeightsPerPhase);
+            }
+        }
+        return out;
+    }();
+    return *table;
 }
 
-// The scalar arguments of both warp kernels in the integer formats of
-// generators/warp_fixed_point.h. Coefficients are channel-major
-// (warp_channel_coefficient in generators/dng_halide_utils.h); channel c uses
-// opcode plane warpPlaneIndex(c); radial term 0 is stored as k0 - 1.
-struct WarpKernelArguments {
-    static constexpr int kChannels = 3;
-    static constexpr int kRadialTerms = 4;
-    static constexpr int kTangentialTerms = 2;
-    int32_t radial[kChannels * kRadialTerms] = {};
-    int32_t tangential[kChannels * kTangentialTerms] = {};
-    int32_t center_x = 0;
-    int32_t center_y = 0;
-    int32_t inv_radius_x = 0;
-    int32_t inv_shift_x = 0;
-    int32_t inv_radius_y = 0;
-    int32_t inv_shift_y = 0;
-    int32_t radius_x = 0;
-    int32_t radius_y = 0;
+// Everything the exact warp kernels read besides the image. Kernels run
+// asynchronously, so its owner keeps it alive until the GPU is done.
+struct ExactWarpInputs {
+    TileClippingGrid grid;
+    uint32_t param_words[ew::kParamWords] = {};
+    int32_t mode = ew::kModeBoth;
+    std::vector<uint32_t> row_words;
+    std::vector<uint32_t> col_words;
+    Buffer<int32_t> tile_bounds_buf;
+    Buffer<uint32_t> param_buf;
+    Buffer<uint32_t> row_buf;
+    Buffer<uint32_t> col_buf;
+    Buffer<uint32_t> weights_buf;
+    Buffer<uint32_t> u16_to_f32_buf;
+    Buffer<uint32_t> thresholds_buf;
 };
 
-bool buildWarpKernelArguments(int width,
-                              int height,
-                              const WarpRuntimeParams& runtime,
-                              const WarpRectilinearParams& params,
-                              WarpKernelArguments& args) {
-    using namespace ceyx_warp;
-    if (width > kMaxExtent || height > kMaxExtent) {
-        std::fprintf(stderr, "[Warp] image %dx%d exceeds the warp kernel's %dx%d limit\n",
-                     width, height, kMaxExtent, kMaxExtent);
-        return false;
-    }
-    for (int channel = 0; channel < WarpKernelArguments::kChannels; ++channel) {
-        const int plane = warpPlaneIndex(channel, params);
-        for (int term = 0; term < WarpKernelArguments::kRadialTerms; ++term) {
-            const double value = params.rad_params64[plane][term] - (term == 0 ? 1.0 : 0.0);
-            if (!toFixedPoint(value, kCoefficientBits, 1.0, "radial coefficient",
-                              args.radial[channel * WarpKernelArguments::kRadialTerms + term])) {
-                return false;
-            }
-        }
-        for (int term = 0; term < WarpKernelArguments::kTangentialTerms; ++term) {
-            if (!toFixedPoint(params.tan_params64[plane][term], kCoefficientBits, 1.0,
-                              "tangential coefficient",
-                              args.tangential[channel * WarpKernelArguments::kTangentialTerms + term])) {
-                return false;
-            }
+// The kernel inputs for a warp of an image with SDK bounds `bounds`. The
+// per-row and per-column terms of GetSrcPixelPosition are computed here, by
+// the SDK's operations, so the kernel does only the per-pixel ones.
+std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
+                                                      const WarpRectilinearParams& params) {
+    auto in = std::make_shared<ExactWarpInputs>();
+    const SdkWarpGeometry g = buildSdkWarpGeometry(bounds, params);
+    in->grid = buildTileClippingGrid(g, params.planes == 1 ? 1 : ew::kChannels);
+    in->mode = g.tan_nop ? ew::kModeRadial : g.rad_nop ? ew::kModeTangential : ew::kModeBoth;
+    for (int c = 0; c < ew::kChannels; ++c) {
+        const real64 values[ew::kPlaneDoubles] = {g.rad[c][0], g.rad[c][1], g.rad[c][2], g.rad[c][3],
+                                                  g.tan[c][0], g.tan[c][1],
+                                                  2.0 * g.tan[c][0], 2.0 * g.tan[c][1]};
+        for (int i = 0; i < ew::kPlaneDoubles; ++i) {
+            putDouble(values[i], in->param_words + c * ew::kPlaneWords + 2 * i);
         }
     }
-    return toFixedPoint(runtime.center_x, kOffsetBits, kMaxExtent, "center_x", args.center_x) &&
-           toFixedPoint(runtime.center_y, kOffsetBits, kMaxExtent, "center_y", args.center_y) &&
-           toFixedPoint(runtime.norm_radius, kRadiusBits, kMaxRadius, "radius", args.radius_x) &&
-           toFixedPoint(runtime.norm_radius * runtime.pixel_scale_v_inv, kRadiusBits, kMaxRadius,
-                        "radius / pixel scale", args.radius_y) &&
-           toInverseRadius(runtime.inv_norm_radius, "inverse radius", args.inv_radius_x,
-                           args.inv_shift_x) &&
-           toInverseRadius(runtime.inv_norm_radius * runtime.pixel_scale_v,
-                           "inverse radius * pixel scale", args.inv_radius_y, args.inv_shift_y);
+    const real64 globals[ew::kGlobalDoubles] = {g.center_h, g.center_v, g.norm_radius,
+                                                g.pixel_scale_v_inv};
+    for (int i = 0; i < ew::kGlobalDoubles; ++i) {
+        putDouble(globals[i], in->param_words + ew::kGlobalWordOffset + 2 * i);
+    }
+
+    const int width = bounds.W();
+    const int height = bounds.H();
+    in->row_words.resize(static_cast<size_t>(height) * 2 * ew::kRowDoubles);
+    for (int y = 0; y < height; ++y) {
+        const real64 diff = static_cast<real64>(bounds.t + y) - g.center_v;
+        const real64 norm = diff * g.inv_norm_radius;
+        const real64 scaled = norm * g.pixel_scale_v;
+        const real64 sqr = scaled * scaled;
+        const real64 values[ew::kRowDoubles] = {diff, norm, scaled, sqr, 2.0 * sqr};
+        for (int i = 0; i < ew::kRowDoubles; ++i) {
+            putDouble(values[i], in->row_words.data() + (static_cast<size_t>(y) * ew::kRowDoubles + i) * 2);
+        }
+    }
+    in->col_words.resize(static_cast<size_t>(width) * 2 * ew::kColDoubles);
+    for (int x = 0; x < width; ++x) {
+        const real64 diff = static_cast<real64>(bounds.l + x) - g.center_h;
+        const real64 norm = diff * g.inv_norm_radius;
+        const real64 sqr = norm * norm;
+        const real64 values[ew::kColDoubles] = {diff, norm, sqr, 2.0 * sqr};
+        for (int i = 0; i < ew::kColDoubles; ++i) {
+            putDouble(values[i], in->col_words.data() + (static_cast<size_t>(x) * ew::kColDoubles + i) * 2);
+        }
+    }
+
+    const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();
+    const std::vector<uint32_t>& weights = sdkBicubicWeights();
+    in->tile_bounds_buf = Buffer<int32_t>(in->grid.bounds.data(), 4, in->grid.tiles_x, in->grid.tiles_y);
+    in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
+    in->row_buf = Buffer<uint32_t>(in->row_words.data(), 2 * ew::kRowDoubles, height);
+    in->col_buf = Buffer<uint32_t>(in->col_words.data(), 2 * ew::kColDoubles, width);
+    // The kernels only read these; Halide's Buffer wants a mutable pointer.
+    in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kWeightCount);
+    in->u16_to_f32_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.u16_to_f32), 65536);
+    in->thresholds_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.f32_to_u16_threshold), 65536);
+    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf, &in->u16_to_f32_buf,
+                                &in->thresholds_buf}) {
+        b->set_host_dirty();
+    }
+    in->tile_bounds_buf.set_host_dirty();
+    return in;
+}
+
+// The fixed (unsegmented) bindings of both exact warp kernels.
+void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& in) {
+    for (halide_buffer_t* b : {in.tile_bounds_buf.raw_buffer(), in.param_buf.raw_buffer(),
+                               in.row_buf.raw_buffer(),
+                               in.col_buf.raw_buffer(), in.weights_buf.raw_buffer(),
+                               in.u16_to_f32_buf.raw_buffer(), in.thresholds_buf.raw_buffer()}) {
+        request.fixed.push_back(b);
+    }
 }
 
 // Inclusive source rect the bicubic taps of output tile `tile` read: the union,
 // over the SDK clipping tiles the output tile meets, of
 // [min_base, max_base + 3] per axis (taps base..base+3 of a base clamped to
-// the tile's bounds, build_warp_bicubic_expr), clamped into the image. Clamping
+// the tile's clip window), clamped into the image. Clamping
 // the ends (rather than intersecting) keeps the rect non-empty and makes the
 // kernel's clamp to it equal its clamp to the whole image.
 struct WarpTapRect {
     int64_t x_min, x_max, y_min, y_max;
 };
 
-constexpr int kBicubicLastTap = 3;
+constexpr int kBicubicLastTap = ew::kTaps - 1;
 
 WarpTapRect warpTapRect(const TileClippingGrid& grid, const ceyx::GpuRect& tile,
                         int64_t width, int64_t height) {
@@ -409,9 +403,8 @@ int64_t roundUpToFrameAlign(int64_t n) {
 // released (or earlier by the Stage4 runner,
 // which frees a consumed source; the Buffer then sees device == 0).
 struct DngStage3DeviceHandle {
-    std::unique_ptr<TileClippingGrid> tile_grid;
+    std::shared_ptr<ExactWarpInputs> warp_inputs;
     ceyx::DeviceSourceUpload source;
-    Buffer<int32_t> tile_bounds_buf;
     // Declared before its binding, so the binding detaches first.
     Buffer<uint16_t> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
@@ -421,7 +414,7 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   double pixelAspectRatio,
                                   WarpRectilinearParams& params) {
     const dng_warp_params_rectilinear& warp = opcode.WarpParams();
-    if (warp.fPlanes == 0 || warp.fPlanes > 4) {
+    if (warp.fPlanes != 1 && warp.fPlanes != ew::kChannels) {
         return false;
     }
 
@@ -440,19 +433,11 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
         for (int i = 0; i < 2; ++i) {
             params.tan_params64[plane][i] = warp.fTanParams[plane][i];
         }
-
-        const bool is_rad_nop =
-            (warp.fRadParams[plane][0] == 1.0 &&
-             warp.fRadParams[plane][1] == 0.0 &&
-             warp.fRadParams[plane][2] == 0.0 &&
-             warp.fRadParams[plane][3] == 0.0);
-        const bool is_tan_nop =
-            (warp.fTanParams[plane][0] == 0.0 &&
-             warp.fTanParams[plane][1] == 0.0);
-        params.is_rad_nop_all = params.is_rad_nop_all && is_rad_nop;
-        params.is_tan_nop_all = params.is_tan_nop_all && is_tan_nop;
+        params.is_rad_nop_all = params.is_rad_nop_all && warp.IsRadNOP(plane);
+        params.is_tan_nop_all = params.is_tan_nop_all && warp.IsTanNOP(plane);
     }
-    return true;
+    // A no-op is skipped by the SDK (AboutToApply), never warped.
+    return !(params.is_rad_nop_all && params.is_tan_nop_all);
 }
 
 WarpRectilinearParams identityWarpRectilinearParams() {
@@ -518,19 +503,10 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                          normalizeCfaPhase(red_y), width, height, crops[0]);
         });
     } else {
-        const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
-        handle->tile_grid = std::make_unique<TileClippingGrid>(
-            buildTileClippingGrid(width, height, 3, runtime, *warp));
-        WarpKernelArguments args;
-        if (!buildWarpKernelArguments(width, height, runtime, *warp, args)) {
-            return nullptr;
-        }
-        handle->tile_bounds_buf = Buffer<int32_t>(handle->tile_grid->bounds.data(),
-                                                  4,
-                                                  handle->tile_grid->tiles_x,
-                                                  handle->tile_grid->tiles_y);
-        handle->tile_bounds_buf.set_host_dirty();
-        const TileClippingGrid& grid = *handle->tile_grid;
+        // The demosaiced Stage3 the SDK would warp has bounds (0, 0, height, width).
+        handle->warp_inputs = buildExactWarpInputs(dng_rect(height, width), *warp);
+        ExactWarpInputs& in = *handle->warp_inputs;
+        const TileClippingGrid& grid = in.grid;
         // The whole frame for an unsegmented dispatch, so it is today's kernel
         // call; a tile's own bicubic tap region otherwise.
         const auto taps = [&](const ceyx::GpuRect& tile) {
@@ -553,7 +529,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                  // 3x3 bilinear taps of the frame, CFA repeat 2.
                  return ceyx::gpu_region_expand_cfa(frame(tile), 1, 2, width, height);
              }});
-        request.fixed.push_back(handle->tile_bounds_buf.raw_buffer());
+        addExactWarpFixedBindings(request, in);
         request.internal_bytes = [&](const ceyx::GpuRect& tile) {
             const ceyx::GpuRect f = frame(tile);
             return static_cast<uint64_t>((f.x1 - f.x0) * (f.y1 - f.y0) * kStage3BytesPerPixel);
@@ -561,17 +537,11 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect& tile,
                                                       halide_buffer_t* const* crops) {
             const WarpTapRect t = taps(tile);
-            return dng_demosaic_warp(crops[1],
-                                     args.radial[0], args.radial[1], args.radial[2], args.radial[3],
-                                     args.radial[4], args.radial[5], args.radial[6], args.radial[7],
-                                     args.radial[8], args.radial[9], args.radial[10], args.radial[11],
-                                     args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
-                                     args.tangential[4], args.tangential[5],
-                                     handle->tile_bounds_buf.raw_buffer(),
-                                     args.center_x, args.center_y,
-                                     args.inv_radius_x, args.inv_shift_x,
-                                     args.inv_radius_y, args.inv_shift_y,
-                                     args.radius_x, args.radius_y,
+            return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
+                                     /*origin_x=*/0, /*origin_y=*/0,
+                                     in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
+                                     in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
+                                     in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
                                      static_cast<int32_t>(grid.tile_width),
                                      static_cast<int32_t>(grid.tile_height),
                                      normalizeCfaPhase(red_x),
@@ -593,13 +563,14 @@ halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
 }
 
 // One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
-// reads the chain's current RGB16 image and writes a new chain-owned buffer.
-// A sole WarpRectilinear in OpcodeList3 never gets here: it is fused into
-// dng_stage3_device_dispatch.
+// reads the chain's current RGB16 image and writes a new chain-owned buffer
+// with the same SDK bounds. A sole WarpRectilinear in OpcodeList3 never gets
+// here: it is fused into dng_stage3_device_dispatch. Both kernels share one
+// expression (dng_halide_utils.h exact warp).
 bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
                                      DngDeviceOpcodeChain& chain) {
     const DngDeviceImage source = chain.current();
-    if (source.planes != 3) {
+    if (source.planes != ew::kChannels) {
         std::fprintf(stderr, "[Warp] WarpRectilinear needs a 3-plane image, got %u planes\n",
                      static_cast<unsigned>(source.planes));
         return false;
@@ -607,29 +578,23 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     WarpRectilinearParams params;
     if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
                                       negative.PixelAspectRatio(), params)) {
+        // AboutToApply already rejected invalid and no-op parameters.
+        std::fprintf(stderr, "[Warp] WarpRectilinear parameters rejected after AboutToApply\n");
         return false;
     }
     const int width = source.buf->dim[0].extent;
     const int height = source.buf->dim[1].extent;
-
-    // Kernel inputs live with the chain: the GPU may still be reading them.
-    struct Inputs {
-        TileClippingGrid tile_grid;
-        Buffer<int32_t> tile_bounds_buf;
-    };
-    auto inputs = std::make_shared<Inputs>();
-    chain.hold(inputs);
-    const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
-    inputs->tile_grid = buildTileClippingGrid(width, height, 3, runtime, params);
-    WarpKernelArguments args;
-    if (!buildWarpKernelArguments(width, height, runtime, params, args)) {
+    if (width != source.bounds.W() || height != source.bounds.H()) {
+        std::fprintf(stderr, "[Warp] device image %dx%d does not match its bounds %dx%d\n",
+                     width, height, source.bounds.W(), source.bounds.H());
         return false;
     }
-    const TileClippingGrid& grid = inputs->tile_grid;
-    inputs->tile_bounds_buf = Buffer<int32_t>(inputs->tile_grid.bounds.data(), 4, grid.tiles_x,
-                                              grid.tiles_y);
-    inputs->tile_bounds_buf.set_host_dirty();
-    halide_buffer_t* output = chain.allocate(width, height, 3);
+
+    std::shared_ptr<ExactWarpInputs> inputs = buildExactWarpInputs(source.bounds, params);
+    chain.hold(inputs);
+    ExactWarpInputs& in = *inputs;
+    const TileClippingGrid& grid = in.grid;
+    halide_buffer_t* output = chain.allocate(width, height, ew::kChannels);
     if (output == nullptr) {
         return false;
     }
@@ -641,20 +606,14 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
              const WarpTapRect t = warpTapRect(grid, tile, width, height);
              return ceyx::GpuRect{0, t.y_min, width, t.y_max + 1};
          }});
-    request.fixed.push_back(inputs->tile_bounds_buf.raw_buffer());
+    addExactWarpFixedBindings(request, in);
     const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                         halide_buffer_t* const* crops) {
-        return rectilinear_warp(crops[1],
-                                args.radial[0], args.radial[1], args.radial[2], args.radial[3],
-                                args.radial[4], args.radial[5], args.radial[6], args.radial[7],
-                                args.radial[8], args.radial[9], args.radial[10], args.radial[11],
-                                args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
-                                args.tangential[4], args.tangential[5],
-                                inputs->tile_bounds_buf.raw_buffer(),
-                                args.center_x, args.center_y,
-                                args.inv_radius_x, args.inv_shift_x,
-                                args.inv_radius_y, args.inv_shift_y,
-                                args.radius_x, args.radius_y,
+        return rectilinear_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
+                                source.bounds.l, source.bounds.t,
+                                in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
+                                in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
+                                in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
                                 static_cast<int32_t>(grid.tile_width),
                                 static_cast<int32_t>(grid.tile_height),
                                 crops[0]);
@@ -662,7 +621,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     if (rc != 0) {
         return false;
     }
-    chain.replace({output, source.bounds, 3});
+    chain.replace({output, source.bounds, ew::kChannels});
     return true;
 }
 

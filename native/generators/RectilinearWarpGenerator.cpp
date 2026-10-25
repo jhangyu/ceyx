@@ -3,31 +3,29 @@
 
 using namespace Halide;
 
-// Standalone WarpRectilinear for the OpcodeList3 host step (an OpcodeList3 that
-// is not a sole WarpRectilinear). A sole WarpRectilinear is fused into Stage3
-// by DngDemosaicWarp; both share the warp polynomial and bicubic expression.
+// Standalone WarpRectilinear for the GPU opcode chain (an OpcodeList3 that is
+// not a sole WarpRectilinear). A sole WarpRectilinear is fused into Stage3 by
+// DngDemosaicWarp; both use the one exact warp expression
+// (build_exact_warp_expr), so the output equals the DNG SDK's Apply.
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
     Input<Buffer<uint16_t>> src{"src", 3};      // x, y, c
-    // Per output channel, in the integer formats of warp_fixed_point.h
-    // (see warp_channel_coefficient in dng_halide_utils.h).
-    Input<int32_t[kWarpChannels * kWarpRadialTerms]> radial{"radial"};
-    Input<int32_t[kWarpChannels * kWarpTangentialTerms]> tangential{"tangential"};
+    // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
+    Input<Buffer<uint32_t>> params{"params", 1};
+    Input<int32_t> warp_mode{"warp_mode"};
+    Input<int32_t> origin_x{"origin_x"};          // SDK bounds.l
+    Input<int32_t> origin_y{"origin_y"};          // SDK bounds.t
+    Input<Buffer<uint32_t>> row_terms{"row_terms", 2};  // word, buffer row
+    Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
+    Input<Buffer<uint32_t>> weights{"weights", 1};
+    Input<Buffer<uint32_t>> u16_to_f32{"u16_to_f32", 1};
+    Input<Buffer<uint32_t>> f32_to_u16_threshold{"f32_to_u16_threshold", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
-    Input<int32_t> center_x{"center_x"};
-    Input<int32_t> center_y{"center_y"};
-    Input<int32_t> inv_radius_x{"inv_radius_x"};
-    Input<int32_t> inv_shift_x{"inv_shift_x"};
-    Input<int32_t> inv_radius_y{"inv_radius_y"};
-    Input<int32_t> inv_shift_y{"inv_shift_y"};
-    Input<int32_t> radius_x{"radius_x"};
-    Input<int32_t> radius_y{"radius_y"};
     Input<int32_t> tile_width{"tile_width"};
     Input<int32_t> tile_height{"tile_height"};
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
     Func src_clamped{"src_clamped"};
-    std::vector<Func> warp_terms;  // per-pixel warp terms (compute_warp_polynomial)
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -41,37 +39,34 @@ public:
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
 
-        // Warp coordinates from the polynomial distortion shared with DngDemosaicWarp.
-        const WarpCoords coords = compute_warp_polynomial(
-            x, y, c,
-            center_x, center_y, inv_radius_x, inv_shift_x, inv_radius_y, inv_shift_y,
-            radius_x, radius_y,
-            [&](int term, Expr channel) {
-                return warp_channel_coefficient(radial, kWarpRadialTerms, term, channel);
-            },
-            [&](int term, Expr channel) {
-                return warp_channel_coefficient(tangential, kWarpTangentialTerms, term, channel);
-            });
-
-        warp_terms = coords.per_pixel;
-
-        // Clamped integer view of src for bicubic sampling. Clamps to the
-        // bounds of the buffer passed in: the host passes either the whole
-        // frame or a row band that contains every tap of the output tile and
-        // reaches the frame edge wherever a tap does, so the clamp is exact.
+        // Clamps to the bounds of the buffer passed in (the SDK's edge_repeat
+        // read): the host passes either the whole frame or a row band that
+        // contains every tap of the output tile and reaches the frame edge
+        // wherever a tap does, so the clamp is exact.
         src_clamped(x, y, c) = cast<int32_t>(src(clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1),
                                                clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1),
                                                clamp(c, 0, src.dim(2).extent() - 1)));
 
-        // Bicubic 4×4 interpolation (shared with DngDemosaicWarp).
-        Expr value = build_warp_bicubic_expr(
-            x, y, c, coords,
-            tile_width, tile_height,
-            [&](int i, Expr tx, Expr ty) { return tile_bounds(i, tx, ty); },
-            tile_bounds.dim(1).extent(), tile_bounds.dim(2).extent(),
-            [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); });
-
-        dst(x, y, c) = cast<uint16_t>(clamp(value, 0, 65535));
+        Func thresholds("thresholds");
+        Var k("k");
+        thresholds(k) = f32_to_u16_threshold(k);
+        ExactWarpBindings in;
+        in.param = [&](Expr word) { return params(word); };
+        in.row = [&](int word, Expr row) { return row_terms(word, row); };
+        in.col = [&](int word, Expr column) { return col_terms(word, column); };
+        in.weight = [&](Expr index) { return weights(index); };
+        in.to_float = [&](Expr sample) { return u16_to_f32(sample); };
+        in.thresholds = thresholds;
+        in.tile_bounds = [&](int kind, Expr tx, Expr ty) { return tile_bounds(kind, tx, ty); };
+        in.tiles_x = tile_bounds.dim(1).extent();
+        in.tiles_y = tile_bounds.dim(2).extent();
+        in.tile_width = tile_width;
+        in.tile_height = tile_height;
+        in.mode = warp_mode;
+        in.origin_x = origin_x;
+        in.origin_y = origin_y;
+        in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
+        dst(x, y, c) = build_exact_warp_expr(x, y, c, in);
     }
 
     void schedule() {
@@ -84,10 +79,6 @@ public:
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
                .unroll(c);
-            // Once per pixel for all three channels, in the thread's registers.
-            for (Func term : warp_terms) {
-                term.compute_at(dst, xi);
-            }
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)
@@ -96,6 +87,13 @@ public:
                .parallel(yo)
                .vectorize(x, 4);
         }
+        // Loop partitioning would search the exact-arithmetic expression for
+        // boundary conditions; it finds none worth splitting and does not
+        // finish in minutes.
+        dst.never_partition_all();
+        // One kernel per SDK branch (GetSrcPixelPosition), chosen at run time.
+        dst.specialize(warp_mode == ceyx_exact_warp::kModeRadial);
+        dst.specialize(warp_mode == ceyx_exact_warp::kModeTangential);
     }
 };
 
