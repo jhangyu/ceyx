@@ -15,6 +15,7 @@
 #include "ceyx_orient.h"
 #include "decode_into.h"
 #include "dng_render_params.h"
+#include "gpu_segmented_dispatch.h"
 #include "gpu_transfer_counters.h"
 #include "raw_ffi_api.h"  // kCeyxOutputFormatRgba8
 #include "raw_file_router.h"
@@ -90,6 +91,7 @@ extern "C" CEYX_FFI_EXPORT DngResult *ceyx_decode_into_display_surface(
   // Same reset as the oriented entries: a failure that never reaches Stage4
   // must not read a stale reason.
   dngRenderStage4ResetFailureReason();
+  ceyx::gpu_segment_reset_refusal();
   DngResult *result = ceyx::decodeIntoDisplaySurface(file_path, exif_orientation, surface);
   if (result != nullptr) ceyx::mapStage4FailureReason(result);
   return result;

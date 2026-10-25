@@ -20,6 +20,7 @@
 #include "dng_ffi_api.h"
 #include "dng_pipeline.h"
 #include "dng_render_params.h"
+#include "gpu_segmented_dispatch.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
 #include "raw_gpu_pipeline.h"
@@ -112,6 +113,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
   // ONLY when the runner actually runs; this call may return failure without
   // ever reaching it.
   dngRenderStage4ResetFailureReason();
+  ceyx::gpu_segment_reset_refusal();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
                        exif_orientation,
                        /*output_format=*/kCeyxOutputFormatRgba8, result);
@@ -232,6 +234,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
   // Same B-2 reset as the rgba8 oriented entry above, for the same reason: a
   // phase-3 failure that never reaches Stage-4 must not read a stale reason.
   dngRenderStage4ResetFailureReason();
+  ceyx::gpu_segment_reset_refusal();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
                        exif_orientation, output_format, result);
   if (result->error_code != 0) {
