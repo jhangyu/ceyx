@@ -7,28 +7,13 @@
 
 using namespace Halide;
 
-// W7 (2026-08-21, Windows port): the dense-planar src/dst layout selected below
-// is a workaround for the Halide v21 SPIR-V Tuple/dim(2) codegen bug, i.e. a
-// property of the *Vulkan* backend rather than of Android. Selecting it by
-// backend lets the Windows-Vulkan AOT target reuse the same workaround.
-// Android is unaffected: its AOT target string always carries the vulkan
-// feature (CMakeLists.txt AOT_TARGET), so this predicate is true exactly where
-// `os == Target::Android` used to be.
-static bool uses_vulkan_planar_layout(const Target &t) {
-    return t.os == Target::Android || t.has_feature(Target::Vulkan);
-}
-
-
-
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target.
+    // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    // Android Vulkan workaround: Android AOT uses dense planar RGB src.
-    // Other targets keep the original interleaved RGB layout for performance.
     Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c
     Input<float> src_scale{"src_scale"};            // usually 1 / 65535
     // Fused EXIF orientation (affine form).
@@ -68,37 +53,20 @@ public:
     Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
+    Func staged_rgb{"staged_rgb"};
 
     void generate() {
         Var x("x"), y("y"), c("c");
 
-        if (uses_vulkan_planar_layout(get_target())) {
-            // Vulkan SPIR-V workaround: use dense planar src so GPU code never
-            // reads interleaved channel-stride-1 input on dim(2).
-            src.dim(0).set_stride(1);
-            src.dim(1).set_stride(src.dim(0).extent());
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(src.dim(0).extent() * src.dim(1).extent());
-        } else {
-            // Original macOS/CPU layout: Stage3 produces interleaved RGB.
-            src.dim(0).set_stride(3);
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(1);
-        }
-        if (uses_vulkan_planar_layout(get_target())) {
-            // Vulkan SPIR-V workaround: use dense planar dst so GPU code never
-            // writes interleaved channel-stride-1 output on dim(2).
-            dst.dim(0).set_stride(1);
-            dst.dim(1).set_stride(dst.dim(0).extent());
-            dst.dim(2).set_bounds(0, 3);
-            dst.dim(2).set_stride(dst.dim(0).extent() * dst.dim(1).extent());
-        } else {
-            // W7 (M-11): macOS outputs RGBA8 (stride-4, alpha=255 in-kernel).
-            // Eliminates the FFI rgb_to_rgba pass and one ~72MB RGB intermediate.
-            dst.dim(0).set_stride(4);
-            dst.dim(2).set_bounds(0, 4);
-            dst.dim(2).set_stride(1);
-        }
+        // macOS/CPU layout: Stage3 produces interleaved RGB.
+        src.dim(0).set_stride(3);
+        src.dim(2).set_bounds(0, 3);
+        src.dim(2).set_stride(1);
+        // W7 (M-11): macOS outputs RGBA8 (stride-4, alpha=255 in-kernel).
+        // Eliminates the FFI rgb_to_rgba pass and one ~72MB RGB intermediate.
+        dst.dim(0).set_stride(4);
+        dst.dim(2).set_bounds(0, 4);
+        dst.dim(2).set_stride(1);
 
         Func src_f("src_f");
         src_f(x, y, c) = src(x, y, c);
@@ -133,16 +101,16 @@ public:
             rendered_rgb);
 
 
-        if (uses_vulkan_planar_layout(get_target())) {
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                          rendered_rgb(x, y)[2]);
-        } else {
-            // W7 (M-11): RGBA8 output with alpha=255 in-kernel.
-            dst(x, y, c) = ceyx::stage4_rgba8_channel(
-                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
-                output_blue_first);
-        }
+        // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
+        // rule 2); the uint8 values widen and narrow back losslessly.
+        staged_rgb(x, y) = Tuple(cast<uint32_t>(rendered_rgb(x, y)[0]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[1]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[2]));
+        // W7 (M-11): RGBA8 output with alpha=255 in-kernel.
+        dst(x, y, c) = ceyx::stage4_rgba8_channel(
+            c, cast<uint8_t>(staged_rgb(x, y)[0]), cast<uint8_t>(staged_rgb(x, y)[1]),
+            cast<uint8_t>(staged_rgb(x, y)[2]),
+            output_blue_first);
     }
 
     void schedule() {
@@ -165,7 +133,7 @@ public:
                 dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
             }
             dst.unroll(c);
-            rendered_rgb.compute_at(dst, xo)
+            staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
         } else {
             Var yo("yo"), yi("yi");
@@ -175,7 +143,7 @@ public:
                .parallel(yo)
                .vectorize(x, 8)
                .unroll(c);
-            rendered_rgb.compute_at(dst, yo)
+            staged_rgb.compute_at(dst, yo)
                         .vectorize(x, 8);
         }
     }
@@ -498,7 +466,7 @@ class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4Scal
 public:
     // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target.
+    // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
@@ -545,31 +513,18 @@ public:
     Input<int32_t> output_blue_first{"output_blue_first"};
     Output<Buffer<uint8_t>> dst{"dst", 3};          // x, y, c
     Func rendered_rgb{"rendered_rgb"};
+    Func staged_rgb{"staged_rgb"};
     Func box_avg{"box_avg"};
 
     void generate() {
         Var x("x"), y("y"), c("c");
 
-        if (uses_vulkan_planar_layout(get_target())) {
-            src.dim(0).set_stride(1);
-            src.dim(1).set_stride(src.dim(0).extent());
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(src.dim(0).extent() * src.dim(1).extent());
-        } else {
-            src.dim(0).set_stride(3);
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(1);
-        }
-        if (uses_vulkan_planar_layout(get_target())) {
-            dst.dim(0).set_stride(1);
-            dst.dim(1).set_stride(dst.dim(0).extent());
-            dst.dim(2).set_bounds(0, 3);
-            dst.dim(2).set_stride(dst.dim(0).extent() * dst.dim(1).extent());
-        } else {
-            dst.dim(0).set_stride(4);
-            dst.dim(2).set_bounds(0, 4);
-            dst.dim(2).set_stride(1);
-        }
+        src.dim(0).set_stride(3);
+        src.dim(2).set_bounds(0, 3);
+        src.dim(2).set_stride(1);
+        dst.dim(0).set_stride(4);
+        dst.dim(2).set_bounds(0, 4);
+        dst.dim(2).set_stride(1);
 
         Func src_f("src_f");
         src_f(x, y, c) = src(x, y, c);
@@ -612,15 +567,15 @@ public:
             look_has_table, look_has_encoding,
             rendered_rgb);
 
-        if (uses_vulkan_planar_layout(get_target())) {
-            dst(x, y, c) = select(c == 0, rendered_rgb(x, y)[0],
-                                  c == 1, rendered_rgb(x, y)[1],
-                                          rendered_rgb(x, y)[2]);
-        } else {
-            dst(x, y, c) = ceyx::stage4_rgba8_channel(
-                c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
-                output_blue_first);
-        }
+        // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
+        // rule 2); the uint8 values widen and narrow back losslessly.
+        staged_rgb(x, y) = Tuple(cast<uint32_t>(rendered_rgb(x, y)[0]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[1]),
+                                 cast<uint32_t>(rendered_rgb(x, y)[2]));
+        dst(x, y, c) = ceyx::stage4_rgba8_channel(
+            c, cast<uint8_t>(staged_rgb(x, y)[0]), cast<uint8_t>(staged_rgb(x, y)[1]),
+            cast<uint8_t>(staged_rgb(x, y)[2]),
+            output_blue_first);
     }
 
     void schedule() {
@@ -637,7 +592,7 @@ public:
                 dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
             }
             dst.unroll(c);
-            rendered_rgb.compute_at(dst, xo)
+            staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
         } else {
             Var yo("yo"), yi("yi");
@@ -646,7 +601,7 @@ public:
                .split(y, yo, yi, 32)
                .parallel(yo)
                .unroll(c);
-            rendered_rgb.compute_at(dst, yo);
+            staged_rgb.compute_at(dst, yo);
         }
     }
 };
@@ -748,17 +703,10 @@ public:
         Var x("x"), y("y"), c("c");
 
         // src layout: identical to DngRenderStage4's, because it reads the same
-        // Stage-3 buffer. Backend predicate, never the OS.
-        if (uses_vulkan_planar_layout(get_target())) {
-            src.dim(0).set_stride(1);
-            src.dim(1).set_stride(src.dim(0).extent());
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(src.dim(0).extent() * src.dim(1).extent());
-        } else {
-            src.dim(0).set_stride(3);
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(1);
-        }
+        // Stage-3 buffer.
+        src.dim(0).set_stride(3);
+        src.dim(2).set_bounds(0, 3);
+        src.dim(2).set_stride(1);
 
         // Tight packing is the frozen contract, not a Halide default we hope
         // holds: assert it on every plane.
@@ -1350,17 +1298,10 @@ public:
         Var x("x"), y("y"), c("c");
 
         // src layout: identical to every other member of this family, because
-        // they all read the same Stage-3 buffer. Backend predicate, never the OS.
-        if (uses_vulkan_planar_layout(get_target())) {
-            src.dim(0).set_stride(1);
-            src.dim(1).set_stride(src.dim(0).extent());
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(src.dim(0).extent() * src.dim(1).extent());
-        } else {
-            src.dim(0).set_stride(3);
-            src.dim(2).set_bounds(0, 3);
-            src.dim(2).set_stride(1);
-        }
+        // they all read the same Stage-3 buffer.
+        src.dim(0).set_stride(3);
+        src.dim(2).set_bounds(0, 3);
+        src.dim(2).set_stride(1);
 
         // Tight packing is the frozen FFI contract, not a Halide default we
         // hope holds: assert it on every plane, as the other yuv420 classes do.

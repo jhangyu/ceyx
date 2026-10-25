@@ -70,9 +70,9 @@ set(CEYX_KERNEL_TEST_SOURCES
 # block) and CMake forbids mixing the plain and PRIVATE forms on one target.
 function(ceyx_link_pipeline_static target)
     if(DNG_USE_LIBJPEG)
-        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
+        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
     else()
-        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
     endif()
     # R2 sized decode: a target compiling dng_render_halide.cpp needs the
     # scaled kernel the sized dispatch calls (non-split branch only).
@@ -84,18 +84,15 @@ function(ceyx_link_pipeline_static target)
     add_dependencies(${target} dng_demosaic_aot_target)
     add_dependencies(${target} dng_demosaic_warp_aot_target)
     add_dependencies(${target} dng_warp_aot_target)
-    add_dependencies(${target} dng_render_aot_target)
     add_dependencies(${target} dng_opcode_polynomial_aot_target)
     add_dependencies(${target} dng_opcode_polynomial3_aot_target)
     # dng_render_halide.cpp dispatches the fused
     # Bayer pair and the yuv420 Stage-4 variant, so every target compiling it
     # links them, exactly as ffi.cmake does for the shipping library.
     target_link_libraries(${target}
-        ${DNG_FUSED_BAYER_AOT_LIBS}
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
+        ${DNG_FUSED_BAYER_AOT_LIBS})
     if(TARGET raw_bayer_fused_render_aot_target)
         add_dependencies(${target} ${DNG_FUSED_BAYER_AOT_TARGETS})
-        add_dependencies(${target} dng_render_yuv420_aot_target)
     endif()
     # The split branch of dng_render_halide.cpp calls
     # dng_render_stage4_split(), so split-kernel builds link that pair here

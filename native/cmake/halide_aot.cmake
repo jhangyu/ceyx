@@ -343,27 +343,33 @@ add_custom_command(
 add_custom_target(dng_demosaic_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4.h
-    COMMAND dng_render_generator -g dng_render_stage4 -f dng_render_stage4 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
-    DEPENDS dng_render_generator
-    COMMENT "Generating Halide AOT Stage4 Render..."
-)
-add_custom_target(dng_render_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT})
+# The fused Stage-4 kernel and its yuv420 sibling serve the non-split (Metal)
+# family only; Vulkan routes to the split kernels and never calls them.
+if(NOT DNG_STAGE4_SPLIT_KERNEL)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4.h
+        COMMAND dng_render_generator -g dng_render_stage4 -f dng_render_stage4 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render..."
+    )
+    add_custom_target(dng_render_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT})
+endif()
 
 # Sized decode (targetWidth): the box-filter-downscaling Stage4 variant that
 # averages the Stage3 source BEFORE the colour math. Emitted from the SAME
 # generator binary via -g/-f, so dng_render_stage4 itself stays byte-identical
 # (its output SHAs are pinned gate artifacts).
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.h
-    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg -f dng_render_stage4_scaled_preavg -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
-    DEPENDS dng_render_generator
-    COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average)..."
-)
-add_custom_target(dng_render_scaled_preavg_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
+if(NOT DNG_STAGE4_SPLIT_KERNEL)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg.h
+        COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg -f dng_render_stage4_scaled_preavg -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average)..."
+    )
+    add_custom_target(dng_render_scaled_preavg_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT})
+endif()
 
 # The yuv420 output variant of the pre-average SCALED kernel —
 # the missing cross of the geometry axis (above) with the format axis (below).
@@ -372,32 +378,32 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scal
 # (kRawErrKernelFailed / -208). Emitted from the SAME generator binary via
 # -g/-f, exactly like every variant around it, so dng_render_stage4 itself stays
 # byte-identical (its output SHAs are pinned gate artifacts).
-# Declared unconditionally, matching its RGBA8 sibling above; which family a
-# build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL at link time.
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420.h
-    COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg_yuv420 -f dng_render_stage4_scaled_preavg_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
-    DEPENDS dng_render_generator
-    COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average, yuv420 planes)..."
-)
-add_custom_target(dng_render_scaled_preavg_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
+if(NOT DNG_STAGE4_SPLIT_KERNEL)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420.h
+        COMMAND dng_render_generator -g dng_render_stage4_scaled_preavg_yuv420 -f dng_render_stage4_scaled_preavg_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render (box-filter scaled, pre-average, yuv420 planes)..."
+    )
+    add_custom_target(dng_render_scaled_preavg_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
+endif()
 
 # The yuv420 output variant of the non-split Stage-4 kernel
 # (Metal family). Emitted from the SAME generator binary via -g/-f,
 # exactly like the scaled variants above, so dng_render_stage4 itself stays
 # byte-identical (its output SHAs are pinned gate artifacts).
-# Unconditional, matching dng_render_stage4 above: which of the two Stage-4
-# families a build DISPATCHES is decided by DNG_STAGE4_SPLIT_KERNEL, and the
-# format is decided by which entry the host calls — never by a kernel branch.
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420.h
-    COMMAND dng_render_generator -g dng_render_stage4_yuv420 -f dng_render_stage4_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
-    DEPENDS dng_render_generator
-    COMMENT "Generating Halide AOT Stage4 Render (yuv420 planes)..."
-)
-add_custom_target(dng_render_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
+# The format is decided by which entry the host calls — never by a kernel branch.
+if(NOT DNG_STAGE4_SPLIT_KERNEL)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420.h
+        COMMAND dng_render_generator -g dng_render_stage4_yuv420 -f dng_render_stage4_yuv420 -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT Stage4 Render (yuv420 planes)..."
+    )
+    add_custom_target(dng_render_yuv420_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
+endif()
 
 # Vulkan three-channel-split Stage4 generator (was Android-only; see
 # the DNG_STAGE4_SPLIT_KERNEL note above).
@@ -555,8 +561,6 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
@@ -573,8 +577,6 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_demosaic_aot_target
     dng_demosaic_warp_aot_target
     dng_warp_aot_target
-    dng_render_aot_target
-    dng_render_yuv420_aot_target
     dng_opcode_polynomial_aot_target
     dng_opcode_polynomial3_aot_target
     raw_bayer_demosaic_aot_target
@@ -586,12 +588,16 @@ set(DNG_PIPELINE_AOT_TARGETS
     raw_linear_rgb_normalize_aot_target
     raw_linear_rgb_fused_render_aot_target
     raw_linear_rgb_fused_render_yuv420_aot_target)
-# Non-split Stage-4 family (macOS/Metal): the pre-average scaled kernel and its
-# yuv420 sibling, always linked together.
+# Non-split Stage-4 family (macOS/Metal): the fused kernel, the pre-average
+# scaled kernel and their yuv420 siblings, always linked together.
 set(DNG_STAGE4_NONSPLIT_AOT_LIBS
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_render_stage4_scaled_preavg_yuv420${DNG_AOT_LIB_EXT})
 set(DNG_STAGE4_NONSPLIT_AOT_TARGETS
+    dng_render_aot_target
+    dng_render_yuv420_aot_target
     dng_render_scaled_preavg_aot_target
     dng_render_scaled_preavg_yuv420_aot_target)
 # Split Stage-4 family (Vulkan): the three-channel-split kernel, its yuv420

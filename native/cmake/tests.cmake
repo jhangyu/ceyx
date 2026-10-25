@@ -223,8 +223,6 @@ target_link_libraries(test_sized_decode
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_render_stage4${DNG_AOT_LIB_EXT}
-    ${DNG_STAGE4_NONSPLIT_AOT_LIBS}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 if(DNG_USE_LIBJPEG)
@@ -234,27 +232,22 @@ add_dependencies(test_sized_decode halide_runtime_target)
 add_dependencies(test_sized_decode dng_demosaic_aot_target)
 add_dependencies(test_sized_decode dng_demosaic_warp_aot_target)
 add_dependencies(test_sized_decode dng_warp_aot_target)
-add_dependencies(test_sized_decode dng_render_aot_target)
-add_dependencies(test_sized_decode ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
 add_dependencies(test_sized_decode dng_opcode_polynomial_aot_target)
 add_dependencies(test_sized_decode dng_opcode_polynomial3_aot_target)
 # See the test_device_handoff block above.
 target_link_libraries(test_sized_decode
-    ${DNG_FUSED_BAYER_AOT_LIBS}
-        # The yuv420 output variant of the SAME Stage-4 family.
-        # Required on every target that compiles dng_render_halide.cpp, for
-        # exactly the reason the fused archive above is (ffi.cmake links it
-        # into the shipping library the same way).
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4_yuv420${DNG_AOT_LIB_EXT})
+    ${DNG_FUSED_BAYER_AOT_LIBS})
 if(TARGET raw_bayer_fused_render_aot_target)
     add_dependencies(test_sized_decode ${DNG_FUSED_BAYER_AOT_TARGETS})
-    add_dependencies(test_sized_decode dng_render_yuv420_aot_target)
 endif()
 # tests/test_sized_decode.cpp #includes dng_render_halide.cpp (see the
-# add_executable note above), so the split archive is required here too.
+# add_executable note above), so the Stage-4 family of the build is required here too.
 if(DNG_STAGE4_SPLIT_KERNEL)
     target_link_libraries(test_sized_decode ${DNG_STAGE4_SPLIT_AOT_LIBS})
     add_dependencies(test_sized_decode ${DNG_STAGE4_SPLIT_AOT_TARGETS})
+else()
+    target_link_libraries(test_sized_decode ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
+    add_dependencies(test_sized_decode ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
 endif()
 if(APPLE)
     target_link_libraries(test_sized_decode ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY} ${METAL_LIBRARY} ${FOUNDATION_LIBRARY})
