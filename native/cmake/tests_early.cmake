@@ -40,6 +40,12 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
+    src/pipeline/dng_opcode_gpu.cpp
+    src/pipeline/dng_opcode_gpu_lut.cpp
+    src/pipeline/dng_opcode_gpu_rowcol.cpp
+    src/pipeline/dng_opcode_gpu_gainmap.cpp
+    src/pipeline/dng_opcode_gpu_vignette.cpp
+    src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/dng_render_halide.cpp
     # C3 param cache (plan 2026-09-11): dng_render_halide.cpp references the
     # render-parameter upload cache, whose Metal body needs the shared device

@@ -3,10 +3,6 @@
 
 #include <cstdint>
 
-#include <dng_auto_ptr.h>
-#include <dng_image.h>
-
-class dng_negative;
 class dng_opcode_WarpRectilinear;
 
 struct WarpRectilinearParams {
@@ -53,28 +49,12 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   ceyx::RawPersistentDeviceArena* arena,
                                                   bool stage3_stays_on_device);
 
-// The current device-resident Stage3 buffer: the dispatch output, or the
-// output of the last dng_stage3_device_apply_warp (device-dirty; the GPU may
-// still be writing it). Valid until dng_stage3_device_release.
+// The dispatch output: the device-resident Stage3 before OpcodeList3 (or
+// after it, when the sole WarpRectilinear was fused). It seeds the GPU opcode
+// chain (dng_opcode_gpu.h), whose warp step is dng_opcode_gpu_warp_rectilinear
+// (dng_opcode_gpu_kinds.h, defined in dng_warp_halide.cpp). Valid until
+// dng_stage3_device_release.
 halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle);
-
-// One OpcodeList3 WarpRectilinear through the standalone GPU warp kernel
-// (used when OpcodeList3 is not a sole WarpRectilinear; that case is fused
-// into the dispatch). Reads the current Stage3 -- the handle's device buffer,
-// or `host_source` when non-null (a host image left by a host opcode,
-// uploaded by the kernel call) -- and writes a new device-only buffer owned
-// by the handle, which becomes the current Stage3. Returns false on failure.
-bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
-                                  const dng_opcode_WarpRectilinear& opcode,
-                                  double pixel_aspect_ratio,
-                                  dng_image* host_source);
-
-// One device-to-host copy of the current Stage3 into an interleaved RGB16
-// host image whose rows are `row_step_elements` uint16 apart. The OpcodeList3
-// host step only.
-bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
-                                    uint16_t* dst_interleaved_rgb,
-                                    int32_t row_step_elements);
 
 // Frees the handle and whatever device allocation it still owns. Null is a no-op.
 void dng_stage3_device_release(DngStage3DeviceHandle* handle);

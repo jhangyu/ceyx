@@ -63,6 +63,20 @@ if(MSVC AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
 else()
     target_compile_options(dng_sdk PRIVATE -ffp-contract=off)
 endif()
+# The GPU opcode module's host side repeats SDK float arithmetic (parameter
+# tables, warp source rects) and must round like the SDK: same flag, same
+# reason as above (OL3_GPU_DESIGN.md 1.4). Source property, so every target
+# that compiles these files (library and static test images) gets it.
+if(MSVC AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(DNG_SDK_FP_CONTRACT_OFF "/clang:-ffp-contract=off")
+else()
+    set(DNG_SDK_FP_CONTRACT_OFF "-ffp-contract=off")
+endif()
+file(GLOB DNG_OPCODE_GPU_HOST_SOURCES CONFIGURE_DEPENDS
+    "${SRC_DIR}/pipeline/dng_opcode_gpu*.cpp")
+set_source_files_properties(${DNG_OPCODE_GPU_HOST_SOURCES}
+    "${SRC_DIR}/pipeline/dng_warp_halide.cpp"
+    PROPERTIES COMPILE_OPTIONS "${DNG_SDK_FP_CONTRACT_OFF}")
 target_include_directories(dng_sdk PUBLIC ${DNG_SDK_DIR} ${INC_DIR})
 if(DNG_USE_LIBJPEG)
     target_compile_definitions(dng_sdk PUBLIC qDNGThreadSafe=1 qDNGXMPDocOps=0 qDNGXMPFiles=0 qDNGUseLibJPEG=1)

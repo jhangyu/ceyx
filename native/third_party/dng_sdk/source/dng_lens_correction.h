@@ -501,6 +501,9 @@ class dng_opcode_WarpFisheye: public dng_opcode
 		dng_warp_params_fisheye fWarpParams;
 
 	public:
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_warp_params_fisheye & WarpParams () const	{ return fWarpParams; }
 	
 		dng_opcode_WarpFisheye (const dng_warp_params_fisheye &params,
 								uint32 flags);
@@ -601,6 +604,16 @@ class dng_opcode_FixVignetteRadial: public dng_inplace_opcode
 		AutoPtr<dng_memory_block> fMaskBuffers [kMaxMPThreads];
 
 	public:
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		// Valid after Prepare (the values the SDK's ProcessArea uses).
+		int64 SrcOriginH () const					{ return fSrcOriginH; }
+		int64 SrcOriginV () const					{ return fSrcOriginV; }
+		int64 SrcStepH () const						{ return fSrcStepH; }
+		int64 SrcStepV () const						{ return fSrcStepV; }
+		uint32 TableInputBits () const				{ return fTableInputBits; }
+		uint32 TableOutputBits () const				{ return fTableOutputBits; }
+		const uint16 * GainTable16 () const			{ return fGainTable->Buffer_uint16 (); }
 	
 		dng_opcode_FixVignetteRadial (const dng_vignette_radial_params &params,
 									  uint32 flags);
