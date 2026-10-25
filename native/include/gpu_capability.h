@@ -76,6 +76,13 @@ struct GpuCapabilityRecord {
   // recommendedMaxWorkingSetSize; Vulkan VK_EXT_memory_budget heapBudget of
   // the largest device-local heap, else that heap's size. 0 = unknown.
   uint64_t device_memory_budget_bytes = 0;
+  // Largest byte span one GPU dispatch may address in one storage buffer:
+  // Vulkan VkPhysicalDeviceLimits::maxStorageBufferRange; Metal
+  // MTLDevice.maxBufferLength. 0 = unknown. Read through gpu_binding_limits().
+  uint64_t device_max_binding_bytes = 0;
+  // Required alignment of a storage-buffer binding offset: Vulkan
+  // minStorageBufferOffsetAlignment; Metal 64 (see dng_metal_context.cpp).
+  uint64_t binding_offset_alignment_bytes = 0;
   int32_t devices_enumerated = 0;
   GpuDevicePreference preference = GpuDevicePreference::kPreferIntegrated;
   GpuMemoryModelOverride memory_model_override = GpuMemoryModelOverride::kNone;
@@ -137,6 +144,22 @@ GpuCapabilityRecord gpu_capability_record_snapshot();
 // done so yet, so a lane's first decode never sees a "not selected yet" answer.
 // Returns a record with device_selected=false only when no usable GPU exists.
 GpuCapabilityRecord gpu_capability_record();
+
+// The storage-buffer binding limits every GPU dispatch is checked against.
+struct GpuBindingLimits {
+  // min(device_max_binding_bytes, CEYX_GPU_BINDING_LIMIT_BYTES when set).
+  uint64_t max_binding_bytes = 0;
+  uint64_t offset_alignment_bytes = 0;
+};
+
+// THE binding-limit query, one function for every backend (each backend
+// adapter only supplies its device values in the capability record). Selects
+// the device first when no decode has. CEYX_GPU_BINDING_LIMIT_BYTES (a
+// positive decimal byte count) lowers the limit, never raises it; it is read
+// on every call. Returns 0 and fills *out; -1 when no usable GPU exists or the
+// device reported no limit; -2 when CEYX_GPU_BINDING_LIMIT_BYTES is set but is
+// not a positive decimal integer (message on stderr).
+int gpu_binding_limits(GpuBindingLimits *out);
 
 }  // namespace ceyx
 

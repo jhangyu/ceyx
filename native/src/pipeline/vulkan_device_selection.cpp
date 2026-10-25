@@ -207,6 +207,9 @@ bool select_vulkan_device_and_publish() {
         record.device_type = facts.candidate.device_type;
         std::snprintf(record.device_name, sizeof(record.device_name), "%s",
                       properties.deviceName);
+        record.device_max_binding_bytes = properties.limits.maxStorageBufferRange;
+        record.binding_offset_alignment_bytes =
+            properties.limits.minStorageBufferOffsetAlignment;
         bool device_local_host_visible = false;
         for (uint32_t type_index = 0; type_index < memory.memoryTypeCount; ++type_index) {
             const VkMemoryPropertyFlags flags = memory.memoryTypes[type_index].propertyFlags;

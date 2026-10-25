@@ -170,6 +170,8 @@ std::vector<void *> &queues() {
 void *g_device = nullptr;      // pool_lock()
 uint64_t g_round_robin = 0;    // pool_lock()
 
+constexpr uint64_t kMetalBindingOffsetAlignmentBytes = 64;
+
 // Called under pool_lock() with g_device selected and retained. Fills the
 // process capability record from the device's own answers, exactly once
 // (ensure_device_locked() creates the device once).
@@ -190,6 +192,20 @@ void publish_metal_capability_record(int devices_enumerated) {
         reinterpret_cast<MsgSendUnsignedLongLong>(objc_msgSend)(
             g_device, working_set_selector);
   }
+  // maxBufferLength (MTLDevice.h, macOS 10.14 / iOS 12): Metal has no
+  // per-binding range, so the largest buffer is the largest span a kernel can
+  // address. 0 (unknown) when the device does not answer.
+  SEL max_buffer_selector = sel_registerName("maxBufferLength");
+  if (object_responds_to_selector(g_device, max_buffer_selector)) {
+    record.device_max_binding_bytes =
+        reinterpret_cast<MsgSendUnsignedLongLong>(objc_msgSend)(
+            g_device, max_buffer_selector);
+  }
+  // Metal exposes no offset-alignment query, and MTLComputeCommandEncoder.h
+  // (setBuffer:offset:atIndex:) states no rule. 64 = a multiple of every Halide
+  // element type (<= 16 B) and of Vulkan's common minStorageBufferOffsetAlignment,
+  // so a segment offset valid here is valid on the Vulkan devices too.
+  record.binding_offset_alignment_bytes = kMetalBindingOffsetAlignmentBytes;
   record.devices_enumerated = devices_enumerated;
 
   SEL name_selector = sel_registerName("name");

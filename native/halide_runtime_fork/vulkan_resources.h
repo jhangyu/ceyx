@@ -26,6 +26,14 @@
 //   7. vk_record_host_read_barrier: a SHADER_WRITE or TRANSFER_WRITE ->
 //      HOST_READ memory barrier recorded at the end of every dispatch and
 //      every device copy (vulkan.cpp header note 10).
+//   8. vk_update_descriptor_set binds each storage buffer at the byte span its
+//      halide_buffer_t dims address (from the crop head offset to one past the
+//      highest addressed byte), not to the end of the region. A crop of a
+//      large buffer thus binds only the crop, which keeps a segmented dispatch
+//      inside the device's per-binding limit (maxStorageBufferRange; Adreno
+//      drops writes past 2^27 bytes of a larger binding). The limit itself is
+//      checked by ceyx host code before the dispatch (gpu_binding_limits in
+//      native/include/gpu_capability.h), the same check on every backend.
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -631,8 +639,19 @@ int vk_update_descriptor_set(void *user_context,
             }
 
             VkDeviceSize range_offset = device_region->range.head_offset;
-            VkDeviceSize range_size = device_region->size - device_region->range.head_offset - device_region->range.tail_offset;
-            halide_abort_if_false(user_context, (device_region->size - device_region->range.head_offset - device_region->range.tail_offset) > 0);
+            // [CEYX-FORK] note 8: bind the addressed span, not to the region end.
+            // The kernel indexes from the binding start (the element at the
+            // buffer's mins), so the span is end_offset() elements.
+            const halide_buffer_t *halide_buffer = (const halide_buffer_t *)args[i];
+            const int64_t addressed_bytes = (int64_t)halide_buffer->end_offset() * (int64_t)halide_buffer->type.bytes();
+            const int64_t region_bytes = (int64_t)device_region->size - (int64_t)device_region->range.head_offset - (int64_t)device_region->range.tail_offset;
+            if (addressed_bytes <= 0 || addressed_bytes > region_bytes) {
+                error(user_context) << "Vulkan: storage buffer argument " << (uint32_t)i << " addresses "
+                                    << addressed_bytes << " bytes from crop offset " << (uint64_t)range_offset
+                                    << ", expected 1.." << region_bytes << " bytes (the device region it is bound to)\n";
+                return halide_error_code_internal_error;
+            }
+            VkDeviceSize range_size = (VkDeviceSize)addressed_bytes;
             VkDescriptorBufferInfo device_buffer_info = {
                 *device_buffer,  // the buffer
                 range_offset,    // range offset

@@ -138,6 +138,33 @@ GpuCapabilityRecord gpu_capability_record() {
     return gpu_capability_record_snapshot();
 }
 
+// Declared in gpu_capability.h. Same body on every backend: the adapter only
+// supplied the device numbers in the record.
+int gpu_binding_limits(GpuBindingLimits *out) {
+    const GpuCapabilityRecord record = gpu_capability_record();
+    if (!record.device_selected || record.device_max_binding_bytes == 0 ||
+        record.binding_offset_alignment_bytes == 0) {
+        return -1;
+    }
+    uint64_t limit = record.device_max_binding_bytes;
+    const char *env = std::getenv("CEYX_GPU_BINDING_LIMIT_BYTES");
+    if (env != nullptr) {
+        char *end = nullptr;
+        const unsigned long long value = std::strtoull(env, &end, 10);
+        if (env[0] < '0' || env[0] > '9' || end == env || *end != '\0' || value == 0) {
+            std::fprintf(stderr,
+                         "gpu_binding_limits: CEYX_GPU_BINDING_LIMIT_BYTES=\"%s\" is not a "
+                         "positive decimal byte count (expected e.g. 67108864)\n",
+                         env);
+            return -2;
+        }
+        if (value < limit) limit = value;
+    }
+    out->max_binding_bytes = limit;
+    out->offset_alignment_bytes = record.binding_offset_alignment_bytes;
+    return 0;
+}
+
 }  // namespace ceyx
 
 namespace {
