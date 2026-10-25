@@ -60,6 +60,12 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    note 9, `vulkan_memory.h` notes 6 and 7). Staging memory takes a
    `HOST_CACHED` type wherever the device exposes one, and device-to-host
    staging is read after `vkInvalidateMappedMemoryRanges`.
+9. **Two crop fixes** (`vulkan_memory.h` notes 9 and 10). A crop of a crop
+   adds its offset to the source crop's head offset, not the owner's (upstream
+   bound a nested crop at the wrong bytes). Releasing a crop takes back only
+   the use the crop added and never releases the owner: upstream's release
+   marked a live `device_malloc` region Available, so the next allocation of
+   the same memory kind could reuse memory that was still in use.
 
 ## Provenance & layout
 
