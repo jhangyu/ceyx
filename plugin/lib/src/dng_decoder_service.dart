@@ -154,6 +154,10 @@ abstract final class CeyxDecodeIntoError {
   /// Decode into a display surface: the surface could not be acquired for
   /// writing.
   static const int displaySurfaceUnavailable = -305;
+
+  /// A GPU kernel's buffer exceeds the device per-binding limit and cannot be
+  /// split into parts that fit. No pixels were written.
+  static const int gpuBindingLimit = -311;
 }
 
 /// The destination buffer handed to [DngDecoderService
