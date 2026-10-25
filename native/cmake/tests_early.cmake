@@ -36,6 +36,7 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_halide_device.cpp
     src/pipeline/gpu_capability.cpp
     src/pipeline/vulkan_device_selection.cpp
+    src/pipeline/gpu_segmented_dispatch.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
