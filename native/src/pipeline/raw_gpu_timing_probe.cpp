@@ -67,7 +67,6 @@ namespace {
 // calling convention for the actual return type. Same rule and same reason as
 // dng_metal_context.cpp:103-106.
 using MsgSendObject = void *(*)(void *, SEL);
-using MsgSendConstCharPointer = const char *(*)(void *, SEL);
 
 // CFTimeInterval (double) returns. On arm64 objc_msgSend returns floating
 // point in d0 and objc_msgSend_fpret does not exist; on x86_64 a double return
@@ -162,37 +161,13 @@ int halide_metal_command_buffer_completion_handler(
 
   void *command_buffer = reinterpret_cast<void *>(buffer);
 
-  // --- Error propagation: replicate the stock weak handler's contract -------
-  // The default implementation reports a failed command buffer back through
-  // *returned_error_string and a device_run_failed code; dropping that would
-  // turn every GPU fault into a silent wrong image.
-  int result = halide_error_code_success;
-  if (command_buffer != nullptr) {
-    SEL error_selector = sel_registerName("error");
-    if (object_responds_to_selector(command_buffer, error_selector)) {
-      void *error = reinterpret_cast<MsgSendObject>(objc_msgSend)(
-          command_buffer, error_selector);
-      if (error != nullptr) {
-        result = halide_error_code_device_run_failed;
-        if (returned_error_string != nullptr) {
-          SEL description = sel_registerName("localizedDescription");
-          const char *text = nullptr;
-          if (object_responds_to_selector(error, description)) {
-            void *string = reinterpret_cast<MsgSendObject>(objc_msgSend)(
-                error, description);
-            SEL utf8 = sel_registerName("UTF8String");
-            if (string != nullptr && object_responds_to_selector(string, utf8)) {
-              text = reinterpret_cast<MsgSendConstCharPointer>(objc_msgSend)(
-                  string, utf8);
-            }
-          }
-          *returned_error_string = strdup(text != nullptr ? text
-                                                          : "Metal command "
-                                                            "buffer failed");
-        }
-      }
-    }
-  }
+  // --- Errors: reported by metal_command_buffer_status.cpp, not here ---------
+  // That TU's own completion handler records the failure for the thread that
+  // committed the buffer, and the wait that thread makes returns it. Returning
+  // a code here would also park it in Halide's process-wide status, which the
+  // next Metal entry of ANY thread returns (metal_command_buffer_status.h).
+  (void)returned_error_string;
+  const int result = halide_error_code_success;
 
   // --- Gate --------------------------------------------------------------
   if (!timing_enabled() || command_buffer == nullptr) return result;
