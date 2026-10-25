@@ -35,6 +35,10 @@ enum CeyxDecodeIntoError {
   /// ceyx_decode_into_display_surface: the surface could not be acquired for
   /// writing (null, not bound to a texture, or no GPU device).
   kCeyxErrDisplaySurfaceUnavailable    = -305,
+  /// A GPU kernel's storage-buffer binding exceeds the device per-binding
+  /// limit and no segmentation fits (gpu_segmented_dispatch.h). No pixels are
+  /// written. -306..-310 are taken by HeifErrorCode (heif_error_codes.h).
+  kCeyxErrGpuBindingLimit              = -311,
 };
 
 /// Format-agnostic. Probes the OUTPUT extent of a decode WITHOUT decoding.
