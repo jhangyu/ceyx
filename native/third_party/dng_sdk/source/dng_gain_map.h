@@ -26,6 +26,8 @@
 #include "dng_misc_opcodes.h"
 #include "dng_tag_types.h"
 
+#include <vector>
+
 /*****************************************************************************/
 
 /// \brief Holds a discrete (i.e., sampled) 2D representation of a gain map. This is
@@ -163,7 +165,34 @@ class dng_opcode_GainMap: public dng_inplace_opcode
 		AutoPtr<dng_gain_map> fGainMap;
 	
 	public:
-	
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu_gainmap.cpp).
+
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+
+		// The interpolation ProcessArea performs during Apply on an image with
+		// bounds imageBounds and imagePlanes planes, run through the SDK's own
+		// tile grid and interpolator. The interpolator restarts at each
+		// tile's first column and at each reset column; between restarts the
+		// gain at column c is base + step * (real32) (c - start). Restart
+		// columns do not depend on the row or plane (checked on every row).
+
+		struct GainSegments
+			{
+			dng_rect fArea;				// ModifiedBounds (imageBounds); empty = no pixel changes
+			uint32 fPlane = 0;			// target planes [fPlane, fPlane + fPlanes)
+			uint32 fPlanes = 0;
+			std::vector<int32> fStart;	// restart columns, ascending, image coordinates
+			// base, step of plane p (relative to fPlane), image row r, segment s at
+			// ((p * fArea.H () + r - fArea.t) * fStart.size () + s) * 2 + {0, 1};
+			// rows that are not target rows hold zero.
+			std::vector<real32> fBaseStep;
+			};
+
+		void ExportSegments (const dng_rect &imageBounds,
+							 uint32 imagePlanes,
+							 GainSegments &segments) const;
+
 		/// Construct a GainMap opcode for the specified image area and the specified
 		/// gain map.
 

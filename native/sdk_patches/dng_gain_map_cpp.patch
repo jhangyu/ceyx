@@ -1,0 +1,226 @@
+diff --git a/native/third_party/dng_sdk/source/dng_gain_map.cpp b/native/third_party/dng_sdk/source/dng_gain_map.cpp
+index 4c4e8673..9c923187 100644
+--- a/native/third_party/dng_sdk/source/dng_gain_map.cpp
++++ b/native/third_party/dng_sdk/source/dng_gain_map.cpp
+@@ -15,12 +15,14 @@
+ 
+ #include "dng_gain_map.h"
+ 
++#include "dng_area_task.h"
+ #include "dng_exceptions.h"
+ #include "dng_globals.h"
+ #include "dng_host.h"
+ #include "dng_pixel_buffer.h"
+ #include "dng_stream.h"
+ #include "dng_tag_values.h"
++#include "dng_tile_iterator.h"
+ 
+ /*****************************************************************************/
+ 
+@@ -76,11 +78,29 @@ class dng_gain_map_interpolator
+ 				{
+ 				
+ 				fValueIndex += 1.0f;
+-				
++
+ 				}
+-						
++
+ 			}
+-	
++
++		// ceyx GPU export (dng_opcode_GainMap::ExportSegments): the state
++		// Increment reaches at the restart column `column`.
++
++		void RestartAt (int32 column)
++			{
++			fColumn = column;
++			ResetColumn ();
++			}
++
++		int32 NextRestart () const
++			{
++			return Max_int32 (fColumn + 1, fResetColumn);
++			}
++
++		int32 Column () const { return fColumn; }
++		real32 ValueBase () const { return fValueBase; }
++		real32 ValueStep () const { return fValueStep; }
++
+ 	private:
+ 			
+ 		real32 InterpolateEntry (uint32 colIndex);
+@@ -569,15 +589,168 @@ void dng_opcode_GainMap::ProcessArea (dng_negative & /* negative */,
+ 						{
+ 						interp.Increment ();
+ 						}
+-					
++
+ 					}
+-				
++
+ 				}
+-			
++
+ 			}
+-		
++
+ 		}
+ 
+ 	}
+-	
++
++/*****************************************************************************/
++
++namespace
++	{
++
++	// dng_inplace_opcode_task keeps every dng_area_task default (maximum tile
++	// size, unit cell, repeating tiles), so its tile grid is this task's.
++
++	class dng_gain_map_grid_task: public dng_area_task
++		{
++
++		public:
++
++			virtual void Process (uint32 /* threadIndex */,
++								  const dng_rect & /* tile */,
++								  dng_abort_sniffer * /* sniffer */)
++				{
++				}
++
++		};
++
++	}
++
++/*****************************************************************************/
++
++void dng_opcode_GainMap::ExportSegments (const dng_rect &imageBounds,
++										 uint32 imagePlanes,
++										 GainSegments &segments) const
++	{
++
++	segments = GainSegments ();
++
++	// Apply runs PerformAreaTask over ModifiedBounds; its tile grid is
++	// anchored at that rect's top-left corner, the same for every thread
++	// count. ProcessArea restarts the interpolator at the first target column
++	// of each tile, so only the column tiles matter.
++
++	const dng_rect area = fAreaSpec.Overlap (imageBounds);
++
++	const uint32 planeEnd = Min_uint32 (fAreaSpec.Plane () + fAreaSpec.Planes (), imagePlanes);
++
++	if (area.IsEmpty () || fAreaSpec.Plane () >= planeEnd)
++		{
++		return;
++		}
++
++	segments.fArea   = area;
++	segments.fPlane  = fAreaSpec.Plane ();
++	segments.fPlanes = planeEnd - fAreaSpec.Plane ();
++
++	dng_gain_map_grid_task task;
++
++	dng_tile_iterator iter (task.FindTileSize (area), area);
++
++	std::vector<dng_rect> tiles;
++
++	dng_rect tile;
++
++	while (iter.GetOneTile (tile) && tile.t == area.t)
++		{
++
++		dng_rect overlap = fAreaSpec.Overlap (tile);
++
++		if (overlap.NotEmpty ())
++			{
++			tiles.push_back (overlap);
++			}
++
++		}
++
++	const uint32 lastMapPlane = fGainMap->Planes () - 1;
++
++	for (const dng_rect &overlap : tiles)
++		{
++
++		dng_gain_map_interpolator interp (*fGainMap,
++										  imageBounds,
++										  area.t,
++										  overlap.l,
++										  Min_uint32 (segments.fPlane, lastMapPlane));
++
++		segments.fStart.push_back (overlap.l);
++
++		for (int32 col = interp.NextRestart (); col < overlap.r; col = interp.NextRestart ())
++			{
++			interp.RestartAt (col);
++			segments.fStart.push_back (col);
++			}
++
++		}
++
++	const size_t count = segments.fStart.size ();
++
++	segments.fBaseStep.assign ((size_t) segments.fPlanes * area.H () * count * 2, 0.0f);
++
++	for (uint32 p = 0; p < segments.fPlanes; p++)
++		{
++
++		const uint32 mapPlane = Min_uint32 (segments.fPlane + p, lastMapPlane);
++
++		for (int32 row = area.t; row < area.b; row += fAreaSpec.RowPitch ())
++			{
++
++			real32 *out = &segments.fBaseStep [((size_t) p * area.H () + (row - area.t)) * count * 2];
++
++			size_t s = 0;
++
++			for (const dng_rect &overlap : tiles)
++				{
++
++				dng_gain_map_interpolator interp (*fGainMap,
++												  imageBounds,
++												  row,
++												  overlap.l,
++												  mapPlane);
++
++				for (;;)
++					{
++
++					if (s >= count || segments.fStart [s] != interp.Column ())
++						{
++						ThrowProgramError ("GainMap restart columns depend on the row");
++						}
++
++					out [s * 2    ] = interp.ValueBase ();
++					out [s * 2 + 1] = interp.ValueStep ();
++
++					s++;
++
++					const int32 next = interp.NextRestart ();
++
++					if (next >= overlap.r)
++						{
++						break;
++						}
++
++					interp.RestartAt (next);
++
++					}
++
++				}
++
++			if (s != count)
++				{
++				ThrowProgramError ("GainMap restart columns depend on the row");
++				}
++
++			}
++
++		}
++
++	}
++
+ /*****************************************************************************/
