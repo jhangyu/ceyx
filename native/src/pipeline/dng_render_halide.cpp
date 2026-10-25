@@ -1611,8 +1611,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     bind_parameter(Identity::kLookDecode, look_decode_buf.raw_buffer());
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    const int32_t huesat_entry_count = static_cast<int32_t>(params.huesat_table.size() / 3);
-    const int32_t look_entry_count = static_cast<int32_t>(params.look_table.size() / 3);
     // G2: dst_width scalar retired — the RGBA dst buffer extents carry the
     // output geometry.
     // The FUSED dispatch arm on the SPLIT (Vulkan) branch.
@@ -1657,8 +1655,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // is what keeps this parity rather than a platform fork. The argument list
     // is dng_render_stage4_split's verbatim; only the destination differs (three
     // plane buffers instead of one interleaved RGBA8 buffer), because both
-    // kernels are generated from the same colour body
-    // (dng_render_stage4_split_expr.h).
+    // kernels are generated from the same shared colour body
+    // (dng_render_stage4_expr.h, through dng_render_stage4_split_expr.h).
     // Fused AND yuv420 -- the fused kernel's own plane-writing
     // entry. Tested FIRST because it is the intersection of the two selectors
     // below; both of those remain exactly as they were for the other three
@@ -1803,7 +1801,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               hs_table_buf.raw_buffer(),
               hs_encode_buf.raw_buffer(),
               hs_decode_buf.raw_buffer(),
-              huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
@@ -1812,7 +1809,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               look_table_buf.raw_buffer(),
               look_encode_buf.raw_buffer(),
               look_decode_buf.raw_buffer(),
-              look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
               params.look_val_div,
@@ -1841,7 +1837,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               hs_table_buf.raw_buffer(),
               hs_encode_buf.raw_buffer(),
               hs_decode_buf.raw_buffer(),
-              huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
@@ -1850,7 +1845,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               look_table_buf.raw_buffer(),
               look_encode_buf.raw_buffer(),
               look_decode_buf.raw_buffer(),
-              look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
               params.look_val_div,
@@ -1986,7 +1980,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               hs_table_buf.raw_buffer(),
               hs_encode_buf.raw_buffer(),
               hs_decode_buf.raw_buffer(),
-              huesat_entry_count,
               params.huesat_hue_div,
               params.huesat_sat_div,
               params.huesat_val_div,
@@ -1995,7 +1988,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               look_table_buf.raw_buffer(),
               look_encode_buf.raw_buffer(),
               look_decode_buf.raw_buffer(),
-              look_entry_count,
               params.look_hue_div,
               params.look_sat_div,
               params.look_val_div,
@@ -2023,7 +2015,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         hs_table_buf.raw_buffer(),
         hs_encode_buf.raw_buffer(),
         hs_decode_buf.raw_buffer(),
-        huesat_entry_count,
         params.huesat_hue_div,
         params.huesat_sat_div,
         params.huesat_val_div,
@@ -2032,7 +2023,6 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         look_table_buf.raw_buffer(),
         look_encode_buf.raw_buffer(),
         look_decode_buf.raw_buffer(),
-        look_entry_count,
         params.look_hue_div,
         params.look_sat_div,
         params.look_val_div,

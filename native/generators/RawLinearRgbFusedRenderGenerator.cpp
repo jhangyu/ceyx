@@ -17,7 +17,8 @@
 // SOURCE SHAPE: flat 1-D uint16 with a manual (y*stride + x*3 + c) gather on
 // EVERY backend. The 3-D interleaved channel-stride buffer is the Vulkan
 // aliasing defect family (R==G on Vulkan); the flat gather is the
-// verified-safe construct (dng_render_stage4_split_expr.h). One
+// verified-safe construct (split_interleaved_source_sample,
+// dng_render_stage4_split_expr.h). One
 // shape for all backends is the iron rule (2026-09-19). The stride is in
 // ELEMENTS and is the decoder's own pitch; no %3 assumption.
 //

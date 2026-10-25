@@ -278,8 +278,6 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
     int32_t c[6];
     ceyx_orient_affine_coeffs(orientation, spec.dst_w, spec.dst_h, c);
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
-    const int32_t huesat_entry_count = static_cast<int32_t>(p.huesat_table.size() / 3);
-    const int32_t look_entry_count = static_cast<int32_t>(p.look_table.size() / 3);
     // Whole source, no crop: sw/sh = source extent, row stride in pixels.
     r.kernel_rc =
         spec.scaled
@@ -289,10 +287,10 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
                   b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
                   b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
-                  b.hs_decode_buf.raw_buffer(), huesat_entry_count, p.huesat_hue_div,
+                  b.hs_decode_buf.raw_buffer(), p.huesat_hue_div,
                   p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
-                  b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
+                  b.look_decode_buf.raw_buffer(), p.look_hue_div,
                   p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
                   /*output_blue_first=*/0, dst.raw_buffer())
             : dng_render_stage4_split(
@@ -301,10 +299,10 @@ DispatchResult dispatchStage4(const CaseSpec& spec, int32_t orientation,
                   b.exp_buf.raw_buffer(), b.tone_buf.raw_buffer(), b.gamma_buf.raw_buffer(),
                   b.cw_buf.raw_buffer(), b.c2r_buf.raw_buffer(), b.r2f_buf.raw_buffer(),
                   b.hs_table_buf.raw_buffer(), b.hs_encode_buf.raw_buffer(),
-                  b.hs_decode_buf.raw_buffer(), huesat_entry_count, p.huesat_hue_div,
+                  b.hs_decode_buf.raw_buffer(), p.huesat_hue_div,
                   p.huesat_sat_div, p.huesat_val_div, p.huesat_has_table, p.huesat_has_encoding,
                   b.look_table_buf.raw_buffer(), b.look_encode_buf.raw_buffer(),
-                  b.look_decode_buf.raw_buffer(), look_entry_count, p.look_hue_div,
+                  b.look_decode_buf.raw_buffer(), p.look_hue_div,
                   p.look_sat_div, p.look_val_div, p.look_has_table, p.look_has_encoding,
                   /*output_blue_first=*/0, dst.raw_buffer());
 #else
