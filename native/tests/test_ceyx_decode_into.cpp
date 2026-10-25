@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -177,30 +179,47 @@ static const int32_t kOrientMaxDim = 512;
 // one case where the two entries must agree on PIXELS, and it is what proves
 // the extracted phases 1-2 helper did not change the plain entry's behaviour
 // either.
-static void caseOrientedExtents(const char *path, const char *label) {
+struct OrientedRef {
+  size_t need = 0;
+  std::vector<uint8_t> plain, buf;
+  int32_t uw = 0, uh = 0;
+  bool ok = false;
+};
+
+// Baseline stage: the unoriented decode every orientation is measured against.
+static void caseOrientedBaseline(const char *path, const char *label,
+                                 OrientedRef &ref) {
   int32_t pw = 0, ph = 0;
   if (!probe(path, kOrientMaxDim, &pw, &ph)) return;
-  const size_t need = static_cast<size_t>(pw) * ph * 4;
-  std::vector<uint8_t> plain(need, 0x11), buf(need, 0x22);
+  ref.need = static_cast<size_t>(pw) * ph * 4;
+  ref.plain.assign(ref.need, 0x11);
+  ref.buf.assign(ref.need, 0x22);
+  const size_t need = ref.need;
 
   // Reference extent from the UNORIENTED entry: the probe's extent and the
   // decoded extent can legitimately differ (post-unpack correction), and it is
   // the DECODED one the swap must be measured against.
-  int32_t uw = 0, uh = 0;
-  {
-    DngResult *u = ceyx_decode_into_buffer(path, kOrientMaxDim, plain.data(), need);
-    CHECK(u && u->error_code == 0, "[%s] AC-2.2 baseline decode failed", label);
-    if (!u || u->error_code != 0) { if (u) dng_free_result(u); return; }
-    uw = u->width; uh = u->height;
-    u->rgba_data = nullptr;
-    dng_free_result(u);
-  }
+  DngResult *u = ceyx_decode_into_buffer(path, kOrientMaxDim, ref.plain.data(), need);
+  CHECK(u && u->error_code == 0, "[%s] AC-2.2 baseline decode failed", label);
+  if (!u || u->error_code != 0) { if (u) dng_free_result(u); return; }
+  ref.uw = u->width; ref.uh = u->height;
+  u->rgba_data = nullptr;
+  dng_free_result(u);
+  ref.ok = true;
+}
 
-  for (int32_t o = 1; o <= 8; ++o) {
+// One orientation stage, so each orientation's decode is its own timed check.
+static void caseOrientedExtents(const char *path, const char *label,
+                                OrientedRef &ref, int32_t o) {
+  if (!ref.ok) return;
+  const size_t need = ref.need;
+  const int32_t uw = ref.uw, uh = ref.uh;
+  std::vector<uint8_t> &plain = ref.plain, &buf = ref.buf;
+  {
     DngResult *r = ceyx_decode_into_buffer_oriented(path, kOrientMaxDim,
                                                     buf.data(), need, o);
     CHECK(r != nullptr, "[%s] o=%d null result", label, o);
-    if (!r) continue;
+    if (!r) return;
     CHECK(r->error_code == 0, "[%s] o=%d error=%d", label, o, r->error_code);
     if (o == 1) {
       CHECK(r->width == uw && r->height == uh,
@@ -575,16 +594,28 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
   // instead of the sum of all five.
   // Each stage runs on all samples in parallel and is joined and timed as its
   // own check, so the slowest class sets each stage's time, not the whole case.
-  using SampleStage = void (*)(const char *, const char *);
-  struct Stage { const char *name; SampleStage run; };
-  const Stage stages[] = {
-    {"refusals", caseRefusals},
-    {"ownership", caseOwnership},   // also AC15.6 at maxDim 0
-    {"failure-leaves-buffer-alone", caseFailureLeavesBufferAlone},
-    {"agreement", [](const char *path, const char *label) { caseAgreement(path, 2800, label); }},
-    {"oriented-extents", caseOrientedExtents},   // also AC-2.1
-    {"oriented-refusals", caseOrientedRefusals},
+  constexpr size_t kSampleCount = sizeof(samples) / sizeof(samples[0]);
+  OrientedRef orientedRefs[kSampleCount];
+  using SampleStage = std::function<void(size_t, const char *, const char *)>;
+  struct Stage { std::string name; SampleStage run; };
+  auto plain = [](void (*fn)(const char *, const char *)) -> SampleStage {
+    return [fn](size_t, const char *path, const char *label) { fn(path, label); };
   };
+  std::vector<Stage> stages = {
+    {"refusals", plain(caseRefusals)},
+    {"ownership", plain(caseOwnership)},   // also AC15.6 at maxDim 0
+    {"failure-leaves-buffer-alone", plain(caseFailureLeavesBufferAlone)},
+    {"agreement", [](size_t, const char *path, const char *label) { caseAgreement(path, 2800, label); }},
+    {"oriented-baseline", [&](size_t i, const char *path, const char *label) {
+       caseOrientedBaseline(path, label, orientedRefs[i]); }},
+  };
+  // Also AC-2.1: each orientation is its own stage, so its decode is its own check.
+  for (int32_t o = 1; o <= 8; ++o) {
+    stages.push_back({"oriented-extents-o" + std::to_string(o),
+        [&, o](size_t i, const char *path, const char *label) {
+          caseOrientedExtents(path, label, orientedRefs[i], o); }});
+  }
+  stages.push_back({"oriented-refusals", plain(caseOrientedRefusals)});
   for (const auto &s : samples) {
     if (!s.path) {
       // A GAP is a FAILURE, not a note. AC15.6 says a partial pass is not
@@ -602,12 +633,13 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
   for (const Stage &stage : stages) {
     const int failuresBefore = g_failures.load();
     std::vector<std::thread> sample_threads;
-    for (const auto &s : samples) {
+    for (size_t i = 0; i < kSampleCount; ++i) {
+      const Sample s = samples[i];
       if (!s.path) continue;
-      sample_threads.emplace_back([s, stage]() { stage.run(s.path, s.label); });
+      sample_threads.emplace_back([i, s, &stage]() { stage.run(i, s.path, s.label); });
     }
     for (std::thread &t : sample_threads) t.join();
-    reportStage(stage.name, failuresBefore);
+    reportStage(stage.name.c_str(), failuresBefore);
   }
   std::fprintf(stderr, "%s: %d failure(s)\n", argv[0], g_failures.load());
   return g_failures == 0 ? 0 : 1;
