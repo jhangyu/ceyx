@@ -12,6 +12,7 @@
 #include "dng_render_params.h"       // the Stage-4 scratch accessors
 #include "raw_ffi_api.h"
 #include "raw_gpu_pipeline.h"
+#include "gpu_host_memory.h"
 
 // Same export decoration as src/ffi/dng_ffi_api.cpp, so this entry survives any
 // future visibility tightening on the dylib.
@@ -192,6 +193,16 @@ CEYX_FFI_EXPORT int32_t ceyx_yuv420_to_rgba8(const uint8_t *src,
     // to grow the wrong buffer.
     if (src_capacity < static_cast<size_t>(need_src)) return -1;
     if (dst_capacity < static_cast<size_t>(need_dst)) return kCeyxErrDstTooSmall;
+    // Pool slots are GPU-write-only (gpu_host_memory.h): this CPU loop must
+    // not write one, or its dirty cache lines could later land over a GPU
+    // decode that reuses the slot.
+    if (ceyx::gpu_host_memory_overlaps_gpu_slot(dst, static_cast<size_t>(need_dst))) {
+        std::fprintf(stderr,
+                     "[ceyx_yuv420_to_rgba8] refused: dst %p (%lld bytes) is a GPU-visible "
+                     "pool slot; pass host memory that is not a pool slot\n",
+                     static_cast<void *>(dst), static_cast<long long>(need_dst));
+        return -1;
+    }
 
     const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(width, height);
     const int32_t chroma_w = layout.width[1];

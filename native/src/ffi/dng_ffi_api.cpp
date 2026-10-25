@@ -31,6 +31,7 @@
 
 #include "ceyx_ffi_export.h"
 #include "heap_page_return.h"
+#include "gpu_host_memory.h"
 
 // ---------------------------------------------------------------------------
 // rgb_to_rgba_neon is RETIRED. pipeline.rgba_ptr is
