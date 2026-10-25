@@ -34,6 +34,7 @@ bool runDemosaicBilinearAot(const uint16_t* input,
     const int result = dng_demosaic_bilinear(src_buf.raw_buffer(),
                                              normalizePhase(red_x),
                                              normalizePhase(red_y),
+                                             width, height,
                                              dst_buf.raw_buffer());
     if (result != 0) {
         return false;

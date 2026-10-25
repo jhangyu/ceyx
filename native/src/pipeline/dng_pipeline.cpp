@@ -77,20 +77,19 @@ bool requireGpuBackend(const char *path) {
 
 // Reads the Bayer CFA phase out of the parsed DNG metadata (see
 // dng_cfa_phase.h for the mapping and why ActiveArea needs no correction).
-// Falls back to RGGB (0, 0) with a VERBOSE note when the phase cannot be
-// determined; a wrong-but-plausible phase still beats refusing to decode, and
-// the note makes it diagnosable.
-void resolveCfaPhase(const dng_negative &negative, int &red_x, int &red_y) {
+// Returns false (Stage 3 fails, kDngErrStage3Failed) when the phase cannot be
+// determined: the Bayer kernels only know 2x2 patterns with a red site, and a
+// guessed phase would produce wrong colours with no error.
+bool resolveCfaPhase(const dng_negative &negative, int &red_x, int &red_y) {
   const char *reason = nullptr;
   if (dng_resolve_cfa_phase(negative, red_x, red_y, &reason)) {
-    return;
+    return true;
   }
-  if (pipelineVerbose()) {
-    fprintf(stderr,
-            "[Pipeline] CFA phase undetermined (%s); falling back to RGGB "
-            "(red_x=0, red_y=0)\n",
-            reason ? reason : "unknown");
-  }
+  fprintf(stderr,
+          "[Pipeline] Stage3 refused: CFA phase undetermined (%s); expected a "
+          "2x2 CFAPattern with one red site\n",
+          reason ? reason : "unknown");
+  return false;
 }
 
 bool copyImageToInterleaved16(const dng_image *image, std::vector<uint16_t> &out,
@@ -664,7 +663,9 @@ bool dispatchBayerStage3(dng_host &host,
 
   int cfaRedX = 0;
   int cfaRedY = 0;
-  resolveCfaPhase(negative, cfaRedX, cfaRedY);
+  if (!resolveCfaPhase(negative, cfaRedX, cfaRedY)) {
+    return false;
+  }
 
   const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
   WarpRectilinearParams warpParams;

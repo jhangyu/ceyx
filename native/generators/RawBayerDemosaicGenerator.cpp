@@ -47,6 +47,10 @@ public:
     Input<int32_t> red_y{"red_y"};
     Input<Buffer<float>> black{"black", 2};     // black repeat tile
     Input<float> inv_range{"inv_range"};        // 65535 / (white - black_max)
+    // Full mosaic extent: the host may pass a row/column crop of the mosaic
+    // (segmented dispatch), so the CFA edge wrap must not use the crop extent.
+    Input<int32_t> mosaic_width{"mosaic_width"};
+    Input<int32_t> mosaic_height{"mosaic_height"};
     Output<Buffer<uint16_t>> dst{"dst", 3};     // x, y, RGB interleaved
 
     // L3 (spec-b sec4.3): the normalized mosaic staged as its own producer so
@@ -64,8 +68,8 @@ public:
         dst.dim(2).set_bounds(0, 3);
         dst.dim(2).set_stride(1);
 
-        Expr width = src.dim(0).extent();
-        Expr height = src.dim(1).extent();
+        Expr width = mosaic_width;
+        Expr height = mosaic_height;
         Expr bw = max(black.dim(0).extent(), 1);
         Expr bh = max(black.dim(1).extent(), 1);
 

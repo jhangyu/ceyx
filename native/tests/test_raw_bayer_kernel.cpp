@@ -307,7 +307,9 @@ void runDeviceAllocationProof() {
     black_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
 
-    const int rc = raw_bayer_demosaic(src_buf, 0, 0, black_buf, kInvRange, dst_buf);
+    const int rc = raw_bayer_demosaic(src_buf, 0, 0, black_buf, kInvRange,
+                                      static_cast<int32_t>(gm.w), static_cast<int32_t>(gm.h),
+                                      dst_buf);
     const uint64_t dst_device = dst_buf.raw_buffer()->device;
     const void* dst_iface =
         static_cast<const void*>(dst_buf.raw_buffer()->device_interface);

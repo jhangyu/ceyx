@@ -21,6 +21,7 @@
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "rectilinear_warp.h"
+#include "stage3_segment_request.h"
 
 #include <dng_host.h>
 #include <dng_lens_correction.h>
@@ -388,6 +389,60 @@ struct DeviceWarpStep {
     Buffer<uint16_t> output;
 };
 
+// Inclusive source rect the bicubic taps of output tile `tile` read: the union,
+// over the SDK clipping tiles the output tile meets, of
+// [min_base, max_base + 3] per axis (taps base..base+3 of a base clamped to
+// the tile's bounds, build_warp_bicubic_expr), clamped into the image. Clamping
+// the ends (rather than intersecting) keeps the rect non-empty and makes the
+// kernel's clamp to it equal its clamp to the whole image.
+struct WarpTapRect {
+    int64_t x_min, x_max, y_min, y_max;
+};
+
+constexpr int kBicubicLastTap = 3;
+
+WarpTapRect warpTapRect(const TileClippingGrid& grid, const ceyx::GpuRect& tile,
+                        int64_t width, int64_t height) {
+    const int64_t tile_w = std::max(grid.tile_width, 1);
+    const int64_t tile_h = std::max(grid.tile_height, 1);
+    const auto tile_index = [](int64_t coord, int64_t extent, int count) {
+        return static_cast<int>(std::clamp<int64_t>(coord / extent, 0, count - 1));
+    };
+    const int tx0 = tile_index(tile.x0, tile_w, grid.tiles_x);
+    const int tx1 = tile_index(tile.x1 - 1, tile_w, grid.tiles_x);
+    const int ty0 = tile_index(tile.y0, tile_h, grid.tiles_y);
+    const int ty1 = tile_index(tile.y1 - 1, tile_h, grid.tiles_y);
+    int64_t x_lo = std::numeric_limits<int64_t>::max(), x_hi = std::numeric_limits<int64_t>::min();
+    int64_t y_lo = x_lo, y_hi = x_hi;
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const int64_t h0 = grid.get(0, tx, ty), h1 = grid.get(1, tx, ty);
+            const int64_t v0 = grid.get(2, tx, ty), v1 = grid.get(3, tx, ty);
+            x_lo = std::min({x_lo, h0, h1});
+            x_hi = std::max({x_hi, h0, h1});
+            y_lo = std::min({y_lo, v0, v1});
+            y_hi = std::max({y_hi, v0, v1});
+        }
+    }
+    return {std::clamp<int64_t>(x_lo, 0, width - 1),
+            std::clamp<int64_t>(x_hi + kBicubicLastTap, 0, width - 1),
+            std::clamp<int64_t>(y_lo, 0, height - 1),
+            std::clamp<int64_t>(y_hi + kBicubicLastTap, 0, height - 1)};
+}
+
+bool isWholeFrame(const ceyx::GpuRect& tile, int64_t width, int64_t height) {
+    return tile.x0 == 0 && tile.y0 == 0 && tile.x1 == width && tile.y1 == height;
+}
+
+// The fused kernel materializes the demosaiced tap region with
+// align_bounds(x/y, 8, 0) (DngDemosaicWarpGenerator.cpp schedule).
+constexpr int64_t kDemosaicWarpFrameAlign = 8;
+constexpr int64_t kStage3BytesPerPixel = 6;
+
+int64_t roundUpToFrameAlign(int64_t n) {
+    return (n + kDemosaicWarpFrameAlign - 1) / kDemosaicWarpFrameAlign * kDemosaicWarpFrameAlign;
+}
+
 }  // namespace
 
 // The Stage3 output lives only on the device: host == nullptr, bound to the
@@ -497,10 +552,15 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
     const halide_buffer_t* source = handle->source.kernel_source().raw_buffer();
     int result = 0;
     if (warp == nullptr) {
-        result = dng_demosaic_bilinear(const_cast<halide_buffer_t*>(source),
-                                       normalizeCfaPhase(red_x),
-                                       normalizeCfaPhase(red_y),
-                                       handle->dst_buf.raw_buffer());
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request("dng_demosaic_bilinear", handle->dst_buf.raw_buffer());
+        // 3x3 bilinear taps, CFA repeat 2.
+        request.segmented.push_back(ceyx::stage3_cfa_input(source, 1, 2));
+        result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                      halide_buffer_t* const* crops) {
+            return dng_demosaic_bilinear(crops[1], normalizeCfaPhase(red_x),
+                                         normalizeCfaPhase(red_y), width, height, crops[0]);
+        });
     } else {
         const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
         handle->tile_grid = std::make_unique<TileClippingGrid>(
@@ -514,22 +574,57 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                                   handle->tile_grid->tiles_x,
                                                   handle->tile_grid->tiles_y);
         handle->tile_bounds_buf.set_host_dirty();
-        result = dng_demosaic_warp(const_cast<halide_buffer_t*>(source),
-                                   args.radial[0], args.radial[1], args.radial[2], args.radial[3],
-                                   args.radial[4], args.radial[5], args.radial[6], args.radial[7],
-                                   args.radial[8], args.radial[9], args.radial[10], args.radial[11],
-                                   args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
-                                   args.tangential[4], args.tangential[5],
-                                   handle->tile_bounds_buf.raw_buffer(),
-                                   args.center_x, args.center_y,
-                                   args.inv_radius_x, args.inv_shift_x,
-                                   args.inv_radius_y, args.inv_shift_y,
-                                   args.radius_x, args.radius_y,
-                                   static_cast<int32_t>(handle->tile_grid->tile_width),
-                                   static_cast<int32_t>(handle->tile_grid->tile_height),
-                                   normalizeCfaPhase(red_x),
-                                   normalizeCfaPhase(red_y),
-                                   handle->dst_buf.raw_buffer());
+        const TileClippingGrid& grid = *handle->tile_grid;
+        // The whole frame for an unsegmented dispatch, so it is today's kernel
+        // call; a tile's own bicubic tap region otherwise.
+        const auto taps = [&](const ceyx::GpuRect& tile) {
+            return isWholeFrame(tile, width, height)
+                       ? WarpTapRect{0, width - 1, 0, height - 1}
+                       : warpTapRect(grid, tile, width, height);
+        };
+        // The demosaiced frame the kernel materializes for those taps.
+        const auto frame = [&](const ceyx::GpuRect& tile) {
+            const WarpTapRect t = taps(tile);
+            return ceyx::GpuRect{t.x_min, t.y_min,
+                                 t.x_min + roundUpToFrameAlign(t.x_max - t.x_min + 1),
+                                 t.y_min + roundUpToFrameAlign(t.y_max - t.y_min + 1)};
+        };
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request("dng_demosaic_warp", handle->dst_buf.raw_buffer());
+        request.segmented.push_back(
+            {const_cast<halide_buffer_t*>(source), ceyx::GpuBindingRole::kInput,
+             [&](const ceyx::GpuRect& tile) {
+                 // 3x3 bilinear taps of the frame, CFA repeat 2.
+                 return ceyx::gpu_region_expand_cfa(frame(tile), 1, 2, width, height);
+             }});
+        request.fixed.push_back(handle->tile_bounds_buf.raw_buffer());
+        request.internal_bytes = [&](const ceyx::GpuRect& tile) {
+            const ceyx::GpuRect f = frame(tile);
+            return static_cast<uint64_t>((f.x1 - f.x0) * (f.y1 - f.y0) * kStage3BytesPerPixel);
+        };
+        result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect& tile,
+                                                      halide_buffer_t* const* crops) {
+            const WarpTapRect t = taps(tile);
+            return dng_demosaic_warp(crops[1],
+                                     args.radial[0], args.radial[1], args.radial[2], args.radial[3],
+                                     args.radial[4], args.radial[5], args.radial[6], args.radial[7],
+                                     args.radial[8], args.radial[9], args.radial[10], args.radial[11],
+                                     args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
+                                     args.tangential[4], args.tangential[5],
+                                     handle->tile_bounds_buf.raw_buffer(),
+                                     args.center_x, args.center_y,
+                                     args.inv_radius_x, args.inv_shift_x,
+                                     args.inv_radius_y, args.inv_shift_y,
+                                     args.radius_x, args.radius_y,
+                                     static_cast<int32_t>(grid.tile_width),
+                                     static_cast<int32_t>(grid.tile_height),
+                                     normalizeCfaPhase(red_x),
+                                     normalizeCfaPhase(red_y),
+                                     width, height,
+                                     static_cast<int32_t>(t.x_min), static_cast<int32_t>(t.x_max),
+                                     static_cast<int32_t>(t.y_min), static_cast<int32_t>(t.y_max),
+                                     crops[0]);
+        });
     }
     if (result != 0) {
         return nullptr;
@@ -594,20 +689,32 @@ bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
         return false;
     }
 
-    return rectilinear_warp(source,
-                            args.radial[0], args.radial[1], args.radial[2], args.radial[3],
-                            args.radial[4], args.radial[5], args.radial[6], args.radial[7],
-                            args.radial[8], args.radial[9], args.radial[10], args.radial[11],
-                            args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
-                            args.tangential[4], args.tangential[5],
-                            step.tile_bounds_buf.raw_buffer(),
-                            args.center_x, args.center_y,
-                            args.inv_radius_x, args.inv_shift_x,
-                            args.inv_radius_y, args.inv_shift_y,
-                            args.radius_x, args.radius_y,
-                            static_cast<int32_t>(step.tile_grid.tile_width),
-                            static_cast<int32_t>(step.tile_grid.tile_height),
-                            step.output.raw_buffer()) == 0;
+    ceyx::GpuSegmentRequest request =
+        ceyx::stage3_segment_request("rectilinear_warp", step.output.raw_buffer());
+    request.segmented.push_back(
+        {source, ceyx::GpuBindingRole::kInput, [&](const ceyx::GpuRect& tile) {
+             // Full rows: the kernel clamps columns to the source buffer's bounds.
+             const WarpTapRect t = warpTapRect(step.tile_grid, tile, width, height);
+             return ceyx::GpuRect{0, t.y_min, width, t.y_max + 1};
+         }});
+    request.fixed.push_back(step.tile_bounds_buf.raw_buffer());
+    return ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                halide_buffer_t* const* crops) {
+        return rectilinear_warp(crops[1],
+                                args.radial[0], args.radial[1], args.radial[2], args.radial[3],
+                                args.radial[4], args.radial[5], args.radial[6], args.radial[7],
+                                args.radial[8], args.radial[9], args.radial[10], args.radial[11],
+                                args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
+                                args.tangential[4], args.tangential[5],
+                                step.tile_bounds_buf.raw_buffer(),
+                                args.center_x, args.center_y,
+                                args.inv_radius_x, args.inv_shift_x,
+                                args.inv_radius_y, args.inv_shift_y,
+                                args.radius_x, args.radius_y,
+                                static_cast<int32_t>(step.tile_grid.tile_width),
+                                static_cast<int32_t>(step.tile_grid.tile_height),
+                                crops[0]);
+    }) == 0;
 }
 
 bool dng_stage3_device_copy_to_host(DngStage3DeviceHandle* handle,
