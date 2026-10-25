@@ -235,21 +235,13 @@ target_include_directories(test_sized_decode PRIVATE
 target_link_libraries(test_sized_decode
     dng_sdk
     Halide::Halide
-    halide_runtime
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+    # The shipping library's pipeline AOT list (halide_aot.cmake), so a new
+    # kernel family is linked here without editing this file.
+    ${DNG_PIPELINE_AOT_LIBS})
 if(DNG_USE_LIBJPEG)
     target_link_libraries(test_sized_decode ${JPEG_LIBRARIES})
 endif()
-add_dependencies(test_sized_decode halide_runtime_target)
-add_dependencies(test_sized_decode dng_demosaic_aot_target)
-add_dependencies(test_sized_decode dng_demosaic_warp_aot_target)
-add_dependencies(test_sized_decode dng_warp_aot_target)
-add_dependencies(test_sized_decode dng_opcode_polynomial_aot_target)
-add_dependencies(test_sized_decode dng_opcode_polynomial3_aot_target)
+add_dependencies(test_sized_decode ${DNG_PIPELINE_AOT_TARGETS})
 # See the test_device_handoff block above.
 target_link_libraries(test_sized_decode
     ${DNG_FUSED_BAYER_AOT_LIBS})
