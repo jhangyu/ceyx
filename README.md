@@ -462,12 +462,16 @@ verified today. Concretely: `app/ios/` exists as a Flutter runner shell but ther
 `plugin/ios/`, and Linux has only a `qLinux=1` compile-definition branch with no
 `app/linux/` or `plugin/linux/`.
 
-### Vulkan: persistent pipeline cache
+### Persistent pipeline cache (Vulkan and Metal)
 
+Both GPU backends persist their compiled pipelines across app launches once the host sets
+a cache path (`setPipelineCachePath`, `plugin/lib/src/dng_decoder_service.dart:338`).
 Every Vulkan build (Windows, Linux, Android) links a fork of Halide v21's Vulkan runtime
 (`native/halide_runtime_fork`) in place of the stock module. Among other changes it
-persists the driver's `VkPipelineCache` across app launches. On Android, second-launch
-warmup drops from roughly 1500 ms to 141 ms.
+persists the driver's `VkPipelineCache`. On Metal, `native/src/pipeline/metal_pipeline_archive.cpp`
+persists an `MTLBinaryArchive`. When the cache loads from file on either backend, the
+Stage 3/4 warmup is skipped. On Android, second-launch warmup drops from roughly
+1500 ms to 141 ms.
 
 ---
 

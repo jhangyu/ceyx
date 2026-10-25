@@ -52,6 +52,14 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    by `dng_halide_release_device` and by an exit handler registered right
    after device selection, so it runs before this one. Explicit release
    (`ceyx_native_release_gpu` -> `halide_device_release`) is unchanged.
+7. **No zero-fill of new device buffers** (`fb5da44c`, `vulkan.cpp` header note 8).
+   Upstream records a `vkCmdFillBuffer` per allocation, also when it reuses a
+   region. The fork leaves device memory uninitialized, as Metal and CPU do:
+   Halide writes every intermediate before reading it.
+8. **Device-to-host staging in cached memory** (`267fedfe`, `vulkan.cpp` header
+   note 9, `vulkan_memory.h` notes 6 and 7). Staging memory takes a
+   `HOST_CACHED` type wherever the device exposes one, and device-to-host
+   staging is read after `vkInvalidateMappedMemoryRanges`.
 
 ## Provenance & layout
 
