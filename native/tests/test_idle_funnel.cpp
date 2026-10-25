@@ -151,21 +151,20 @@ int main(int argc, char** argv) {
     }
   }
 
-  // F9 (memreclaim spec §5): funnel step 4b returns whole free pages the
-  // allocator still holds. Fragmented on purpose so the allocator cannot give
-  // them back by itself at free() time. Shape frozen after first green per host.
-  // macOS arm64 first green 2026-10-04: 128 KiB x 512, pin every 3rd (64 KiB
-  // and 64 KiB-stride-32 were returned at free(); 16 KiB and smaller stayed
-  // held but malloc_zone_pressure_relief returned ~nothing; stride >= 4 coalesced).
+  // F9 (user ruling 2026-10-25, F9 option a): ONE rule on every platform —
+  // after the idle pass the freed memory is back, whether the allocator
+  // returned it at free() or funnel step 4b (heap_page_return.cpp) trimmed it:
+  // reading after the pass <= base + pinned blocks + tolerance. Fragmented on
+  // purpose (every 3rd block stays allocated) so an allocator that keeps freed
+  // blocks (macOS: 128 KiB blocks stay held after free) must be trimmed by
+  // step 4b. The setup must visibly allocate, so the check is never vacuous.
   {
-#if defined(__APPLE__) || defined(_WIN32)
     constexpr size_t kBlock = 128 * 1024;
     constexpr int kCount = 512;
-#else  // glibc
-    constexpr size_t kBlock = 64 * 1024;
-    constexpr int kCount = 1024;
-#endif
     constexpr int kPinStride = 3;
+    constexpr size_t kTotal = kBlock * kCount;
+    constexpr size_t kPinned = kBlock * ((kCount + kPinStride - 1) / kPinStride);
+    constexpr size_t kReturnTolerance = 8 * kMiB;  // allocator bookkeeping and page rounding
     (void)ceyx_native_idle_shrink(0);  // settle earlier frees
     const size_t base = process_resident_bytes();
     std::vector<void *> blocks(kCount, nullptr);
@@ -173,34 +172,22 @@ int main(int argc, char** argv) {
       blocks[i] = std::malloc(kBlock);
       if (blocks[i] != nullptr) std::memset(blocks[i], 0x33, kBlock);
     }
+    const size_t r_used = process_resident_bytes();
     for (int i = 0; i < kCount; ++i) {
       if (i % kPinStride != 0) {
         std::free(blocks[i]);
         blocks[i] = nullptr;
       }
     }
-    const size_t r0 = process_resident_bytes();
-    const size_t held = r0 > base ? r0 - base : 0;
     (void)ceyx_native_idle_shrink(0);
     const size_t r1 = process_resident_bytes();
-    char d[200];
-    const bool observable = held >= 32 * kMiB;
-#if defined(_WIN32) || defined(__ANDROID__)
-    // RECORDED EXCEPTION (Android: user ruling 2026-10-04, basis memreclaim-android-adb-fix.txt
-    // sweep: freed-retained only 3-12 MiB across 16/64 KiB shapes; allocator returns at free()).
-    // Windows: (spec §9.1 round-3 follow-up ruling 2a): the NT heap
-    // returns freed blocks at free() or keeps them in partly used LFH blocks
-    // HeapOptimizeResources cannot release (memreclaim-t1c-win-f9-probe.txt).
-    // The basis is re-proven every run: setup must NOT reach 32 MiB held. If it
-    // ever does, the exception no longer holds -> FAIL and revisit the ruling.
-    std::snprintf(d, sizeof d, "recorded exception: allocator self-returns at free() base=%zu r0=%zu r1=%zu",
-                  base, r0, r1);
-    report("F9_allocator_trim_returns_free_pages", !observable, d);
-#else
-    std::snprintf(d, sizeof d, "%sbase=%zu r0=%zu r1=%zu",
-                  observable ? "" : "pattern not observable ", base, r0, r1);
-    report("F9_allocator_trim_returns_free_pages", observable && r0 >= r1 + held / 2, d);
-#endif
+    const bool used_visible = r_used >= base + kTotal * 9 / 10;
+    const size_t limit = base + kPinned + kReturnTolerance;
+    char d[240];
+    std::snprintf(d, sizeof d,
+                  "freed malloc blocks after idle pass: base=%zu used=%zu after=%zu expected used>=%zu after<=%zu",
+                  base, r_used, r1, base + kTotal * 9 / 10, limit);
+    report("F9_allocator_trim_returns_free_pages", used_visible && r1 <= limit, d);
     for (void *b : blocks) std::free(b);
   }
   set_skip_cold_handoff(false);  // Layer B (F10/G5) measures the real step 5
