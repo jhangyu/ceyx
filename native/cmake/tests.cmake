@@ -95,8 +95,9 @@ add_dependencies(test_stage4_oriented dng_decoder_native)
 # NEITHER (a colour-identity run driven by a binary with zero queue-pool
 # symbols says nothing about the changed code path). dng_metal_context.cpp =
 # the per-thread MTLCommandQueue pool; dng_copy_lock.cpp = the striped
-# device-copy locks.
-# Both are Apple-only via their own #if guards; elsewhere they are empty objects.
+# device-copy locks, whose entries return failed Metal command buffers through
+# metal_command_buffer_status.cpp (so that TU comes with it).
+# All three are Apple-only via their own #if guards; elsewhere they are empty objects.
 add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_pipeline.cpp
     src/pipeline/dng_halide_device.cpp
@@ -104,6 +105,7 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/vulkan_device_selection.cpp
     src/pipeline/dng_metal_context.cpp
     src/pipeline/dng_copy_lock.cpp
+    src/pipeline/metal_command_buffer_status.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
