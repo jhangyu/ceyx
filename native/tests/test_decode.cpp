@@ -480,8 +480,12 @@ StagePSNR testDNG(dng_host& host,
         // MapPolynomial handoff (production lossy route) stays disabled here.
         const bool isBayer = (decodePath == StageContract::DecodePath::CFA_BAYER);
         if (!isBayer) {
-            halide_prewarm_polynomial3_for_size(
+            const int prewarmRc = halide_prewarm_polynomial3_for_size(
                 host, static_cast<int>(width), static_cast<int>(height));
+            if (prewarmRc != 0) {
+                cerr << "ERROR: OL2 prewarm failed rc=" << prewarmRc << "\n";
+                return failedResult;
+            }
         }
 
         cout << "\n--- Stage 2: BuildStage2Image ---\n";
