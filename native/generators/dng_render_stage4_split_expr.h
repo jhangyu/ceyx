@@ -332,9 +332,13 @@ void build_dng_render_stage4_split_rgb8(
             Expr vv = select(use_encode, table_interp(decode_table, select(use_encode, ve, 0.0f)), ve);
             Expr rr, gg, bb;
             hsv_to_rgb(hh, ss, vv, rr, gg, bb);
-            out_r = rr;
-            out_g = gg;
-            out_b = bb;
+            // No map (has_table == 0): pass the colour through untouched, as
+            // dng_render_stage4_expr.h does. Running the identity map instead
+            // rounds through HSV and moves a few pixels by one level, so the
+            // two-stage route differed from the fused route on every Vulkan GPU.
+            out_r = select(has_table != 0, rr, r);
+            out_g = select(has_table != 0, gg, g);
+            out_b = select(has_table != 0, bb, b);
         };
 
         Expr p_r1, p_g1, p_b1;
