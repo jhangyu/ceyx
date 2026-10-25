@@ -245,19 +245,20 @@ int32_t ceyx_debug_persistent_device_arena_counters(
 /*      memory: the Halide Vulkan pool's unused blocks, or the Metal      */
 /*      parameter cache). MUST follow step 2, which hands context device  */
 /*      buffers back to that pool;                                        */
-/*   4. page return: 4a discard the pages of the idle pooled slots passed */
-/*      in idle_slots/idle_slot_bytes (idle_slot_count entries; null or   */
-/*      <= 0 means none), then 4b allocator free-page return.             */
+/*   4. allocator free-page return.                                       */
 /*   5. cold-page handoff (Layer B): live pages to the OS, content kept;  */
 /*      macOS reports unavailable (approved exception).                   */
+/* Idle pooled slots are not passed in: the host pool frees them before   */
+/* it calls (shared pool idle floor 0), which returns their memory on     */
+/* every backend (user ruling 2026-10-25).                                */
 /*                                                                        */
-/* Returns the BYTE COUNT released by steps 1, 2 and 4a. Steps 3, 4b and */
-/* 5 contribute no byte count (the OS/backend does not report one); their */
+/* Returns the BYTE COUNT released by steps 1 and 2. Steps 3, 4 and 5     */
+/* contribute no byte count (the OS/backend does not report one); their   */
 /* outcomes are in                                                        */
 /* ceyx_debug_idle_funnel_counters below and in the one stderr line each  */
 /* call writes: "[IdleFunnel] event=funnel floor=<n> arena_bytes=<n>      */
-/* dng_bytes=<n> discarded_bytes=<n> cold_handoff=<ran|unavailable|      */
-/* refused> device_release=<released|skipped_uninitialized|error>".       */
+/* dng_bytes=<n> cold_handoff=<ran|unavailable|refused>                   */
+/* device_release=<released|skipped_uninitialized|error>".                */
 /* A negative floor is clamped to 0 (itself a legal floor, meaning        */
 /* "release every quiescent lane"), so -1 is reserved and is not returned */
 /* by the current implementation. A call with nothing to release returns  */
@@ -269,10 +270,7 @@ int32_t ceyx_debug_persistent_device_arena_counters(
 /* every step. The per-lane live-binding refusal is a backstop, not a     */
 /* lock; the pool's quiescence window is the only clock.                  */
 /* ===================================================================== */
-int64_t ceyx_native_idle_shrink(int32_t floor,
-                                void *const *idle_slots,
-                                const uint64_t *idle_slot_bytes,
-                                int32_t idle_slot_count);
+int64_t ceyx_native_idle_shrink(int32_t floor);
 
 /* ===================================================================== */
 /* Process-end GPU release.                                               */

@@ -13,8 +13,7 @@
 //   * otherwise: plain 16384-aligned host memory, device_buffer == 0.
 // Adapters (same observable behaviour, each binding its own API):
 //   Metal  — anonymous mmap pages wrapped by newBufferWithBytesNoCopy (shared
-//            storage). The pages stay ordinary process memory, so the idle
-//            funnel's page discard (heap_page_return.h) still returns them.
+//            storage), unmapped when the slot is freed.
 //   Vulkan — a VkBuffer bound to HOST_VISIBLE memory (HOST_CACHED preferred),
 //            mapped for the lifetime of the allocation.
 // The memory is CPU cached wherever the device allows; the GPU/CPU handoffs

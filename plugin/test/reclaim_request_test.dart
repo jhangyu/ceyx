@@ -3,8 +3,7 @@ import 'dart:async';
 import 'package:ceyx/ceyx.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// memreclaim spec §4.4: the funnel receives the pool's idle slots, and a host
-/// can request a debounced reclaim pass (>= 1 s quiet window, decode cancels,
+/// memreclaim spec §4.4: a host can request a debounced reclaim pass (>= 1 s quiet window, decode cancels,
 /// grow lockout kept).
 class _CancelTimer implements Timer {
   _CancelTimer(this.onCancel);
@@ -27,16 +26,12 @@ class _NoopTimer implements Timer {
 }
 
 void main() {
-  late List<List<int>> addressCalls;
-  late List<List<int>> byteCalls;
+  late int funnelCalls;
 
   setUp(() {
-    addressCalls = [];
-    byteCalls = [];
-    CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
-        (int floor, List<int> addresses, List<int> bytes) {
-      addressCalls.add(List<int>.of(addresses));
-      byteCalls.add(List<int>.of(bytes));
+    funnelCalls = 0;
+    CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (int floor) {
+      funnelCalls++;
       return 0;
     };
   });
@@ -44,32 +39,6 @@ void main() {
   tearDown(() {
     CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null;
     CeyxNativeBufferPool.debugResetNativeBindingsCache();
-  });
-
-  Future<List<CeyxNativeBuffer>> fillIdle(CeyxNativeBufferPool pool, int n) async {
-    final held = <CeyxNativeBuffer>[];
-    for (var i = 0; i < n; i++) {
-      held.add(await pool.acquire(4096));
-    }
-    for (final b in held) {
-      pool.release(b);
-    }
-    return held;
-  }
-
-  test('the funnel receives exactly the buffers left idle after the shrink', () async {
-    final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
-    addTearDown(pool.debugDisposeIdle);
-    final buffers = await fillIdle(pool, 4);
-
-    expect(pool.shrinkToFloor(), 2);
-
-    expect(addressCalls, hasLength(1));
-    expect(addressCalls.single, hasLength(2));
-    final survivors = {for (final b in buffers) b.address: b.capacity};
-    for (var i = 0; i < 2; i++) {
-      expect(survivors[addressCalls.single[i]], byteCalls.single[i]);
-    }
   });
 
   test('requestReclaim while quiescent arms the 1 s window and shrinks only on fire', () {
@@ -87,11 +56,11 @@ void main() {
     );
     policy.onQuiescenceChanged(true); // normal 5 s arm
     policy.requestReclaim();
-    expect(addressCalls, isEmpty); // never synchronous
+    expect(funnelCalls, 0); // never synchronous
     expect(armed.last, kReclaimRequestQuietWindow);
     expect(armed.last, greaterThanOrEqualTo(const Duration(seconds: 1)));
     fire!();
-    expect(addressCalls, hasLength(1));
+    expect(funnelCalls, 1);
   });
 
   test('requestReclaim while busy arms the 1 s window at the next quiet edge, once', () {
@@ -110,14 +79,14 @@ void main() {
     );
 
     policy.requestReclaim();
-    expect(addressCalls, isEmpty);
+    expect(funnelCalls, 0);
     expect(armed, isEmpty);
 
     quiescent = true;
     policy.onQuiescenceChanged(true);
     expect(armed.last, kReclaimRequestQuietWindow);
     fire!();
-    expect(addressCalls, hasLength(1));
+    expect(funnelCalls, 1);
 
     quiescent = false;
     policy.onQuiescenceChanged(false);
@@ -145,7 +114,7 @@ void main() {
     quiescent = false;
     policy.onQuiescenceChanged(false); // a decode starts
     expect(cancelled, isTrue);
-    expect(addressCalls, isEmpty);
+    expect(funnelCalls, 0);
     quiescent = true;
     policy.onQuiescenceChanged(true);
     expect(armed.last, kReclaimRequestQuietWindow);
@@ -168,7 +137,7 @@ void main() {
     policy.onQuiescenceChanged(true);
     quiescent = false; // a decode started between arm and fire
     fire!();
-    expect(addressCalls, isEmpty);
+    expect(funnelCalls, 0);
   });
 
   test('CeyxDecodePool.requestReclaim is a no-op for a pool that cannot shrink', () {
@@ -178,6 +147,6 @@ void main() {
     addTearDown(() => CeyxDecodePool.nativeBufferPool = saved);
     CeyxDecodePool.nativeBufferPool = CeyxNativeBufferPool(maxBuffers: 2);
     decodePool.requestReclaim();
-    expect(addressCalls, isEmpty);
+    expect(funnelCalls, 0);
   });
 }

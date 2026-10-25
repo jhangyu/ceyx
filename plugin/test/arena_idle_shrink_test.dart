@@ -55,7 +55,7 @@ void main() {
     final scheduler = _FakeTimerScheduler();
     final floors = <int>[];
     CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
-        (int floor, List<int> idleAddresses, List<int> idleBytes) {
+        (int floor) {
           floors.add(floor);
           return 4096;
         };
@@ -91,7 +91,7 @@ void main() {
     () async {
       var calls = 0;
       CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
-          (int floor, List<int> idleAddresses, List<int> idleBytes) {
+          (int floor) {
             calls++;
             return 0;
           };
@@ -131,7 +131,7 @@ void main() {
     () async {
       final floors = <int>[];
       CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
-          (int floor, List<int> idleAddresses, List<int> idleBytes) {
+          (int floor) {
             floors.add(floor);
             return 0;
           };

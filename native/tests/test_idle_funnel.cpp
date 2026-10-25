@@ -26,7 +26,7 @@
 
 #include "ceyx_decode_into.h"
 #include "dng_ffi_api.h"
-#include "heap_page_return.h"
+#include "gpu_capability.h"
 #include "idle_funnel_support.h"
 #include "raw_ffi_api.h"
 #include "test_memory_instrument.h"
@@ -67,14 +67,14 @@ int main(int argc, char** argv) {
   // nothing: a funnel pass right after it still finds no GPU runtime.
   ceyx_native_release_gpu();
   FunnelCounters a = read_counters();
-  ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  ceyx_native_idle_shrink(0);
   FunnelCounters b = read_counters();
   report("F0_release_gpu_creates_nothing_without_gpu",
          b.skipped - a.skipped == 1 && b.runs == a.runs && b.errors == a.errors, "");
 
   // F1: no GPU use yet -> the release step must SKIP and must not create a device.
   a = read_counters();
-  const int64_t r1 = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  const int64_t r1 = ceyx_native_idle_shrink(0);
   b = read_counters();
   report("F1_funnel_counts_once", b.funnel_calls - a.funnel_calls == 1, "");
   report("F1_release_skipped_without_gpu",
@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
   // step inside the funnel and reports on every leg.
   {
     const FunnelCounters before = read_counters();
-    (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+    (void)ceyx_native_idle_shrink(0);
     const FunnelCounters after = read_counters();
     const uint64_t moved = (after.page - before.page) +
                            (after.page_unavailable - before.page_unavailable);
@@ -98,12 +98,12 @@ int main(int argc, char** argv) {
   // answers a positive byte count on every leg that runs native tests locally.
   report("F6_physical_memory_bytes_positive", ceyx_physical_memory_bytes() > 0, "");
 
-  // Layer A in isolation (spec §9.1): step 5 off for F7c/F7/F9 only, and the
+  // Layer A in isolation (spec §9.1): step 5 off for F7/F9 only, and the
   // toggle itself is checked — a skipped pass must move no step-5 counter.
   set_skip_cold_handoff(true);
   {
     const FunnelCounters s0 = read_counters();
-    (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+    (void)ceyx_native_idle_shrink(0);
     const FunnelCounters s1 = read_counters();
     report("F7s_debug_toggle_skips_step5",
            s1.funnel_calls - s0.funnel_calls == 1 && s1.cold_ran == s0.cold_ran &&
@@ -112,45 +112,43 @@ int main(int argc, char** argv) {
            "");
   }
 
-  // F7c/F7/F8 (memreclaim spec §5): funnel step 4a returns the pages of idle
-  // pooled slots, and only when slots are named.
+  // F7 (user ruling 2026-10-25: memory returns 5 s after the app goes idle,
+  // and the test measures the process memory used and proves its return). At
+  // the 5 s idle mark the shared pool (idleFloor 0) frees every idle pooled
+  // slot (CeyxNativeBufferPool.shrinkToFloor -> ceyx_pool_aligned_free), then
+  // runs the funnel. Slots are GPU-visible memory wherever a device exists, so
+  // the reading counts driver mappings (test_memory_instrument.h). Step 5 is
+  // off here, so the drop is the slots' own memory, not a page-out. The return
+  // is read through observe_process_memory_return (up to 3 s: the Mali driver
+  // finishes returning freed slot memory about 1 s after the free).
   {
     constexpr size_t kSlot = 96 * kMiB;
     constexpr size_t kS = 2 * kSlot;
+    const size_t r_before = process_resident_bytes();
     void *slots[2] = {ceyx_pool_aligned_alloc(kSlot), ceyx_pool_aligned_alloc(kSlot)};
-    uint64_t sizes[2] = {kSlot, kSlot};
-    char d[200];
     if (slots[0] == nullptr || slots[1] == nullptr) {
-      report("F7_slot_discard_returns_resident", false, "ceyx_pool_aligned_alloc returned null");
+      report("F7_idle_slot_free_returns_process_memory", false, "ceyx_pool_aligned_alloc returned null");
+      ceyx_pool_aligned_free(slots[0]);
+      ceyx_pool_aligned_free(slots[1]);
     } else {
       touch_every_page(slots[0], kSlot);
       touch_every_page(slots[1], kSlot);
-      size_t r0 = process_resident_bytes();
-      (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
-      size_t r1 = process_resident_bytes();
-      std::snprintf(d, sizeof d, "r0=%zu r1=%zu", r0, r1);
-      report("F7c_no_slots_no_drop", r0 < r1 + kS / 10, d);
-
-      r0 = process_resident_bytes();
-      const int64_t ret = ceyx_native_idle_shrink(0, slots, sizes, 2);
-      r1 = process_resident_bytes();
-      std::snprintf(d, sizeof d, "r0=%zu r1=%zu ret=%lld", r0, r1, (long long)ret);
-      report("F7_slot_discard_returns_resident",
-             r0 >= r1 + kS * 9 / 10 && ret >= static_cast<int64_t>(kS * 9 / 10), d);
-
-      bool pattern_ok = true;
-      for (void *s : slots) {
-        auto *b = static_cast<unsigned char *>(s);
-        ceyx::prepare_slot_reuse(s, kSlot);  // as the decode worker does (decode_into.cpp)
-        std::memset(b, 0xA5, kSlot);
-        pattern_ok = pattern_ok && b[0] == 0xA5 && b[kSlot / 2] == 0xA5 && b[kSlot - 1] == 0xA5;
-      }
-      const size_t r2 = process_resident_bytes();
-      std::snprintf(d, sizeof d, "r1=%zu r2=%zu pattern=%d", r1, r2, (int)pattern_ok);
-      report("F8_discarded_slot_reusable", pattern_ok && r2 >= r1 + kS * 8 / 10, d);
+      const size_t r_used = process_resident_bytes();
+      ceyx_pool_aligned_free(slots[0]);
+      ceyx_pool_aligned_free(slots[1]);
+      (void)ceyx_native_idle_shrink(0);
+      const bool used_visible = r_used >= r_before + kS * 9 / 10;
+      // A use that did not show is already a failure: no wait for its return.
+      const size_t expected_after = used_visible ? r_used - kS * 9 / 10 : r_used;
+      const ObservedReturn after = observe_process_memory_return(expected_after);
+      char d[240];
+      std::snprintf(d, sizeof d,
+                    "process memory of 2 freed pool slots: before=%zu used=%zu after=%zu expected used>=%zu "
+                    "after<=%zu waited_ms=%.0f",
+                    r_before, r_used, after.bytes, r_before + kS * 9 / 10, expected_after, after.waited_ms);
+      report("F7_idle_slot_free_returns_process_memory",
+             used_visible && after.bytes <= expected_after, d);
     }
-    ceyx_pool_aligned_free(slots[0]);
-    ceyx_pool_aligned_free(slots[1]);
   }
 
   // F9 (memreclaim spec §5): funnel step 4b returns whole free pages the
@@ -168,7 +166,7 @@ int main(int argc, char** argv) {
     constexpr int kCount = 1024;
 #endif
     constexpr int kPinStride = 3;
-    (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);  // settle earlier frees
+    (void)ceyx_native_idle_shrink(0);  // settle earlier frees
     const size_t base = process_resident_bytes();
     std::vector<void *> blocks(kCount, nullptr);
     for (int i = 0; i < kCount; ++i) {
@@ -183,7 +181,7 @@ int main(int argc, char** argv) {
     }
     const size_t r0 = process_resident_bytes();
     const size_t held = r0 > base ? r0 - base : 0;
-    (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+    (void)ceyx_native_idle_shrink(0);
     const size_t r1 = process_resident_bytes();
     char d[200];
     const bool observable = held >= 32 * kMiB;
@@ -217,7 +215,7 @@ int main(int argc, char** argv) {
     const FunnelCounters c0 = read_counters();
     const size_t r0 = process_resident_bytes();
     const auto f10_t0 = std::chrono::steady_clock::now();
-    (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+    (void)ceyx_native_idle_shrink(0);
     const double step5_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f10_t0).count();
     const size_t r1 = process_resident_bytes();
     const FunnelCounters c1 = read_counters();
@@ -257,7 +255,7 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < kL; ++i) live[i] = static_cast<unsigned char>((i * 2654435761u) >> 24);
       const FunnelCounters g5c0 = read_counters();
       const size_t g5r0 = process_resident_bytes();
-      (void)ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+      (void)ceyx_native_idle_shrink(0);
       const size_t g5r1 = process_resident_bytes();
       const FunnelCounters g5c1 = read_counters();
       // User ruling R2: step 5 must have lowered resident memory by >= 0.9 x 256 MiB,
@@ -298,22 +296,77 @@ int main(int argc, char** argv) {
     test_report::reportSkip(kReportPrefix, "F2_F4", "no-raw-argument");
     return test_report::finish(kReportPrefix);
   }
+  // F11/F12 (user ruling 2026-10-25): the memory a decode used is measured and
+  // the idle pass must give it back. Process memory is read through
+  // observe_process_memory_return (user ruling 2026-10-25, option b: the macOS
+  // and Mali drivers finish returning freed GPU-touched memory 1-2 s after the
+  // free). A decode must visibly use memory, or its return proves nothing.
+  constexpr size_t kReturnToleranceBytes = 16 * kMiB;  // run_gpu_gates.py TOLERANCE_MIB_DEFAULT
+  constexpr size_t kVisibleUseBytes = 2 * kReturnToleranceBytes;
+  // State the first decode creates once and keeps for the life of the process
+  // (GPU runtime, compiled kernels, library tables): measured 39 MB on macOS
+  // (M3 Ultra) and 24 MB on Android (Adreno 750) after the release finished.
+  constexpr size_t kFirstDecodeKeptStateBytes = 64 * kMiB;
   // F2: after a real decode the GPU runtime exists -> the release step must RUN.
+  (void)ceyx_native_idle_shrink(0);  // return the F10/G5 buffers the allocator still holds
+  const size_t first_floor = process_resident_bytes();
   if (!decode_one(argv[1])) {
     std::printf("[IdleFunnel] decode of %s failed\n", argv[1]);
     ceyx_native_release_gpu();
     return 2;  // a skipped real decode never reads as a pass
   }
+  const size_t first_used = process_resident_bytes();
   a = read_counters();
-  ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  ceyx_native_idle_shrink(0);
   b = read_counters();
   report("F2_release_runs_after_gpu_use", b.runs - a.runs == 1 && b.errors == a.errors, "");
   // F3: an immediate second pass is harmless (nothing left to free).
-  ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  ceyx_native_idle_shrink(0);
   FunnelCounters c = read_counters();
   report("F3_second_pass_runs_without_error", c.runs - b.runs == 1 && c.errors == b.errors, "");
+  // F12: the first decode's memory comes back down to the floor read before
+  // any GPU use, plus the state the first decode keeps. This also settles the
+  // floor F11 reads: without it the floor would still hold the first decode's
+  // memory the driver had not returned yet.
+  {
+    const size_t expected_after = first_floor + kFirstDecodeKeptStateBytes;
+    const bool used_visible = first_used >= first_floor + kVisibleUseBytes;
+    const ObservedReturn after = observe_process_memory_return(used_visible ? expected_after : first_used);
+    char d[240];
+    std::snprintf(d, sizeof d,
+                  "first decode process memory: floor=%zu used=%zu after=%zu expected used>=%zu after<=%zu "
+                  "waited_ms=%.0f",
+                  first_floor, first_used, after.bytes, first_floor + kVisibleUseBytes, expected_after,
+                  after.waited_ms);
+    report("F12_first_decode_memory_returned_after_idle", used_visible && after.bytes <= expected_after, d);
+  }
   // F4: decoding after a release re-grows the pool and succeeds.
-  report("F4_decode_after_release_succeeds", decode_one(argv[1]), "");
+  // F11: process memory, and GPU device bytes where the adapter answers, come
+  // back to the idle floor read before this second decode.
+  {
+    uint64_t gpu_floor = 0, gpu_used = 0, gpu_after = 0;
+    const size_t floor_bytes = process_resident_bytes();
+    const bool gpu_readable = ceyx_debug_gpu_device_allocated_bytes(&gpu_floor) == 0;
+    report("F4_decode_after_release_succeeds", decode_one(argv[1]), "");
+    const size_t used_bytes = process_resident_bytes();
+    (void)ceyx_debug_gpu_device_allocated_bytes(&gpu_used);
+    ceyx_native_idle_shrink(0);
+    (void)ceyx_debug_gpu_device_allocated_bytes(&gpu_after);
+    const bool used_visible = used_bytes >= floor_bytes + kVisibleUseBytes ||
+                              (gpu_readable && gpu_used >= gpu_floor + kVisibleUseBytes);
+    const size_t expected_after = floor_bytes + kReturnToleranceBytes;
+    const ObservedReturn after = observe_process_memory_return(used_visible ? expected_after : used_bytes);
+    const bool returned = after.bytes <= expected_after &&
+                          (!gpu_readable || gpu_after <= gpu_floor + kReturnToleranceBytes);
+    char d[340];
+    std::snprintf(d, sizeof d,
+                  "decode memory: process floor=%zu used=%zu after=%zu expected after<=%zu waited_ms=%.0f "
+                  "gpu_readable=%d gpu floor=%llu used=%llu after=%llu expected used>=floor+%zu",
+                  floor_bytes, used_bytes, after.bytes, expected_after, after.waited_ms, (int)gpu_readable,
+                  (unsigned long long)gpu_floor, (unsigned long long)gpu_used, (unsigned long long)gpu_after,
+                  kVisibleUseBytes);
+    report("F11_decode_memory_returned_after_idle", used_visible && returned, d);
+  }
   ceyx_native_release_gpu();
   return test_report::finish(kReportPrefix);
 }

@@ -199,7 +199,7 @@ int run_memory(int repeats, int file_count, char **files) {
   }
   std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
-  const int64_t released = ceyx_native_idle_shrink(0, nullptr, nullptr, 0);
+  const int64_t released = ceyx_native_idle_shrink(0);
   const uint64_t after_idle_bytes = settled_bytes(query);
   std::string json = "{\"floor_bytes\": " + std::to_string(floor_bytes) +
                      ", \"after_decode_bytes\": " + std::to_string(after_decode_bytes) +

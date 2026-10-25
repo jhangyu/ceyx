@@ -159,6 +159,11 @@ DELAY_EXCEPTIONS = {
         "user ruling R5 2026-10-24: the settle window before re-hashing a returned frame stays",
     ("native/tests/gpu_gate_device_driver.cpp", "us" "l" "eep(250 * 1000);"):
         "user ruling R11 2026-10-24: the settle wait for driver-delayed GPU frees (Mali) stays",
+    ("native/tests/test_memory_instrument.h",
+     "std::this_thread::" "sl" "eep_for(std::min<Clock::duration>(interval, kReturnObservationCap - "
+     "(Clock::now() - start)));"):
+        "user ruling 2026-10-25, option b: the one helper that re-reads process memory at doubling "
+        "intervals (3 s cap) while the macOS and Mali GPU drivers finish returning freed memory",
 }
 
 

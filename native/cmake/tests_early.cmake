@@ -196,6 +196,14 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_link_libraries(test_stage4_oriented_android PRIVATE dng_decoder_native)
     add_dependencies(test_stage4_oriented_android dng_decoder_native)
 
+    # Android twin of the host test_idle_funnel: the process memory a decode
+    # and the pool slots used is measured and must be returned by the idle
+    # pass on the phone too (user ruling 2026-10-25).
+    add_executable(test_idle_funnel_android tests/test_idle_funnel.cpp)
+    target_include_directories(test_idle_funnel_android PRIVATE ${INC_DIR} ${SRC_DIR}/pipeline)
+    target_link_libraries(test_idle_funnel_android PRIVATE dng_decoder_native)
+    add_dependencies(test_idle_funnel_android dng_decoder_native)
+
     # On-device leg of the yuv420 output suite: Android cross-build
     # of the SAME tests/test_stage4_yuv420_output.cpp the host target below
     # builds. No source-file change -- identical sources, linked against the
@@ -356,9 +364,7 @@ target_link_libraries(test_dng_slot_decommit PRIVATE dng_decoder_native)
 
 # The idle funnel's shared telemetry on every
 # leg. The first case needs no GPU/file; the rest take one decodable RAW as argv[1].
-# The last case calls the adapter's prepare_slot_reuse directly (an internal
-# symbol, not exported from the DLL), so the adapter TU is compiled in too.
-add_executable(test_idle_funnel tests/test_idle_funnel.cpp src/ffi/heap_page_return.cpp)
+add_executable(test_idle_funnel tests/test_idle_funnel.cpp)
 target_include_directories(test_idle_funnel PRIVATE
     ${INC_DIR}
     ${SRC_DIR}/ffi

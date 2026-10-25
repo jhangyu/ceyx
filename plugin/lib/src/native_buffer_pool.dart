@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'dart:ffi';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart' show calloc, malloc;
+import 'package:ffi/ffi.dart' show malloc;
 import 'package:meta/meta.dart';
 
 import 'dng_bindings.dart';
@@ -104,8 +104,7 @@ class CeyxNativeBufferPool {
   /// null, the binding is consulted; when the binding is also absent the
   /// shrink is simply skipped and counted — see [_nativeIdleShrink].
   @visibleForTesting
-  static int Function(int floor, List<int> idleAddresses, List<int> idleBytes)?
-  debugArenaIdleShrinkOverride;
+  static int Function(int floor)? debugArenaIdleShrinkOverride;
 
   // --- page-aligned pooled allocations ---
   //
@@ -802,12 +801,7 @@ class CeyxNativeBufferPool {
   ///
   /// Never throws: an unexpected native error must not escape into the shrink
   /// path and strand the pool mid-batch.
-  ///
-  /// Passes every buffer still idle — all of them, since the caller refused
-  /// while anything was checked out — so funnel step 4a can return their pages.
   void _nativeIdleShrink() {
-    final addresses = [for (final b in _idle) b.address];
-    final bytes = [for (final b in _idle) b.capacity];
     final override = debugArenaIdleShrinkOverride;
     final native = override == null
         ? _resolveNativeBindings()?.ceyxNativeIdleShrink
@@ -826,39 +820,15 @@ class CeyxNativeBufferPool {
     }
     try {
       debugLastArenaIdleShrinkBytes = override != null
-          ? override(idleFloor, addresses, bytes)
-          : _callNativeIdleShrink(native!, idleFloor, addresses, bytes);
+          ? override(idleFloor)
+          : native!(idleFloor);
       debugArenaIdleShrinkCalls++;
-      // The discarded pages are gone: the next warm must really re-touch.
-      if (addresses.isNotEmpty) _warmedBytes = null;
     } catch (error) {
       assert(() {
         // ignore: avoid_print
         print('CeyxNativeBufferPool: ceyx_native_idle_shrink threw: $error');
         return true;
       }());
-    }
-  }
-
-  static int _callNativeIdleShrink(
-    CeyxNativeIdleShrinkDart native,
-    int floor,
-    List<int> addresses,
-    List<int> bytes,
-  ) {
-    final n = addresses.length;
-    if (n == 0) return native(floor, nullptr, nullptr, 0);
-    final slots = calloc<Pointer<Void>>(n);
-    final sizes = calloc<Uint64>(n);
-    try {
-      for (var i = 0; i < n; i++) {
-        slots[i] = Pointer<Void>.fromAddress(addresses[i]);
-        sizes[i] = bytes[i];
-      }
-      return native(floor, slots, sizes, n);
-    } finally {
-      calloc.free(slots);
-      calloc.free(sizes);
     }
   }
 
