@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "ceyx_decode_into.h"
@@ -197,7 +198,8 @@ int main(int argc, char** argv) {
   // and the pattern must survive the re-read. macOS: honest `unavailable`.
   {
     constexpr size_t kL = 256 * kMiB;
-    std::vector<unsigned char> live(kL);
+    // Default-initialized: the pattern loop below writes every byte, so no zero-fill pass first.
+    std::unique_ptr<unsigned char[]> live(new unsigned char[kL]);
     for (size_t i = 0; i < kL; ++i) live[i] = static_cast<unsigned char>((i * 2654435761u) >> 24);
     const FunnelCounters c0 = read_counters();
     const size_t r0 = process_resident_bytes();
@@ -233,16 +235,19 @@ int main(int argc, char** argv) {
     const auto ms_since = [](Clock::time_point t0) {
       return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     };
-    char d[200];
+    char d[240];
     // G5 (Win/Linux/Android; macOS step 5 is `unavailable`): 256 MiB live data,
     // step 5, read+write all pages <= 2.0x a fresh 256 MiB write; pattern intact.
     {
       constexpr size_t kL = 256 * kMiB;
-      std::vector<unsigned char> live(kL);
+      // Default-initialized: the pattern loop below writes every byte, so no zero-fill pass first.
+      std::unique_ptr<unsigned char[]> live(new unsigned char[kL]);
       for (size_t i = 0; i < kL; ++i) live[i] = static_cast<unsigned char>((i * 2654435761u) >> 24);
       const FunnelCounters g5c0 = read_counters();
       const size_t g5r0 = process_resident_bytes();
+      const Clock::time_point step5_t0 = Clock::now();
       (void)ceyx_native_idle_shrink(0);
+      const double step5_ms = ms_since(step5_t0);
       const size_t g5r1 = process_resident_bytes();
       const FunnelCounters g5c1 = read_counters();
       // User ruling R2: step 5 must have lowered resident memory by >= 0.9 x 256 MiB,
@@ -254,7 +259,7 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < kL; i += 4096) {
         intact = intact && live[i] == static_cast<unsigned char>((i * 2654435761u) >> 24);
       }
-      std::memset(live.data(), 0xC3, kL);
+      std::memset(live.get(), 0xC3, kL);
       const double reaccess = ms_since(t0);
       // Baseline (spec §9.1 option 1 (c), instrument fix): the old malloc'd
       // baseline read 0.00 ms on Windows -- stores into never-escaped malloc
@@ -267,9 +272,9 @@ int main(int argc, char** argv) {
       const double fresh = ms_since(t0);
       const bool alloc_ok = f != nullptr && f[kL / 2] == 0xC3;
       if (f != nullptr) os_release_pages(f, kL);
-      std::snprintf(d, sizeof d, "%sfresh_ms=%.2f reaccess_ms=%.2f limit_ms=600 intact=%d g5r0=%zu g5r1=%zu",
-                    observable ? "" : "not observable (step 5 did not drop resident >= 0.9x256MiB) ", fresh,
-                    reaccess, (int)intact, g5r0, g5r1);
+      std::snprintf(d, sizeof d, "%sstep5_ms=%.2f fresh_ms=%.2f reaccess_ms=%.2f limit_ms=600 intact=%d g5r0=%zu g5r1=%zu",
+                    observable ? "" : "not observable (step 5 did not drop resident >= 0.9x256MiB) ", step5_ms,
+                    fresh, reaccess, (int)intact, g5r0, g5r1);
       // User ruling 2026-10-04 (supersedes 180 ms): absolute criterion, re-access of the 256 MiB buffer
       // <= 600 ms on every platform where step 5 runs; no ratio. fresh_ms is informational.
       constexpr double kMaxReaccessMs = 600.0;

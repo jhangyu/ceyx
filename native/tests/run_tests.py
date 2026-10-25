@@ -106,6 +106,12 @@ CHECK_LIMITS = {
         (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
     "IdleFunnel F11_decode_memory_returned_after_idle":
         (3.0, "user ruling 2026-10-25: same asynchronous GPU memory release wait as F7"),
+    "IdleFunnel F10_cold_pages_handoff":
+        (3.0, "user ruling 2026-10-25 (R2-ext): idle step 5 waits for the OS to page 256 MiB of live memory out "
+              "(0.6 s Mali and Adreno phones), not our code; the rest of the check is about 0.3-0.45 s"),
+    "IdleFunnel G5_cold_page_reaccess_cost":
+        (3.0, "user ruling 2026-10-25 (R2-ext): the OS pages 256 MiB out at idle step 5 (0.7-1.0 s) and back in on "
+              "re-access (0.4 s; the check holds that part to 600 ms), not our code; the rest is about 0.25 s"),
     "GpuGates worker memory idle shrink":
         (3.0, "user ruling 2026-10-25 (R2-ext): waits for the Mali driver to return the freed GPU pages (about 0.85 s), not our code"),
 }
