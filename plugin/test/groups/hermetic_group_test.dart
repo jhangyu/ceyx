@@ -29,6 +29,7 @@ import '../pool_quiescence_test.dart' as pool_quiescence;
 import '../pool_result_length_format_test.dart' as pool_result_length_format;
 import '../pool_safety_net_detach_test.dart' as pool_safety_net_detach;
 import '../pool_selfalloc_fallback_test.dart' as pool_selfalloc_fallback;
+import '../pool_shared_release_test.dart' as pool_shared_release;
 import '../reclaim_cadence_test.dart' as reclaim_cadence;
 import '../reclaim_request_test.dart' as reclaim_request;
 import '../sequential_decode_wedge_regression_test.dart'
@@ -58,6 +59,7 @@ void main() {
   group('pool_result_length_format', pool_result_length_format.main);
   group('pool_safety_net_detach', pool_safety_net_detach.main);
   group('pool_selfalloc_fallback', pool_selfalloc_fallback.main);
+  group('pool_shared_release', pool_shared_release.main);
   group('reclaim_cadence', reclaim_cadence.main);
   group('reclaim_request', reclaim_request.main);
   group(

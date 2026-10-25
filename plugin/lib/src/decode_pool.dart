@@ -802,7 +802,8 @@ class CeyxDecodePool {
       // A newer submit refreshes the generation so the in-flight work is not
       // discarded on arrival just because an older requester lost interest.
       if (gen > existing.generation) existing.generation = gen;
-      return existing.completer.future;
+      existing.holders++;
+      return _holderFuture(existing);
     }
     final job = _PoolJob(
       key: key,
@@ -831,7 +832,35 @@ class CeyxDecodePool {
       _queue.add(job);
       _pump();
     }
-    return job.completer.future;
+    return _holderFuture(job);
+  }
+
+  /// One submitter's view of [job]'s outcome. Coalesced decode submitters
+  /// share one slot, so each gets its OWN [DngImage] handle over the same
+  /// pixels, and the slot goes back only when the LAST holder releases.
+  /// [_PoolJob.holders] is final by the time this runs: the job leaves
+  /// `_byKey` before it completes, so no submit can join it afterwards.
+  Future<CeyxPoolOutcome<Object?>> _holderFuture(_PoolJob job) {
+    if (job.type != CeyxPoolJobType.decode) return job.completer.future;
+    return job.completer.future.then((outcome) {
+      final frame = outcome.value;
+      if (job.holders == 1 || frame is! DngImage) return outcome;
+      return CeyxPoolOutcome<Object?>.value(
+        DngImage(
+          rgbaData: frame.rgbaData,
+          width: frame.width,
+          height: frame.height,
+          decodeMs: frame.decodeMs,
+          processMs: frame.processMs,
+          nativeAddress: frame.nativeAddress,
+          onReleaseToPool: () {
+            if (--job.holders == 0) frame.releaseToPool();
+          },
+          appliedOrientation: frame.appliedOrientation,
+        ),
+        outcome.generation,
+      );
+    });
   }
 
   /// Whether a decode may take the pooled decode-into route: the native
@@ -842,8 +871,7 @@ class CeyxDecodePool {
   /// nothing to ask about a path here; a format this build cannot decode is
   /// discovered by the PROBE (which answers no extent) and cached as "no
   /// pooled route", so the slot is never acquired in the first place.
-  bool get _pooledRouteEnabled =>
-      debugLibraryLoads ?? _libraryLoads();
+  bool get _pooledRouteEnabled => debugLibraryLoads ?? _libraryLoads();
 
   /// Whether the native library loads on the pool's isolate, resolved once.
   ///
@@ -2149,6 +2177,10 @@ class _PoolJob {
   // jobs; null for every other job type.
   final List<Object?>? encodeArgs;
   int? requestId;
+
+  /// Submitters sharing this job (1 + coalesced joins). For a decode, the
+  /// count of per-holder releases still outstanding once it lands.
+  int holders = 1;
 
   // the slot pre-acquired on the pool's isolate for this job, or null on
   // the degraded route. Whoever clears this field owns returning it.
