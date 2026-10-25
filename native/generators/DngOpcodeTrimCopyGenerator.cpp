@@ -1,8 +1,7 @@
 // GPU opcode family kernel: TrimBounds (OL3_GPU_DESIGN.md 3.11).
-// Minimal body placed by the foundation step so the build declares every
-// family kernel; the family's owner replaces it with the SDK-identical kernel
-// (generators/sdk_f32_exact.h, generators/dng_area_spec_expr.h). Not called
-// by the host until then.
+// The SDK's Trim moves no pixel; the chain's image is a device buffer starting
+// at its bounds' top-left, so a trim is a copy of the trim rectangle into a new
+// origin-0 buffer: dst(x, y, c) = src(x + dx, y + dy, c). No arithmetic.
 #include "Halide.h"
 
 using namespace Halide;
@@ -10,17 +9,24 @@ using namespace Halide;
 class DngOpcodeTrimCopyGenerator : public Generator<DngOpcodeTrimCopyGenerator> {
 public:
     Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
+    Input<int32_t> dx{"dx"};                // trim.l - bounds.l
+    Input<int32_t> dy{"dy"};                // trim.t - bounds.t
     Output<Buffer<uint16_t, 3>> dst{"dst"};
 
     void generate() {
         Var x("x"), y("y"), c("c");
-        dst(x, y, c) = src(x, y, c);
+        src.dim(0).set_stride(3);
+        src.dim(2).set_stride(1);
+        dst.dim(0).set_stride(3);
+        dst.dim(2).set_bounds(0, 3);
+        dst.dim(2).set_stride(1);
+        dst(x, y, c) = src(x + dx, y + dy, c);
     }
 
     void schedule() {
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            dst.reorder(c, x, y).unroll(c).gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         }
     }
 };

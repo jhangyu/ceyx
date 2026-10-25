@@ -88,6 +88,7 @@
 #include "dng_render_stage4_scaled_preavg_yuv420.h"
 #endif
 #include "dng_halide_device.h"
+#include "dng_opcode_gpu.h"
 #include "render_parameter_upload_cache.h"
 #include "gpu_capability.h"
 #include "gpu_segmented_dispatch.h"
@@ -266,71 +267,6 @@ void extractStage3Interleaved(dng_image* image,
     buffer.fColStep = static_cast<int32>(p);
     buffer.fPlaneStep = 1;
     image->Get(buffer);
-}
-
-void extractStage3Interleaved16(dng_image* image,
-                                const dng_rect& area,
-                                std::vector<uint16_t>& out,
-                                uint32_t& w,
-                                uint32_t& h,
-                                uint32_t& p) {
-    w = area.W();
-    h = area.H();
-    p = image->Planes();
-    out.resize(static_cast<size_t>(w) * h * p);
-
-    dng_pixel_buffer buffer;
-    buffer.fArea = area;
-    buffer.fPlane = 0;
-    buffer.fPlanes = p;
-    buffer.fPixelType = ttShort;
-    buffer.fPixelSize = sizeof(uint16_t);
-    buffer.fData = out.data();
-    buffer.fRowStep = static_cast<int32>(w * p);
-    buffer.fColStep = static_cast<int32>(p);
-    buffer.fPlaneStep = 1;
-    image->Get(buffer);
-}
-
-bool borrowStage3Interleaved16(dng_image* image,
-                               const dng_rect& area,
-                               std::unique_ptr<dng_const_tile_buffer>& borrowedTile,
-                               const uint16_t*& borrowedPtr,
-                               uint32_t& w,
-                               uint32_t& h,
-                               uint32_t& p,
-                               int32_t& rowStep,
-                               int32_t& colStep,
-                               int32_t& planeStep) {
-    borrowedTile.reset();
-    borrowedPtr = nullptr;
-    rowStep = 0;
-    colStep = 0;
-    planeStep = 0;
-
-    if (!image || area.IsEmpty() || image->PixelType() != ttShort) {
-        return false;
-    }
-
-    w = area.W();
-    h = area.H();
-    p = image->Planes();
-    auto tile = std::make_unique<dng_const_tile_buffer>(*image, area);
-
-    if (tile->fPixelType != ttShort || tile->fPlanes != static_cast<int32>(p)) {
-        return false;
-    }
-
-    borrowedPtr = tile->ConstPixel_uint16(area.t, area.l, 0);
-    if (!borrowedPtr) {
-        return false;
-    }
-
-    rowStep = tile->fRowStep;
-    colStep = tile->fColStep;
-    planeStep = tile->fPlaneStep;
-    borrowedTile = std::move(tile);
-    return true;
 }
 
 void packBorrowedStage3Interleaved16(const uint16_t* srcBase,
@@ -2822,41 +2758,16 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
         return false;
     }
 
-    // The whole Stage3 image, so DefaultCropArea offsets stay valid. A
-    // single-tile host image is borrowed in place; anything else is gathered
-    // into one interleaved copy.
-    const dng_rect bounds = stage3->Bounds();
-    std::unique_ptr<dng_const_tile_buffer> borrowed_tile;
-    const uint16_t* pixels = nullptr;
-    uint32_t width = 0, height = 0, planes = 0;
-    int32_t row_step = 0, col_step = 0, plane_step = 0;
-    std::vector<uint16_t> gathered;
-    if (!borrowStage3Interleaved16(stage3, bounds, borrowed_tile, pixels, width, height,
-                                   planes, row_step, col_step, plane_step) ||
-        col_step != static_cast<int32_t>(planes) || plane_step != 1) {
-        borrowed_tile.reset();
-        extractStage3Interleaved16(stage3, bounds, gathered, width, height, planes);
-        pixels = gathered.data();
-        row_step = static_cast<int32_t>(width * planes);
-        col_step = static_cast<int32_t>(planes);
-    }
-
-    // The one host-to-device upload of the host step. The source keeps its
-    // host mirror, so the runner's overlap check still sees it.
-    halide_dimension_t shape[3] = {
-        {0, static_cast<int32_t>(width), col_step, 0},
-        {0, static_cast<int32_t>(height), row_step, 0},
-        {0, static_cast<int32_t>(planes), 1, 0},
-    };
-    Buffer<uint16_t> source(const_cast<uint16_t*>(pixels), 3, shape);
-    source.set_host_dirty();
-    if (source.copy_to_device(device_interface) != 0) {
+    // The whole Stage3 image, so DefaultCropArea offsets stay valid, goes
+    // through the one host-to-device upload shared with the opcode chain.
+    DngDeviceOpcodeChain upload_owner{DngDeviceImage{}};
+    const DngDeviceImage source = dng_opcode_gpu_upload(*stage3, upload_owner);
+    if (source.buf == nullptr) {
         fprintf(stderr, "[Stage4] Stage3 upload failed\n");
         return false;
     }
-    ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice, source.size_in_bytes());
     return render_stage4_halide_from_device_buffer(
-        host, negative, renderer, source.raw_buffer(),
+        host, negative, renderer, source.buf,
         1.0f / static_cast<float>(stage3->PixelRange()), config,
         out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format,
         device_frame_consumer);
