@@ -9,23 +9,25 @@ using namespace Halide;
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
     Input<Buffer<uint16_t>> src{"src", 3};      // x, y, c
-    // Per output channel (see warp_channel_coefficient in dng_halide_utils.h).
-    Input<float[kWarpChannels * kWarpRadialTerms]> radial{"radial"};
-    Input<float[kWarpChannels * kWarpTangentialTerms]> tangential{"tangential"};
+    // Per output channel, in the integer formats of warp_fixed_point.h
+    // (see warp_channel_coefficient in dng_halide_utils.h).
+    Input<int32_t[kWarpChannels * kWarpRadialTerms]> radial{"radial"};
+    Input<int32_t[kWarpChannels * kWarpTangentialTerms]> tangential{"tangential"};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
-    Input<float> center_x{"center_x"};
-    Input<float> center_y{"center_y"};
-    Input<float> norm_radius{"norm_radius"};
-    Input<float> inv_norm_radius{"inv_norm_radius"};
-    Input<float> pixel_scale_v{"pixel_scale_v"};
-    Input<float> pixel_scale_v_inv{"pixel_scale_v_inv"};
-    Input<int32_t> is_rad_nop_all{"is_rad_nop_all"};
-    Input<int32_t> is_tan_nop_all{"is_tan_nop_all"};
+    Input<int32_t> center_x{"center_x"};
+    Input<int32_t> center_y{"center_y"};
+    Input<int32_t> inv_radius_x{"inv_radius_x"};
+    Input<int32_t> inv_shift_x{"inv_shift_x"};
+    Input<int32_t> inv_radius_y{"inv_radius_y"};
+    Input<int32_t> inv_shift_y{"inv_shift_y"};
+    Input<int32_t> radius_x{"radius_x"};
+    Input<int32_t> radius_y{"radius_y"};
     Input<int32_t> tile_width{"tile_width"};
     Input<int32_t> tile_height{"tile_height"};
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
     Func src_clamped{"src_clamped"};
+    std::vector<Func> warp_terms;  // per-pixel warp terms (compute_warp_polynomial)
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -42,9 +44,8 @@ public:
         // Warp coordinates from the polynomial distortion shared with DngDemosaicWarp.
         const WarpCoords coords = compute_warp_polynomial(
             x, y, c,
-            center_x, center_y, norm_radius, inv_norm_radius,
-            pixel_scale_v, pixel_scale_v_inv,
-            is_rad_nop_all, is_tan_nop_all,
+            center_x, center_y, inv_radius_x, inv_shift_x, inv_radius_y, inv_shift_y,
+            radius_x, radius_y,
             [&](int term, Expr channel) {
                 return warp_channel_coefficient(radial, kWarpRadialTerms, term, channel);
             },
@@ -52,8 +53,10 @@ public:
                 return warp_channel_coefficient(tangential, kWarpTangentialTerms, term, channel);
             });
 
-        // Clamped float view of src for bicubic sampling.
-        src_clamped(x, y, c) = cast<float>(src(clamp(x, 0, src.dim(0).extent() - 1),
+        warp_terms = coords.per_pixel;
+
+        // Clamped integer view of src for bicubic sampling.
+        src_clamped(x, y, c) = cast<int32_t>(src(clamp(x, 0, src.dim(0).extent() - 1),
                                                clamp(y, 0, src.dim(1).extent() - 1),
                                                clamp(c, 0, src.dim(2).extent() - 1)));
 
@@ -65,7 +68,7 @@ public:
             tile_bounds.dim(1).extent(), tile_bounds.dim(2).extent(),
             [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); });
 
-        dst(x, y, c) = cast<uint16_t>(clamp(value + 0.5f, 0.0f, 65535.0f));
+        dst(x, y, c) = cast<uint16_t>(clamp(value, 0, 65535));
     }
 
     void schedule() {
@@ -78,6 +81,10 @@ public:
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
                .unroll(c);
+            // Once per pixel for all three channels, in the thread's registers.
+            for (Func term : warp_terms) {
+                term.compute_at(dst, xi);
+            }
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)

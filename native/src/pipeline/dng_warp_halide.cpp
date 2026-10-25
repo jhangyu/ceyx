@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <future>
 #include <iterator>
 #include <limits>
@@ -16,6 +17,7 @@
 #include "dng_demosaic_warp.h"
 #include "device_source_upload.h"
 #include "dng_halide_device.h"
+#include "../../generators/warp_fixed_point.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "rectilinear_warp.h"
@@ -274,28 +276,103 @@ bool imageToInterleaved(dng_image* image,
     return true;
 }
 
-// The radial / tangential coefficients of each output channel, channel-major,
-// as both warp kernels take them (scalar arguments; warp_channel_coefficient in
-// generators/dng_halide_utils.h). Channel c uses opcode plane warpPlaneIndex(c).
-struct WarpChannelCoefficients {
+// `value` as an int32 with `fraction_bits` fraction bits. Fails loudly when
+// |value| is not below `limit`, the range the kernel's format allows
+// (generators/warp_fixed_point.h).
+bool toFixedPoint(double value, int fraction_bits, double limit, const char* name, int32_t& out) {
+    if (!std::isfinite(value) || !(std::fabs(value) < limit)) {
+        std::fprintf(stderr,
+                     "[Warp] %s = %.17g is outside the kernel's fixed-point range "
+                     "(|value| < %.17g expected)\n",
+                     name, value, limit);
+        return false;
+    }
+    out = static_cast<int32_t>(std::llround(std::ldexp(value, fraction_bits)));
+    return true;
+}
+
+// 1 / radius (or pixel_scale_v / radius) as a mantissa in [2^28, 2^29) and the
+// shift that turns a Q15 offset into a Q29 normalized offset:
+// u = offset * mantissa >> shift.
+bool toInverseRadius(double inverse, const char* name, int32_t& mantissa, int32_t& shift) {
+    using namespace ceyx_warp;
+    int exponent = 0;
+    std::frexp(inverse, &exponent);  // inverse = f * 2^exponent, f in [0.5, 1)
+    int scale = kInverseMantissaBits + 1 - exponent;
+    double scaled = std::round(std::ldexp(inverse, scale));
+    if (scaled >= std::ldexp(1.0, kInverseMantissaBits + 1)) {
+        scale -= 1;
+        scaled = std::round(std::ldexp(inverse, scale));
+    }
+    shift = kOffsetBits + scale - kNormalizedBits;
+    if (!std::isfinite(inverse) || inverse <= 0.0 || shift < 15 || shift > 30) {
+        std::fprintf(stderr,
+                     "[Warp] %s = %.17g gives inverse shift %d (15..30 expected)\n",
+                     name, inverse, shift);
+        return false;
+    }
+    mantissa = static_cast<int32_t>(scaled);
+    return true;
+}
+
+// The scalar arguments of both warp kernels in the integer formats of
+// generators/warp_fixed_point.h. Coefficients are channel-major
+// (warp_channel_coefficient in generators/dng_halide_utils.h); channel c uses
+// opcode plane warpPlaneIndex(c); radial term 0 is stored as k0 - 1.
+struct WarpKernelArguments {
     static constexpr int kChannels = 3;
     static constexpr int kRadialTerms = 4;
     static constexpr int kTangentialTerms = 2;
-    float radial[kChannels * kRadialTerms] = {};
-    float tangential[kChannels * kTangentialTerms] = {};
+    int32_t radial[kChannels * kRadialTerms] = {};
+    int32_t tangential[kChannels * kTangentialTerms] = {};
+    int32_t center_x = 0;
+    int32_t center_y = 0;
+    int32_t inv_radius_x = 0;
+    int32_t inv_shift_x = 0;
+    int32_t inv_radius_y = 0;
+    int32_t inv_shift_y = 0;
+    int32_t radius_x = 0;
+    int32_t radius_y = 0;
+};
 
-    explicit WarpChannelCoefficients(const WarpRectilinearParams& params) {
-        for (int channel = 0; channel < kChannels; ++channel) {
-            const int plane = warpPlaneIndex(channel, params);
-            for (int term = 0; term < kRadialTerms; ++term) {
-                radial[channel * kRadialTerms + term] = params.rad_params[plane][term];
+bool buildWarpKernelArguments(int width,
+                              int height,
+                              const WarpRuntimeParams& runtime,
+                              const WarpRectilinearParams& params,
+                              WarpKernelArguments& args) {
+    using namespace ceyx_warp;
+    if (width > kMaxExtent || height > kMaxExtent) {
+        std::fprintf(stderr, "[Warp] image %dx%d exceeds the warp kernel's %dx%d limit\n",
+                     width, height, kMaxExtent, kMaxExtent);
+        return false;
+    }
+    for (int channel = 0; channel < WarpKernelArguments::kChannels; ++channel) {
+        const int plane = warpPlaneIndex(channel, params);
+        for (int term = 0; term < WarpKernelArguments::kRadialTerms; ++term) {
+            const double value = params.rad_params64[plane][term] - (term == 0 ? 1.0 : 0.0);
+            if (!toFixedPoint(value, kCoefficientBits, 1.0, "radial coefficient",
+                              args.radial[channel * WarpKernelArguments::kRadialTerms + term])) {
+                return false;
             }
-            for (int term = 0; term < kTangentialTerms; ++term) {
-                tangential[channel * kTangentialTerms + term] = params.tan_params[plane][term];
+        }
+        for (int term = 0; term < WarpKernelArguments::kTangentialTerms; ++term) {
+            if (!toFixedPoint(params.tan_params64[plane][term], kCoefficientBits, 1.0,
+                              "tangential coefficient",
+                              args.tangential[channel * WarpKernelArguments::kTangentialTerms + term])) {
+                return false;
             }
         }
     }
-};
+    return toFixedPoint(runtime.center_x, kOffsetBits, kMaxExtent, "center_x", args.center_x) &&
+           toFixedPoint(runtime.center_y, kOffsetBits, kMaxExtent, "center_y", args.center_y) &&
+           toFixedPoint(runtime.norm_radius, kRadiusBits, kMaxRadius, "radius", args.radius_x) &&
+           toFixedPoint(runtime.norm_radius * runtime.pixel_scale_v_inv, kRadiusBits, kMaxRadius,
+                        "radius / pixel scale", args.radius_y) &&
+           toInverseRadius(runtime.inv_norm_radius, "inverse radius", args.inv_radius_x,
+                           args.inv_shift_x) &&
+           toInverseRadius(runtime.inv_norm_radius * runtime.pixel_scale_v,
+                           "inverse radius * pixel scale", args.inv_radius_y, args.inv_shift_y);
+}
 
 // One OpcodeList3 WarpRectilinear on the device: the kernel's inputs and its
 // device-only interleaved RGB16 output. Everything the kernel reads lives here
@@ -318,7 +395,6 @@ struct DeviceWarpStep {
 // released (or earlier by the Stage4 runner,
 // which frees a consumed source; the Buffer then sees device == 0).
 struct DngStage3DeviceHandle {
-    WarpRectilinearParams warp_params;
     std::unique_ptr<TileClippingGrid> tile_grid;
     ceyx::DeviceSourceUpload source;
     Buffer<int32_t> tile_bounds_buf;
@@ -340,9 +416,6 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
 
     params = WarpRectilinearParams{};
     params.planes = warp.fPlanes;
-    params.center_h = static_cast<float>(warp.fCenter.h);
-    params.center_v = static_cast<float>(warp.fCenter.v);
-    params.pixel_aspect_ratio = static_cast<float>(pixelAspectRatio);
     params.center_h64 = warp.fCenter.h;
     params.center_v64 = warp.fCenter.v;
     params.pixel_aspect_ratio64 = pixelAspectRatio;
@@ -351,11 +424,9 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
 
     for (uint32_t plane = 0; plane < warp.fPlanes; ++plane) {
         for (int i = 0; i < 4; ++i) {
-            params.rad_params[plane][i] = static_cast<float>(warp.fRadParams[plane][i]);
             params.rad_params64[plane][i] = warp.fRadParams[plane][i];
         }
         for (int i = 0; i < 2; ++i) {
-            params.tan_params[plane][i] = static_cast<float>(warp.fTanParams[plane][i]);
             params.tan_params64[plane][i] = warp.fTanParams[plane][i];
         }
 
@@ -379,7 +450,6 @@ WarpRectilinearParams identityWarpRectilinearParams() {
     params.is_rad_nop_all = true;
     params.is_tan_nop_all = true;
     for (int plane = 0; plane < 3; ++plane) {
-        params.rad_params[plane][0] = 1.0f;
         params.rad_params64[plane][0] = 1.0;
     }
     return params;
@@ -432,31 +502,29 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                        normalizeCfaPhase(red_y),
                                        handle->dst_buf.raw_buffer());
     } else {
-        handle->warp_params = *warp;
         const WarpRuntimeParams runtime = buildRuntimeParams(width, height, *warp);
         handle->tile_grid = std::make_unique<TileClippingGrid>(
             buildTileClippingGrid(width, height, 3, runtime, *warp));
-        const WarpChannelCoefficients coefficients(handle->warp_params);
+        WarpKernelArguments args;
+        if (!buildWarpKernelArguments(width, height, runtime, *warp, args)) {
+            return nullptr;
+        }
         handle->tile_bounds_buf = Buffer<int32_t>(handle->tile_grid->bounds.data(),
                                                   4,
                                                   handle->tile_grid->tiles_x,
                                                   handle->tile_grid->tiles_y);
         handle->tile_bounds_buf.set_host_dirty();
         result = dng_demosaic_warp(const_cast<halide_buffer_t*>(source),
-                                   coefficients.radial[0], coefficients.radial[1], coefficients.radial[2], coefficients.radial[3],
-                                   coefficients.radial[4], coefficients.radial[5], coefficients.radial[6], coefficients.radial[7],
-                                   coefficients.radial[8], coefficients.radial[9], coefficients.radial[10], coefficients.radial[11],
-                                   coefficients.tangential[0], coefficients.tangential[1], coefficients.tangential[2], coefficients.tangential[3],
-                                   coefficients.tangential[4], coefficients.tangential[5],
+                                   args.radial[0], args.radial[1], args.radial[2], args.radial[3],
+                                   args.radial[4], args.radial[5], args.radial[6], args.radial[7],
+                                   args.radial[8], args.radial[9], args.radial[10], args.radial[11],
+                                   args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
+                                   args.tangential[4], args.tangential[5],
                                    handle->tile_bounds_buf.raw_buffer(),
-                                   static_cast<float>(runtime.center_x),
-                                   static_cast<float>(runtime.center_y),
-                                   static_cast<float>(runtime.norm_radius),
-                                   static_cast<float>(runtime.inv_norm_radius),
-                                   static_cast<float>(runtime.pixel_scale_v),
-                                   static_cast<float>(runtime.pixel_scale_v_inv),
-                                   warp->is_rad_nop_all ? 1 : 0,
-                                   warp->is_tan_nop_all ? 1 : 0,
+                                   args.center_x, args.center_y,
+                                   args.inv_radius_x, args.inv_shift_x,
+                                   args.inv_radius_y, args.inv_shift_y,
+                                   args.radius_x, args.radius_y,
                                    static_cast<int32_t>(handle->tile_grid->tile_width),
                                    static_cast<int32_t>(handle->tile_grid->tile_height),
                                    normalizeCfaPhase(red_x),
@@ -514,7 +582,10 @@ bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
 
     const WarpRuntimeParams runtime = buildRuntimeParams(width, height, params);
     step.tile_grid = buildTileClippingGrid(width, height, 3, runtime, params);
-    const WarpChannelCoefficients coefficients(params);
+    WarpKernelArguments args;
+    if (!buildWarpKernelArguments(width, height, runtime, params, args)) {
+        return false;
+    }
     step.tile_bounds_buf = Buffer<int32_t>(step.tile_grid.bounds.data(), 4,
                                            step.tile_grid.tiles_x, step.tile_grid.tiles_y);
     step.tile_bounds_buf.set_host_dirty();
@@ -524,20 +595,16 @@ bool dng_stage3_device_apply_warp(DngStage3DeviceHandle* handle,
     }
 
     return rectilinear_warp(source,
-                            coefficients.radial[0], coefficients.radial[1], coefficients.radial[2], coefficients.radial[3],
-                            coefficients.radial[4], coefficients.radial[5], coefficients.radial[6], coefficients.radial[7],
-                            coefficients.radial[8], coefficients.radial[9], coefficients.radial[10], coefficients.radial[11],
-                            coefficients.tangential[0], coefficients.tangential[1], coefficients.tangential[2], coefficients.tangential[3],
-                            coefficients.tangential[4], coefficients.tangential[5],
+                            args.radial[0], args.radial[1], args.radial[2], args.radial[3],
+                            args.radial[4], args.radial[5], args.radial[6], args.radial[7],
+                            args.radial[8], args.radial[9], args.radial[10], args.radial[11],
+                            args.tangential[0], args.tangential[1], args.tangential[2], args.tangential[3],
+                            args.tangential[4], args.tangential[5],
                             step.tile_bounds_buf.raw_buffer(),
-                            static_cast<float>(runtime.center_x),
-                            static_cast<float>(runtime.center_y),
-                            static_cast<float>(runtime.norm_radius),
-                            static_cast<float>(runtime.inv_norm_radius),
-                            static_cast<float>(runtime.pixel_scale_v),
-                            static_cast<float>(runtime.pixel_scale_v_inv),
-                            params.is_rad_nop_all ? 1 : 0,
-                            params.is_tan_nop_all ? 1 : 0,
+                            args.center_x, args.center_y,
+                            args.inv_radius_x, args.inv_shift_x,
+                            args.inv_radius_y, args.inv_shift_y,
+                            args.radius_x, args.radius_y,
                             static_cast<int32_t>(step.tile_grid.tile_width),
                             static_cast<int32_t>(step.tile_grid.tile_height),
                             step.output.raw_buffer()) == 0;

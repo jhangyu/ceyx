@@ -83,3 +83,17 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: grep `kCeyxOutputFormatRgba8` in `decode_into_display_surface.cpp`; the plugin default output format is `CeyxOutputFormat.rgba8` (`plugin/lib/src/decode_pool.dart:1049`).
 - **對應測試名**: none — grep.
 - **裁決出處**: user statement 2026-10-25 (the full-resolution viewer outputs RGBA8, not yuv420, because Dart/Flutter only supports RGB8) plus the Flutter 3.44.6 SDK and engine header doc evidence above.
+
+## Rulings 2026-10-25 (Mac vs Vulkan output gap on lens-warp DNGs)
+
+- **行為**: The WarpRectilinear lens-warp kernels (`dng_demosaic_warp`, `rectilinear_warp`) compute the sample position and the bicubic weights in 32-bit integer fixed point (formats in `native/generators/warp_fixed_point.h`, expression in `native/generators/dng_halide_utils.h` `compute_warp_polynomial` / `build_warp_bicubic_expr`), so Metal, Vulkan and CPU produce the same Stage 3 bits. Root cause of the former gap: float multiply-adds fused differently by the Metal and Vulkan compilers put the sample into a different 1/32-pixel phase (Leica Q3 43 L1010070: 0.33 % of output pixels, up to 35 levels). Signed right shifts in these kernels go through `warp_floor_shift`, because Halide v21's Vulkan codegen lowers a signed value shifted by an unsigned amount to a logical shift. Evidence: `native/scripts/tmp/leicagap/HYPOTHESES.md` (gitignored, working tree only).
+- **適用平台**: all (macOS Metal, Android/Windows/Linux Vulkan, CPU).
+- **驗證方式**: Stage 3 dump of L1010070 and `image_samples/lossless_dng_sample.dng` byte-identical on Mac, Mali and Adreno; lossless Stage 3 PSNR vs the DNG SDK >= 100 dB in `native/tests/run_decode_matrix.py`.
+- **對應測試名**: gpu-decode `decode-matrix` (Stage 3 PSNR gate, `native/tests/kernel_regression_baselines.json`).
+- **裁決出處**: user ruling C1-6a, 2026-10-25 (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md`).
+
+- **行為**: Accepted cross-platform tolerance for files without a lens warp: Vulkan output may differ from the Metal output by at most 1 level on at most 0.01 % of pixels. Cause: the shared Stage 4 colour body runs with Halide's strict float semantics dropped on Vulkan (measured on L1010070 with identical Stage 3 input: 1041-1044 pixels, 0.0017 %, all 1 level; the 8 RAW corpus samples on Mali, Adreno and Windows: 0.001-0.0025 %, max 1). Evidence: `native/scripts/tmp/leicagap/HYPOTHESES.md` (E2a/E2c, cost sheet) and `native/scripts/tmp/idle-spec/windows_hash_finding.md` in the idle worktree (gitignored).
+- **適用平台**: Vulkan (Android, Windows, Linux) compared with macOS Metal.
+- **驗證方式**: pixel diff of the same decode on Metal and on a Vulkan device; the reference hashes in `native/tests/raw_bayer_output_hashes.json` and `kernel_regression_baselines.json` are Metal-only and are checked on macOS only.
+- **對應測試名**: none — no cross-platform hash comparison exists in the suite.
+- **裁決出處**: user ruling C1-7a, 2026-10-25 (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md`).
