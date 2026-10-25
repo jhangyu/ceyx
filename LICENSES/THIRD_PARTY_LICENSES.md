@@ -17,6 +17,18 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
   distribution; see the agreement for the restrictions that apply).
 - Text: `native/third_party/dng_sdk/LICENSE`.
 
+## fdlibm atan (FreeBSD msun)
+
+- Used for: the `atan` the DNG SDK's WarpFisheye opcode calls, one implementation
+  on every platform (`native/third_party/fdlibm/README.md`).
+- Source: `lib/msun/src/s_atan.c` from https://github.com/freebsd/freebsd-src at
+  commit 0dd5a5603e7a33d976f8e6015620bbc79839c609, vendored verbatim as
+  `native/third_party/fdlibm/s_atan.c`.
+- Linkage: compiled from source into the native library (`dng_sdk`).
+- License: Sun Microsystems fdlibm notice (use, copy, modify and distribute
+  freely, provided the notice is preserved; no source-offer obligation).
+- Text: header of `native/third_party/fdlibm/s_atan.c`.
+
 ## Halide
 
 - Used for: AOT-compiled Stage 3/4 GPU kernels; the Halide runtime is linked into

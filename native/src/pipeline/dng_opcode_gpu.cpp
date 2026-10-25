@@ -182,20 +182,34 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     return result;
   }
   const uint32_t width = image.Width(), height = image.Height(), planes = image.Planes();
-  std::vector<uint16_t> gathered(static_cast<size_t>(width) * height * planes);
-  dng_pixel_buffer pixels;
-  pixels.fArea = image.Bounds();
-  pixels.fPlane = 0;
-  pixels.fPlanes = planes;
-  pixels.fPixelType = ttShort;
-  pixels.fPixelSize = sizeof(uint16_t);
-  pixels.fData = gathered.data();
-  pixels.fRowStep = static_cast<int32>(width * planes);
-  pixels.fColStep = static_cast<int32>(planes);
-  pixels.fPlaneStep = 1;
-  image.Get(pixels);
+  // A single-tile, densely interleaved host image is read in place; anything
+  // else is gathered into one interleaved copy.
+  const dng_const_tile_buffer tile(image, image.Bounds());
+  const uint16_t *pixels = nullptr;
+  std::vector<uint16_t> gathered;
+  if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
+      tile.fRowStep == static_cast<int32>(width * planes) &&
+      tile.fColStep == static_cast<int32>(planes) && tile.fPlaneStep == 1) {
+    pixels = tile.ConstPixel_uint16(image.Bounds().t, image.Bounds().l, 0);
+  }
+  if (pixels == nullptr) {
+    gathered.resize(static_cast<size_t>(width) * height * planes);
+    dng_pixel_buffer gather;
+    gather.fArea = image.Bounds();
+    gather.fPlane = 0;
+    gather.fPlanes = planes;
+    gather.fPixelType = ttShort;
+    gather.fPixelSize = sizeof(uint16_t);
+    gather.fData = gathered.data();
+    gather.fRowStep = static_cast<int32>(width * planes);
+    gather.fColStep = static_cast<int32>(planes);
+    gather.fPlaneStep = 1;
+    image.Get(gather);
+    pixels = gathered.data();
+  }
   Buffer<uint16_t> source = Buffer<uint16_t>::make_interleaved(
-      gathered.data(), static_cast<int>(width), static_cast<int>(height), static_cast<int>(planes));
+      const_cast<uint16_t *>(pixels), static_cast<int>(width), static_cast<int>(height),
+      static_cast<int>(planes));
   source.set_host_dirty();
   halide_buffer_t *device = owner.allocate(static_cast<int>(width), static_cast<int>(height),
                                            static_cast<int>(planes));
