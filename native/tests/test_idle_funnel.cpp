@@ -57,6 +57,22 @@ bool decode_one(const char* path) {
   return ok;
 }
 
+// The yuv420 sibling of decode_one: the planes live only on this format's path.
+bool decode_one_yuv420(const char* path) {
+  int32_t w = 0, h = 0;
+  int64_t bytes = 0;
+  if (ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatYuv420, &w, &h, &bytes) != 0 || bytes <= 0) {
+    return false;
+  }
+  std::vector<uint8_t> dst(static_cast<size_t>(bytes));
+  CeyxYuv420PlaneDescriptor planes{};
+  planes.struct_size = sizeof planes;
+  DngResult* r = ceyx_decode_into_buffer_format(path, 0, dst.data(), dst.size(), kCeyxOutputFormatYuv420, &planes);
+  const bool ok = r != nullptr && r->error_code == 0 && planes.plane_base[0] == dst.data();
+  if (r != nullptr) dng_free_result(r);
+  return ok;
+}
+
 void report(const char* name, bool ok, const char* detail) {
   test_report::report(kReportPrefix, name, ok, detail);
 }
@@ -363,6 +379,32 @@ int main(int argc, char** argv) {
                   (unsigned long long)gpu_floor, (unsigned long long)gpu_used, (unsigned long long)gpu_after,
                   kVisibleUseBytes);
     report("F11_decode_memory_returned_after_idle", used_visible && returned, d);
+  }
+  // F13: F11 for the yuv420 output format, so memory held only by yuv420 decodes is seen.
+  // Its own check, so its time is its own.
+  {
+    uint64_t gpu_floor = 0, gpu_used = 0, gpu_after = 0;
+    const size_t floor_bytes = process_resident_bytes();
+    const bool gpu_readable = ceyx_debug_gpu_device_allocated_bytes(&gpu_floor) == 0;
+    const bool decoded = decode_one_yuv420(argv[1]);
+    const size_t used_bytes = process_resident_bytes();
+    (void)ceyx_debug_gpu_device_allocated_bytes(&gpu_used);
+    ceyx_native_idle_shrink(0);
+    (void)ceyx_debug_gpu_device_allocated_bytes(&gpu_after);
+    const bool used_visible = used_bytes >= floor_bytes + kVisibleUseBytes ||
+                              (gpu_readable && gpu_used >= gpu_floor + kVisibleUseBytes);
+    const size_t expected_after = floor_bytes + kReturnToleranceBytes;
+    const ObservedReturn after = observe_process_memory_return(used_visible ? expected_after : used_bytes);
+    const bool returned = after.bytes <= expected_after &&
+                          (!gpu_readable || gpu_after <= gpu_floor + kReturnToleranceBytes);
+    char d[340];
+    std::snprintf(d, sizeof d,
+                  "yuv420 decode memory: process floor=%zu used=%zu after=%zu expected after<=%zu waited_ms=%.0f "
+                  "gpu_readable=%d gpu floor=%llu used=%llu after=%llu expected used>=floor+%zu",
+                  floor_bytes, used_bytes, after.bytes, expected_after, after.waited_ms, (int)gpu_readable,
+                  (unsigned long long)gpu_floor, (unsigned long long)gpu_used, (unsigned long long)gpu_after,
+                  kVisibleUseBytes);
+    report("F13_yuv420_decode_memory_returned_after_idle", decoded && used_visible && returned, d);
   }
   ceyx_native_release_gpu();
   return test_report::finish(kReportPrefix);
