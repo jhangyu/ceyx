@@ -1476,32 +1476,20 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     }
     // Non-owning wrapper — do NOT call set_host_dirty; data is on the GPU.
     Buffer<uint16_t> src_buf(*stage3_device_buf);
-    // Fused route: the mosaic is passed WHOLE and the crop travels as
-    // kernel scalars instead (see FusedMosaicSource's comment — cropping the
-    // mosaic would change both the CFA phase and the boundary wrap at the crop
-    // edge, and the result would no longer be byte-identical to the two-stage
-    // path). So none of the crop mutation below runs on that route.
-    if (any_fused_source) {
-        // Deliberately empty: no crop(), no dim[].min mutation.
-    } else if (scaled) {
-        // Sized path: crop to the SOURCE extent (not dst) — the box geometry is
-        // derived from the source extent against out_w/out_h, so the full source
-        // area must be visible to the kernel. Cropped unconditionally, including
-        // when crop_l/crop_t are 0, so the ratio matches DefaultCropArea exactly
-        // rather than whatever the producer buffer happens to be sized to.
-        src_buf.crop(0, crop_l, src_w);
-        src_buf.crop(1, crop_t, src_h);
-        halide_buffer_t* raw = src_buf.raw_buffer();
-        raw->dim[0].min = 0;
-        raw->dim[1].min = 0;
-    } else if (crop_l > 0 || crop_t > 0) {
-        // 8.2.3 fix: physically shift the read pointer via crop(), then mutate
-        // dim[i].min back to 0 so src/dst share the [0..dst_w-1] coordinate system.
-        src_buf.crop(0, crop_l, dst_w);
-        src_buf.crop(1, crop_t, dst_h);
-        halide_buffer_t* raw = src_buf.raw_buffer();
-        raw->dim[0].min = 0;
-        raw->dim[1].min = 0;
+    // Every kernel of this family reads its source WHOLE at absolute
+    // coordinates, the crop travelling as the crop_l/crop_t/src_w/src_h
+    // scalars (the fused kernels: see FusedMosaicSource's comment — cropping
+    // the mosaic would change the CFA phase and the boundary wrap). The kernels
+    // read src(x + crop_l, y + crop_t) for x < src_w, y < src_h unchecked
+    // (no_asserts), so the crop must lie inside the frame.
+    if (!any_fused_source &&
+        (crop_l < 0 || crop_t < 0 ||
+         crop_l + src_w > stage3_device_buf->dim[0].extent ||
+         crop_t + src_h > stage3_device_buf->dim[1].extent)) {
+        fprintf(stderr, "[Stage4] source crop %d,%d %dx%d outside the %dx%d Stage-3 frame\n",
+                crop_l, crop_t, src_w, src_h, stage3_device_buf->dim[0].extent,
+                stage3_device_buf->dim[1].extent);
+        return false;
     }
 #endif
 
@@ -1570,6 +1558,16 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     Buffer<uint8_t>& y_plane_buf = destination.plane(0);
     Buffer<uint8_t>& cb_plane_buf = destination.plane(1);
     Buffer<uint8_t>& cr_plane_buf = destination.plane(2);
+    // The FULL CFA mosaic extents (the fused kernels' boundary wrap); unused
+    // by every other kernel.
+    const int mosaic_width = fused_mosaic_source ? stage3_device_buf->dim[0].extent : 0;
+    const int mosaic_height = fused_mosaic_source ? stage3_device_buf->dim[1].extent : 0;
+    halide_buffer_t* const stage4_rgba = rgba_kernel_output;
+    halide_buffer_t* const stage4_y_plane = y_plane_buf.raw_buffer();
+    halide_buffer_t* const stage4_cb_plane = cb_plane_buf.raw_buffer();
+    halide_buffer_t* const stage4_cr_plane = cr_plane_buf.raw_buffer();
+    const int stage4_tile_x0 = 0;
+    const int stage4_tile_y0 = 0;
     g_last_caller_destination_wrap_was_used = destination.kernel_writes_caller_pages();
     noteStage4RgbaScratchBytes(destination.rgba_scratch_bytes());
 
@@ -1669,10 +1667,11 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // the single interleaved destination replaced by the three plane views, and
     // both entries come from one generator file sharing one colour body and one
     // plane-write body.
+    halide_buffer_t* const stage4_src = &src_flat;
     const int result =
         (yuv420_output && fused_xtrans)
         ? raw_xtrans_fused_render_yuv420(
-              &src_flat,
+              stage4_src,
               fused_cfa_buf.raw_buffer(),
               fused_black_buf.raw_buffer(),
               fused_mosaic_source->inv_range,
@@ -1703,12 +1702,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              mosaic_width, mosaic_height, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         : (yuv420_output && fused_linear_rgb_source)
         ? raw_linear_rgb_fused_render_yuv420(
-              &src_flat,
+              stage4_src,
               fused_linear_black_buf.raw_buffer(),
               fused_linear_rgb_source->inv_range,
               fused_linear_rgb_source->src_row_stride_elements,
@@ -1739,12 +1739,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         : (yuv420_output && fused_mosaic_source)
         ? raw_bayer_fused_render_yuv420(
-              &src_flat,
+              stage4_src,
               fused_mosaic_source->red_x,
               fused_mosaic_source->red_y,
               fused_black_buf.raw_buffer(),
@@ -1776,9 +1777,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              mosaic_width, mosaic_height, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         // Scaled AND yuv420: the split family's sized-decode plane entry,
         // ordered before the 1:1 yuv420 arm for the same reason the non-split
         // branch orders its scaled yuv420 arm first. sw/sh are the SOURCE crop
@@ -1786,7 +1788,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // geometry dng_render_stage4_scaled_preavg_yuv420 receives.
         : (yuv420_output && scaled)
         ? dng_render_stage4_split_scaled_yuv420(
-              &src_flat,
+              stage4_src,
               sw,
               sh,
               src_row_stride_px,
@@ -1819,12 +1821,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         : yuv420_output
         ? dng_render_stage4_split_yuv420(
-              &src_flat,
+              stage4_src,
               sw,
               sh,
               src_row_stride_px,
@@ -1855,11 +1858,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         : fused_xtrans
-        ? raw_xtrans_fused_render(&src_flat,
+        ? raw_xtrans_fused_render(stage4_src,
                                   fused_cfa_buf.raw_buffer(),
                                   fused_black_buf.raw_buffer(),
                                   fused_mosaic_source->inv_range,
@@ -1890,10 +1894,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  output_blue_first, rgba_kernel_output)
+                                  output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
-              &src_flat,
+              stage4_src,
               fused_linear_black_buf.raw_buffer(),
               fused_linear_rgb_source->inv_range,
               fused_linear_rgb_source->src_row_stride_elements,
@@ -1924,9 +1928,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              output_blue_first, rgba_kernel_output)
+              output_blue_first, stage4_rgba)
         : fused_mosaic_source
-        ? raw_bayer_fused_render(&src_flat,
+        ? raw_bayer_fused_render(stage4_src,
                                  fused_mosaic_source->red_x,
                                  fused_mosaic_source->red_y,
                                  fused_black_buf.raw_buffer(),
@@ -1961,11 +1965,11 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  params.look_val_div,
                                  params.look_has_table,
                                  params.look_has_encoding,
-                                 output_blue_first, rgba_kernel_output)
+                                 output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         // Scaled RGBA8: same geometry as the scaled yuv420 arm above.
         : scaled
         ? dng_render_stage4_split_scaled(
-              &src_flat,
+              stage4_src,
               sw,
               sh,
               src_row_stride_px,
@@ -1998,9 +2002,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              output_blue_first, rgba_kernel_output)
+              output_blue_first, stage4_rgba)
         : dng_render_stage4_split(
-        &src_flat,
+        stage4_src,
         sw,
         sh,
         src_row_stride_px,
@@ -2033,7 +2037,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         params.look_val_div,
         params.look_has_table,
         params.look_has_encoding,
-        output_blue_first, rgba_kernel_output);
+        output_blue_first, stage4_rgba);
     auto t2_fd = verbose_timing_fd ? std::chrono::high_resolution_clock::now()
                                    : std::chrono::high_resolution_clock::time_point{};
 #else
@@ -2087,9 +2091,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // arm's new branch above -- same selector, same order, same argument list
     // modulo this family's source buffer. Neither is a platform guard: both
     // branches exist on both families and are chosen by format alone.
+    halide_buffer_t* const stage4_src = src_buf.raw_buffer();
     const int result =
         (yuv420_output && fused_xtrans)
-        ? raw_xtrans_fused_render_yuv420(src_buf.raw_buffer(),
+        ? raw_xtrans_fused_render_yuv420(stage4_src,
                                          fused_cfa_buf.raw_buffer(),
                                          fused_black_buf.raw_buffer(),
                                          fused_mosaic_source->inv_range,
@@ -2120,12 +2125,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         y_plane_buf.raw_buffer(),
-                                         cb_plane_buf.raw_buffer(),
-                                         cr_plane_buf.raw_buffer())
+                                         mosaic_width, mosaic_height, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+                                         stage4_y_plane,
+                                         stage4_cb_plane,
+                                         stage4_cr_plane)
         : (yuv420_output && fused_linear_rgb_source)
         ? raw_linear_rgb_fused_render_yuv420(
-              src_buf.raw_buffer(),
+              stage4_src,
               fused_linear_black_buf.raw_buffer(),
               fused_linear_rgb_source->inv_range,
               fused_linear_rgb_source->src_row_stride_elements,
@@ -2156,11 +2162,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              y_plane_buf.raw_buffer(),
-              cb_plane_buf.raw_buffer(),
-              cr_plane_buf.raw_buffer())
+              out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+              stage4_y_plane,
+              stage4_cb_plane,
+              stage4_cr_plane)
         : (yuv420_output && fused_mosaic_source)
-        ? raw_bayer_fused_render_yuv420(src_buf.raw_buffer(),
+        ? raw_bayer_fused_render_yuv420(stage4_src,
                                         fused_mosaic_source->red_x,
                                         fused_mosaic_source->red_y,
                                         fused_black_buf.raw_buffer(),
@@ -2192,9 +2199,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         params.look_val_div,
                                         params.look_has_table,
                                         params.look_has_encoding,
-                                        y_plane_buf.raw_buffer(),
-                                        cb_plane_buf.raw_buffer(),
-                                        cr_plane_buf.raw_buffer())
+                                        mosaic_width, mosaic_height, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+                                        stage4_y_plane,
+                                        stage4_cb_plane,
+                                        stage4_cr_plane)
         // Scaled AND yuv420. Ordered BEFORE the unscaled yuv420 arm for the
         // same reason the fused-and-yuv420 arm precedes it: the more specific
         // selector must win. Its argument list is
@@ -2206,7 +2214,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // branch of the crop block above, shared with the RGBA8 sized path.
         : (yuv420_output && scaled)
         ? dng_render_stage4_scaled_preavg_yuv420(
-                                   src_buf.raw_buffer(),
+                                   stage4_src,
                                    src_scale,
                                    orient_coeffs[0], orient_coeffs[1],
                                    orient_coeffs[2], orient_coeffs[3],
@@ -2235,11 +2243,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    params.look_val_div,
                                    params.look_has_table,
                                    params.look_has_encoding,
-                                   y_plane_buf.raw_buffer(),
-                                   cb_plane_buf.raw_buffer(),
-                                   cr_plane_buf.raw_buffer())
+                                   crop_l, crop_t, src_w, src_h, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+                                   stage4_y_plane,
+                                   stage4_cb_plane,
+                                   stage4_cr_plane)
         : yuv420_output
-        ? dng_render_stage4_yuv420(src_buf.raw_buffer(),
+        ? dng_render_stage4_yuv420(stage4_src,
                                    src_scale,
                                    orient_coeffs[0], orient_coeffs[1],
                                    orient_coeffs[2], orient_coeffs[3],
@@ -2266,11 +2275,12 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    params.look_val_div,
                                    params.look_has_table,
                                    params.look_has_encoding,
-                                   y_plane_buf.raw_buffer(),
-                                   cb_plane_buf.raw_buffer(),
-                                   cr_plane_buf.raw_buffer())
+                                   crop_l, crop_t, src_w, src_h, out_w_oriented, out_h_oriented, stage4_tile_x0, stage4_tile_y0,
+                                   stage4_y_plane,
+                                   stage4_cb_plane,
+                                   stage4_cr_plane)
         : fused_xtrans
-        ? raw_xtrans_fused_render(src_buf.raw_buffer(),
+        ? raw_xtrans_fused_render(stage4_src,
                                   fused_cfa_buf.raw_buffer(),
                                   fused_black_buf.raw_buffer(),
                                   fused_mosaic_source->inv_range,
@@ -2301,10 +2311,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                   params.look_val_div,
                                   params.look_has_table,
                                   params.look_has_encoding,
-                                  output_blue_first, rgba_kernel_output)
+                                  output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         : fused_linear_rgb_source
         ? raw_linear_rgb_fused_render(
-              src_buf.raw_buffer(),
+              stage4_src,
               fused_linear_black_buf.raw_buffer(),
               fused_linear_rgb_source->inv_range,
               fused_linear_rgb_source->src_row_stride_elements,
@@ -2335,9 +2345,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_val_div,
               params.look_has_table,
               params.look_has_encoding,
-              output_blue_first, rgba_kernel_output)
+              output_blue_first, stage4_rgba)
         : fused_mosaic_source
-        ? raw_bayer_fused_render(src_buf.raw_buffer(),
+        ? raw_bayer_fused_render(stage4_src,
                                          fused_mosaic_source->red_x,
                                          fused_mosaic_source->red_y,
                                          fused_black_buf.raw_buffer(),
@@ -2372,9 +2382,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         output_blue_first, rgba_kernel_output)
+                                         output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         : scaled
-        ? dng_render_stage4_scaled_preavg(src_buf.raw_buffer(),
+        ? dng_render_stage4_scaled_preavg(stage4_src,
                                          src_scale,
                                          // Six affine coefficients
                                          // immediately after src_scale.
@@ -2408,8 +2418,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         output_blue_first, rgba_kernel_output)
-        : dng_render_stage4(src_buf.raw_buffer(),
+                                         output_blue_first, crop_l, crop_t, src_w, src_h, stage4_rgba)
+        : dng_render_stage4(stage4_src,
                                          src_scale,
                                          // Six affine coefficients
                                          // immediately after src_scale.
@@ -2438,7 +2448,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_val_div,
                                          params.look_has_table,
                                          params.look_has_encoding,
-                                         output_blue_first, rgba_kernel_output);
+                                         output_blue_first, crop_l, crop_t, src_w, src_h, stage4_rgba);
 #endif
     // Test-only, disarmed in every production configuration.
     // Placed HERE — after the dispatch above has already committed a Metal

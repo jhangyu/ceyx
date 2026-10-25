@@ -48,7 +48,10 @@ Expr sample_linear_rgb_normalized(SourceInput &src, BlackInput &black,
                                   Expr sample_x, Expr sample_y, int channel) {
     Expr base = (sample_y + crop_y) * src_row_stride_elements +
                 (sample_x + crop_x) * 3;
-    Expr raw = src(clamp(base + channel, 0, src.dim(0).extent() - 1));
+    // Clamped to the bound element range, so a host segment may bind only
+    // the rows its output tile reads (whole buffer: min 0, full range).
+    Expr raw = src(clamp(base + channel, src.dim(0).min(),
+                         src.dim(0).min() + src.dim(0).extent() - 1));
     Expr level = black(channel);
     Expr v = (cast<float>(raw) - level) * inv_range;
     Expr value = clamp(v, 0.0f, 65535.0f);
@@ -195,6 +198,13 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
     Output<Buffer<uint8_t>> y_plane{"y_plane", 2};
     Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
@@ -239,8 +249,10 @@ public:
         rgb8_b(x, y) = cast<int32_t>(encoded_blue);
 
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 

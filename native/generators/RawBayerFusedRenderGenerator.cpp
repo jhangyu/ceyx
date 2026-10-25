@@ -138,6 +138,11 @@ public:
     Input<int32_t> look_has_encoding{"look_has_encoding"};
     // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
     Input<int32_t> output_blue_first{"output_blue_first"};
+    // FULL mosaic extents: the CFA boundary wrap (map_repeat_coord) runs
+    // against the whole plane even when the host binds only the rows a
+    // segment reads (the bound buffer's extents are then the crop's).
+    Input<int32_t> mosaic_width{"mosaic_width"};
+    Input<int32_t> mosaic_height{"mosaic_height"};
     Output<Buffer<uint8_t>> dst{"dst", 3};      // x, y, c (RGBA8 interleaved)
 
     // Staged 32-bit on purpose -- see the header comment. uint16_t is the
@@ -162,8 +167,8 @@ public:
         dst.dim(2).set_bounds(0, 4);
         dst.dim(2).set_stride(1);
 
-        Expr width = src.dim(0).extent();
-        Expr height = src.dim(1).extent();
+        Expr width = mosaic_width;
+        Expr height = mosaic_height;
         Expr bw = max(black.dim(0).extent(), 1);
         Expr bh = max(black.dim(1).extent(), 1);
 
@@ -323,6 +328,18 @@ public:
     Input<int32_t> look_val_div{"look_val_div"};
     Input<int32_t> look_has_table{"look_has_table"};
     Input<int32_t> look_has_encoding{"look_has_encoding"};
+    // FULL mosaic extents: the CFA boundary wrap (map_repeat_coord) runs
+    // against the whole plane even when the host binds only the rows a
+    // segment reads (the bound buffer's extents are then the crop's).
+    Input<int32_t> mosaic_width{"mosaic_width"};
+    Input<int32_t> mosaic_height{"mosaic_height"};
+    // FULL oriented output extents: the yuv420 odd-edge clamp runs against
+    // the whole frame even when the host writes one segment of the planes.
+    Input<int32_t> luma_width{"luma_width"};
+    Input<int32_t> luma_height{"luma_height"};
+    // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
+    Input<int32_t> tile_x0{"tile_x0"};
+    Input<int32_t> tile_y0{"tile_y0"};
 
     // Y, Cb, Cr. Extents are the caller's: w x h and ceil(w/2) x ceil(h/2).
     // The HOST computes the three plane offsets into one contiguous
@@ -351,8 +368,8 @@ public:
         cb_plane.dim(0).set_stride(1);
         cr_plane.dim(0).set_stride(1);
 
-        Expr width = src.dim(0).extent();
-        Expr height = src.dim(1).extent();
+        Expr width = mosaic_width;
+        Expr height = mosaic_height;
         Expr bw = max(black.dim(0).extent(), 1);
         Expr bh = max(black.dim(1).extent(), 1);
 
@@ -435,12 +452,11 @@ public:
         rgb8_g(x, y) = cast<int32_t>(enc_g);
         rgb8_b(x, y) = cast<int32_t>(enc_b);
 
-        // The luma plane's extents ARE the oriented output extents, so the
-        // odd-extent edge clamp reads them from there rather than from a
-        // separate scalar the host could get wrong.
         colour_block = ceyx::build_yuv420_planes(x, y, rgb8_r, rgb8_g, rgb8_b,
-                                                 y_plane.dim(0).extent(),
-                                                 y_plane.dim(1).extent(),
+                                                 luma_width,
+                                                 luma_height,
+                                                 tile_x0,
+                                                 tile_y0,
                                                  y_plane, cb_plane, cr_plane);
     }
 
