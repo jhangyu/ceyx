@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 #include "raw_pipeline_contract.h"
+#include "ceyx_ffi_export.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,30 +27,30 @@ typedef enum RawLayoutClass {
 } RawLayoutClass;
 
 /* Pure function of the descriptor. Never consults vendor or backend. */
-RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout);
+CEYX_FFI_EXPORT RawLayoutClass raw_classify_layout(const RawLayoutDescriptor* layout);
 
 /* 1 only for Bayer 2x2 and X-Trans 6x6. */
-int raw_layout_class_is_production(RawLayoutClass cls);
+CEYX_FFI_EXPORT int raw_layout_class_is_production(RawLayoutClass cls);
 
-const char* raw_layout_class_name(RawLayoutClass cls);
+CEYX_FFI_EXPORT const char* raw_layout_class_name(RawLayoutClass cls);
 
 /* Writes the red site's column/row parity. Convention matches
  * include/dng_cfa_phase.h: RGGB=(0,0) GRBG=(1,0) GBRG=(0,1) BGGR=(1,1).
  * Returns 0 and leaves the outputs untouched when the layout is not a valid
  * 2x2 Bayer pattern - there is deliberately no RGGB fallback here, because a
  * guessed phase silently mis-colours the image. */
-int raw_bayer_phase_from_pattern(const RawLayoutDescriptor* layout,
+CEYX_FFI_EXPORT int raw_bayer_phase_from_pattern(const RawLayoutDescriptor* layout,
                                  int32_t* out_red_x,
                                  int32_t* out_red_y);
 
 /* kRawSuccess when every RawGpuInput invariant holds. reason_out is
  * always NUL-terminated when reason_cap > 0. */
-RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
+CEYX_FFI_EXPORT RawErrorCode raw_validate_gpu_input(const RawGpuInput* input,
                                     char* reason_out,
                                     size_t reason_cap);
 
 /* One line, the "[Contract] ... -> PASS/FAIL" format. */
-void raw_contract_print(const char* stage_name,
+CEYX_FFI_EXPORT void raw_contract_print(const char* stage_name,
                         const RawGpuInput* input,
                         RawErrorCode status,
                         const char* reason,

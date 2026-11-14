@@ -196,6 +196,8 @@ class WorkerLane {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+  std::atexit(ceyx_native_release_gpu);
   std::string path = "image_samples/raw_sample.arw";
   int lane_count = 8;
   for (int i = 1; i < argc; ++i) {

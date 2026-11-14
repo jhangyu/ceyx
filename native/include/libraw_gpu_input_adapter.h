@@ -10,11 +10,12 @@
 #include <cstddef>
 #include "libraw_frontend.h"
 #include "raw_pipeline_contract.h"
+#include "ceyx_ffi_export.h"
 
 // Maps a LibRaw CFA colour index through idata.cdesc ("RGBG", "GMCY", ...).
 // An unrecognised descriptor character maps to kRawColorKeyUnknown - never to
 // Green, because a coerced key silently mis-colours the image.
-RawColorKey raw_color_key_from_libraw(uint32_t libraw_index, uint32_t colors,
+CEYX_FFI_EXPORT RawColorKey raw_color_key_from_libraw(uint32_t libraw_index, uint32_t colors,
                                       const char* cdesc);
 
 // LibRaw colour index (what FC returns) at a PLANE-RELATIVE coordinate.
@@ -45,7 +46,7 @@ RawColorKey raw_color_key_from_libraw(uint32_t libraw_index, uint32_t colors,
 // identify.cpp:2548-2551 builds the visible-relative `xtrans` FROM `xtrans_abs`
 // by adding the margins, so `xtrans_abs` - the array the adapter reads - is
 // already the absolute raw-plane tile.
-uint32_t raw_bayer_channel_index_at_plane(uint32_t filters,
+CEYX_FFI_EXPORT uint32_t raw_bayer_channel_index_at_plane(uint32_t filters,
                                           uint32_t left_margin,
                                           uint32_t top_margin,
                                           uint32_t plane_row,
@@ -80,7 +81,7 @@ uint32_t raw_bayer_channel_index_at_plane(uint32_t filters,
 // (so a 2x2 tile is a faithful summary), otherwise kRawErrLayoutUnsupported
 // with a named reason in reason_out. filters == 1 is rejected by name.
 // Not called for filters == 9 (X-Trans), which never enters the 2x2 branch.
-RawErrorCode raw_bayer_filters_check_2x2(uint32_t filters, char* reason_out,
+CEYX_FFI_EXPORT RawErrorCode raw_bayer_filters_check_2x2(uint32_t filters, char* reason_out,
                                          size_t reason_cap);
 
 // Folds LibRaw's THREE black-level terms into one repeating tile.
@@ -127,7 +128,7 @@ RawErrorCode raw_bayer_filters_check_2x2(uint32_t filters, char* reason_out,
 // The emitted tile is the element-wise sum over lcm(cfa, spatial) dimensions.
 // If that lcm exceeds the contract's 8x8 ceiling the function FAILS with
 // kRawErrLayoutUnsupported rather than truncating to a wrong tile.
-RawErrorCode raw_black_pattern_from_libraw(uint32_t black_scalar,
+CEYX_FFI_EXPORT RawErrorCode raw_black_pattern_from_libraw(uint32_t black_scalar,
                                            const uint32_t* channel_black,
                                            const uint8_t* channel_index,
                                            uint32_t cfa_w, uint32_t cfa_h,
@@ -143,7 +144,7 @@ RawErrorCode raw_black_pattern_from_libraw(uint32_t black_scalar,
 // called with channel_index == nullptr, cfa_w == cfa_h == 0), so the whole
 // black level lives here exactly once - out[c] = black_scalar + channel[c],
 // with channel[c] treated as 0 when channel_black is null.
-void raw_component_black_from_libraw(uint32_t black_scalar,
+CEYX_FFI_EXPORT void raw_component_black_from_libraw(uint32_t black_scalar,
                                      const uint32_t* channel_black,
                                      float out[4]);
 
@@ -151,9 +152,9 @@ void raw_component_black_from_libraw(uint32_t black_scalar,
 // is non-finite or the matrix is not invertible. Used to turn LibRaw's
 // camera-from-XYZ cam_xyz into the camera-to-PCS direction the contract field
 // names.
-bool raw_invert_3x3(const float in9[9], float out9[9]);
+CEYX_FFI_EXPORT bool raw_invert_3x3(const float in9[9], float out9[9]);
 
-class LibRawGpuInputAdapter {
+class CEYX_FFI_EXPORT LibRawGpuInputAdapter {
  public:
     LibRawGpuInputAdapter() = default;
     ~LibRawGpuInputAdapter() = default;

@@ -123,17 +123,18 @@ class TestPolicyLint(unittest.TestCase):
 
 
 class TestSignature(unittest.TestCase):
-    ENTRY = prepush.HOST_UNSUPPORTED[prepush.WINDOWS_X64]["target:ceyx_decode_tests"]
+    ENTRY = prepush.HOST_UNSUPPORTED[prepush.WINDOWS_X64]["gpu-decode:decode-matrix"]
 
     def test_declared_failure_matches(self):
-        text = ("tests\\test_raw_hardening.cpp(327,9): error: use of undeclared identifier 'setenv'\n"
-                "1 error generated.\n"
-                "FAILED: [code=1] CMakeFiles/ceyx_decode_tests.dir/tests/test_raw_hardening.cpp.obj\n")
+        text = ("[SHA256 GATE] lossless_halide_stage4: FAIL\n"
+                "[PSNR GATE] Stage4: 62.10 dB < 999.00 dB  [FAIL]\n"
+                "[PSNR GATE] FAIL \u2014 one or more stages below threshold; exiting 1\n")
         self.assertEqual(prepush.match_signature(self.ENTRY, text), [])
 
     def test_any_other_failure_is_reported(self):
-        text = ("tests\\test_raw_hardening.cpp(327,9): error: use of undeclared identifier 'setenv'\n"
-                "tests\\test_raw_hardening.cpp(12,1): error: expected ';' after expression\n")
+        text = ("[SHA256 GATE] lossless_halide_stage4: FAIL\n"
+                "[PSNR GATE] Stage4: 62.10 dB < 999.00 dB  [FAIL]\n"
+                "[SHA256 GATE] lossless_halide_stage3: FAIL\n")
         problems = prepush.match_signature(self.ENTRY, text)
         self.assertTrue(any("undeclared failure" in p for p in problems), problems)
 

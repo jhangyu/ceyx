@@ -56,9 +56,9 @@ struct DngPipelineResult {
 // These are internal instrumentation. (R4 item 1 note: dng_ffi_api.h is no
 // longer "unchanged" — it now carries the C ABI the host uses to CONFIGURE the
 // slot count. These remain the internal, C++-linkage half.)
-size_t dng_decode_slot_count();
+CEYX_FFI_EXPORT size_t dng_decode_slot_count();
 CEYX_FFI_EXPORT size_t dng_decode_in_flight_count();
-size_t dng_decode_max_in_flight_observed();
+CEYX_FFI_EXPORT size_t dng_decode_max_in_flight_observed();
 
 // --- R4 item 1: configurable slot pool -----------------------------------
 
@@ -73,13 +73,13 @@ size_t dng_decode_max_in_flight_observed();
 //
 // Exists as a C++-linkage bridge so the FFI translation unit never has to
 // include decode_context.h, which pulls the DNG SDK.
-void dng_decode_resize_slots(size_t n);
+CEYX_FFI_EXPORT void dng_decode_resize_slots(size_t n);
 
 // Contexts physically allocated right now. Equals dng_decode_slot_count()
 // except inside a narrowing window, where surplus contexts are still checked
 // out and therefore not yet destroyable. Exposed so a gate can prove the pool
 // actually shed contexts rather than only tightening its admission predicate.
-size_t dng_decode_physical_slot_count();
+CEYX_FFI_EXPORT size_t dng_decode_physical_slot_count();
 
 // Lock-free, side-effect-free read of the configured slot count.
 //
@@ -87,7 +87,7 @@ size_t dng_decode_physical_slot_count();
 // Metal queue pool (dng_metal_context.cpp, inside pool_lock()). The locking
 // accessor above would nest the slot-pool mutex underneath theirs AND could
 // construct the entire pool as a side effect of a bookkeeping question.
-size_t dng_decode_slot_count_relaxed();
+CEYX_FFI_EXPORT size_t dng_decode_slot_count_relaxed();
 
 // --- DNG-route idle decommit -----------------------------
 //
@@ -130,13 +130,13 @@ CEYX_FFI_EXPORT size_t dng_decode_published_slot_count_raw();
 // A second entry on the slot pool but NOT a second lane-width policy: it
 // changes no target_, admits nothing and erases no context.
 // dng_decode_resize_slots remains the single width funnel.
-size_t dng_decode_decommit_free_slots_to_floor(size_t floor);
+CEYX_FFI_EXPORT size_t dng_decode_decommit_free_slots_to_floor(size_t floor);
 
 // Decommit bookkeeping. A call count that moves with zero contexts touched is
 // the degenerate floor case (success); a call count that never moves means the
 // idle path is not wired at all.
-size_t dng_decode_decommit_call_count();
-size_t dng_decode_contexts_decommitted_count();
+CEYX_FFI_EXPORT size_t dng_decode_decommit_call_count();
+CEYX_FFI_EXPORT size_t dng_decode_contexts_decommitted_count();
 
 // The same bound observed from OUTSIDE the pool's
 // bookkeeping. dng_decode_max_in_flight_observed() reads a counter the pool
@@ -147,8 +147,8 @@ size_t dng_decode_contexts_decommitted_count();
 //   dng_decode_body_alias_events()  — times a decode found its DecodeContext
 //                                     already occupied, i.e. the pool handed
 //                                     one context to two callers. Must be 0.
-size_t dng_decode_body_max_in_flight();
-size_t dng_decode_body_alias_events();
+CEYX_FFI_EXPORT size_t dng_decode_body_max_in_flight();
+CEYX_FFI_EXPORT size_t dng_decode_body_alias_events();
 
 // Stage-3 workspace exclusivity, and the coverage counter that
 // makes its absence loud.
@@ -174,8 +174,8 @@ size_t dng_decode_body_alias_events();
 //        0 has asserted nothing; the gate must FAIL on zero rather than read an
 //        unexercised route as a clean pass. That silent pass is the defect that
 //        produced that false green.
-size_t dng_stage3_workspace_alias_events();
-size_t dng_stage3_workspace_registrations();
+CEYX_FFI_EXPORT size_t dng_stage3_workspace_alias_events();
+CEYX_FFI_EXPORT size_t dng_stage3_workspace_registrations();
 
 struct DngPipelineStage3Timing {
   double extract_stage2_ms = 0.0;
@@ -189,7 +189,7 @@ struct DngPipelineStage3Timing {
   double total_ms = 0.0;
 };
 
-bool dng_pipeline_decode_to_rgb(const char *file_path,
+CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb(const char *file_path,
                                    DngPipelineResult &result);
 
 // R2 sized decode. max_dim caps the OUTPUT long edge; the aspect ratio is
@@ -200,7 +200,7 @@ bool dng_pipeline_decode_to_rgb(const char *file_path,
 // Only the Bayer/CFA Halide path can produce a scaled result on the GPU. A
 // sized request on any other path logs and falls back to full resolution
 // rather than returning a cropped or failed decode.
-bool dng_pipeline_decode_to_rgb_sized(const char *file_path,
+CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_sized(const char *file_path,
                                          int32_t max_dim,
                                          DngPipelineResult &result);
 
@@ -214,7 +214,7 @@ bool dng_pipeline_decode_to_rgb_sized(const char *file_path,
 // used to be enforced by constructing the checkout guard inactive; the guard
 // and the pool it returned buffers to are both deleted, so there is no longer
 // any code path that could free dst.
-bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
+CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
                                      DngPipelineResult &result);
 
@@ -226,7 +226,7 @@ bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
 // (identity), matching ceyx_orient_rgba's contract. dng_pipeline_decode_to_rgb_into
 // forwards here with exif_orientation = 1, so the two entries share one body
 // and can never drift.
-bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max_dim,
+CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max_dim,
                                               uint8_t *dst, size_t dst_capacity,
                                               int32_t exif_orientation,
                                               DngPipelineResult &result,
@@ -264,21 +264,21 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
 // max_dim), without decoding: no ReadStage1Image, no Stage3, no Stage4, no
 // pool acquire. Returns false on parse failure, with result.error_code set.
 // On success result.width/height carry the extent and nothing else is touched.
-bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
+CEYX_FFI_EXPORT bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
                                     DngPipelineResult &result);
 
-bool dng_pipeline_warmup_for_size(int32_t width, int32_t height);
+CEYX_FFI_EXPORT bool dng_pipeline_warmup_for_size(int32_t width, int32_t height);
 
 // Test-only: widens race windows deterministically so the concurrency gate is
 // near-deterministic rather than probabilistic. DNG_RACE_DELAY_US=0 (the
 // default, including unset) makes this a predictable-branch no-op. This is NOT
 // removed after the migration — it stays as a permanent debugging instrument.
-void dngRaceDelay();
+CEYX_FFI_EXPORT void dngRaceDelay();
 
 // The negative's host Stage3 image, built the way the decode's OpcodeList3
 // host step builds it (Bayer: Stage3 on the device, one copy into the host
 // image, the remaining OpcodeList3; otherwise the SDK build). For harnesses.
-bool dng_pipeline_run_stage3(dng_host &host,
+CEYX_FFI_EXPORT bool dng_pipeline_run_stage3(dng_host &host,
                              dng_negative &negative,
                              bool use_halide_bayer,
                              DngPipelineStage3Timing *timing);

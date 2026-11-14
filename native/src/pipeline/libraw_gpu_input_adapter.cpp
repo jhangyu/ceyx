@@ -72,14 +72,14 @@ double nowMs() {
 // of D50 and sits 2.0e-4 away from this value in Z -- twice the invariant's own 1e-4
 // tolerance, so asserting the invariant against the rounded literal would fail a
 // correct implementation. Flagged to the lead 2026-08-28.
-extern "C" void raw_pcs_white(float out3[3]) {
+extern "C" CEYX_FFI_EXPORT void raw_pcs_white(float out3[3]) {
     const double x = 0.3457, y = 0.3585;
     out3[0] = static_cast<float>(x / y);
     out3[1] = 1.0f;
     out3[2] = static_cast<float>((1.0 - x - y) / y);
 }
 
-extern "C" void raw_srgb_to_pcs_matrix(float out9[9]) {
+extern "C" CEYX_FFI_EXPORT void raw_srgb_to_pcs_matrix(float out9[9]) {
     // The SDK's own published primaries, then the SDK's own correction for
     // them. dng_color_space::SetMatrixToPCS (dng_color_space.cpp:210-233) does
     // not store the literal: "the matrix values are often rounded, so adjust to
@@ -118,7 +118,7 @@ extern "C" void raw_srgb_to_pcs_matrix(float out9[9]) {
 // (test_libraw_adapter.cpp, test_raw_render_params.cpp) still mirror the
 // VALUES (0/1/2) verbatim, which is unaffected by where the names now live.
 
-int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
+CEYX_FFI_EXPORT int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
                                   uint32_t raw_color, uint32_t colors,
                                   RawColorTransform* out, char* reason_out,
                                   size_t reason_cap);
@@ -129,7 +129,7 @@ int raw_camera_to_pcs_from_libraw(const float* rgb_cam, const float* cam_xyz,
 // with synthetic metadata -- no corpus file reaches the pre_mul / identity /
 // as_shot_wb_applied branches, so a corpus-only test would leave them
 // unexercised while reporting green (the 2026-07-10 allowlist lesson).
-void raw_white_balance_from_libraw(const float* cam_mul, const float* pre_mul,
+CEYX_FFI_EXPORT void raw_white_balance_from_libraw(const float* cam_mul, const float* pre_mul,
                                    uint32_t as_shot_wb_applied, uint32_t colors,
                                    float out_neutral[4], char* reason_out,
                                    size_t reason_cap);

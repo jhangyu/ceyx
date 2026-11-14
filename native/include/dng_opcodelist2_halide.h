@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include "ceyx_ffi_export.h"
 
 struct halide_buffer_t;
 
@@ -26,7 +27,7 @@ class dng_opcode_list;
 // Returns false to fall through to SDK handling only when the opcode shape is
 // unsupported or the route is disabled. GPU dispatch failure sets the
 // halide_stage2_ol2_dispatch_failed() flag and returns false; caller must check.
-bool halide_try_dispatch_opcode2(dng_host &host,
+CEYX_FFI_EXPORT bool halide_try_dispatch_opcode2(dng_host &host,
                                  dng_opcode &opcode,
                                  dng_image &image);
 
@@ -34,7 +35,7 @@ bool halide_try_dispatch_opcode2(dng_host &host,
 // returns 3 for the batched RGB MapPolynomial fast path, or 0 when the batch
 // shape is unsupported. GPU dispatch failure sets the
 // halide_stage2_ol2_dispatch_failed() flag and returns 0; caller must check.
-uint32_t halide_try_dispatch_opcode2_batch(dng_host &host,
+CEYX_FFI_EXPORT uint32_t halide_try_dispatch_opcode2_batch(dng_host &host,
                                            dng_negative &negative,
                                            dng_opcode_list &list,
                                            uint32_t start_index,
@@ -74,7 +75,7 @@ bool halide_stage2_ol2_get_device_handoff(dng_host &host,
 // so under a shared decode lock one decode's clear could land between another
 // decode's set and check — returning success with the MapPolynomial colour
 // correction never applied.
-bool halide_stage2_ol2_dispatch_failed(dng_host &host);
+CEYX_FFI_EXPORT bool halide_stage2_ol2_dispatch_failed(dng_host &host);
 void halide_stage2_ol2_clear_dispatch_failure(dng_host &host);
 
 // Lazy actual-size prewarm for the batched 3-plane polynomial kernel.

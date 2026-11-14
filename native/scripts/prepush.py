@@ -893,60 +893,17 @@ class Unsupported:
     kind: str = "host"
 
 
-def _obj_failed(target: str) -> str:
-    return rf"FAILED: \[code=\d+\] CMakeFiles/{target}\.dir/tests/{target}\.cpp\.obj"
-
-
-def _undefined(symbols: str) -> str:
-    return rf"lld-link: error: undefined symbol: .*\b({symbols})\b"
-
-
-_GENERATED = r"^\d+ errors? generated\.$"
-_SETENV_UNDECLARED = (r"test_raw_(end_to_end|hardening)\.cpp\(\d+,\d+\): error: use of undeclared identifier "
-                      r"'(un)?setenv'")
-_DECODE_TESTS_OBJ_FAILED = (r"FAILED: \[code=\d+\] CMakeFiles/ceyx_decode_tests\.dir/tests/"
-                            r"test_raw_(end_to_end|hardening)\.cpp\.obj")
-_DLL_INTERNALS = ("links dng_decoder_native and calls non-FFI internals; a Windows DLL exports only "
-                  "FFI_EXPORT symbols (macOS/Linux shared libs export all), so lld-link reports them undefined")
-
-
-def _link_entry(target: str, symbols: str, detail: str) -> Unsupported:
-    return Unsupported("link-error-dll-internals", f"{_DLL_INTERNALS}: {detail}",
-                       must=(_undefined(symbols),),
-                       allowed=(_undefined(symbols), rf"FAILED: \[code=\d+\] {target}\.exe"))
-
-
 HOST_UNSUPPORTED: dict = {
     WINDOWS_X64: {
-        "target:test_device_handoff": Unsupported(
-            "compile-error-posix-header",
-            "native/tests/test_device_handoff.cpp:49 #include <unistd.h> -> clang-cl: 'unistd.h' file not found",
-            must=(r"test_device_handoff\.cpp\(49,10\): fatal error: 'unistd\.h' file not found",),
-            allowed=(r"test_device_handoff\.cpp\(49,10\): fatal error: 'unistd\.h' file not found", _GENERATED,
-                     _obj_failed("test_device_handoff"))),
-        "target:ceyx_decode_tests": Unsupported(
-            "compile-error-posix-api",
-            "native/tests/test_raw_end_to_end.cpp and test_raw_hardening.cpp call setenv/unsetenv (not in the MSVC "
-            "CRT); the same binary's test_libraw_adapter and test_raw_sized_decode cases call non-FFI internals a "
-            "Windows DLL does not export (link stage, reached once the compile errors are gone)",
-            must=(_SETENV_UNDECLARED,),
-            allowed=(_SETENV_UNDECLARED, _GENERATED, _DECODE_TESTS_OBJ_FAILED)),
-        "target:test_raw_render_params": _link_entry(
-            "test_raw_render_params",
-            "buildRenderParams|halide_stage2_ol2_dispatch_failed|halide_try_dispatch_opcode2"
-            "|halide_try_dispatch_opcode2_batch|raw_build_render_params|runRenderStage4HalideAot"
-            "|raw_camera_to_pcs_from_libraw|LibRawFrontendContext|LibRawGpuInputAdapter|raw_pcs_white"
-            "|raw_srgb_to_pcs_matrix|toIdentityHueSatMap",
-            "raw_build_render_params, buildRenderParams, raw_pcs_white ... (15 symbols)"),
         "gpu-decode:decode-matrix": Unsupported(
             "metal-pinned-baseline",
-            "native/tests/kernel_regression_baselines.json SHA256 gates lossless_halide_stage3/stage4 pin Metal output "
+            "native/tests/kernel_regression_baselines.json SHA256 gate lossless_halide_stage4 pins Metal output "
             "bytes, and test_decode's own lossy Stage4 self-gate requires 999 dB (Metal-identical); Windows Vulkan "
             "differs on exactly those, so the lossy Halide test render the lossy FFI case compares against is never "
             "staged. Every other gate of the matrix (fixture hashes, lossless PSNR, every other harness case) still gates",
-            must=(r"^\[SHA256 GATE\] lossless_halide_stage3: FAIL$", r"^\[SHA256 GATE\] lossless_halide_stage4: FAIL$",
+            must=(r"^\[SHA256 GATE\] lossless_halide_stage4: FAIL$",
                   r"^\[PSNR GATE\] Stage4: [\d.]+ dB < 999\.00 dB  \[FAIL\]$"),
-            allowed=(r"^\[SHA256 GATE\] lossless_halide_stage[34]: FAIL$",
+            allowed=(r"^\[SHA256 GATE\] lossless_halide_stage4: FAIL$",
                      r"^\[PSNR GATE\] Stage4: [\d.]+ dB < 999\.00 dB  \[FAIL\]$",
                      r"^\[PSNR GATE\] FAIL — one or more stages below threshold; exiting 1$",
                      r"^\s*ERROR: \[Lossy / Halide Metal\] exit=1$",

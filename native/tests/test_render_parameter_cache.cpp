@@ -25,6 +25,7 @@
 // Style follows test_raw_auto_exposure.cpp's report()/CHECK() convention.
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -86,6 +87,8 @@ DecodeStepResult run_decode(const char* path, const RawDevelopParams& develop) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+  std::atexit(ceyx_native_release_gpu);
   const char* path =
       (argc > 1) ? argv[1] : "image_samples/raw_sample.arw";
 

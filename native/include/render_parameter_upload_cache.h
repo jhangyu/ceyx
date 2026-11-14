@@ -170,8 +170,8 @@ RenderParameterUploadCache *render_parameter_cache_for_current_lane();
 // Counters. The gate reads the first; the
 // second exists so "0 uploads" cannot be produced by instrumentation that never
 // executed.
-uint64_t render_parameter_uploads_performed();
-uint64_t render_parameter_cache_hits();
+CEYX_FFI_EXPORT uint64_t render_parameter_uploads_performed();
+CEYX_FFI_EXPORT uint64_t render_parameter_cache_hits();
 
 // Test/reset entry: tears down every lane's cache, for a clean measurement
 // baseline. Safe to call with no lanes alive.

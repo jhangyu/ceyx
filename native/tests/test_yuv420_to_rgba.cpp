@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cmath>
 #include <new>
 #include <string>
@@ -726,6 +727,8 @@ static void case_c5(const char *explicit_path) {
 }
 
 int main(int argc, char **argv) {
+    // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+    std::atexit(ceyx_native_release_gpu);
     printf("T13 converter suite — prereg: native/tests/tmp/t13-00-prereg.txt\n");
     printf("coefficients cited from native/third_party/libjpeg-turbo/src/"
            "{jccolor.c,jcsample.c,jdcolor.c,jdcolext.c}\n");

@@ -190,12 +190,12 @@ def check_rule4(native_dir=None):
 # --- required implementation (spec section 13.3, second block) ------------
 
 def check_rule6(scope=None):
-    return require_count("rule6", r"class LibRawFrontendContext", 1,
+    return require_count("rule6", r"class (CEYX_FFI_EXPORT )?LibRawFrontendContext", 1,
                           "one LibRaw-owned generic frontend", scope)
 
 
 def check_rule7(scope=None):
-    return require_count("rule7", r"class LibRawGpuInputAdapter", 1,
+    return require_count("rule7", r"class (CEYX_FFI_EXPORT )?LibRawGpuInputAdapter", 1,
                           "one LibRaw rawdata/metadata -> RawGpuInput adapter", scope)
 
 
@@ -209,8 +209,9 @@ def check_rule9(scope=None):
     # and no host-source runner anywhere, including comments.
     ok_host, lines = forbid("rule9", r"\brunRenderStage4HalideAot\b",
                             "no host-source Stage4 runner", scope)
+    # hit = "<path>:<lineno>:<line>"; a Windows path holds a drive-letter colon, so match the .cpp prefix.
     definitions = [h for h in scan(r"^bool runRenderStage4HalideAotFromDevice\(", scope)
-                   if h.split(":", 1)[0].endswith(".cpp")]
+                   if re.match(r".*?\.cpp:\d+:", h)]
     if len(definitions) != 1:
         return False, lines + [f"[ArchGate] FAIL rule9 (exactly one device Stage4 runner "
                                f"definition): found {len(definitions)}"] + [f"    {h}" for h in definitions]

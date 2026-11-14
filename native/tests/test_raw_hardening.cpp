@@ -29,6 +29,7 @@
 #include "raw_gpu_pipeline.h"
 #include "raw_test_support.h"
 #include "test_report.h"
+#include "test_environment.h"
 
 namespace {
 
@@ -322,7 +323,7 @@ int test_raw_hardening_main(int argc, char** argv) {
     if (bayer.empty()) {
         test_report::reportSkip("RawHardening", "gpu-unavailable", "no-bayer-sample");
     } else {
-        setenv("DNG_RAW_FORCE_GPU_UNAVAILABLE", "1", 1);
+        test_env::set("DNG_RAW_FORCE_GPU_UNAVAILABLE", "1");
         RawDevelopParams develop{};
         develop.tone_curve_strength = 1.0f;
         RawPipelineResult out;
@@ -337,7 +338,7 @@ int test_raw_hardening_main(int argc, char** argv) {
 
         // Control: with the override cleared the same file must decode, so the
         // failure above is attributable to the switch and not to a broken build.
-        unsetenv("DNG_RAW_FORCE_GPU_UNAVAILABLE");
+        test_env::unset("DNG_RAW_FORCE_GPU_UNAVAILABLE");
         RawPipelineResult ok_out;
         TestRgbaBuffer ok_buf = probeSizedBuffer(bayer.c_str());
         const RawErrorCode ok_rc = raw_pipeline_decode_file_into(

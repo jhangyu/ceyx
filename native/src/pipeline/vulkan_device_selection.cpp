@@ -17,6 +17,7 @@
 #include <mutex>
 #include <vector>
 
+#include "ceyx_ffi_export.h"
 #include "gpu_capability.h"
 
 // Types only: every Vulkan entry point is resolved through the loader the
@@ -368,7 +369,7 @@ bool select_vulkan_device_once() {
 // Called by the Halide Vulkan runtime fork before its first context creation
 // (halide_runtime_fork/vulkan.cpp note 12). True = a device is selected and
 // its UUID and memory model are set.
-extern "C" bool ceyx_vulkan_select_device() {
+extern "C" CEYX_FFI_EXPORT bool ceyx_vulkan_select_device() {
     return ceyx::select_vulkan_device_once();
 }
 #endif

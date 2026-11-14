@@ -15,6 +15,7 @@
 #include <cstdint>
 
 #include "libraw_frontend.h"       // RawForcedBackend only (test-only override)
+#include "ceyx_ffi_export.h"
 #include "raw_ffi_api.h"           // RawTimingDiagnostics
 // Negative-space note: because raw_ffi_api.h is
 // included above, any file-local constant or macro declared in this header
@@ -57,7 +58,7 @@ struct RawColorPipelineDiagnostics {
 // adapter's .cpp stores the values in thread-local state instead. Valid immediately after any build() call,
 // success or failure; call it right after build(), before anything else on
 // this thread could call build() again.
-RawColorPipelineDiagnostics raw_adapter_last_color_diagnostics();
+CEYX_FFI_EXPORT RawColorPipelineDiagnostics raw_adapter_last_color_diagnostics();
 
 struct RawPipelineResult {
     uint8_t* rgba_ptr = nullptr;   // caller-owned: aliases caller_dst on every surviving route (the pool-checkout arm no longer exists; see raw_gpu_pipeline.cpp near the DNG route for detail)
@@ -102,7 +103,7 @@ struct RawPipelineResult {
 
 // Dispatches on the VALIDATED layout descriptor only - never on vendor or
 // unpack backend.
-RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
                                          const RawDevelopParams& develop,
                                          RawPipelineResult& out);
 
@@ -113,7 +114,7 @@ RawErrorCode raw_pipeline_decode_to_rgba(const RawGpuInput& input,
 // because the plain entry above was one of the four routes that could still
 // reach the checkout's owning mode, which proved unreachable and was collapsed;
 // the pool itself was then deleted.
-RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
                                               const RawDevelopParams& develop,
                                               uint8_t* dst, size_t dst_capacity,
                                               RawPipelineResult& out);
@@ -137,7 +138,7 @@ RawErrorCode raw_pipeline_decode_to_rgba_into(const RawGpuInput& input,
 // is refused rather than overrun, so a stale prediction costs a slow retry and
 // never corruption.
 //
-RawErrorCode raw_pipeline_decode_file_into(const char* file_path,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_decode_file_into(const char* file_path,
                                            const RawDevelopParams& develop,
                                            uint8_t* dst, size_t dst_capacity,
                                            RawPipelineResult& out);
@@ -153,13 +154,13 @@ RawErrorCode raw_pipeline_decode_file_into(const char* file_path,
 //
 // The byte requirement for the matching decode is (*out_width)*(*out_height)*4.
 // Returns kRawSuccess, or an error code with both out-params set to 0.
-RawErrorCode raw_pipeline_probe_output_size(const char* file_path,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_probe_output_size(const char* file_path,
                                             uint32_t max_long_edge,
                                             uint32_t* out_width,
                                             uint32_t* out_height);
 
 // Test-only: as raw_pipeline_decode_file_into with the unpack backend forced.
-RawErrorCode raw_pipeline_decode_file_forced_into(const char* file_path,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_decode_file_forced_into(const char* file_path,
                                                   const RawDevelopParams& develop,
                                                   RawForcedBackend forced,
                                                   uint8_t* dst, size_t dst_capacity,
@@ -179,7 +180,7 @@ constexpr uint64_t kRawMaxPixelCount = 268435456ull;
 // a machine that does have a GPU. There is no CPU render fallback, so an
 // unusable GPU must be a clean, specific failure and never a different code
 // path.
-int raw_pipeline_gpu_available();
+CEYX_FFI_EXPORT int raw_pipeline_gpu_available();
 
 // How many times the Stage-3 interleaved RGB16
 // intermediate has been given a HOST allocation since process start.
@@ -200,7 +201,7 @@ int raw_pipeline_gpu_available();
 // Deliberately declared HERE and not in raw_ffi_api.h: it is a C++ accessor
 // for in-tree gates that link dng_decoder_native directly, so it adds no FFI
 // export and cannot widen any frozen probe signature.
-uint64_t raw_stage3_host_allocation_count();
+CEYX_FFI_EXPORT uint64_t raw_stage3_host_allocation_count();
 
 // How many decodes have taken the FUSED Bayer
 // demosaic+render route since process start, i.e. produced RGBA8 in one
@@ -218,13 +219,13 @@ uint64_t raw_stage3_host_allocation_count();
 // Declared HERE for the same reason as the counter above: a C++ accessor for
 // in-tree gates that link dng_decoder_native directly. It adds no FFI export
 // and no Dart-visible surface, as the interface contract requires.
-uint64_t raw_fused_bayer_render_count();
+CEYX_FFI_EXPORT uint64_t raw_fused_bayer_render_count();
 
 // X-Trans fusion (2026-10-02): how many decodes have taken the FUSED X-Trans
 // demosaic+render route since process start. Same rationale and same
 // constraints as raw_fused_bayer_render_count() above: a C++ accessor for
 // in-tree gates linking dng_decoder_native, NOT an FFI export.
-uint64_t raw_fused_xtrans_render_count();
+CEYX_FFI_EXPORT uint64_t raw_fused_xtrans_render_count();
 
 // Foveon fusion (2026-10-02): how many decodes have taken the FUSED
 // linear-RGB (X3F) normalize+render route since process start, i.e. produced
@@ -233,7 +234,7 @@ uint64_t raw_fused_xtrans_render_count();
 // produced the right pixels" from "fusion silently stopped engaging and the
 // two-stage path produced them" -- both are green. C++ accessor for in-tree
 // gates only; no FFI export, no Dart-visible surface.
-uint64_t raw_fused_linear_rgb_render_count();
+CEYX_FFI_EXPORT uint64_t raw_fused_linear_rgb_render_count();
 
 // Non-zero return requests cancellation. Polled between open_file and unpack,
 // after unpack, and before GPU dispatch. Deliberately a plain function pointer:
@@ -251,7 +252,7 @@ struct RawCancelToken {
 // until the GPU command completes, and returning earlier would free borrowed
 // decoder pixels the GPU is still reading. The last poll
 // therefore sits immediately before the dispatch.
-RawErrorCode raw_pipeline_decode_file_cancellable_into(const char* file_path,
+CEYX_FFI_EXPORT RawErrorCode raw_pipeline_decode_file_cancellable_into(const char* file_path,
                                                        const RawDevelopParams& develop,
                                                        const RawCancelToken& cancel,
                                                        uint8_t* dst, size_t dst_capacity,

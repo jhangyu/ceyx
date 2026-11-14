@@ -45,11 +45,25 @@
 #include <string>
 #include <vector>
 
-// POSIX setenv/unsetenv for env override within the same process
+// File-descriptor calls for the stderr capture below: one adapter, the same
+// behaviour on every platform.
+#if defined(_WIN32)
+#include <io.h>
+#define CAPTURE_DUP _dup
+#define CAPTURE_DUP2 _dup2
+#define CAPTURE_CLOSE _close
+#define CAPTURE_FILENO _fileno
+#else
 #include <unistd.h>
+#define CAPTURE_DUP dup
+#define CAPTURE_DUP2 dup2
+#define CAPTURE_CLOSE close
+#define CAPTURE_FILENO fileno
+#endif
 
 #include "dng_pipeline.h"
 #include "test_report.h"
+#include "test_environment.h"
 
 using namespace std;
 
@@ -98,10 +112,10 @@ struct StderrCapture {
     bool begin(const char* path) {
         path_ = path;
         fflush(stderr);
-        saved_fd_ = dup(fileno(stderr));
+        saved_fd_ = CAPTURE_DUP(CAPTURE_FILENO(stderr));
         if (saved_fd_ < 0) return false;
         if (!freopen(path, "w+", stderr)) {
-            close(saved_fd_);
+            CAPTURE_CLOSE(saved_fd_);
             saved_fd_ = -1;
             return false;
         }
@@ -113,8 +127,8 @@ struct StderrCapture {
     string end() {
         if (!active_) return string();
         fflush(stderr);
-        dup2(saved_fd_, fileno(stderr));
-        close(saved_fd_);
+        CAPTURE_DUP2(saved_fd_, CAPTURE_FILENO(stderr));
+        CAPTURE_CLOSE(saved_fd_);
         saved_fd_ = -1;
         active_ = false;
         string text;
@@ -267,19 +281,19 @@ static bool testSample(
     cout << "  handoff_env=" << handoffEnvKey << "\n";
 
     // --- Run with handoff ENABLED ---
-    setenv(handoffEnvKey, "1", 1);
+    test_env::set(handoffEnvKey, "1");
     cout << "  [Run] device-handoff ON\n";
     StderrCapture capture;
     bool captureOk = false;
     if (requireEngagement) {
-        setenv("DNG_MAP_POLY_TIMING", "1", 1);
+        test_env::set("DNG_MAP_POLY_TIMING", "1");
         captureOk = capture.begin("test_device_handoff_engage.log");
     }
     DecodeOutput handoffOut = runDecode(path);
     string capturedStderr;
     if (requireEngagement) {
         capturedStderr = capture.end();
-        unsetenv("DNG_MAP_POLY_TIMING");
+        test_env::unset("DNG_MAP_POLY_TIMING");
     }
     if (requireEngagement) {
         const size_t engaged = countOccurrences(capturedStderr, "defer_handoff=1");
@@ -295,14 +309,14 @@ static bool testSample(
                     "byte-identical to handoff OFF, so the PSNR gate below "
                     "would still read 999 dB. This assertion is what makes "
                     "that observable.\n";
-            unsetenv(handoffEnvKey);
+            test_env::unset(handoffEnvKey);
             return false;
         }
         cout << "  [Engagement] PASS\n";
     }
     if (!handoffOut.ok) {
         cerr << "  [FAIL] device-handoff ON decode failed\n";
-        unsetenv(handoffEnvKey);
+        test_env::unset(handoffEnvKey);
         return false;
     }
     cout << "    dimensions: " << handoffOut.width << "x" << handoffOut.height
@@ -311,18 +325,18 @@ static bool testSample(
     test_report::reportDuration("DeviceHandoff", (string(label) + " ON decode").c_str());
 
     // --- Run with handoff DISABLED ---
-    setenv(handoffEnvKey, "0", 1);
+    test_env::set(handoffEnvKey, "0");
     cout << "  [Run] device-handoff OFF\n";
     DecodeOutput fallbackOut = runDecode(path);
     if (!fallbackOut.ok) {
         cerr << "  [FAIL] device-handoff OFF decode failed\n";
-        unsetenv(handoffEnvKey);
+        test_env::unset(handoffEnvKey);
         return false;
     }
     cout << "    dimensions: " << fallbackOut.width << "x" << fallbackOut.height
          << "  rgb_bytes=" << fallbackOut.rgb.size() << "\n";
 
-    unsetenv(handoffEnvKey);
+    test_env::unset(handoffEnvKey);
 
     // --- Contract gate: PSNR is invalid until layout compatibility is proven. ---
     size_t logicalRgbBytes = 0;
@@ -374,8 +388,8 @@ int main(int argc, char** argv) {
     // Force both handoff switches ON as default for the first run.
     // W5-4: C++ equivalent of "os.environ.setdefault(...)" — only set if not
     // already in env (setenv with overwrite=0).
-    setenv("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "1", 0);
-    setenv("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "1", 0);
+    test_env::set_if_unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "1");
+    test_env::set_if_unset("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "1");
 
     cout << "=== test_device_handoff ===\n";
     cout << "Lossless DNG: " << lossless << "\n";

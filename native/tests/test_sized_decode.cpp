@@ -66,7 +66,11 @@
 #include <dng_render.h>
 
 #include "dng_pipeline.h"
+// The fused kernel header exists only in the non-split (Metal) family; the
+// included dng_render_halide.cpp makes the same choice.
+#if !defined(DNG_STAGE4_SPLIT_KERNEL)
 #include "dng_render_stage4.h"
+#endif
 
 using Halide::Runtime::Buffer;
 

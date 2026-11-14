@@ -6,6 +6,7 @@
 // with garbage colour - so only an elementwise assertion catches it.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -25,6 +26,7 @@
 #include "HalideBuffer.h"
 #include "libraw_frontend.h"
 #include "libraw_gpu_input_adapter.h"
+#include "raw_ffi_api.h"
 #include "raw_render_params_builder.h"
 #include "test_report.h"
 
@@ -521,6 +523,8 @@ const FormatSample kFormatSamples[] = {
 }  // namespace
 
 int main() {
+    // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+    std::atexit(ceyx_native_release_gpu);
     {
         RenderParams params;
         const RawGpuInput in = makeInput(true);

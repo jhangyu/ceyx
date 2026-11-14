@@ -8,12 +8,13 @@
 #include <dng_render.h>
 
 #include "dng_pipeline_config.h"
+#include "ceyx_ffi_export.h"
 
 // R2 sized decode: the output extent the Stage4 render will produce for this
 // negative + renderer (honours renderer.MaximumSize()). Lets the pipeline size
 // its Stage4 output buffer by OUTPUT extent before the render runs, instead of
 // by input extent.
-void dng_render_stage4_output_size(const dng_negative& negative,
+CEYX_FFI_EXPORT void dng_render_stage4_output_size(const dng_negative& negative,
                                    const dng_render& renderer,
                                    uint32_t& out_w,
                                    uint32_t& out_h);
