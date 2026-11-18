@@ -417,15 +417,19 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
     // starting from the first product differs only in the sign of a zero
     // total, which every later non-zero addend and the final store ignore.
+    // exp/vkstrict: native f32 ops, each wrapped in strict_float so the
+    // simplifier keeps the SDK order; the Vulkan runtime fork decorates them
+    // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
         for (int j = 0; j < ew::kTaps; ++j) {
-            Expr s = b.ops.bind(in.to_float(in.sample(base_x + j, base_y + i, c)));
-            Expr w = b.ops.bind(in.weight(weight_base + (i * ew::kTaps + j)));
-            Expr product = b.ops.bind(ceyx_f32::f32_mul(w, s));
-            total = total.defined() ? b.ops.bind(ceyx_f32::f32_add(total, product)) : product;
+            Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.to_float(in.sample(base_x + j, base_y + i, c))));
+            Expr w = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.weight(weight_base + (i * ew::kTaps + j))));
+            Expr product = Halide::strict_float(w * s);
+            total = total.defined() ? Halide::strict_float(total + product) : product;
         }
     }
+    total = b.ops.bind(Halide::reinterpret(Halide::UInt(32), total));
     Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne)));
     return ceyx_f32::f32_to_u16_by_thresholds(pinned, in.thresholds);
 }
