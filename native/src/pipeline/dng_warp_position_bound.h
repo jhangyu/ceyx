@@ -14,7 +14,8 @@ class dng_rect;
 // sdkSrcPixelPosition) on double-f32 values (hi + lo, two strict f32):
 //  - every input real64 d (the per-row and per-column table values, K0..K3,
 //    kt0, kt1, 2*kt0, 2*kt1, center, fNormRadius, fPixelScaleVInv) enters as
-//    hi = (float) d, lo = (float) (d - hi), rounded to nearest;
+//    h = (float) d, l = (float) (d - h), rounded to nearest, then
+//    renormalized: hi = h + l, lo = l - (hi - h) (so hi == (float) (hi + lo));
 //  - every real64 add is AccurateDWPlusDW, every real64 multiply is
 //    DWTimesDW1 with an exact TwoProd (Dekker / Veltkamp split, no FMA);
 //  - Min_real64 (rr, 1.0) gives (1, 0) exactly when hi + lo >= 1, else rr.
