@@ -26,6 +26,7 @@ public:
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
     Func src_clamped{"src_clamped"};
+    ExactWarpSharedTerms shared_terms;
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -66,7 +67,8 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
-        dst(x, y, c) = build_exact_warp_expr(x, y, c, in);
+        define_exact_warp_shared_terms(shared_terms, x, y, in);
+        dst(x, y, c) = build_exact_warp_expr(x, y, c, in, shared_terms);
     }
 
     void schedule() {
@@ -79,6 +81,9 @@ public:
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
                .unroll(c);
+            // Once per pixel for all three channels, in the thread's registers.
+            shared_terms.radius_squared.compute_at(dst, xi);
+            shared_terms.tangential_sums.compute_at(dst, xi);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)

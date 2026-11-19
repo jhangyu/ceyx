@@ -321,6 +321,44 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(Halide::Expr x, Halide::Expr y, Halide::Expr c)> sample;
 };
 
+// GetSrcPixelPosition terms of output pixel (x, y) that do not depend on the
+// plane: rr = Min_real64 (diffNormSqr.v + diffNormSqr.h, 1.0) and the
+// EvaluateTangential sums r2 + 2.0 * dvdv and r2 + 2.0 * dhdh. The SDK
+// computes them again for every plane, with the same operations on the same
+// values, so one evaluation per pixel gives the same bits. Each Func holds
+// real64 values as (hi, lo) words. The GPU schedules compute them once per
+// thread, before the unrolled channel loop; tangential_sums is only read by
+// the tangential and combined branches.
+struct ExactWarpSharedTerms {
+    Halide::Func radius_squared{"exact_warp_radius_squared"};    // rr
+    Halide::Func tangential_sums{"exact_warp_tangential_sums"};  // rr + 2 dvdv, rr + 2 dhdh
+};
+
+inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
+                                           const ExactWarpBindings& in) {
+    using Builder = ceyx_f64::Builder;
+    using F64 = Builder::F64;
+    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto row = [&](int i) { return Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y)); };
+    auto col = [&](int i) { return Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x)); };
+    {
+        Builder b;
+        const F64 one{u32(0x3FF00000u), u32(0)};
+        const F64 sqr_v = row(3), sqr_h = col(2);
+        const F64 rr = b.min_sdk(b.add(sqr_v, sqr_h), one);
+        terms.radius_squared(x, y) = Halide::Tuple(b.wrap(rr.hi), b.wrap(rr.lo));
+    }
+    {
+        Builder b;
+        const F64 rr = Builder::from_bits(terms.radius_squared(x, y)[0], terms.radius_squared(x, y)[1]);
+        const F64 sqr2_v = row(4), sqr2_h = col(3);
+        const F64 sum_v = b.add(rr, sqr2_v);
+        const F64 sum_h = b.add(rr, sqr2_h);
+        terms.tangential_sums(x, y) =
+            Halide::Tuple(b.wrap(sum_v.hi), b.wrap(sum_v.lo), b.wrap(sum_h.hi), b.wrap(sum_h.lo));
+    }
+}
+
 // ProcessArea's first-tap position of output pixel (x, y) and channel c, in
 // buffer coordinates, before clipping: base = (int32) floor(sPos) + offset -
 // origin and fract = (int32) ((sPos - floor) * 32), per axis.
@@ -329,7 +367,8 @@ struct ExactWarpTap {
 };
 
 inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
-                                          Halide::Var c, const ExactWarpBindings& in) {
+                                          Halide::Var c, const ExactWarpBindings& in,
+                                          const ExactWarpSharedTerms& terms) {
     using Halide::Expr;
     namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
@@ -349,18 +388,19 @@ inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, H
                                   in.param(ew::kGlobalWordOffset + 2 * i + 1));
     };
 
-    // GetSrcPixelPosition.
-    const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2), sqr_v = row(3), sqr2_v = row(4);
-    const F64 diff_h = col(0), norm_h = col(1), sqr_h = col(2), sqr2_h = col(3);
-    const F64 one{u32(0x3FF00000u), u32(0)};
-    const F64 rr = b.min_sdk(b.add(sqr_v, sqr_h), one);
+    // GetSrcPixelPosition. rr and the tangential sums: define_exact_warp_shared_terms.
+    const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2);
+    const F64 diff_h = col(0), norm_h = col(1);
+    const F64 rr = b.bind(Builder::from_bits(terms.radius_squared(x, y)[0], terms.radius_squared(x, y)[1]));
+    const F64 rr_plus_sqr2_v = Builder::from_bits(terms.tangential_sums(x, y)[0], terms.tangential_sums(x, y)[1]);
+    const F64 rr_plus_sqr2_h = Builder::from_bits(terms.tangential_sums(x, y)[2], terms.tangential_sums(x, y)[3]);
     const F64 k0 = plane(0), k1 = plane(1), k2 = plane(2), k3 = plane(3);
     const F64 kt0 = plane(4), kt1 = plane(5), kt0x2 = plane(6), kt1x2 = plane(7);
     const F64 center_h = global(0), center_v = global(1), radius = global(2), scale_v_inv = global(3);
     const F64 ratio = b.add(k0, b.mul(rr, b.add(k1, b.mul(rr, b.add(k2, b.mul(rr, k3))))));
     // EvaluateTangential(plane, rr, diffNormScaled, diffNormSqr).
-    const F64 tan_v = b.add(b.mul(kt0, b.add(rr, sqr2_v)), b.mul(b.mul(kt1x2, norm_h), scaled_v));
-    const F64 tan_h = b.add(b.mul(kt1, b.add(rr, sqr2_h)), b.mul(b.mul(kt0x2, norm_h), scaled_v));
+    const F64 tan_v = b.add(b.mul(kt0, rr_plus_sqr2_v), b.mul(b.mul(kt1x2, norm_h), scaled_v));
+    const F64 tan_h = b.add(b.mul(kt1, rr_plus_sqr2_h), b.mul(b.mul(kt0x2, norm_h), scaled_v));
     const F64 radial_h = b.mul(diff_h, ratio);
     const F64 radial_v = b.mul(diff_v, ratio);
     const F64 tangential_h = b.add(diff_h, b.mul(radius, tan_h));
@@ -434,10 +474,11 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     return ceyx_f32::f32_to_u16_by_thresholds(pinned, in.thresholds);
 }
 
+// `terms` must already be defined (define_exact_warp_shared_terms).
 inline Halide::Expr build_exact_warp_expr(Halide::Var x, Halide::Var y, Halide::Var c,
-                                          const ExactWarpBindings& in) {
+                                          const ExactWarpBindings& in, const ExactWarpSharedTerms& terms) {
     ceyx_f64::Builder b;
-    const ExactWarpTap tap = exact_rectilinear_tap(b, x, y, c, in);
+    const ExactWarpTap tap = exact_rectilinear_tap(b, x, y, c, in, terms);
     return b.wrap(exact_warp_resample(b, x, y, c, in, tap));
 }
 
