@@ -17,7 +17,6 @@ public:
     Input<Buffer<uint32_t>> row_terms{"row_terms", 2};  // word, buffer row
     Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
     Input<Buffer<uint32_t>> weights{"weights", 1};
-    Input<Buffer<uint32_t>> u16_to_f32{"u16_to_f32", 1};
     Input<Buffer<uint32_t>> f32_to_u16_threshold{"f32_to_u16_threshold", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
     Input<int32_t> tile_width{"tile_width"};
@@ -84,7 +83,6 @@ public:
         in.row = [&](int word, Expr row) { return row_terms(word, row); };
         in.col = [&](int word, Expr column) { return col_terms(word, column); };
         in.weight = [&](Expr index) { return weights(index); };
-        in.to_float = [&](Expr sample) { return u16_to_f32(sample); };
         in.thresholds = thresholds;
         in.tile_bounds = [&](int kind, Expr tx, Expr ty) { return tile_bounds(kind, tx, ty); };
         in.tiles_x = tile_bounds.dim(1).extent();
