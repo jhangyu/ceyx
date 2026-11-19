@@ -312,7 +312,6 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(Halide::Expr index)> weight;                  // float bits
     Halide::Func thresholds;                                                 // f32_to_u16_by_thresholds
     std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
-    Halide::Expr tiles_x, tiles_y, tile_width, tile_height;
     Halide::Expr mode;
     Halide::Expr origin_x, origin_y;  // SDK bounds.l / bounds.t of the image
     // The uint16 sample at buffer coordinates; the caller clamps to the image
@@ -331,10 +330,12 @@ struct ExactWarpBindings {
 struct ExactWarpSharedTerms {
     Halide::Func radius_squared{"exact_warp_radius_squared"};    // rr
     Halide::Func tangential_sums{"exact_warp_tangential_sums"};  // rr + 2 dvdv, rr + 2 dhdh
+    Halide::Func clip_window{"exact_warp_clip_window"};          // h_min, h_max, v_min, v_max
 };
 
 inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
                                            const ExactWarpBindings& in) {
+    namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
     using F64 = Builder::F64;
     auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
@@ -355,6 +356,13 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
         const F64 sum_h = b.add(rr, sqr2_h);
         terms.tangential_sums(x, y) =
             Halide::Tuple(b.wrap(sum_v.hi), b.wrap(sum_v.lo), b.wrap(sum_h.hi), b.wrap(sum_h.lo));
+    }
+    {
+        // The SDK clip tile of this pixel: its index per column and row is a host word.
+        Halide::Expr tile_x = Halide::cast<int32_t>(in.col(ew::kColTileWord, x));
+        Halide::Expr tile_y = Halide::cast<int32_t>(in.row(ew::kRowTileWord, y));
+        terms.clip_window(x, y) = Halide::Tuple(in.tile_bounds(0, tile_x, tile_y), in.tile_bounds(1, tile_x, tile_y),
+                                                in.tile_bounds(2, tile_x, tile_y), in.tile_bounds(3, tile_x, tile_y));
     }
 }
 
@@ -431,17 +439,15 @@ constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
 // uint16 store.
 inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
                                         Halide::Var c, const ExactWarpBindings& in,
-                                        const ExactWarpTap& tap) {
+                                        const ExactWarpTap& tap, const ExactWarpSharedTerms& terms) {
     using Halide::Expr;
     namespace ew = ceyx_exact_warp;
     auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
     Expr base_x = tap.base_x, fract_x = tap.fract_x, base_y = tap.base_y, fract_y = tap.fract_y;
 
     // Clip to the clip window of the SDK tile holding this output pixel.
-    Expr tile_x = Halide::clamp(x / Halide::max(in.tile_width, 1), 0, in.tiles_x - 1);
-    Expr tile_y = Halide::clamp(y / Halide::max(in.tile_height, 1), 0, in.tiles_y - 1);
-    Expr h_min = in.tile_bounds(0, tile_x, tile_y), h_max = in.tile_bounds(1, tile_x, tile_y);
-    Expr v_min = in.tile_bounds(2, tile_x, tile_y), v_max = in.tile_bounds(3, tile_x, tile_y);
+    Expr h_min = terms.clip_window(x, y)[0], h_max = terms.clip_window(x, y)[1];
+    Expr v_min = terms.clip_window(x, y)[2], v_max = terms.clip_window(x, y)[3];
     Expr clipped_x = base_x < h_min || base_x > h_max;
     Expr clipped_y = base_y < v_min || base_y > v_max;
     base_x = b.ops.bind_any(Halide::clamp(base_x, h_min, h_max));
@@ -485,7 +491,7 @@ inline Halide::Expr build_exact_warp_expr(Halide::Var x, Halide::Var y, Halide::
                                           const ExactWarpBindings& in, const ExactWarpSharedTerms& terms) {
     ceyx_f64::Builder b;
     const ExactWarpTap tap = exact_rectilinear_tap(b, x, y, c, in, terms);
-    return b.wrap(exact_warp_resample(b, x, y, c, in, tap));
+    return b.wrap(exact_warp_resample(b, x, y, c, in, tap, terms));
 }
 
 // The ONE box-filter downscale of the Stage-4 source, shared by every scaled

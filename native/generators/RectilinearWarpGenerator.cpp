@@ -20,8 +20,6 @@ public:
     Input<Buffer<uint32_t>> weights{"weights", 1};
     Input<Buffer<uint32_t>> f32_to_u16_threshold{"f32_to_u16_threshold", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
-    Input<int32_t> tile_width{"tile_width"};
-    Input<int32_t> tile_height{"tile_height"};
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
     Func src_clamped{"src_clamped"};
@@ -56,11 +54,12 @@ public:
         in.col = [&](int word, Expr column) { return col_terms(word, column); };
         in.weight = [&](Expr index) { return weights(index); };
         in.thresholds = thresholds;
-        in.tile_bounds = [&](int kind, Expr tx, Expr ty) { return tile_bounds(kind, tx, ty); };
-        in.tiles_x = tile_bounds.dim(1).extent();
-        in.tiles_y = tile_bounds.dim(2).extent();
-        in.tile_width = tile_width;
-        in.tile_height = tile_height;
+        // The host already clamps the tile indices into the grid; the clamp here only
+        // gives Halide the bound of tile_bounds dims 1 and 2.
+        in.tile_bounds = [&](int kind, Expr tx, Expr ty) {
+            return tile_bounds(kind, clamp(tx, 0, tile_bounds.dim(1).extent() - 1),
+                               clamp(ty, 0, tile_bounds.dim(2).extent() - 1));
+        };
         in.mode = warp_mode;
         in.origin_x = origin_x;
         in.origin_y = origin_y;
@@ -82,6 +81,7 @@ public:
             // Once per pixel for all three channels, in the thread's registers.
             shared_terms.radius_squared.compute_at(dst, xi);
             shared_terms.tangential_sums.compute_at(dst, xi);
+            shared_terms.clip_window.compute_at(dst, xi);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)

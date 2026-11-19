@@ -43,11 +43,16 @@ constexpr int kGlobalWords = 2 * kGlobalDoubles;
 constexpr int kGlobalWordOffset = kChannels * kPlaneWords;
 constexpr int kParamWords = kGlobalWordOffset + kGlobalWords;
 // Per destination row: diff.v, diffNorm.v, diffNormScaled.v, diffNormSqr.v,
-// 2 * diffNormSqr.v (real64).
+// 2 * diffNormSqr.v (real64), then the SDK clip tile row index (one int32 word).
 constexpr int kRowDoubles = 5;
+constexpr int kRowTileWord = 2 * kRowDoubles;
+constexpr int kRowWords = kRowTileWord + 1;
 // Per destination column: diff.h, diffNorm.h (= diffNormScaled.h),
-// diffNormSqr.h, 2 * diffNormSqr.h (real64).
+// diffNormSqr.h, 2 * diffNormSqr.h (real64), then the SDK clip tile column index
+// (one int32 word).
 constexpr int kColDoubles = 4;
+constexpr int kColTileWord = 2 * kColDoubles;
+constexpr int kColWords = kColTileWord + 1;
 // SDK dng_filter_warp::GetSrcPixelPosition branches.
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
