@@ -360,7 +360,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     in->param_words[ew::kFastAllowedWord] = position_bound.fast_path_allowed ? 1u : 0u;
     // floor (32 * sPos) of sPos = center (diff = 0) when ProcessArea's bin is
     // (sInt << 5) | sFct, i.e. sPos >= 0; 32 * center is exact.
-    constexpr real64 kCenterBinLimit = 1048576.0;  // df32_fast_position.h kMaxPosition
+    constexpr real64 kCenterBinLimit = 1048576.0;  // 2^20: 32 * sPos stays an exact int32
     for (int axis = 0; axis < 2; ++axis) {
         const real64 center = axis == 0 ? g.center_h : g.center_v;
         const int32_t bin =

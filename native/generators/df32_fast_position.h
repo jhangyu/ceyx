@@ -111,15 +111,15 @@ public:
     // low >= 32 B + 2^-22 and high <= 1 - 32 B - 2^-22, so part in [low, high]
     // puts 32 s_SDK in the open bin (floor (t) + g, floor (t) + g + 1).
     // s.hi >= 0 and a bin >= 0 keep s_SDK > 0 (the bin is then the SDK's
-    // (sInt << 5) | sFct); s.hi < 2^20 keeps the bin an exact int32. NaN and
-    // infinity fail a comparison.
+    // (sInt << 5) | sFct); s.hi < 2^19 keeps f, g and f + g exact binary32
+    // integers (below 2^24). NaN and infinity fail a comparison.
     I bin(DW s, F low, F high) {
         const F t = ops.mul(ops.k(32.0f), s.hi);
         const F f = ops.floor(t);
         const F frac = ops.add(ops.sub(t, f), ops.mul(ops.k(32.0f), s.lo));
         const F g = ops.floor(frac);
         const F part = ops.sub(frac, g);
-        const F bin = ops.add(f, g);  // exact: integers below 2^25
+        const F bin = ops.add(f, g);  // exact: integers below 2^24 (s.hi < 2^19)
         const B accept = ops.le(ops.k(0.0f), s.hi) && ops.lt(s.hi, ops.k(kMaxPosition)) &&
                          ops.le(low, part) && ops.le(part, high) && ops.le(ops.k(0.0f), bin);
         return ops.sel_i(accept, ops.to_i32(ops.sel(accept, bin, ops.k(0.0f))), ops.ki(-1));
@@ -135,7 +135,7 @@ public:
         return ops.sel_i(ops.eq(diff.hi, ops.k(0.0f)), center_bin, general);
     }
 
-    static constexpr float kMaxPosition = 1048576.0f;  // 2^20
+    static constexpr float kMaxPosition = 524288.0f;  // 2^19
     // (bits (2^-100) = 0x0D800000) - 1: a word fails when
     // (bits & 0x7fffffff) - 1 < this, i.e. 0 < |w| < 2^-100.
     static constexpr uint32_t kSmallWordKey = 0x0D7FFFFFu;
