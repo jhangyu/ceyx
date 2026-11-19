@@ -263,7 +263,6 @@ struct ExactWarpInputs {
     Buffer<uint32_t> row_buf;
     Buffer<uint32_t> col_buf;
     Buffer<uint32_t> weights_buf;
-    Buffer<uint32_t> u16_to_f32_buf;
     Buffer<uint32_t> thresholds_buf;
 };
 
@@ -322,9 +321,8 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     in->col_buf = Buffer<uint32_t>(in->col_words.data(), 2 * ew::kColDoubles, width);
     // The kernels only read these; Halide's Buffer wants a mutable pointer.
     in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kWeightCount);
-    in->u16_to_f32_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.u16_to_f32), 65536);
     in->thresholds_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.f32_to_u16_threshold), 65536);
-    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf, &in->u16_to_f32_buf,
+    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf,
                                 &in->thresholds_buf}) {
         b->set_host_dirty();
     }
@@ -337,7 +335,7 @@ void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs
     for (halide_buffer_t* b : {in.tile_bounds_buf.raw_buffer(), in.param_buf.raw_buffer(),
                                in.row_buf.raw_buffer(),
                                in.col_buf.raw_buffer(), in.weights_buf.raw_buffer(),
-                               in.u16_to_f32_buf.raw_buffer(), in.thresholds_buf.raw_buffer()}) {
+                               in.thresholds_buf.raw_buffer()}) {
         request.fixed.push_back(b);
     }
 }
@@ -540,7 +538,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
             return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                      /*origin_x=*/0, /*origin_y=*/0,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                     in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
+                                     in.weights_buf.raw_buffer(),
                                      in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
                                      static_cast<int32_t>(grid.tile_width),
                                      static_cast<int32_t>(grid.tile_height),
@@ -612,7 +610,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
         return rectilinear_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                 source.bounds.l, source.bounds.t,
                                 in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
+                                in.weights_buf.raw_buffer(),
                                 in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
                                 static_cast<int32_t>(grid.tile_width),
                                 static_cast<int32_t>(grid.tile_height),

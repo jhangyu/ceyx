@@ -310,7 +310,6 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(int word, Halide::Expr y)> row;               // uint32, buffer row y
     std::function<Halide::Expr(int word, Halide::Expr x)> col;               // uint32, buffer column x
     std::function<Halide::Expr(Halide::Expr index)> weight;                  // float bits
-    std::function<Halide::Expr(Halide::Expr sample)> to_float;               // uint16 -> float bits
     Halide::Func thresholds;                                                 // f32_to_u16_by_thresholds
     std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
     Halide::Expr tiles_x, tiles_y, tile_width, tile_height;
@@ -425,6 +424,9 @@ inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, H
     return tap;
 }
 
+// The SDK's 1.0f / 65535 as float bits.
+constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
+
 // ProcessArea from the first tap on: clip, 4 x 4 real32 resample, Pin_real32,
 // uint16 store.
 inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
@@ -464,7 +466,10 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
         for (int j = 0; j < ew::kTaps; ++j) {
-            Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.to_float(in.sample(base_x + j, base_y + i, c))));
+            // SDK RefCopyArea16_R32: scale * (real32) s, one rounded f32 multiply.
+            Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
+                                                      Halide::reinterpret(Halide::Float(32), u32(kSdkInverseFullScale16Bits)));
+            Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
             Expr w = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.weight(weight_base + (i * ew::kTaps + j))));
             Expr product = Halide::strict_float(w * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
