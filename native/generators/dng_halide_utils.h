@@ -38,6 +38,8 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -435,6 +437,37 @@ inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, H
 // The SDK's 1.0f / 65535 as float bits.
 constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
 
+// A scalar load `buffer(index)` through a Func wrapping an input buffer (the
+// generator's `<buffer>_im`), widened to `lanes` adjacent words
+// buffer(index .. index + lanes - 1) as one vector load. The buffer must have
+// stride 1 and min 0 so the flattened index stays a dense ramp, and index must
+// be a provable multiple of `lanes` for the SPIR-V and MSL back ends to emit
+// one wide access.
+inline Halide::Expr load_dense_lanes(const Halide::Expr& scalar_load, int lanes) {
+    namespace Internal = Halide::Internal;
+    const auto* wrapper_call = scalar_load.as<Internal::Call>();
+    const Internal::Call* image_call = nullptr;
+    Halide::Expr image_index;
+    if (wrapper_call && wrapper_call->call_type == Internal::Call::Halide && wrapper_call->args.size() == 1) {
+        const Internal::Function wrapper(wrapper_call->func);
+        image_call = wrapper.values()[0].as<Internal::Call>();
+        if (image_call && image_call->args.size() == 1) {
+            image_index = Internal::substitute(wrapper.args()[0], wrapper_call->args[0], image_call->args[0]);
+        }
+    }
+    if (!image_call || image_call->call_type != Internal::Call::Image || !image_index.defined()) {
+        std::ostringstream message;
+        message << "load_dense_lanes needs a one-dimensional input-buffer wrapper load, got " << scalar_load;
+        throw std::logic_error(message.str());
+    }
+    // Call::make rejects a vector argument, so the vector load is built as the
+    // IR Load StorageFlattening would produce. The index is a word offset into
+    // the buffer (min 0, stride 1 are declared by the generators).
+    return Internal::Load::make(image_call->type.with_lanes(lanes), image_call->name,
+                                Internal::Ramp::make(image_index, 1, lanes), image_call->image, image_call->param,
+                                Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0));
+}
+
 // ProcessArea from the first tap on: clip, 4 x 4 real32 resample, Pin_real32,
 // uint16 store.
 inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
@@ -459,9 +492,11 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // rounds up to 1.0) reads the next phase like the SDK; the clamp only
     // guards the last entry, where the SDK reads past its table.
     // ponytail: that one unreachable-in-practice case is not reproduced.
-    Expr weight_base = b.ops.bind_any(Halide::clamp(
-        (fract_y * ew::kSubsamples + fract_x) * ew::kWeightsPerPhase, 0,
-        ew::kWeightCount - ew::kWeightsPerPhase));
+    // The clamp is applied to the phase index, so the base stays a visible
+    // multiple of 16 and Halide can prove the vector loads below aligned.
+    Expr weight_base = b.ops.bind_any(Halide::clamp(fract_y * ew::kSubsamples + fract_x, 0,
+                                                    ew::kSubsamples * ew::kSubsamples - 1) *
+                                      ew::kWeightsPerPhase);
 
     // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
     // starting from the first product differs only in the sign of a zero
@@ -471,12 +506,14 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
+        // One dense 128-bit load per tap row (the 4 weights are adjacent words).
+        Expr weight_row = b.ops.bind_any(load_dense_lanes(in.weight(weight_base + i * ew::kTaps), ew::kTaps));
         for (int j = 0; j < ew::kTaps; ++j) {
             // SDK RefCopyArea16_R32: scale * (real32) s, one rounded f32 multiply.
             Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
                                                       Halide::reinterpret(Halide::Float(32), u32(kSdkInverseFullScale16Bits)));
             Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
-            Expr w = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.weight(weight_base + (i * ew::kTaps + j))));
+            Expr w = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(weight_row, j)));
             Expr product = Halide::strict_float(w * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
         }
