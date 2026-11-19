@@ -18,6 +18,7 @@
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_warp_position_bound.h"
 #include "dng_warp_sdk_geometry.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
@@ -187,6 +188,31 @@ void putDouble(real64 value, uint32_t* words) {
     words[1] = static_cast<uint32_t>(bits);
 }
 
+// A real64 as a canonical double-f32 (dng_warp_position_bound.h): h = (real32) d,
+// l = (real32) (d - h), then hi = h + l, lo = l - (hi - h) (Fast2Sum), as float bits.
+void putDoubleWord(real64 value, uint32_t* words) {
+    const float h = static_cast<float>(value);
+    const float l = static_cast<float>(value - static_cast<real64>(h));
+    const float hi = h + l;
+    const float lo = l - (hi - h);
+    std::memcpy(&words[0], &hi, sizeof(hi));
+    std::memcpy(&words[1], &lo, sizeof(lo));
+}
+
+void putFloat(float value, uint32_t* word) {
+    std::memcpy(word, &value, sizeof(value));
+}
+
+float roundUpToFloat(real64 value) {
+    const float f = static_cast<float>(value);
+    return static_cast<real64>(f) < value ? std::nextafter(f, INFINITY) : f;
+}
+
+float roundDownToFloat(real64 value) {
+    const float f = static_cast<float>(value);
+    return static_cast<real64>(f) > value ? std::nextafter(f, -INFINITY) : f;
+}
+
 // The SDK's bicubic dng_resample_weights_2d (dng_filter_warp::Initialize),
 // built by the SDK itself, as float bits in kernel order. Never changes.
 const std::vector<uint32_t>& sdkBicubicWeights() {
@@ -236,6 +262,29 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     auto in = std::make_shared<ExactWarpInputs>();
     const SdkWarpGeometry g = buildSdkWarpGeometry(bounds, params);
     in->grid = buildTileClippingGrid(g, params.planes == 1 ? 1 : ew::kChannels);
+    // The kernel's packed taps (kPackedWholeLimit) need the bounds and every
+    // clip window, in image coordinates, within +-kPackedImageLimit.
+    const auto outside_packed_range = [](int64_t v) {
+        return v < -static_cast<int64_t>(ew::kPackedImageLimit) || v > ew::kPackedImageLimit;
+    };
+    for (int64_t v : {int64_t{bounds.l}, int64_t{bounds.r}, int64_t{bounds.t}, int64_t{bounds.b}}) {
+        if (outside_packed_range(v)) {
+            std::fprintf(stderr, "[Warp] exact warp bound %lld is outside +-%d (bounds t=%d l=%d b=%d r=%d)\n",
+                         static_cast<long long>(v), ew::kPackedImageLimit, bounds.t, bounds.l, bounds.b,
+                         bounds.r);
+            return nullptr;
+        }
+    }
+    for (size_t i = 0; i < in->grid.bounds.size(); ++i) {
+        // Entries 0, 1 are columns (offset l), 2, 3 rows (offset t).
+        const int64_t origin = (i % 4) < 2 ? bounds.l : bounds.t;
+        const int64_t v = static_cast<int64_t>(in->grid.bounds[i]) + origin;
+        if (outside_packed_range(v)) {
+            std::fprintf(stderr, "[Warp] exact warp clip window bound %lld (entry %zu) is outside +-%d\n",
+                         static_cast<long long>(v), i, ew::kPackedImageLimit);
+            return nullptr;
+        }
+    }
     in->mode = g.tan_nop ? ew::kModeRadial : g.rad_nop ? ew::kModeTangential : ew::kModeBoth;
     for (int c = 0; c < ew::kChannels; ++c) {
         const real64 values[ew::kPlaneDoubles] = {g.rad[c][0], g.rad[c][1], g.rad[c][2], g.rad[c][3],
@@ -250,6 +299,50 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     for (int i = 0; i < ew::kGlobalDoubles; ++i) {
         putDouble(globals[i], in->param_words + ew::kGlobalWordOffset + 2 * i);
     }
+    // The double-f32 fast path: its inputs, then the in-bin fraction
+    // thresholds of the proved bound B (df32_fast_position.h bin()):
+    // low >= 32 B + 2^-22, high <= 1 - 32 B - 2^-22.
+    for (int c = 0; c < ew::kChannels; ++c) {
+        for (int i = 0; i < 4; ++i) {
+            putDoubleWord(g.rad[c][i], in->param_words + ew::kFastWordOffset + c * ew::kFastPlaneWords + 2 * i);
+        }
+    }
+    putDoubleWord(g.center_h, in->param_words + ew::kFastCenterWord);
+    putDoubleWord(g.center_v, in->param_words + ew::kFastCenterWord + 2);
+    const WarpPositionBound position_bound = computeWarpPositionBound(params, bounds);
+    const real64 bin_margin = 32.0 * static_cast<real64>(position_bound.bound_in_pixels) + std::ldexp(1.0, -22);
+    putFloat(roundUpToFloat(bin_margin), in->param_words + ew::kFastLowWord);
+    putFloat(roundDownToFloat(1.0 - bin_margin), in->param_words + ew::kFastHighWord);
+    in->param_words[ew::kFastAllowedWord] = position_bound.fast_path_allowed ? 1u : 0u;
+    // floor (32 * sPos) of sPos = center (diff = 0) when ProcessArea's bin is
+    // (sInt << 5) | sFct, i.e. sPos >= 0; 32 * center is exact.
+    constexpr real64 kCenterBinLimit = 1048576.0;  // 2^20: 32 * sPos stays an exact int32
+    for (int axis = 0; axis < 2; ++axis) {
+        const real64 center = axis == 0 ? g.center_h : g.center_v;
+        const int32_t bin =
+            center >= 0.0 && center < kCenterBinLimit ? static_cast<int32_t>(std::floor(32.0 * center)) : -1;
+        std::memcpy(&in->param_words[ew::kFastCenterBinWord + axis], &bin, sizeof(bin));
+    }
+    // Identity planes, radial coefficients (1, 0, 0, 0): for any finite
+    // rr in [0, 1] the SDK's ratio is 1 + rr * (0 + rr * (0 + rr * 0)) = 1
+    // exactly (every product with 0 is +0, 0 + 0 = 0, 1 + 0 = 1), so
+    // dSrc = diff * 1 = diff and sPos = center + diff, one real64 add that
+    // depends on the row (v) or column (h) only. identityBin repeats that add
+    // and ProcessArea's decomposition here; the kernel uses it only in the
+    // radial kernel (fIsTanNOP on every plane).
+    for (int c = 0; c < ew::kChannels; ++c) {
+        const bool identity = g.rad[c][0] == 1.0 && g.rad[c][1] == 0.0 && g.rad[c][2] == 0.0 && g.rad[c][3] == 0.0;
+        in->param_words[ew::kFastIdentityWord + c] = identity ? 1u : 0u;
+    }
+    const auto identityBin = [&](real64 center, real64 diff) {
+        const real64 position = center + diff;
+        if (!(position >= 0.0 && position < kCenterBinLimit)) {
+            return uint32_t{0xFFFFFFFFu};  // -1: the kernel falls back
+        }
+        const int32_t whole = static_cast<int32_t>(std::floor(position));
+        const int32_t fraction = static_cast<int32_t>((position - static_cast<real64>(whole)) * 32.0);
+        return static_cast<uint32_t>(whole * ew::kSubsamples + fraction);
+    };
 
     const int width = bounds.W();
     const int height = bounds.H();
@@ -262,6 +355,9 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
         }
         in->row_words[static_cast<size_t>(y) * ew::kRowWords + ew::kRowTileWord] =
             clipTileIndex(y, in->grid.tile_height, in->grid.tiles_y);
+        putDoubleWord(t.diff, in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + ew::kRowFastWord);
+        putDoubleWord(t.sqr, in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + ew::kRowFastWord + 2);
+        in->row_words[static_cast<size_t>(y) * ew::kRowWords + ew::kRowIdentityBinWord] = identityBin(g.center_v, t.diff);
     }
     in->col_words.resize(static_cast<size_t>(width) * ew::kColWords);
     for (int x = 0; x < width; ++x) {
@@ -272,6 +368,9 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
         }
         in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColTileWord] =
             clipTileIndex(x, in->grid.tile_width, in->grid.tiles_x);
+        putDoubleWord(t.diff, in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + ew::kColFastWord);
+        putDoubleWord(t.sqr, in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + ew::kColFastWord + 2);
+        in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColIdentityBinWord] = identityBin(g.center_h, t.diff);
     }
 
     const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();
@@ -459,6 +558,9 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
     } else {
         // The demosaiced Stage3 the SDK would warp has bounds (0, 0, height, width).
         handle->warp_inputs = buildExactWarpInputs(dng_rect(height, width), *warp);
+        if (handle->warp_inputs == nullptr) {
+            return nullptr;
+        }
         ExactWarpInputs& in = *handle->warp_inputs;
         const TileClippingGrid& grid = in.grid;
         // The whole frame for an unsegmented dispatch, so it is today's kernel
@@ -543,6 +645,9 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     }
 
     std::shared_ptr<ExactWarpInputs> inputs = buildExactWarpInputs(source.bounds, params);
+    if (inputs == nullptr) {
+        return false;
+    }
     chain.hold(inputs);
     ExactWarpInputs& in = *inputs;
     const TileClippingGrid& grid = in.grid;

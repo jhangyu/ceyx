@@ -64,7 +64,7 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
-        define_exact_warp_shared_terms(shared_terms, x, y, in);
+        define_exact_warp_shared_terms(shared_terms, x, y, c, in);
         dst(x, y, c) = build_exact_warp_expr(x, y, c, in, shared_terms);
     }
 
@@ -82,6 +82,9 @@ public:
             shared_terms.radius_squared.compute_at(dst, xi);
             shared_terms.tangential_sums.compute_at(dst, xi);
             shared_terms.clip_window.compute_at(dst, xi);
+            // The packed first taps: fast path, then the real64 branch.
+            shared_terms.tap.compute_at(dst, xi).unroll(c);
+            shared_terms.tap.update().unroll(c);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)
@@ -89,6 +92,7 @@ public:
                .split(y, yo, yi, 32)
                .parallel(yo)
                .vectorize(x, 4);
+            shared_terms.tap.compute_at(dst, yi);
         }
         // Loop partitioning would search the exact-arithmetic expression for
         // boundary conditions; it finds none worth splitting and does not
