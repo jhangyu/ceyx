@@ -56,7 +56,12 @@ public:
         in.weight = [&](Expr index) { return weights(index); };
         in.to_float = [&](Expr sample) { return u16_to_f32(sample); };
         in.thresholds = thresholds;
-        in.tile_bounds = [&](int kind, Expr tx, Expr ty) { return tile_bounds(kind, tx, ty); };
+        // The host already clamps the tile indices into the grid; the clamp here only
+        // gives Halide the bound of tile_bounds dims 1 and 2.
+        in.tile_bounds = [&](int kind, Expr tx, Expr ty) {
+            return tile_bounds(kind, clamp(tx, 0, tile_bounds.dim(1).extent() - 1),
+                               clamp(ty, 0, tile_bounds.dim(2).extent() - 1));
+        };
         in.mode = warp_mode;
         in.origin_x = origin_x;
         in.origin_y = origin_y;
