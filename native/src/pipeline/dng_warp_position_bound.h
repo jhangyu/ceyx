@@ -21,7 +21,8 @@ class dng_rect;
 //  - Min_real64 (rr, 1.0) gives (1, 0) exactly when hi + lo >= 1, else rr.
 // For every pixel and plane the real value hi + lo of the resulting source
 // position differs from the SDK's real64 sPos by less than bound_in_pixels on
-// each axis. The SDK bin floor (32 * sPos) equals floor (32 * (hi + lo)) when
+// each axis, whether the device keeps f32 subnormals or flushes subnormal
+// operands and results to zero. The SDK bin floor (32 * sPos) equals floor (32 * (hi + lo)) when
 // the real interval [hi + lo - bound, hi + lo + bound] holds no multiple of
 // 1/32 and hi + lo - bound >= 0; the kernel's test of that condition must be
 // exact or conservative. Anything else takes the emulated real64 path.

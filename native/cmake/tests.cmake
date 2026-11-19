@@ -111,6 +111,7 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
     src/pipeline/dng_warp_position_bound.cpp
+    src/pipeline/dng_warp_sdk_geometry.cpp
     src/pipeline/dng_opcode_gpu.cpp
     src/pipeline/dng_opcode_gpu_lut.cpp
     src/pipeline/dng_opcode_gpu_rowcol.cpp
@@ -217,6 +218,7 @@ add_executable(test_sized_decode tests/test_sized_decode.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
     src/pipeline/dng_warp_position_bound.cpp
+    src/pipeline/dng_warp_sdk_geometry.cpp
     src/pipeline/dng_opcode_gpu.cpp
     src/pipeline/dng_opcode_gpu_lut.cpp
     src/pipeline/dng_opcode_gpu_rowcol.cpp

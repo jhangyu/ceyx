@@ -5,9 +5,7 @@
 #include <initializer_list>
 #include <utility>
 
-#include <dng_point.h>
-#include <dng_rect.h>
-#include <dng_utils.h>
+#include "dng_warp_sdk_geometry.h"
 
 // Implements the forward error analysis of BOUND_PROOF.md: every value of the
 // SDK operation sequence carries an upper bound on its magnitude over the
@@ -19,17 +17,22 @@ namespace {
 
 namespace ew = ceyx_exact_warp;
 
-// Relative error of one double-f32 operation (AccurateDWPlusDW <= 3u^2 + O(u^3),
-// DWTimesDW1 <= 7u^2, u = 2^-24), taken as 16u^2: proof Lemma 1.
+// Error of one double-f32 operation relative to its operand magnitudes
+// (|x| + |y| for an add, |x| |y| for a multiply), u = 2^-24: <= 4u^2 for
+// AccurateDWPlusDW and <= 9.2u^2 for DWTimesDW1 (proof Lemmas 5, 6), taken as
+// 16u^2.
 constexpr double kDoubleWordOperationRelativeError = 0x1p-44;
 // Relative error of splitting a real64 into hi + lo (<= u^2), taken as 2u^2:
 // proof Lemma 2.
 constexpr double kDoubleWordInputRelativeError = 0x1p-47;
 // Relative error of one round-to-nearest real64 operation.
 constexpr double kSdkOperationRelativeError = 0x1p-53;
-// Absolute allowance per operation for results in or near the subnormal
-// range, on both paths: proof Lemma 3.
-constexpr double kUnderflowAllowance = 0x1p-100;
+// Absolute error per double-f32 operation from subnormal results and operands,
+// flushed to zero or not, times (1 + |x| + |y|): proof Lemmas 3-6.
+constexpr double kDoubleWordSubnormalError = 0x1p-90;
+// The same for one real64 operation (gradual underflow, half the smallest
+// subnormal).
+constexpr double kSdkSubnormalError = 0x1p-1074;
 // Inputs must be zero or inside this magnitude range (proof precondition P2).
 constexpr double kMinimumInputMagnitude = 0x1p-60;
 constexpr double kMaximumInputMagnitude = 0x1p60;
@@ -55,22 +58,26 @@ public:
 
     BoundedValue add(const BoundedValue& x, const BoundedValue& y) {
         const double magnitude = x.magnitude + y.magnitude;
+        const double fast_operands = magnitude + x.fast_path_error + y.fast_path_error;
         return track({magnitude,
                       x.fast_path_error + y.fast_path_error +
-                          kDoubleWordOperationRelativeError *
-                              (magnitude + x.fast_path_error + y.fast_path_error) +
-                          kUnderflowAllowance,
+                          kDoubleWordOperationRelativeError * fast_operands +
+                          kDoubleWordSubnormalError * (1.0 + fast_operands),
                       x.sdk_error + y.sdk_error +
                           kSdkOperationRelativeError * (magnitude + x.sdk_error + y.sdk_error) +
-                          kUnderflowAllowance});
+                          kSdkSubnormalError});
     }
 
     BoundedValue multiply(const BoundedValue& x, const BoundedValue& y) {
         return track({x.magnitude * y.magnitude,
                       productError(x.magnitude, x.fast_path_error, y.magnitude, y.fast_path_error,
-                                   kDoubleWordOperationRelativeError),
+                                   kDoubleWordOperationRelativeError) +
+                          kDoubleWordSubnormalError *
+                              (1.0 + x.magnitude + x.fast_path_error + y.magnitude +
+                               y.fast_path_error),
                       productError(x.magnitude, x.sdk_error, y.magnitude, y.sdk_error,
-                                   kSdkOperationRelativeError)});
+                                   kSdkOperationRelativeError) +
+                          kSdkSubnormalError});
     }
 
     // Min_real64 (x, 1.0) of a non-negative x: 1-Lipschitz, done exactly.
@@ -84,8 +91,7 @@ private:
     static double productError(double x_magnitude, double x_error, double y_magnitude,
                                double y_error, double relative_error) {
         return x_magnitude * y_error + y_magnitude * x_error + x_error * y_error +
-               relative_error * (x_magnitude + x_error) * (y_magnitude + y_error) +
-               kUnderflowAllowance;
+               relative_error * (x_magnitude + x_error) * (y_magnitude + y_error);
     }
 
     BoundedValue track(const BoundedValue& value) {
@@ -125,63 +131,40 @@ InputRange rangeOf(std::initializer_list<double> values) {
 
 WarpPositionBound computeWarpPositionBound(const WarpRectilinearParams& params,
                                            const dng_rect& bounds) {
-    // The SDK's dng_filter_warp constructor state, as in dng_warp_halide.cpp
-    // buildSdkWarpGeometry.
-    const real64 pixel_scale_v = 1.0 / params.pixel_aspect_ratio64;
-    const real64 pixel_scale_v_inv = 1.0 / pixel_scale_v;
-    const real64 center_h = Lerp_real64(static_cast<real64>(bounds.l),
-                                        static_cast<real64>(bounds.r), params.center_h64);
-    const real64 center_v = Lerp_real64(static_cast<real64>(bounds.t),
-                                        static_cast<real64>(bounds.b), params.center_v64);
-    dng_rect square_bounds(bounds);
-    square_bounds.b = square_bounds.t +
-                      Round_int32(pixel_scale_v * static_cast<real64>(square_bounds.H()));
-    const dng_point_real64 square_center(
-        Lerp_real64(static_cast<real64>(square_bounds.t), static_cast<real64>(square_bounds.b),
-                    params.center_v64),
-        Lerp_real64(static_cast<real64>(square_bounds.l), static_cast<real64>(square_bounds.r),
-                    params.center_h64));
-    const real64 norm_radius = MaxDistancePointToRect(square_center, square_bounds);
-    const real64 inv_norm_radius = 1.0 / norm_radius;
+    const SdkWarpGeometry g = buildSdkWarpGeometry(bounds, params);
 
     // The per-row and per-column table values of buildExactWarpInputs.
     InputRange diff_v, norm_v, scaled_v, sqr_v, twice_sqr_v;
     for (int32 y = bounds.t; y < bounds.b; ++y) {
-        const real64 diff = static_cast<real64>(y) - center_v;
-        const real64 norm = diff * inv_norm_radius;
-        const real64 scaled = norm * pixel_scale_v;
-        const real64 sqr = scaled * scaled;
-        diff_v.include(diff);
-        norm_v.include(norm);
-        scaled_v.include(scaled);
-        sqr_v.include(sqr);
-        twice_sqr_v.include(2.0 * sqr);
+        const SdkWarpAxisTerms t = sdkWarpRowTerms(g, static_cast<real64>(y));
+        diff_v.include(t.diff);
+        norm_v.include(t.norm);
+        scaled_v.include(t.scaled);
+        sqr_v.include(t.sqr);
+        twice_sqr_v.include(2.0 * t.sqr);
     }
     InputRange diff_h, norm_h, sqr_h, twice_sqr_h;
     for (int32 x = bounds.l; x < bounds.r; ++x) {
-        const real64 diff = static_cast<real64>(x) - center_h;
-        const real64 norm = diff * inv_norm_radius;
-        const real64 sqr = norm * norm;
-        diff_h.include(diff);
-        norm_h.include(norm);
-        sqr_h.include(sqr);
-        twice_sqr_h.include(2.0 * sqr);
+        const SdkWarpAxisTerms t = sdkWarpColumnTerms(g, static_cast<real64>(x));
+        diff_h.include(t.diff);
+        norm_h.include(t.norm);
+        sqr_h.include(t.sqr);
+        twice_sqr_h.include(2.0 * t.sqr);
     }
 
     bool inputs_in_range = true;
-    for (const InputRange& range : {diff_v, norm_v, scaled_v, sqr_v, twice_sqr_v, diff_h, norm_h,
-                                    sqr_h, twice_sqr_h,
-                                    rangeOf({center_h, center_v, norm_radius, pixel_scale_v_inv})}) {
+    for (const InputRange& range :
+         {diff_v, norm_v, scaled_v, sqr_v, twice_sqr_v, diff_h, norm_h, sqr_h, twice_sqr_h,
+          rangeOf({g.center_h, g.center_v, g.norm_radius, g.pixel_scale_v_inv})}) {
         inputs_in_range = inputs_in_range && range.inside_precondition_range;
     }
 
     ErrorPropagation propagation;
     double bound = 0.0;
     for (int plane = 0; plane < ew::kChannels; ++plane) {
-        const int from = plane < static_cast<int>(params.planes) ? plane : 0;
-        const double* k = params.rad_params64[from];
-        const double kt0 = params.tan_params64[from][0];
-        const double kt1 = params.tan_params64[from][1];
+        const double* k = g.rad[plane];
+        const double kt0 = g.tan[plane][0];
+        const double kt1 = g.tan[plane][1];
         inputs_in_range = inputs_in_range &&
                           rangeOf({k[0], k[1], k[2], k[3], kt0, kt1, 2.0 * kt0, 2.0 * kt1})
                               .inside_precondition_range;
@@ -212,16 +195,16 @@ WarpPositionBound computeWarpPositionBound(const WarpRectilinearParams& params,
 
         BoundedValue displacement_h;
         BoundedValue displacement_v;
-        if (params.is_tan_nop_all) {
+        if (g.tan_nop) {
             const BoundedValue r = ratio();
             displacement_h = propagation.multiply(propagation.input(diff_h.largest), r);
             displacement_v = propagation.multiply(propagation.input(diff_v.largest), r);
         } else {
-            const BoundedValue radius = propagation.input(norm_radius);
-            const BoundedValue scale_v_inv = propagation.input(pixel_scale_v_inv);
+            const BoundedValue radius = propagation.input(g.norm_radius);
+            const BoundedValue scale_v_inv = propagation.input(g.pixel_scale_v_inv);
             const BoundedValue tan_v = tangential(kt0, twice_sqr_v, 2.0 * kt1);
             const BoundedValue tan_h = tangential(kt1, twice_sqr_h, 2.0 * kt0);
-            if (params.is_rad_nop_all) {
+            if (g.rad_nop) {
                 displacement_h = propagation.add(propagation.input(diff_h.largest),
                                                  propagation.multiply(radius, tan_h));
                 displacement_v = propagation.add(
@@ -239,7 +222,7 @@ WarpPositionBound computeWarpPositionBound(const WarpRectilinearParams& params,
             }
         }
         for (const auto& [center, displacement] :
-             {std::pair{center_h, displacement_h}, std::pair{center_v, displacement_v}}) {
+             {std::pair{g.center_h, displacement_h}, std::pair{g.center_v, displacement_v}}) {
             const BoundedValue position =
                 propagation.add(propagation.input(std::fabs(center)), displacement);
             bound = std::max(bound, position.fast_path_error + position.sdk_error);
