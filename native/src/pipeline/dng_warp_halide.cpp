@@ -267,6 +267,12 @@ struct ExactWarpInputs {
     Buffer<uint32_t> thresholds_buf;
 };
 
+// Index of the SDK clip tile holding output coordinate `coord` (clamped, so a
+// coordinate past the last tile uses it).
+int clipTileIndex(int64_t coord, int tile_extent, int tile_count) {
+    return static_cast<int>(std::clamp<int64_t>(coord / std::max(tile_extent, 1), 0, tile_count - 1));
+}
+
 // The kernel inputs for a warp of an image with SDK bounds `bounds`. The
 // per-row and per-column terms of GetSrcPixelPosition are computed here, by
 // the SDK's operations, so the kernel does only the per-pixel ones.
@@ -292,7 +298,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
 
     const int width = bounds.W();
     const int height = bounds.H();
-    in->row_words.resize(static_cast<size_t>(height) * 2 * ew::kRowDoubles);
+    in->row_words.resize(static_cast<size_t>(height) * ew::kRowWords);
     for (int y = 0; y < height; ++y) {
         const real64 diff = static_cast<real64>(bounds.t + y) - g.center_v;
         const real64 norm = diff * g.inv_norm_radius;
@@ -300,26 +306,30 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
         const real64 sqr = scaled * scaled;
         const real64 values[ew::kRowDoubles] = {diff, norm, scaled, sqr, 2.0 * sqr};
         for (int i = 0; i < ew::kRowDoubles; ++i) {
-            putDouble(values[i], in->row_words.data() + (static_cast<size_t>(y) * ew::kRowDoubles + i) * 2);
+            putDouble(values[i], in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + 2 * i);
         }
+        in->row_words[static_cast<size_t>(y) * ew::kRowWords + ew::kRowTileWord] =
+            clipTileIndex(y, in->grid.tile_height, in->grid.tiles_y);
     }
-    in->col_words.resize(static_cast<size_t>(width) * 2 * ew::kColDoubles);
+    in->col_words.resize(static_cast<size_t>(width) * ew::kColWords);
     for (int x = 0; x < width; ++x) {
         const real64 diff = static_cast<real64>(bounds.l + x) - g.center_h;
         const real64 norm = diff * g.inv_norm_radius;
         const real64 sqr = norm * norm;
         const real64 values[ew::kColDoubles] = {diff, norm, sqr, 2.0 * sqr};
         for (int i = 0; i < ew::kColDoubles; ++i) {
-            putDouble(values[i], in->col_words.data() + (static_cast<size_t>(x) * ew::kColDoubles + i) * 2);
+            putDouble(values[i], in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + 2 * i);
         }
+        in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColTileWord] =
+            clipTileIndex(x, in->grid.tile_width, in->grid.tiles_x);
     }
 
     const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();
     const std::vector<uint32_t>& weights = sdkBicubicWeights();
     in->tile_bounds_buf = Buffer<int32_t>(in->grid.bounds.data(), 4, in->grid.tiles_x, in->grid.tiles_y);
     in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
-    in->row_buf = Buffer<uint32_t>(in->row_words.data(), 2 * ew::kRowDoubles, height);
-    in->col_buf = Buffer<uint32_t>(in->col_words.data(), 2 * ew::kColDoubles, width);
+    in->row_buf = Buffer<uint32_t>(in->row_words.data(), ew::kRowWords, height);
+    in->col_buf = Buffer<uint32_t>(in->col_words.data(), ew::kColWords, width);
     // The kernels only read these; Halide's Buffer wants a mutable pointer.
     in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kWeightCount);
     in->u16_to_f32_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.u16_to_f32), 65536);
@@ -356,15 +366,10 @@ constexpr int kBicubicLastTap = ew::kTaps - 1;
 
 WarpTapRect warpTapRect(const TileClippingGrid& grid, const ceyx::GpuRect& tile,
                         int64_t width, int64_t height) {
-    const int64_t tile_w = std::max(grid.tile_width, 1);
-    const int64_t tile_h = std::max(grid.tile_height, 1);
-    const auto tile_index = [](int64_t coord, int64_t extent, int count) {
-        return static_cast<int>(std::clamp<int64_t>(coord / extent, 0, count - 1));
-    };
-    const int tx0 = tile_index(tile.x0, tile_w, grid.tiles_x);
-    const int tx1 = tile_index(tile.x1 - 1, tile_w, grid.tiles_x);
-    const int ty0 = tile_index(tile.y0, tile_h, grid.tiles_y);
-    const int ty1 = tile_index(tile.y1 - 1, tile_h, grid.tiles_y);
+    const int tx0 = clipTileIndex(tile.x0, grid.tile_width, grid.tiles_x);
+    const int tx1 = clipTileIndex(tile.x1 - 1, grid.tile_width, grid.tiles_x);
+    const int ty0 = clipTileIndex(tile.y0, grid.tile_height, grid.tiles_y);
+    const int ty1 = clipTileIndex(tile.y1 - 1, grid.tile_height, grid.tiles_y);
     int64_t x_lo = std::numeric_limits<int64_t>::max(), x_hi = std::numeric_limits<int64_t>::min();
     int64_t y_lo = x_lo, y_hi = x_hi;
     for (int ty = ty0; ty <= ty1; ++ty) {
@@ -542,8 +547,6 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
                                      in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
                                      in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
-                                     static_cast<int32_t>(grid.tile_width),
-                                     static_cast<int32_t>(grid.tile_height),
                                      normalizeCfaPhase(red_x),
                                      normalizeCfaPhase(red_y),
                                      width, height,
@@ -614,8 +617,6 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
                                 in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
                                 in.weights_buf.raw_buffer(), in.u16_to_f32_buf.raw_buffer(),
                                 in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
-                                static_cast<int32_t>(grid.tile_width),
-                                static_cast<int32_t>(grid.tile_height),
                                 crops[0]);
     });
     if (rc != 0) {

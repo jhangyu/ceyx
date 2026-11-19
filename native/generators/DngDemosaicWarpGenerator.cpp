@@ -20,8 +20,6 @@ public:
     Input<Buffer<uint32_t>> u16_to_f32{"u16_to_f32", 1};
     Input<Buffer<uint32_t>> f32_to_u16_threshold{"f32_to_u16_threshold", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
-    Input<int32_t> tile_width{"tile_width"};
-    Input<int32_t> tile_height{"tile_height"};
     // CFA phase: parity of the red site's column / row (see
     // dng_halide_utils.h::build_demosaic_expr). Runtime inputs because the
     // AOT kernel is compiled once but CFAPattern varies per DNG file.
@@ -87,10 +85,6 @@ public:
         in.to_float = [&](Expr sample) { return u16_to_f32(sample); };
         in.thresholds = thresholds;
         in.tile_bounds = [&](int kind, Expr tx, Expr ty) { return tile_bounds(kind, tx, ty); };
-        in.tiles_x = tile_bounds.dim(1).extent();
-        in.tiles_y = tile_bounds.dim(2).extent();
-        in.tile_width = tile_width;
-        in.tile_height = tile_height;
         in.mode = warp_mode;
         in.origin_x = origin_x;
         in.origin_y = origin_y;
@@ -127,6 +121,7 @@ public:
             // Once per pixel for all three channels, in the thread's registers.
             shared_terms.radius_squared.compute_at(dst, xi);
             shared_terms.tangential_sums.compute_at(dst, xi);
+            shared_terms.clip_window.compute_at(dst, xi);
         } else {
             demosaic.compute_root()
                     .bound(c, 0, 3)
