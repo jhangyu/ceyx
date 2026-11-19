@@ -79,6 +79,8 @@ file(GLOB DNG_OPCODE_GPU_HOST_SOURCES CONFIGURE_DEPENDS
     "${SRC_DIR}/pipeline/dng_opcode_gpu*.cpp")
 set_source_files_properties(${DNG_OPCODE_GPU_HOST_SOURCES}
     "${SRC_DIR}/pipeline/dng_warp_halide.cpp"
+    "${SRC_DIR}/pipeline/dng_warp_position_bound.cpp"
+    "${SRC_DIR}/pipeline/dng_warp_sdk_geometry.cpp"
     PROPERTIES COMPILE_OPTIONS "${DNG_SDK_FP_CONTRACT_OFF}")
 target_include_directories(dng_sdk PUBLIC ${DNG_SDK_DIR} ${INC_DIR})
 target_include_directories(dng_sdk PRIVATE ${THIRD_PARTY_DIR}/fdlibm)

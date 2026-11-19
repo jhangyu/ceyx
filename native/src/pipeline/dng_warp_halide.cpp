@@ -18,6 +18,7 @@
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_warp_sdk_geometry.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
 #include "rectilinear_warp.h"
@@ -48,65 +49,20 @@ inline int normalizeCfaPhase(int v) {
     return (v == 1) ? 1 : 0;
 }
 
-// The state of the SDK's dng_filter_warp after its constructor
-// (SDK dng_lens_correction.cpp dng_filter_warp::dng_filter_warp) for a
-// 3-plane image with SDK bounds `bounds`.
-struct SdkWarpGeometry {
-    dng_rect bounds;
-    real64 center_h = 0.0;
-    real64 center_v = 0.0;
-    real64 norm_radius = 1.0;
-    real64 inv_norm_radius = 1.0;
-    real64 pixel_scale_v = 1.0;
-    real64 pixel_scale_v_inv = 1.0;
-    bool rad_nop = false;
-    bool tan_nop = false;
-    // After PropagateToAllPlanes(3).
-    real64 rad[ew::kChannels][4] = {};
-    real64 tan[ew::kChannels][2] = {};
-};
-
-SdkWarpGeometry buildSdkWarpGeometry(const dng_rect& bounds, const WarpRectilinearParams& params) {
-    SdkWarpGeometry g;
-    g.bounds = bounds;
-    g.pixel_scale_v = 1.0 / params.pixel_aspect_ratio64;
-    g.pixel_scale_v_inv = 1.0 / g.pixel_scale_v;
-    g.rad_nop = params.is_rad_nop_all;
-    g.tan_nop = params.is_tan_nop_all;
-    g.center_h = Lerp_real64(static_cast<real64>(bounds.l), static_cast<real64>(bounds.r),
-                             params.center_h64);
-    g.center_v = Lerp_real64(static_cast<real64>(bounds.t), static_cast<real64>(bounds.b),
-                             params.center_v64);
-    dng_rect square_bounds(bounds);
-    square_bounds.b = square_bounds.t +
-                      Round_int32(g.pixel_scale_v * static_cast<real64>(square_bounds.H()));
-    const dng_point_real64 square_center(
-        Lerp_real64(static_cast<real64>(square_bounds.t), static_cast<real64>(square_bounds.b),
-                    params.center_v64),
-        Lerp_real64(static_cast<real64>(square_bounds.l), static_cast<real64>(square_bounds.r),
-                    params.center_h64));
-    g.norm_radius = MaxDistancePointToRect(square_center, square_bounds);
-    g.inv_norm_radius = 1.0 / g.norm_radius;
-    for (int plane = 0; plane < ew::kChannels; ++plane) {
-        const int from = plane < static_cast<int>(params.planes) ? plane : 0;
-        for (int i = 0; i < 4; ++i) g.rad[plane][i] = params.rad_params64[from][i];
-        for (int i = 0; i < 2; ++i) g.tan[plane][i] = params.tan_params64[from][i];
-    }
-    return g;
-}
-
 // SDK dng_filter_warp::GetSrcPixelPosition with the rectilinear
 // EvaluateRatio / EvaluateTangential, operation by operation.
 dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, real64 dst_v, real64 dst_h,
                                      int plane) {
-    const real64 diff_v = dst_v - g.center_v;
-    const real64 diff_h = dst_h - g.center_h;
-    const real64 norm_v = diff_v * g.inv_norm_radius;
-    const real64 norm_h = diff_h * g.inv_norm_radius;
-    const real64 scaled_v = norm_v * g.pixel_scale_v;
-    const real64 scaled_h = norm_h;
-    const real64 sqr_v = scaled_v * scaled_v;
-    const real64 sqr_h = scaled_h * scaled_h;
+    const SdkWarpAxisTerms row = sdkWarpRowTerms(g, dst_v);
+    const SdkWarpAxisTerms column = sdkWarpColumnTerms(g, dst_h);
+    const real64 diff_v = row.diff;
+    const real64 diff_h = column.diff;
+    const real64 norm_v = row.norm;
+    const real64 norm_h = column.norm;
+    const real64 scaled_v = row.scaled;
+    const real64 scaled_h = column.scaled;
+    const real64 sqr_v = row.sqr;
+    const real64 sqr_h = column.sqr;
     const real64 rr = Min_real64(sqr_v + sqr_h, 1.0);
     const real64* k = g.rad[plane];
     const real64 kt0 = g.tan[plane][0];
@@ -299,11 +255,8 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     const int height = bounds.H();
     in->row_words.resize(static_cast<size_t>(height) * ew::kRowWords);
     for (int y = 0; y < height; ++y) {
-        const real64 diff = static_cast<real64>(bounds.t + y) - g.center_v;
-        const real64 norm = diff * g.inv_norm_radius;
-        const real64 scaled = norm * g.pixel_scale_v;
-        const real64 sqr = scaled * scaled;
-        const real64 values[ew::kRowDoubles] = {diff, norm, scaled, sqr, 2.0 * sqr};
+        const SdkWarpAxisTerms t = sdkWarpRowTerms(g, static_cast<real64>(bounds.t + y));
+        const real64 values[ew::kRowDoubles] = {t.diff, t.norm, t.scaled, t.sqr, 2.0 * t.sqr};
         for (int i = 0; i < ew::kRowDoubles; ++i) {
             putDouble(values[i], in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + 2 * i);
         }
@@ -312,10 +265,8 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     }
     in->col_words.resize(static_cast<size_t>(width) * ew::kColWords);
     for (int x = 0; x < width; ++x) {
-        const real64 diff = static_cast<real64>(bounds.l + x) - g.center_h;
-        const real64 norm = diff * g.inv_norm_radius;
-        const real64 sqr = norm * norm;
-        const real64 values[ew::kColDoubles] = {diff, norm, sqr, 2.0 * sqr};
+        const SdkWarpAxisTerms t = sdkWarpColumnTerms(g, static_cast<real64>(bounds.l + x));
+        const real64 values[ew::kColDoubles] = {t.diff, t.norm, t.sqr, 2.0 * t.sqr};
         for (int i = 0; i < ew::kColDoubles; ++i) {
             putDouble(values[i], in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + 2 * i);
         }
