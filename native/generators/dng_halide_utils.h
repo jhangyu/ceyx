@@ -373,7 +373,6 @@ inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, H
     namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
     using F64 = Builder::F64;
-    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
     auto select64 = [](Expr cond, F64 t, F64 f) {
         return F64{Halide::select(cond, t.hi, f.hi), Halide::select(cond, t.lo, f.lo)};
     };
@@ -411,12 +410,14 @@ inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, H
     const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
     const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
 
-    // ProcessArea: integer and fractional parts, resample offset, buffer coordinates.
-    const F64 subsamples{u32(0x40400000u), u32(0)};  // 32.0
+    // ProcessArea: integer and fractional parts, resample offset, buffer
+    // coordinates. floor_and_subsample_fraction gives the SDK's
+    // (int32) floor (sPos) and (int32) ((sPos - sInt) * 32) by integer shifts.
+    static_assert(ew::kSubsamples == 32, "floor_and_subsample_fraction scales by 32");
     auto decompose = [&](F64 s, Expr origin, Expr& base, Expr& fract) {
-        Expr whole = b.ops.bind(b.to_i32(b.floor(s)));
-        fract = Halide::cast<int32_t>(b.to_i32(b.mul(b.sub(s, b.from_i32(whole)), subsamples)));
-        base = Halide::cast<int32_t>(whole) + ew::kTapOffset - origin;
+        const Builder::WholeAndFraction parts = b.floor_and_subsample_fraction(s);
+        fract = Halide::cast<int32_t>(parts.fraction);
+        base = Halide::cast<int32_t>(parts.whole) + ew::kTapOffset - origin;
     };
     ExactWarpTap tap;
     decompose(src_h, in.origin_x, tap.base_x, tap.fract_x);

@@ -25,6 +25,13 @@
 //   to_i32                       C (int32) cast: truncation toward zero; out
 //                                of range saturates and NaN gives 0 (AArch64
 //                                fcvtzs, the CPU the SDK reference runs on)
+//   floor_and_subsample_fraction the two int32 results of DNG SDK
+//                                dng_filter_warp::ProcessArea's
+//                                sInt = (int32) floor (s) and
+//                                sFct = (int32) ((s - (real64) sInt) * 32.0)
+//                                (floor, to_i32, from_i32, sub, mul, to_i32),
+//                                read from the bits of s by integer shifts;
+//                                the same results for every pattern of s
 //   atan                         the vendored fdlibm atan the SDK calls
 //                                (third_party/fdlibm), operation by operation
 //
@@ -280,6 +287,80 @@ public:
                                     value))));
     }
 
+    struct WholeAndFraction {
+        U whole, fraction;  // int32 bits
+    };
+
+    // sInt = (int32) floor (s), sFct = (int32) ((s - (real64) sInt) * 32.0).
+    // With g = trunc(32 |s|) (exact integer) and g_ceil = ceil(32 |s|):
+    //   0 <= s < 2^31:            s - floor(s) is exact (Sterbenz for s >= 1;
+    //                             floor(s) = 0 otherwise) and so is the
+    //                             multiplication by 32: sInt = g >> 5,
+    //                             sFct = trunc(32 s) - 32 floor(s) = g & 31.
+    //   -2^31 < s <= -0.5:        C = ceil(|s|); C - |s| is exact (Sterbenz
+    //                             for |s| >= 1; a multiple of 2^-53 below 0.5
+    //                             otherwise): sInt = -C = -((g_ceil + 31) >> 5),
+    //                             sFct = 32 C - g_ceil = -g_ceil & 31.
+    //   -0.5 < s < 0:             sInt = -1 and s + 1.0 rounds (to the 2^-53
+    //                             grid of [0.5, 1]): with U = |s| 2^53,
+    //                             q = floor(U), the rounded value is
+    //                             T 2^-53, T = 2^53 - q - (1 if the dropped
+    //                             part of U is above one half, or exactly one
+    //                             half and q is odd), and sFct = T >> 48.
+    //   |s| >= 2^31 or infinite:  sInt saturates to 0x7FFFFFFF / 0x80000000.
+    //                             s - sInt is exact while |s| <= 2^32 (Sterbenz),
+    //                             so sFct = trunc(32 s) - 2^36 + 32 for
+    //                             2^31 <= s < 2^31 + 2^26 - 1 and
+    //                             2^36 - trunc(32 |s|) for -(2^31 + 2^26) < s <= -2^31
+    //                             (mod 2^32; both < 2^31 in magnitude, field
+    //                             1054 so g = m >> 16); it saturates beyond.
+    //   NaN:                      0, 0.
+    WholeAndFraction floor_and_subsample_fraction(F64 s) {
+        s = bind(s);
+        U field = bind(exponent_field(s));
+        B negative = ops.bind_bool((s.hi & k(kSignHi)) != k(0));
+        F64 m = bind(significand(s, field));
+        // g = m >> (1070 - field), the shift clamped to [0, 63] (outside it
+        // the branch that reads g is not taken, or g is 0 either way).
+        U shift = bind(sel(field > k(1070), k(0), sel(field < k(1070 - 63), k(63), k(1070) - field)));
+        F64 g = bind(shr64(m, shift));
+        B sticky = !equal64(shl64(g, shift), m);
+        F64 g_ceil = bind(add64(g, F64{k(0), sel(negative && sticky, k(1), k(0))}));
+        U whole_exact = sel(negative, k(0) - shr64_const_low(add64(g_ceil, F64{k(0), k(31)}), 5),
+                            shr64_const_low(g, 5));
+        U fraction_exact = sel(negative, (k(0) - g_ceil.lo) & k(31), g.lo & k(31));
+
+        // -0.5 < s < 0: n = 1022 - max(field, 1) >= 1; r = m >> (n - 1) holds
+        // q = r >> 1 and the half bit r & 1 (n - 1 clamped to 63: m < 2^53,
+        // so then q = 0 and the half bit is 0, as for any n - 1 >= 53).
+        U field_effective = sel(field == k(0), k(1), field);
+        U half_shift = bind(sel(field_effective > k(1021), k(0),
+                                sel(field_effective < k(1021 - 63), k(63), k(1021) - field_effective)));
+        F64 r = bind(shr64(m, half_shift));
+        F64 q = bind(F64{r.hi >> k(1), (r.lo >> k(1)) | (r.hi << k(31))});
+        B half = (r.lo & k(1)) != k(0);
+        B below_half_nonzero = !equal64(shl64(r, half_shift), m);
+        // A tie rounds to even: down by one only for odd q, and 2^53 - q is
+        // then not a multiple of 2^48, so T >> 48 is the same either way.
+        B round_down = half && below_half_nonzero;
+        F64 rounded = sub64(F64{k(kTwoPower53Hi), k(0)}, add64(q, F64{k(0), sel(round_down, k(1), k(0))}));
+        U fraction_rounded = rounded.hi >> k(16);
+
+        // |s| >= 2^31 (field >= 1054) or infinite.
+        F64 magnitude{s.hi & k(kMagnitudeHi), s.lo};
+        B positive_in_range = lt64(magnitude, c64(kSaturationLimitPositive));
+        B negative_in_range = lt64(magnitude, c64(kSaturationLimitNegative));
+        U whole_huge = sel(negative, k(0x80000000u), k(0x7FFFFFFFu));
+        U fraction_huge = sel(negative, sel(negative_in_range, k(0) - g.lo, k(0x80000000u)),
+                              sel(positive_in_range, g.lo + k(32), k(0x7FFFFFFFu)));
+
+        B nan = ops.bind_bool(is_nan(s));
+        B huge = ops.bind_bool(field >= k(1023 + 31));
+        B rounding = negative && field < k(1022) && !is_zero(s);
+        return {ops.bind(sel(nan, k(0), sel(huge, whole_huge, whole_exact))),
+                ops.bind(sel(nan, k(0), sel(huge, fraction_huge, sel(rounding, fraction_rounded, fraction_exact))))};
+    }
+
     // atan of the vendored fdlibm (third_party/fdlibm/s_atan.c), which the
     // DNG SDK calls on every platform: the same IEEE operations in the same
     // order. The four reductions share one division num / den, num = P*x - Q,
@@ -348,6 +429,9 @@ private:
     static constexpr uint32_t kFractionHi = 0x000FFFFFu;
     static constexpr uint32_t kImplicitHi = 0x00100000u;
     static constexpr uint32_t kMinusOneHi = 0xBFF00000u;
+    static constexpr uint32_t kTwoPower53Hi = 0x00200000u;                 // 2^53 as a uint64, high word
+    static constexpr uint64_t kSaturationLimitPositive = 0x41E07FFFFFE00000ull;  // 2^31 + 2^26 - 1
+    static constexpr uint64_t kSaturationLimitNegative = 0x41E0800000000000ull;  // 2^31 + 2^26
     static constexpr int kQuotientBits = 54;  // 53 result bits + 1 round bit
 
     struct Normalized {
@@ -365,6 +449,9 @@ private:
 
     B lt64(F64 a, F64 b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }
     B is_zero64(F64 a) { return (a.hi | a.lo) == k(0); }
+    B equal64(F64 a, F64 b) { return ((a.hi ^ b.hi) | (a.lo ^ b.lo)) == k(0); }
+    // Low word of a >> n for a constant n in [1, 31].
+    U shr64_const_low(F64 a, int n) { return (a.hi << k(32 - n)) | (a.lo >> k(n)); }
 
     F64 add64(F64 a, F64 b) {
         U lo = bind(a.lo + b.lo);
