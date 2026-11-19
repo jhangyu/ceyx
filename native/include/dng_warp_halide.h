@@ -39,20 +39,38 @@ constexpr int kPlaneWords = 2 * kPlaneDoubles;
 // center.h, center.v, fNormRadius, fPixelScaleVInv (real64).
 constexpr int kGlobalDoubles = 4;
 constexpr int kGlobalWords = 2 * kGlobalDoubles;
-// The parameter buffer: kChannels plane blocks, then the globals.
+// The parameter buffer: kChannels plane blocks, then the globals, then the
+// double-f32 fast path block (df32_fast_position.h). A double-f32 value is two
+// real32 words: hi = (real32) d, lo = (real32) (d - hi).
 constexpr int kGlobalWordOffset = kChannels * kPlaneWords;
-constexpr int kParamWords = kGlobalWordOffset + kGlobalWords;
+// Fast path block: per channel K0..K3 (double-f32), then center.h, center.v
+// (double-f32), then the in-bin fraction thresholds low and high (real32),
+// the fast path switch (0 = every pixel runs the real64 path), and the
+// subsample bins floor (32 * center.h), floor (32 * center.v) (int32; -1 when
+// the center is outside [0, 2^20)): an axis with diff = 0 has sPos = center
+// exactly.
+constexpr int kFastWordOffset = kGlobalWordOffset + kGlobalWords;
+constexpr int kFastPlaneWords = 8;
+constexpr int kFastCenterWord = kFastWordOffset + kChannels * kFastPlaneWords;
+constexpr int kFastLowWord = kFastCenterWord + 4;
+constexpr int kFastHighWord = kFastLowWord + 1;
+constexpr int kFastAllowedWord = kFastHighWord + 1;
+constexpr int kFastCenterBinWord = kFastAllowedWord + 1;
+constexpr int kParamWords = kFastCenterBinWord + 2;
 // Per destination row: diff.v, diffNorm.v, diffNormScaled.v, diffNormSqr.v,
-// 2 * diffNormSqr.v (real64), then the SDK clip tile row index (one int32 word).
+// 2 * diffNormSqr.v (real64), then the SDK clip tile row index (one int32
+// word), then diff.v and diffNormSqr.v as double-f32.
 constexpr int kRowDoubles = 5;
 constexpr int kRowTileWord = 2 * kRowDoubles;
-constexpr int kRowWords = kRowTileWord + 1;
+constexpr int kRowFastWord = kRowTileWord + 1;
+constexpr int kRowWords = kRowFastWord + 4;
 // Per destination column: diff.h, diffNorm.h (= diffNormScaled.h),
 // diffNormSqr.h, 2 * diffNormSqr.h (real64), then the SDK clip tile column index
-// (one int32 word).
+// (one int32 word), then diff.h and diffNormSqr.h as double-f32.
 constexpr int kColDoubles = 4;
 constexpr int kColTileWord = 2 * kColDoubles;
-constexpr int kColWords = kColTileWord + 1;
+constexpr int kColFastWord = kColTileWord + 1;
+constexpr int kColWords = kColFastWord + 4;
 // SDK dng_filter_warp::GetSrcPixelPosition branches.
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
@@ -66,6 +84,16 @@ constexpr int kWeightCount = kSubsamples * kSubsamples * kWeightsPerPhase;
 // dng_resample_weights_2d::Offset() and Radius() of the bicubic kernel.
 constexpr int kTapOffset = -1;
 constexpr int kRadius = 2;
+// The kernel packs ProcessArea's (sInt, sFct) of one axis into one int32:
+// clamp (sInt, -kPackedWholeLimit, kPackedWholeLimit - 1) * kPackedFractionRange
+// + sFct (sFct is in [0, 32] whenever |sPos| < 2^31). The clamp changes no
+// output while the SDK bounds and every clip window bound stay within
+// +-kPackedImageLimit (the host refuses the warp otherwise): a clamped tap is
+// then outside its clip window on the same side as the unclamped one, so both
+// are clipped to the same window edge with fraction 0.
+constexpr int kPackedWholeLimit = 1 << 24;
+constexpr int kPackedFractionRange = 64;
+constexpr int kPackedImageLimit = 1 << 23;
 }  // namespace ceyx_exact_warp
 
 // Opaque handle forward-declaration needs the Halide C runtime type.

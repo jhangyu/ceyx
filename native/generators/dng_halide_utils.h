@@ -33,6 +33,7 @@
 
 #include "Halide.h"
 #include "../include/dng_warp_halide.h"
+#include "df32_fast_position.h"
 #include "sdk_f32_exact.h"
 #include "sdk_f64_exact.h"
 #include <functional>
@@ -327,14 +328,174 @@ struct ExactWarpBindings {
 // real64 values as (hi, lo) words. The GPU schedules compute them once per
 // thread, before the unrolled channel loop; tangential_sums is only read by
 // the tangential and combined branches.
+//
+// `tap` is ProcessArea's first tap of (x, y, c): Tuple(a, b) of int32.
+// Its pure definition is the double-f32 fast path (exact_rectilinear_fast_tap):
+// a = both axes' subsample bins (sInt << 5 | sFct) relative to 32 * the
+// destination coordinate, 16 bits each (kFastTapOffsetLimit), or
+// kFastTapUndecided; b = kFastTapMarker. One value for both axes: Halide
+// lowers each Tuple element as its own expression, so the position chain the
+// axes share would otherwise run once per axis. Its update runs the real64
+// path (exact_rectilinear_packed_tap) only where a == kFastTapUndecided: an
+// RDom `where`, so a real branch in the kernel, not a select. It writes
+// (a, b) = the packed h and v taps (kPackedWholeLimit in dng_warp_halide.h;
+// never kFastTapMarker). Schedule both definitions per GPU thread.
 struct ExactWarpSharedTerms {
     Halide::Func radius_squared{"exact_warp_radius_squared"};    // rr
     Halide::Func tangential_sums{"exact_warp_tangential_sums"};  // rr + 2 dvdv, rr + 2 dhdh
     Halide::Func clip_window{"exact_warp_clip_window"};          // h_min, h_max, v_min, v_max
+    Halide::Func tap{"exact_warp_tap"};                          // first tap, see above
 };
 
+constexpr int32_t kFastTapOffsetLimit = (1 << 15) - 1;
+// Not INT32_MIN: Halide's Metal back end prints it as a long literal, which
+// makes MSL's select() ambiguous.
+constexpr int32_t kFastTapUndecided = INT32_MIN + 1;  // h offset -2^15: outside the limit
+constexpr int32_t kFastTapMarker = INT32_MIN + 1;     // below every packed tap (>= -2^30)
+
+// ProcessArea's (sInt, sFct) of one axis as one int32 (dng_warp_halide.h).
+inline Halide::Expr pack_exact_warp_tap(Halide::Expr whole, Halide::Expr fraction) {
+    namespace ew = ceyx_exact_warp;
+    return Halide::clamp(whole, -ew::kPackedWholeLimit, ew::kPackedWholeLimit - 1) * ew::kPackedFractionRange +
+           (fraction & (ew::kPackedFractionRange - 1));
+}
+
+struct ExactWarpPackedTap {
+    Halide::Expr h, v;
+};
+
+// ProcessArea's first-tap position of output pixel (x, y) and channel c by
+// the real64 GetSrcPixelPosition, packed: (int32) floor (sPos) and
+// (int32) ((sPos - floor) * 32), per axis.
+inline ExactWarpPackedTap exact_rectilinear_packed_tap(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
+                                                       Halide::Var c, const ExactWarpBindings& in,
+                                                       const ExactWarpSharedTerms& terms) {
+    using Halide::Expr;
+    namespace ew = ceyx_exact_warp;
+    using Builder = ceyx_f64::Builder;
+    using F64 = Builder::F64;
+    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto select64 = [](Expr cond, F64 t, F64 f) {
+        return F64{Halide::select(cond, t.hi, f.hi), Halide::select(cond, t.lo, f.lo)};
+    };
+    auto row = [&](int i) { return b.bind(Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y))); };
+    auto col = [&](int i) { return b.bind(Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x))); };
+    Expr plane_base = c * ew::kPlaneWords;
+    auto plane = [&](int i) {
+        return Builder::from_bits(in.param(plane_base + 2 * i), in.param(plane_base + 2 * i + 1));
+    };
+    auto global = [&](int i) {
+        return Builder::from_bits(in.param(ew::kGlobalWordOffset + 2 * i),
+                                  in.param(ew::kGlobalWordOffset + 2 * i + 1));
+    };
+
+    // GetSrcPixelPosition. The tangential sums: define_exact_warp_shared_terms.
+    // rr is evaluated here, not read from radius_squared: this path runs only
+    // where the fast path did not decide, so the radial kernel skips rr
+    // elsewhere.
+    const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2), sqr_v = row(3);
+    const F64 diff_h = col(0), norm_h = col(1), sqr_h = col(2);
+    const F64 one{u32(0x3FF00000u), u32(0)};
+    const F64 rr = b.bind(b.min_sdk(b.add(sqr_v, sqr_h), one));
+    const F64 rr_plus_sqr2_v = Builder::from_bits(terms.tangential_sums(x, y)[0], terms.tangential_sums(x, y)[1]);
+    const F64 rr_plus_sqr2_h = Builder::from_bits(terms.tangential_sums(x, y)[2], terms.tangential_sums(x, y)[3]);
+    const F64 k0 = plane(0), k1 = plane(1), k2 = plane(2), k3 = plane(3);
+    const F64 kt0 = plane(4), kt1 = plane(5), kt0x2 = plane(6), kt1x2 = plane(7);
+    const F64 center_h = global(0), center_v = global(1), radius = global(2), scale_v_inv = global(3);
+    const F64 ratio = b.add(k0, b.mul(rr, b.add(k1, b.mul(rr, b.add(k2, b.mul(rr, k3))))));
+    // EvaluateTangential(plane, rr, diffNormScaled, diffNormSqr).
+    const F64 tan_v = b.add(b.mul(kt0, rr_plus_sqr2_v), b.mul(b.mul(kt1x2, norm_h), scaled_v));
+    const F64 tan_h = b.add(b.mul(kt1, rr_plus_sqr2_h), b.mul(b.mul(kt0x2, norm_h), scaled_v));
+    const F64 radial_h = b.mul(diff_h, ratio);
+    const F64 radial_v = b.mul(diff_v, ratio);
+    const F64 tangential_h = b.add(diff_h, b.mul(radius, tan_h));
+    const F64 tangential_v = b.add(diff_v, b.mul(b.mul(radius, tan_v), scale_v_inv));
+    const F64 both_h = b.mul(radius, b.add(b.mul(norm_h, ratio), tan_h));
+    const F64 both_v = b.mul(radius, b.add(b.mul(norm_v, ratio), b.mul(tan_v, scale_v_inv)));
+    const Expr is_radial = in.mode == ew::kModeRadial, is_tangential = in.mode == ew::kModeTangential;
+    const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
+    const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
+
+    // ProcessArea: integer and fractional parts. floor_and_subsample_fraction
+    // gives the SDK's (int32) floor (sPos) and (int32) ((sPos - sInt) * 32) by
+    // integer shifts.
+    static_assert(ew::kSubsamples == 32, "floor_and_subsample_fraction scales by 32");
+    auto decompose = [&](F64 s) {
+        const Builder::WholeAndFraction parts = b.floor_and_subsample_fraction(s);
+        return pack_exact_warp_tap(Halide::cast<int32_t>(parts.whole), Halide::cast<int32_t>(parts.fraction));
+    };
+    return {decompose(src_h), decompose(src_v)};
+}
+
+// Halide back end of df32_fast_position.h: binary32 Exprs, each operation in
+// strict_float (the simplifier keeps it as written; see exact_warp_resample)
+// and bound to a Let of `lets`.
+struct HalideF32Ops {
+    using F = Halide::Expr;
+    using B = Halide::Expr;
+    using I = Halide::Expr;
+    ceyx_f64::HalideOps* lets;
+    F k(float v) const { return Halide::Expr(v); }
+    I ki(int32_t v) const { return Halide::Expr(v); }
+    F add(F a, F b) const { return bind(Halide::strict_float(a + b)); }
+    F sub(F a, F b) const { return bind(Halide::strict_float(a - b)); }
+    F mul(F a, F b) const { return bind(Halide::strict_float(a * b)); }
+    F floor(F a) const { return bind(Halide::floor(a)); }
+    B lt(F a, F b) const { return a < b; }
+    B le(F a, F b) const { return a <= b; }
+    B eq(F a, F b) const { return a == b; }
+    F sel(B c, F a, F b) const { return Halide::select(c, a, b); }
+    I sel_i(B c, I a, I b) const { return Halide::select(c, a, b); }
+    I to_i32(F a) const { return Halide::cast<int32_t>(a); }
+    F bind(F v) const { return lets->bind_any(v); }
+};
+
+// The double-f32 fast path of the radial branch (df32_fast_position.h): the
+// value `a` of ExactWarpSharedTerms::tap, kFastTapUndecided when the fast path
+// is off for this image (host word kFastAllowedWord), the kernel is not the
+// radial one, an axis' bin is not proved, or a bin offset exceeds
+// kFastTapOffsetLimit.
+inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Halide::Var c,
+                                                const ExactWarpBindings& in) {
+    using Halide::Expr;
+    namespace ew = ceyx_exact_warp;
+    using DF = ceyx_df32::DoubleF32<HalideF32Ops>;
+    ceyx_f64::Builder lets;
+    DF d{HalideF32Ops{&lets.ops}};
+    auto f32 = [](Expr bits) { return Halide::reinterpret(Halide::Float(32), Halide::cast<uint32_t>(bits)); };
+    auto row = [&](int i) {
+        return DF::DW{f32(in.row(ew::kRowFastWord + 2 * i, y)), f32(in.row(ew::kRowFastWord + 2 * i + 1, y))};
+    };
+    auto col = [&](int i) {
+        return DF::DW{f32(in.col(ew::kColFastWord + 2 * i, x)), f32(in.col(ew::kColFastWord + 2 * i + 1, x))};
+    };
+    auto param = [&](Expr word) { return DF::DW{f32(in.param(word)), f32(in.param(word + 1))}; };
+    const DF::DW diff_v = row(0), sqr_v = row(1), diff_h = col(0), sqr_h = col(1);
+    Expr plane_base = ew::kFastWordOffset + c * ew::kFastPlaneWords;
+    const DF::DW k[4] = {param(plane_base), param(plane_base + 2), param(plane_base + 4), param(plane_base + 6)};
+    const DF::DW center_h = param(ew::kFastCenterWord), center_v = param(ew::kFastCenterWord + 2);
+    const Expr low = f32(in.param(ew::kFastLowWord)), high = f32(in.param(ew::kFastHighWord));
+
+    const DF::DW ratio = d.radial_ratio(sqr_v, sqr_h, k);
+    const Expr center_bin_h = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord));
+    const Expr center_bin_v = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord + 1));
+    const Expr bin_h = d.axis_bin(center_h, diff_h, ratio, center_bin_h, low, high);
+    const Expr bin_v = d.axis_bin(center_v, diff_v, ratio, center_bin_v, low, high);
+    // bin >= 0 when proved, so -1 gives an offset past the limit.
+    static_assert(ew::kSubsamples == 32, "the bin is (sInt << 5) | sFct");
+    const Expr offset_h = lets.ops.bind_any(Halide::select(bin_h >= 0, bin_h - 32 * (x + in.origin_x), INT32_MIN / 2));
+    const Expr offset_v = lets.ops.bind_any(Halide::select(bin_v >= 0, bin_v - 32 * (y + in.origin_y), INT32_MIN / 2));
+    const Expr decided = in.param(ew::kFastAllowedWord) != 0 && in.mode == ew::kModeRadial &&
+                         Halide::abs(offset_h) <= kFastTapOffsetLimit && Halide::abs(offset_v) <= kFastTapOffsetLimit;
+    // The clamps change nothing where decided; they keep the other lane's
+    // arithmetic free of signed overflow.
+    auto limited = [](Expr offset) { return Halide::clamp(offset, -kFastTapOffsetLimit, kFastTapOffsetLimit); };
+    return lets.wrap(
+        Halide::select(decided, limited(offset_h) * 65536 + (limited(offset_v) & 0xFFFF), kFastTapUndecided));
+}
+
 inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
-                                           const ExactWarpBindings& in) {
+                                           Halide::Var c, const ExactWarpBindings& in) {
     namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
     using F64 = Builder::F64;
@@ -364,6 +525,16 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
         terms.clip_window(x, y) = Halide::Tuple(in.tile_bounds(0, tile_x, tile_y), in.tile_bounds(1, tile_x, tile_y),
                                                 in.tile_bounds(2, tile_x, tile_y), in.tile_bounds(3, tile_x, tile_y));
     }
+    {
+        // The fast path, then the real64 path where it did not decide.
+        terms.tap(x, y, c) = Halide::Tuple(exact_rectilinear_fast_tap(x, y, c, in), kFastTapMarker);
+        Halide::RDom fallback(0, 1, "exact_warp_fallback");
+        fallback.where(terms.tap(x, y, c)[0] == kFastTapUndecided);
+        ceyx_f64::Builder b;
+        const ExactWarpPackedTap exact = exact_rectilinear_packed_tap(b, x, y, c, in, terms);
+        // fallback.x (= 0) ties the update to the RDom and so to its predicate.
+        terms.tap(x, y, c) = Halide::Tuple(b.wrap(exact.h) + fallback.x, b.wrap(exact.v) + fallback.x);
+    }
 }
 
 // ProcessArea's first-tap position of output pixel (x, y) and channel c, in
@@ -372,65 +543,6 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
 struct ExactWarpTap {
     Halide::Expr base_x, fract_x, base_y, fract_y;
 };
-
-inline ExactWarpTap exact_rectilinear_tap(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
-                                          Halide::Var c, const ExactWarpBindings& in,
-                                          const ExactWarpSharedTerms& terms) {
-    using Halide::Expr;
-    namespace ew = ceyx_exact_warp;
-    using Builder = ceyx_f64::Builder;
-    using F64 = Builder::F64;
-    auto select64 = [](Expr cond, F64 t, F64 f) {
-        return F64{Halide::select(cond, t.hi, f.hi), Halide::select(cond, t.lo, f.lo)};
-    };
-    auto row = [&](int i) { return b.bind(Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y))); };
-    auto col = [&](int i) { return b.bind(Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x))); };
-    Expr plane_base = c * ew::kPlaneWords;
-    auto plane = [&](int i) {
-        return Builder::from_bits(in.param(plane_base + 2 * i), in.param(plane_base + 2 * i + 1));
-    };
-    auto global = [&](int i) {
-        return Builder::from_bits(in.param(ew::kGlobalWordOffset + 2 * i),
-                                  in.param(ew::kGlobalWordOffset + 2 * i + 1));
-    };
-
-    // GetSrcPixelPosition. rr and the tangential sums: define_exact_warp_shared_terms.
-    const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2);
-    const F64 diff_h = col(0), norm_h = col(1);
-    const F64 rr = b.bind(Builder::from_bits(terms.radius_squared(x, y)[0], terms.radius_squared(x, y)[1]));
-    const F64 rr_plus_sqr2_v = Builder::from_bits(terms.tangential_sums(x, y)[0], terms.tangential_sums(x, y)[1]);
-    const F64 rr_plus_sqr2_h = Builder::from_bits(terms.tangential_sums(x, y)[2], terms.tangential_sums(x, y)[3]);
-    const F64 k0 = plane(0), k1 = plane(1), k2 = plane(2), k3 = plane(3);
-    const F64 kt0 = plane(4), kt1 = plane(5), kt0x2 = plane(6), kt1x2 = plane(7);
-    const F64 center_h = global(0), center_v = global(1), radius = global(2), scale_v_inv = global(3);
-    const F64 ratio = b.add(k0, b.mul(rr, b.add(k1, b.mul(rr, b.add(k2, b.mul(rr, k3))))));
-    // EvaluateTangential(plane, rr, diffNormScaled, diffNormSqr).
-    const F64 tan_v = b.add(b.mul(kt0, rr_plus_sqr2_v), b.mul(b.mul(kt1x2, norm_h), scaled_v));
-    const F64 tan_h = b.add(b.mul(kt1, rr_plus_sqr2_h), b.mul(b.mul(kt0x2, norm_h), scaled_v));
-    const F64 radial_h = b.mul(diff_h, ratio);
-    const F64 radial_v = b.mul(diff_v, ratio);
-    const F64 tangential_h = b.add(diff_h, b.mul(radius, tan_h));
-    const F64 tangential_v = b.add(diff_v, b.mul(b.mul(radius, tan_v), scale_v_inv));
-    const F64 both_h = b.mul(radius, b.add(b.mul(norm_h, ratio), tan_h));
-    const F64 both_v = b.mul(radius, b.add(b.mul(norm_v, ratio), b.mul(tan_v, scale_v_inv)));
-    const Expr is_radial = in.mode == ew::kModeRadial, is_tangential = in.mode == ew::kModeTangential;
-    const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
-    const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
-
-    // ProcessArea: integer and fractional parts, resample offset, buffer
-    // coordinates. floor_and_subsample_fraction gives the SDK's
-    // (int32) floor (sPos) and (int32) ((sPos - sInt) * 32) by integer shifts.
-    static_assert(ew::kSubsamples == 32, "floor_and_subsample_fraction scales by 32");
-    auto decompose = [&](F64 s, Expr origin, Expr& base, Expr& fract) {
-        const Builder::WholeAndFraction parts = b.floor_and_subsample_fraction(s);
-        fract = Halide::cast<int32_t>(parts.fraction);
-        base = Halide::cast<int32_t>(parts.whole) + ew::kTapOffset - origin;
-    };
-    ExactWarpTap tap;
-    decompose(src_h, in.origin_x, tap.base_x, tap.fract_x);
-    decompose(src_v, in.origin_y, tap.base_y, tap.fract_y);
-    return tap;
-}
 
 // The SDK's 1.0f / 65535 as float bits.
 constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
@@ -489,8 +601,26 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
 // `terms` must already be defined (define_exact_warp_shared_terms).
 inline Halide::Expr build_exact_warp_expr(Halide::Var x, Halide::Var y, Halide::Var c,
                                           const ExactWarpBindings& in, const ExactWarpSharedTerms& terms) {
+    namespace ew = ceyx_exact_warp;
+    static_assert(ew::kPackedFractionRange == 1 << 6, "packed tap: 6 fraction bits");
     ceyx_f64::Builder b;
-    const ExactWarpTap tap = exact_rectilinear_tap(b, x, y, c, in, terms);
+    // Resample offset and buffer coordinates of the packed tap.
+    auto unpack = [&](Halide::Expr packed, Halide::Expr origin, Halide::Expr& base, Halide::Expr& fract) {
+        packed = b.ops.bind_any(packed);
+        base = (packed >> 6) + ew::kTapOffset - origin;
+        fract = packed & (ew::kPackedFractionRange - 1);
+    };
+    ExactWarpTap tap;
+    // The fast form (b == kFastTapMarker) rewritten as packed taps:
+    // bin = offset + 32 * coordinate, packed = (bin >> 5) * 64 + (bin & 31).
+    Halide::Expr a = b.ops.bind_any(terms.tap(x, y, c)[0]);
+    Halide::Expr second = b.ops.bind_any(terms.tap(x, y, c)[1]);
+    Halide::Expr fast = second == kFastTapMarker;
+    Halide::Expr bin_h = (a >> 16) + 32 * (x + in.origin_x);
+    Halide::Expr bin_v = ((a & 0xFFFF) ^ 0x8000) - 0x8000 + 32 * (y + in.origin_y);
+    auto repack = [](Halide::Expr bin) { return (bin >> 5) * ew::kPackedFractionRange + (bin & 31); };
+    unpack(Halide::select(fast, repack(bin_h), a), in.origin_x, tap.base_x, tap.fract_x);
+    unpack(Halide::select(fast, repack(bin_v), second), in.origin_y, tap.base_y, tap.fract_y);
     return b.wrap(exact_warp_resample(b, x, y, c, in, tap, terms));
 }
 
