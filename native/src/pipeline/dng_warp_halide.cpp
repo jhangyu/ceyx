@@ -232,11 +232,13 @@ void putDouble(real64 value, uint32_t* words) {
     words[1] = static_cast<uint32_t>(bits);
 }
 
-// A real64 as double-f32 (dng_warp_halide.h): hi = (real32) d, then
-// lo = (real32) (d - hi), as float bits.
+// A real64 as a canonical double-f32 (dng_warp_position_bound.h): h = (real32) d,
+// l = (real32) (d - h), then hi = h + l, lo = l - (hi - h) (Fast2Sum), as float bits.
 void putDoubleWord(real64 value, uint32_t* words) {
-    const float hi = static_cast<float>(value);
-    const float lo = static_cast<float>(value - static_cast<real64>(hi));
+    const float h = static_cast<float>(value);
+    const float l = static_cast<float>(value - static_cast<real64>(h));
+    const float hi = h + l;
+    const float lo = l - (hi - h);
     std::memcpy(&words[0], &hi, sizeof(hi));
     std::memcpy(&words[1], &lo, sizeof(lo));
 }
@@ -365,6 +367,26 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
             center >= 0.0 && center < kCenterBinLimit ? static_cast<int32_t>(std::floor(32.0 * center)) : -1;
         std::memcpy(&in->param_words[ew::kFastCenterBinWord + axis], &bin, sizeof(bin));
     }
+    // Identity planes, radial coefficients (1, 0, 0, 0): for any finite
+    // rr in [0, 1] the SDK's ratio is 1 + rr * (0 + rr * (0 + rr * 0)) = 1
+    // exactly (every product with 0 is +0, 0 + 0 = 0, 1 + 0 = 1), so
+    // dSrc = diff * 1 = diff and sPos = center + diff, one real64 add that
+    // depends on the row (v) or column (h) only. identityBin repeats that add
+    // and ProcessArea's decomposition here; the kernel uses it only in the
+    // radial kernel (fIsTanNOP on every plane).
+    for (int c = 0; c < ew::kChannels; ++c) {
+        const bool identity = g.rad[c][0] == 1.0 && g.rad[c][1] == 0.0 && g.rad[c][2] == 0.0 && g.rad[c][3] == 0.0;
+        in->param_words[ew::kFastIdentityWord + c] = identity ? 1u : 0u;
+    }
+    const auto identityBin = [&](real64 center, real64 diff) {
+        const real64 position = center + diff;
+        if (!(position >= 0.0 && position < kCenterBinLimit)) {
+            return uint32_t{0xFFFFFFFFu};  // -1: the kernel falls back
+        }
+        const int32_t whole = static_cast<int32_t>(std::floor(position));
+        const int32_t fraction = static_cast<int32_t>((position - static_cast<real64>(whole)) * 32.0);
+        return static_cast<uint32_t>(whole * ew::kSubsamples + fraction);
+    };
 
     const int width = bounds.W();
     const int height = bounds.H();
@@ -382,6 +404,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
             clipTileIndex(y, in->grid.tile_height, in->grid.tiles_y);
         putDoubleWord(diff, in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + ew::kRowFastWord);
         putDoubleWord(sqr, in->row_words.data() + static_cast<size_t>(y) * ew::kRowWords + ew::kRowFastWord + 2);
+        in->row_words[static_cast<size_t>(y) * ew::kRowWords + ew::kRowIdentityBinWord] = identityBin(g.center_v, diff);
     }
     in->col_words.resize(static_cast<size_t>(width) * ew::kColWords);
     for (int x = 0; x < width; ++x) {
@@ -396,6 +419,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
             clipTileIndex(x, in->grid.tile_width, in->grid.tiles_x);
         putDoubleWord(diff, in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + ew::kColFastWord);
         putDoubleWord(sqr, in->col_words.data() + static_cast<size_t>(x) * ew::kColWords + ew::kColFastWord + 2);
+        in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColIdentityBinWord] = identityBin(g.center_h, diff);
     }
 
     const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();

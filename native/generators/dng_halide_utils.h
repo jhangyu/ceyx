@@ -452,8 +452,9 @@ struct HalideF32Ops {
 
 // The double-f32 fast path of the radial branch (df32_fast_position.h): the
 // value `a` of ExactWarpSharedTerms::tap, kFastTapUndecided when the fast path
-// is off for this image (host word kFastAllowedWord), the kernel is not the
-// radial one, an axis' bin is not proved, or a bin offset exceeds
+// is off for this image (host word kFastAllowedWord) and the plane is not an
+// identity plane, the kernel is not the radial one, an axis' bin is not
+// proved, or a bin offset exceeds
 // kFastTapOffsetLimit.
 inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Halide::Var c,
                                                 const ExactWarpBindings& in) {
@@ -479,14 +480,21 @@ inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Hal
     const DF::DW ratio = d.radial_ratio(sqr_v, sqr_h, k);
     const Expr center_bin_h = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord));
     const Expr center_bin_v = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord + 1));
-    const Expr bin_h = d.axis_bin(center_h, diff_h, ratio, center_bin_h, low, high);
-    const Expr bin_v = d.axis_bin(center_v, diff_v, ratio, center_bin_v, low, high);
+    // An identity plane (radial coefficients (1, 0, 0, 0)) takes the host's
+    // per-column and per-row bins (dng_warp_halide.cpp buildExactWarpInputs),
+    // with no bound involved; other planes need the bound (kFastAllowedWord).
+    const Expr identity = in.param(ew::kFastIdentityWord + c) != 0;
+    const Expr allowed = in.param(ew::kFastAllowedWord) != 0;
+    const Expr bin_h = Halide::select(identity, Halide::cast<int32_t>(in.col(ew::kColIdentityBinWord, x)),
+                                      allowed, d.axis_bin(center_h, diff_h, ratio, center_bin_h, low, high), -1);
+    const Expr bin_v = Halide::select(identity, Halide::cast<int32_t>(in.row(ew::kRowIdentityBinWord, y)),
+                                      allowed, d.axis_bin(center_v, diff_v, ratio, center_bin_v, low, high), -1);
     // bin >= 0 when proved, so -1 gives an offset past the limit.
     static_assert(ew::kSubsamples == 32, "the bin is (sInt << 5) | sFct");
     const Expr offset_h = lets.ops.bind_any(Halide::select(bin_h >= 0, bin_h - 32 * (x + in.origin_x), INT32_MIN / 2));
     const Expr offset_v = lets.ops.bind_any(Halide::select(bin_v >= 0, bin_v - 32 * (y + in.origin_y), INT32_MIN / 2));
-    const Expr decided = in.param(ew::kFastAllowedWord) != 0 && in.mode == ew::kModeRadial &&
-                         Halide::abs(offset_h) <= kFastTapOffsetLimit && Halide::abs(offset_v) <= kFastTapOffsetLimit;
+    const Expr decided = in.mode == ew::kModeRadial && Halide::abs(offset_h) <= kFastTapOffsetLimit &&
+                         Halide::abs(offset_v) <= kFastTapOffsetLimit;
     // The clamps change nothing where decided; they keep the other lane's
     // arithmetic free of signed overflow.
     auto limited = [](Expr offset) { return Halide::clamp(offset, -kFastTapOffsetLimit, kFastTapOffsetLimit); };

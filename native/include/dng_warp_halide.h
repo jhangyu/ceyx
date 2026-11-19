@@ -56,21 +56,28 @@ constexpr int kFastLowWord = kFastCenterWord + 4;
 constexpr int kFastHighWord = kFastLowWord + 1;
 constexpr int kFastAllowedWord = kFastHighWord + 1;
 constexpr int kFastCenterBinWord = kFastAllowedWord + 1;
-constexpr int kParamWords = kFastCenterBinWord + 2;
+// Per channel: 1 when its radial coefficients are (1, 0, 0, 0) (identity
+// plane: the bins are the per-row and per-column identity bins below).
+constexpr int kFastIdentityWord = kFastCenterBinWord + 2;
+constexpr int kParamWords = kFastIdentityWord + kChannels;
 // Per destination row: diff.v, diffNorm.v, diffNormScaled.v, diffNormSqr.v,
 // 2 * diffNormSqr.v (real64), then the SDK clip tile row index (one int32
-// word), then diff.v and diffNormSqr.v as double-f32.
+// word), then diff.v and diffNormSqr.v as double-f32, then the identity
+// plane's bin of the row (int32, -1 when not usable).
 constexpr int kRowDoubles = 5;
 constexpr int kRowTileWord = 2 * kRowDoubles;
 constexpr int kRowFastWord = kRowTileWord + 1;
-constexpr int kRowWords = kRowFastWord + 4;
+constexpr int kRowIdentityBinWord = kRowFastWord + 4;
+constexpr int kRowWords = kRowIdentityBinWord + 1;
 // Per destination column: diff.h, diffNorm.h (= diffNormScaled.h),
 // diffNormSqr.h, 2 * diffNormSqr.h (real64), then the SDK clip tile column index
-// (one int32 word), then diff.h and diffNormSqr.h as double-f32.
+// (one int32 word), then diff.h and diffNormSqr.h as double-f32, then the
+// identity plane's bin of the column (int32, -1 when not usable).
 constexpr int kColDoubles = 4;
 constexpr int kColTileWord = 2 * kColDoubles;
 constexpr int kColFastWord = kColTileWord + 1;
-constexpr int kColWords = kColFastWord + 4;
+constexpr int kColIdentityBinWord = kColFastWord + 4;
+constexpr int kColWords = kColIdentityBinWord + 1;
 // SDK dng_filter_warp::GetSrcPixelPosition branches.
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
