@@ -434,9 +434,16 @@ struct HalideF32Ops {
     using F = Halide::Expr;
     using B = Halide::Expr;
     using I = Halide::Expr;
+    using U = Halide::Expr;
     ceyx_f64::HalideOps* lets;
     F k(float v) const { return Halide::Expr(v); }
     I ki(int32_t v) const { return Halide::Expr(v); }
+    U ku(uint32_t v) const { return Halide::Internal::make_const(Halide::UInt(32), v); }
+    U small_word_key(F w) const {
+        return bind((Halide::reinterpret(Halide::UInt(32), w) & ku(0x7fffffffu)) - ku(1u));
+    }
+    U umin(U a, U b) const { return bind(Halide::min(a, b)); }
+    B ult(U a, U b) const { return a < b; }
     F add(F a, F b) const { return bind(Halide::strict_float(a + b)); }
     F sub(F a, F b) const { return bind(Halide::strict_float(a - b)); }
     F mul(F a, F b) const { return bind(Halide::strict_float(a * b)); }
@@ -477,18 +484,19 @@ inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Hal
     const DF::DW center_h = param(ew::kFastCenterWord), center_v = param(ew::kFastCenterWord + 2);
     const Expr low = f32(in.param(ew::kFastLowWord)), high = f32(in.param(ew::kFastHighWord));
 
-    const DF::DW ratio = d.radial_ratio(sqr_v, sqr_h, k);
     const Expr center_bin_h = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord));
     const Expr center_bin_v = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord + 1));
+    const DF::Bins fast =
+        d.radial_bins(sqr_v, sqr_h, k, center_h, diff_h, center_v, diff_v, center_bin_h, center_bin_v, low, high);
     // An identity plane (radial coefficients (1, 0, 0, 0)) takes the host's
     // per-column and per-row bins (dng_warp_halide.cpp buildExactWarpInputs),
     // with no bound involved; other planes need the bound (kFastAllowedWord).
     const Expr identity = in.param(ew::kFastIdentityWord + c) != 0;
     const Expr allowed = in.param(ew::kFastAllowedWord) != 0;
     const Expr bin_h = Halide::select(identity, Halide::cast<int32_t>(in.col(ew::kColIdentityBinWord, x)),
-                                      allowed, d.axis_bin(center_h, diff_h, ratio, center_bin_h, low, high), -1);
+                                      allowed, fast.h, -1);
     const Expr bin_v = Halide::select(identity, Halide::cast<int32_t>(in.row(ew::kRowIdentityBinWord, y)),
-                                      allowed, d.axis_bin(center_v, diff_v, ratio, center_bin_v, low, high), -1);
+                                      allowed, fast.v, -1);
     // bin >= 0 when proved, so -1 gives an offset past the limit.
     static_assert(ew::kSubsamples == 32, "the bin is (sInt << 5) | sFct");
     const Expr offset_h = lets.ops.bind_any(Halide::select(bin_h >= 0, bin_h - 32 * (x + in.origin_x), INT32_MIN / 2));

@@ -26,6 +26,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace ceyx_df32 {
 
@@ -35,6 +36,7 @@ public:
     using F = typename Ops::F;  // binary32 value
     using B = typename Ops::B;  // boolean
     using I = typename Ops::I;  // int32
+    using U = typename Ops::U;  // uint32
     struct DW { F hi, lo; };
 
     Ops ops;
@@ -64,14 +66,41 @@ public:
         return {ops.sel(less, x.hi, one), ops.sel(less, x.lo, zero)};
     }
 
-    // The radial sPos of one axis: center + diff * ratio, with
+    struct Bins { I h, v; };
+
+    // The bins of both axes' radial sPos = center + diff * ratio, with
     // ratio = k0 + rr * (k1 + rr * (k2 + rr * k3)) and rr = Min (sqr_v + sqr_h, 1)
-    // (SDK operation order).
-    DW radial_ratio(DW sqr_v, DW sqr_h, const DW k[4]) {
+    // (SDK operation order), or -1 on both axes when the small-word guard
+    // fails. Guard: a kernel-computed word w with 0 < |w| < 2^-100 may be a
+    // binary32 subnormal (or have one in its error-free transform), which a
+    // device may flush to zero, so the bound would not hold. Guarded: both
+    // words of each computed operand of add(), the hi word of each computed
+    // operand of mul() (m3, m2, m1, d_h, d_v both words; q2, q1, ratio hi);
+    // rr is zero or >= 2^-46 (bound preconditions). The test is on the bits,
+    // so it holds when the device flushes: (bits & 0x7fffffff) - 1 < key,
+    // unsigned, folded by min.
+    Bins radial_bins(DW sqr_v, DW sqr_h, const DW k[4], DW center_h, DW diff_h, DW center_v, DW diff_v,
+                     I center_bin_h, I center_bin_v, F low, F high) {
         const DW rr = min_one(add(sqr_v, sqr_h));
-        return add(k[0], mul(rr, add(k[1], mul(rr, add(k[2], mul(rr, k[3]))))));
+        const DW m3 = mul(rr, k[3]);
+        const DW q2 = add(k[2], m3);
+        const DW m2 = mul(rr, q2);
+        const DW q1 = add(k[1], m2);
+        const DW m1 = mul(rr, q1);
+        const DW ratio = add(k[0], m1);
+        const DW d_h = mul(diff_h, ratio);
+        const DW d_v = mul(diff_v, ratio);
+        const F words[] = {m3.hi, m3.lo, q2.hi, m2.hi, m2.lo, q1.hi, m1.hi, m1.lo, ratio.hi,
+                           d_h.hi, d_h.lo, d_v.hi, d_v.lo};
+        U key = ops.small_word_key(words[0]);
+        for (int i = 1; i < static_cast<int>(sizeof(words) / sizeof(words[0])); ++i) {
+            key = ops.umin(key, ops.small_word_key(words[i]));
+        }
+        const B guard_failed = ops.ult(key, ops.ku(kSmallWordKey));
+        const I bin_h = axis_bin(center_h, diff_h, d_h, center_bin_h, low, high);
+        const I bin_v = axis_bin(center_v, diff_v, d_v, center_bin_v, low, high);
+        return {ops.sel_i(guard_failed, ops.ki(-1), bin_h), ops.sel_i(guard_failed, ops.ki(-1), bin_v)};
     }
-    DW radial_position(DW center, DW diff, DW ratio) { return add(center, mul(diff, ratio)); }
 
     // floor (32 * s_SDK) when provably known, else -1. t = 32 hi and
     // r = t - floor (t) are exact; frac = r + 32 lo is within 2^-23 of the real
@@ -96,17 +125,20 @@ public:
         return ops.sel_i(accept, ops.to_i32(ops.sel(accept, bin, ops.k(0.0f))), ops.ki(-1));
     }
 
-    // The bin of one axis' radial sPos = center + diff * ratio. diff = 0 gives
-    // the SDK's center + (+-0) = center exactly (ratio is finite), whose bin
-    // the host passes as `center_bin` (-1 when not usable); everything else
-    // goes through bin(). The bound's preconditions keep every |diff| at 0 or
-    // >= 2^-60, so hi = 0 exactly when the real64 diff is 0.
-    I axis_bin(DW center, DW diff, DW ratio, I center_bin, F low, F high) {
-        const I general = bin(radial_position(center, diff, ratio), low, high);
+    // The bin of one axis' radial sPos = center + d, d = diff * ratio. diff = 0
+    // gives the SDK's center + (+-0) = center exactly (ratio is finite), whose
+    // bin the host passes as `center_bin` (-1 when not usable); everything
+    // else goes through bin(). The bound's preconditions keep every |diff| at
+    // 0 or >= 2^-46, so hi = 0 exactly when the real64 diff is 0.
+    I axis_bin(DW center, DW diff, DW d, I center_bin, F low, F high) {
+        const I general = bin(add(center, d), low, high);
         return ops.sel_i(ops.eq(diff.hi, ops.k(0.0f)), center_bin, general);
     }
 
     static constexpr float kMaxPosition = 1048576.0f;  // 2^20
+    // (bits (2^-100) = 0x0D800000) - 1: a word fails when
+    // (bits & 0x7fffffff) - 1 < this, i.e. 0 < |w| < 2^-100.
+    static constexpr uint32_t kSmallWordKey = 0x0D7FFFFFu;
 
 private:
     static constexpr float kVeltkampSplit = 4097.0f;  // 2^12 + 1 for 24-bit significands
@@ -143,8 +175,17 @@ struct HostFloatOps {
     using F = float;
     using B = bool;
     using I = int32_t;
+    using U = uint32_t;
     static F k(float v) { return v; }
     static I ki(int32_t v) { return v; }
+    static U ku(uint32_t v) { return v; }
+    static U small_word_key(F w) {
+        uint32_t bits;
+        std::memcpy(&bits, &w, sizeof(bits));
+        return (bits & 0x7fffffffu) - 1u;
+    }
+    static U umin(U a, U b) { return a < b ? a : b; }
+    static B ult(U a, U b) { return a < b; }
     static F add(F a, F b) { return a + b; }
     static F sub(F a, F b) { return a - b; }
     static F mul(F a, F b) { return a * b; }
