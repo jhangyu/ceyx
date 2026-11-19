@@ -46,6 +46,8 @@ public:
         Var x("x"), y("y"), c("c");
 
         src.dim(0).set_stride(1);
+        // Dense 128-bit weight loads (load_dense_lanes) need a flat index.
+        weights.dim(0).set_min(0).set_stride(1);
         tile_bounds.dim(0).set_bounds(0, 4);
         dst.dim(0).set_stride(3);
         dst.dim(2).set_bounds(0, 3);
