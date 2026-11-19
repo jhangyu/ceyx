@@ -18,27 +18,32 @@ namespace {
 namespace ew = ceyx_exact_warp;
 
 // Error of one double-f32 operation relative to its operand magnitudes
-// (|x| + |y| for an add, |x| |y| for a multiply), u = 2^-24: <= 4u^2 for
-// AccurateDWPlusDW and <= 9.2u^2 for DWTimesDW1 (proof Lemmas 5, 6), taken as
-// 16u^2.
+// (|x| + |y| for an add, |x| |y| for a multiply), u = 2^-24: <= 3.01u^2 for
+// AccurateDWPlusDW (proof Lemma 4) and <= 9.2u^2 for DWTimesDW1 (Lemma 5),
+// taken as 16u^2.
 constexpr double kDoubleWordOperationRelativeError = 0x1p-44;
 // Relative error of splitting a real64 into hi + lo (<= u^2), taken as 2u^2:
 // proof Lemma 2.
 constexpr double kDoubleWordInputRelativeError = 0x1p-47;
 // Relative error of one round-to-nearest real64 operation.
 constexpr double kSdkOperationRelativeError = 0x1p-53;
-// Absolute error per double-f32 operation from subnormal results and operands,
-// flushed to zero or not, times (1 + |x| + |y|): proof Lemmas 3-6.
-constexpr double kDoubleWordSubnormalError = 0x1p-90;
+// Absolute error of one DWTimesDW1 whose high-word product is below 2^-76
+// (results near the subnormal range, flushed to zero or not): proof Lemma 5.
+// Under the kernel's small-word guard an AccurateDWPlusDW has no such term
+// (Lemma 4).
+constexpr double kDoubleWordSmallProductError = 0x1p-70;
 // The same for one real64 operation (gradual underflow, half the smallest
 // subnormal).
 constexpr double kSdkSubnormalError = 0x1p-1074;
-// Inputs must be zero or inside this magnitude range (proof precondition P2).
-constexpr double kMinimumInputMagnitude = 0x1p-60;
+// Inputs must be zero or inside this magnitude range (proof precondition P2):
+// then every input word is zero or >= 2^-98 in magnitude, above the kernel's
+// small-word guard 2^-100.
+constexpr double kMinimumInputMagnitude = 0x1p-46;
 constexpr double kMaximumInputMagnitude = 0x1p60;
-// No value or error may exceed this, so the f32 split (4097 * x) cannot
-// overflow (proof precondition P3).
-constexpr double kMaximumIntermediateMagnitude = 0x1p100;
+// No value or error may exceed this (proof precondition P3): no f32 overflow,
+// including the split 4097 * x, and a flushed subnormal operand times any
+// value stays below 2^-86.
+constexpr double kMaximumIntermediateMagnitude = 0x1p40;
 // Covers the rounding of this file's own real64 bound arithmetic.
 constexpr double kBoundArithmeticInflation = 1.0 + 0x1p-30;
 
@@ -61,8 +66,7 @@ public:
         const double fast_operands = magnitude + x.fast_path_error + y.fast_path_error;
         return track({magnitude,
                       x.fast_path_error + y.fast_path_error +
-                          kDoubleWordOperationRelativeError * fast_operands +
-                          kDoubleWordSubnormalError * (1.0 + fast_operands),
+                          kDoubleWordOperationRelativeError * fast_operands,
                       x.sdk_error + y.sdk_error +
                           kSdkOperationRelativeError * (magnitude + x.sdk_error + y.sdk_error) +
                           kSdkSubnormalError});
@@ -72,9 +76,7 @@ public:
         return track({x.magnitude * y.magnitude,
                       productError(x.magnitude, x.fast_path_error, y.magnitude, y.fast_path_error,
                                    kDoubleWordOperationRelativeError) +
-                          kDoubleWordSubnormalError *
-                              (1.0 + x.magnitude + x.fast_path_error + y.magnitude +
-                               y.fast_path_error),
+                          kDoubleWordSmallProductError,
                       productError(x.magnitude, x.sdk_error, y.magnitude, y.sdk_error,
                                    kSdkOperationRelativeError) +
                           kSdkSubnormalError});
