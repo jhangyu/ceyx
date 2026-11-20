@@ -653,7 +653,7 @@ def main() -> int:
         default=None,
         help=(
             "Kill the build and all its descendants when their summed resident memory "
-            f"exceeds this many GiB (default: {BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM:.0%} of physical RAM)"
+            f"exceeds this many GiB (default: {BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM * 100:.0f}%% of physical RAM)"
         ),
     )
     parser.add_argument(
