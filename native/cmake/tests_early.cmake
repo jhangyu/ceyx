@@ -192,8 +192,15 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # Android twin of the host test_stage4_oriented (tests.cmake): same
     # sources, same link shape (the shipped .so), so the orientation gate runs
     # against the split Stage4 family on a Vulkan device.
+    # The exe dispatches Stage4 AOT kernels itself, so it holds its own static
+    # Halide runtime (the AOT libs and halide_runtime reach it through the
+    # library's link interface, ffi.cmake). Selection must configure THAT
+    # runtime: on Windows the library's exported selection configures only the
+    # DLL's copy. Same two sources as CEYX_KERNEL_TEST_SOURCES.
     add_executable(test_stage4_oriented_android tests/test_stage4_oriented.cpp
-        tests/oracle/ceyx_orient_oracle.cpp)
+        tests/oracle/ceyx_orient_oracle.cpp
+        src/pipeline/gpu_capability.cpp
+        src/pipeline/vulkan_device_selection.cpp)
     target_include_directories(test_stage4_oriented_android PRIVATE
         ${INC_DIR} ${SRC_DIR} ${DNG_SDK_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
     target_link_libraries(test_stage4_oriented_android PRIVATE dng_decoder_native)

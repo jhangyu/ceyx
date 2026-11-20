@@ -9,9 +9,10 @@
 
 #include "dng_render_params.h"
 #include "raw_pipeline_contract.h"
+#include "ceyx_ffi_export.h"
 
 // Returns false when input.camera_to_pcs.valid == 0 (no invented matrix) or when develop.output_space is not sRGB.
-bool raw_build_render_params(const RawGpuInput& input,
+CEYX_FFI_EXPORT bool raw_build_render_params(const RawGpuInput& input,
                               const RawDevelopParams& develop,
                               RenderParams& params);
 

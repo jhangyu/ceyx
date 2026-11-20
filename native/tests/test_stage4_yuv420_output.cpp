@@ -47,6 +47,7 @@
 #include "ceyx_yuv420_oracle.h"
 #include "raw_ffi_api.h"
 #include "test_report.h"
+#include "test_environment.h"
 /* T12.6 / Y7-B0: raw_fused_bayer_render_count(), the pipeline's own
  * fused-dispatch counter. Taken from the real header rather than re-declared
  * locally, so a signature change breaks the build instead of silently linking
@@ -1517,14 +1518,14 @@ void run_y11() {
      * including the early returns. */
     struct RouteOverride {
         RouteOverride() {
-            setenv("DNG_FUSED_DEMOSAIC_WARP", "0", 1);
-            setenv("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "0", 1);
-            setenv("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "0", 1);
+            test_env::set("DNG_FUSED_DEMOSAIC_WARP", "0");
+            test_env::set("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "0");
+            test_env::set("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "0");
         }
         ~RouteOverride() {
-            unsetenv("DNG_FUSED_DEMOSAIC_WARP");
-            unsetenv("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-            unsetenv("DNG_STAGE2_STAGE4_DEVICE_HANDOFF");
+            test_env::unset("DNG_FUSED_DEMOSAIC_WARP");
+            test_env::unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
+            test_env::unset("DNG_STAGE2_STAGE4_DEVICE_HANDOFF");
         }
     } route_override;
 
@@ -1618,8 +1619,8 @@ void run_y7() {
     /* RAII: the route flag is cleared on EVERY exit path below. A leaked
      * flag would silently de-fuse every later case in this process. */
     struct FusionOff {
-        FusionOff() { setenv("DNG_RAW_FUSED_BAYER_RENDER", "0", 1); }
-        ~FusionOff() { unsetenv("DNG_RAW_FUSED_BAYER_RENDER"); }
+        FusionOff() { test_env::set("DNG_RAW_FUSED_BAYER_RENDER", "0"); }
+        ~FusionOff() { test_env::unset("DNG_RAW_FUSED_BAYER_RENDER"); }
     };
 
     /* Arm A: the shared default-route decode, its counter delta taken
@@ -1752,8 +1753,8 @@ void run_y13() {
     /* RAII: the route flag is cleared on EVERY exit path below. A leaked
      * flag would silently de-fuse every later case in this process. */
     struct XTransFusionOff {
-        XTransFusionOff() { setenv("DNG_RAW_FUSED_XTRANS_RENDER", "0", 1); }
-        ~XTransFusionOff() { unsetenv("DNG_RAW_FUSED_XTRANS_RENDER"); }
+        XTransFusionOff() { test_env::set("DNG_RAW_FUSED_XTRANS_RENDER", "0"); }
+        ~XTransFusionOff() { test_env::unset("DNG_RAW_FUSED_XTRANS_RENDER"); }
     };
 
     /* Arm A: the shared default-route decode, its counter delta taken
@@ -1891,8 +1892,8 @@ void run_y14() {
     char detail[1024];
 
     struct LinearRgbFusionOff {
-        LinearRgbFusionOff() { setenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER", "0", 1); }
-        ~LinearRgbFusionOff() { unsetenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER"); }
+        LinearRgbFusionOff() { test_env::set("DNG_RAW_FUSED_LINEAR_RGB_RENDER", "0"); }
+        ~LinearRgbFusionOff() { test_env::unset("DNG_RAW_FUSED_LINEAR_RGB_RENDER"); }
     };
 
     /* Arm A: the shared default-route decode, its counter delta taken
@@ -2173,8 +2174,8 @@ void run_y12() {
      * path. A leaked flag would silently de-fuse every later case in this
      * process, which would look like a fix. */
     struct FusionOff {
-        FusionOff() { setenv("DNG_RAW_FUSED_BAYER_RENDER", "0", 1); }
-        ~FusionOff() { unsetenv("DNG_RAW_FUSED_BAYER_RENDER"); }
+        FusionOff() { test_env::set("DNG_RAW_FUSED_BAYER_RENDER", "0"); }
+        ~FusionOff() { test_env::unset("DNG_RAW_FUSED_BAYER_RENDER"); }
     };
 
     /* The A legs (fusion on) are the shared default-route decodes. */

@@ -61,6 +61,7 @@
 #include "HalideBuffer.h"
 
 #include "ceyx_orient.h"
+#include "raw_ffi_api.h"
 #include "test_report.h"
 #include "dng_pipeline_config.h"
 #include "dng_render_halide.h"
@@ -474,6 +475,8 @@ CaseOutcome runCase(const CaseSpec& spec, const RenderParams& params,
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+    std::atexit(ceyx_native_release_gpu);
     if (argc < 2) {
         cerr << "Usage: " << argv[0] << " <dng_path> [--repeat N]\n";
         return 1;

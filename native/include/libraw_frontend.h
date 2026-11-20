@@ -16,6 +16,7 @@
 #include <memory>
 
 #include "raw_pipeline_contract.h"
+#include "ceyx_ffi_export.h"
 
 // Test-only override. Production always leaves this at kAuto.
 enum class RawForcedBackend {
@@ -95,7 +96,7 @@ struct LibRawRawView {
 // array (test_libraw_frontend.cpp) without needing a live LibRaw processor
 // -- the same shape as raw_frontend_pixels_live_in_raw_image above. A null
 // curve returns false (nothing to detect).
-bool raw_frontend_vendor_curve_applied(const uint16_t* curve, size_t count);
+CEYX_FFI_EXPORT bool raw_frontend_vendor_curve_applied(const uint16_t* curve, size_t count);
 
 // Ceiling handed to LibRaw before open_file.
 #define kRawMaxRawMemoryMb 4096
@@ -108,7 +109,7 @@ bool raw_frontend_vendor_curve_applied(const uint16_t* curve, size_t count);
 //
 // Arguments are the raw values of imgdata.rawdata.raw_alloc,
 // imgdata.rawdata.raw_image, imgdata.idata.filters and imgdata.idata.colors.
-bool raw_frontend_pixels_live_in_raw_image(const void* raw_alloc,
+CEYX_FFI_EXPORT bool raw_frontend_pixels_live_in_raw_image(const void* raw_alloc,
                                            const void* raw_image,
                                            uint32_t filters,
                                            uint32_t colors);
@@ -130,12 +131,12 @@ bool raw_frontend_pixels_live_in_raw_image(const void* raw_alloc,
 //
 // Arguments are the raw values of imgdata.rawdata.raw_alloc,
 // imgdata.rawdata.color3_image, imgdata.idata.filters and imgdata.idata.colors.
-bool raw_frontend_pixels_live_in_color3_image(const void* raw_alloc,
+CEYX_FFI_EXPORT bool raw_frontend_pixels_live_in_color3_image(const void* raw_alloc,
                                               const void* color3_image,
                                               uint32_t filters,
                                               uint32_t colors);
 
-class LibRawFrontendContext {
+class CEYX_FFI_EXPORT LibRawFrontendContext {
  public:
     LibRawFrontendContext();
     ~LibRawFrontendContext();

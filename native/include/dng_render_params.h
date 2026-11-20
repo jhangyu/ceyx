@@ -21,6 +21,7 @@
 #include "dng_render.h"
 
 #include "dng_pipeline_config.h"
+#include "ceyx_ffi_export.h"
 
 struct halide_buffer_t;
 namespace ceyx { class RawPersistentDeviceArena; }
@@ -68,7 +69,7 @@ struct RenderParams {
 
 // DNG-side parameter builder (unchanged behaviour).
 // Signature transcribed from dng_render_halide.cpp:768-772.
-bool buildRenderParams(dng_host& host,
+CEYX_FFI_EXPORT bool buildRenderParams(dng_host& host,
                        dng_negative& negative,
                        const dng_render& renderer,
                        const PipelineConfig& config,
@@ -129,12 +130,12 @@ enum class Stage4FailureReason : int32_t {
 // Clears this thread's Stage4 failure reason to kNone. Call this IMMEDIATELY
 // BEFORE the operation whose failure you intend to classify — the reader owns
 // the reset (see the staleness contract above). Cheap: one thread-local store.
-void dngRenderStage4ResetFailureReason();
+CEYX_FFI_EXPORT void dngRenderStage4ResetFailureReason();
 
 // Reads the current thread's Stage4 failure reason. Meaningful only when paired
 // with a preceding dngRenderStage4ResetFailureReason(); without that pairing the
 // value may belong to an earlier call on this thread.
-Stage4FailureReason dngRenderStage4LastFailureReason();
+CEYX_FFI_EXPORT Stage4FailureReason dngRenderStage4LastFailureReason();
 
 // Fusion, for every 2-D CFA mosaic: the extra
 // inputs a FUSED demosaic+render kernel needs beyond the Stage-4 render
@@ -193,7 +194,7 @@ struct Stage4DeviceFrameConsumer {
 
 // THE shared Stage4 core, the only Stage4 runner: every route (DNG and RAW)
 // hands it a device-resident (or host-backed, uploaded) source.
-bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
+CEYX_FFI_EXPORT bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                         float src_scale,
                                         int crop_l,
                                         int crop_t,
@@ -264,7 +265,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
 // the measured elapsed ms only when its copy_to_host actually runs.
 // raw_gpu_pipeline.cpp reads this right after the Stage4
 // call to fill out.timing.device_to_host_copy_ms.
-double runRenderStage4LastDeviceToHostCopyMilliseconds();
+CEYX_FFI_EXPORT double runRenderStage4LastDeviceToHostCopyMilliseconds();
 
 // Did the LAST call to runRenderStage4HalideAotFromDevice on THIS thread have
 // the kernel write the caller's own pool slot (unified device, zero copies)?
@@ -273,7 +274,7 @@ double runRenderStage4LastDeviceToHostCopyMilliseconds();
 // lane's reading.
 // Consumed by raw_gpu_pipeline.cpp to fill
 // RawTimingDiagnostics.unified_memory_path_active.
-bool runRenderStage4LastCallerDestinationWrapWasUsed();
+CEYX_FFI_EXPORT bool runRenderStage4LastCallerDestinationWrapWasUsed();
 
 // RGBA8 destination-scratch accounting. The full definition
 // of what is and is not counted is at the writer (dng_render_halide.cpp); the
@@ -293,8 +294,8 @@ bool runRenderStage4LastCallerDestinationWrapWasUsed();
 // above. Use this to assert about ONE decode.
 // High-water: process-wide and monotonic. Use this to assert that no decode in
 // a whole run ever materialised a full frame.
-uint64_t runRenderStage4LastRgbaScratchBytes();
-uint64_t runRenderStage4RgbaScratchHighWaterBytes();
+CEYX_FFI_EXPORT uint64_t runRenderStage4LastRgbaScratchBytes();
+CEYX_FFI_EXPORT uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 
 // TEST-ONLY fault injection, never called by shipping code.
 // When armed, runRenderStage4HalideAotFromDevice treats an otherwise
@@ -307,18 +308,18 @@ uint64_t runRenderStage4RgbaScratchHighWaterBytes();
 // extern "C" so drivers can declare it locally without dragging this header's
 // Adobe DNG SDK dependencies into a test translation unit; `int` rather than
 // `bool` for the same ABI-stability reason.
-extern "C" void dngRenderStage4SetKernelFailureInjectionArmed(int armed);
-extern "C" int dngRenderStage4KernelFailureInjectionIsArmed();
+extern "C" CEYX_FFI_EXPORT void dngRenderStage4SetKernelFailureInjectionArmed(int armed);
+extern "C" CEYX_FFI_EXPORT int dngRenderStage4KernelFailureInjectionIsArmed();
 
 // Needed by the LibRaw builder so "identity" is explicit, never uninitialised.
 // Signatures transcribed from dng_render_halide.cpp. Note all four ints are
 // by reference; the helper itself sets the
 // divisions to 2/2/2 and has_table to 0.
-void toIdentityHueSatMap(std::vector<float>& table,
+CEYX_FFI_EXPORT void toIdentityHueSatMap(std::vector<float>& table,
                          int32_t& hue_div,
                          int32_t& sat_div,
                          int32_t& val_div,
                          int32_t& has_table);
-void toIdentityCurve(std::vector<float>& table);
+CEYX_FFI_EXPORT void toIdentityCurve(std::vector<float>& table);
 
 #endif  // DNG_RENDER_PARAMS_H_

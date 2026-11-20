@@ -31,6 +31,7 @@
 #include "raw_gpu_pipeline.h"
 #include "raw_test_support.h"
 #include "test_report.h"
+#include "test_environment.h"
 
 // Defined in src/pipeline/libraw_gpu_input_adapter.cpp, reached here through
 // libdng_decoder_native. Not in libraw_gpu_input_adapter.h because that header is
@@ -342,8 +343,8 @@ struct PendingHash {
 // RAII: the two-stage control flag is cleared on EVERY exit path. A leaked
 // flag would silently de-fuse every later linear-RGB case in this process.
 struct LinearRgbFusionOff {
-    LinearRgbFusionOff() { setenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER", "0", 1); }
-    ~LinearRgbFusionOff() { unsetenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER"); }
+    LinearRgbFusionOff() { test_env::set("DNG_RAW_FUSED_LINEAR_RGB_RENDER", "0"); }
+    ~LinearRgbFusionOff() { test_env::unset("DNG_RAW_FUSED_LINEAR_RGB_RENDER"); }
 };
 
 // ---------------------------------------------------------------------------
@@ -521,8 +522,8 @@ AbByteComparison compareAbBytes(const uint8_t* fused, size_t fused_size,
 // RAII: DNG_RAW_FUSED_XTRANS_RENDER=0 for the lifetime of the object, cleared
 // on EVERY exit path (a leaked flag would silently de-fuse every later case).
 struct XTransFusionOff {
-    XTransFusionOff() { setenv("DNG_RAW_FUSED_XTRANS_RENDER", "0", 1); }
-    ~XTransFusionOff() { unsetenv("DNG_RAW_FUSED_XTRANS_RENDER"); }
+    XTransFusionOff() { test_env::set("DNG_RAW_FUSED_XTRANS_RENDER", "0"); }
+    ~XTransFusionOff() { test_env::unset("DNG_RAW_FUSED_XTRANS_RENDER"); }
 };
 
 // P19: synthetic linear-RGB frame. This is the runtime coverage of the Foveon

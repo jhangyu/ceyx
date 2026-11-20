@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -138,6 +139,8 @@ bool decode_one(const UnpackedFile& file, std::vector<uint8_t>& dst) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+  std::atexit(ceyx_native_release_gpu);
   std::vector<std::string> corpus = {
       "image_samples/raw_sample.arw",
       "image_samples/raw_corpus/fuji_xt3.raf",

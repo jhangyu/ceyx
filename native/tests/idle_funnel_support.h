@@ -8,6 +8,7 @@
 #include <cstdlib>
 
 #include "raw_ffi_api.h"
+#include "test_environment.h"
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -68,12 +69,8 @@ inline void os_release_pages(void *p, size_t bytes) {
 // CEYX_DEBUG_SKIP_COLD_HANDOFF toggle (read by the library from the OS
 // environment block).
 inline void set_skip_cold_handoff(bool on) {
-#if defined(_WIN32)
-  SetEnvironmentVariableA("CEYX_DEBUG_SKIP_COLD_HANDOFF", on ? "1" : nullptr);
-#else
-  if (on) setenv("CEYX_DEBUG_SKIP_COLD_HANDOFF", "1", 1);
-  else unsetenv("CEYX_DEBUG_SKIP_COLD_HANDOFF");
-#endif
+  if (on) test_env::set("CEYX_DEBUG_SKIP_COLD_HANDOFF", "1");
+  else test_env::unset("CEYX_DEBUG_SKIP_COLD_HANDOFF");
 }
 
 }  // namespace idle_funnel_support

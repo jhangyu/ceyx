@@ -76,8 +76,15 @@ ceyx_link_pipeline_static(test_device_handoff)
 # native/tests/oracle/ceyx_orient_oracle.cpp as the CPU oracle (a TEST-ONLY
 # oracle, kept out of the shipping library). Links the production library, as
 # its Android twin test_stage4_oriented_android (tests_early.cmake) does.
+# The exe dispatches Stage4 AOT kernels itself, so it holds its own static
+# Halide runtime (the AOT libs and halide_runtime reach it through the
+# library's link interface, ffi.cmake). Selection must configure THAT
+# runtime: on Windows the library's exported selection configures only the
+# DLL's copy. Same two sources as CEYX_KERNEL_TEST_SOURCES.
 add_executable(test_stage4_oriented tests/test_stage4_oriented.cpp
-    tests/oracle/ceyx_orient_oracle.cpp)
+    tests/oracle/ceyx_orient_oracle.cpp
+    src/pipeline/gpu_capability.cpp
+    src/pipeline/vulkan_device_selection.cpp)
 target_include_directories(test_stage4_oriented PRIVATE
     ${INC_DIR} ${SRC_DIR} ${DNG_SDK_DIR} ${HALIDE_OUTPUT_DIR} ${HALIDE_DIR}/include)
 target_link_libraries(test_stage4_oriented PRIVATE dng_decoder_native)

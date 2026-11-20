@@ -89,6 +89,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include "ceyx_ffi_export.h"
 
 struct halide_buffer_t;
 
@@ -200,7 +201,7 @@ constexpr size_t kRawDeviceArenaAlignmentBytes = 16384;
 
 // The per-lane owner of the device regions. Touched only by its own lane,
 // so it carries no lock of its own.
-class RawPersistentDeviceArena {
+class CEYX_FFI_EXPORT RawPersistentDeviceArena {
  public:
   // The lane identifier is carried only so the pre-registered log lines can
   // name the lane even when the release is driven from another thread by
@@ -295,12 +296,12 @@ class RawPersistentDeviceArena {
 
 // The calling lane's arena, created on first use. nullptr is ALWAYS a legal
 // answer and every call site must then take today's path (see header comment).
-RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane();
+CEYX_FFI_EXPORT RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane();
 
 // RAII wrapper over bind_region/detach_region, so an early return inside a
 // decode branch cannot leak a binding. Constructing
 // it with a null arena is legal and yields a binding that reports false.
-class RawDeviceArenaRegionBinding {
+class CEYX_FFI_EXPORT RawDeviceArenaRegionBinding {
  public:
   RawDeviceArenaRegionBinding(RawPersistentDeviceArena *arena,
                               halide_buffer_t *halide_buffer,
@@ -330,7 +331,7 @@ void raw_persistent_device_arena_configure_lane_count(size_t lane_count);
 
 // Test/reset entry: detaches and releases everything reachable, for a clean
 // warmup baseline. Safe to call with no lanes alive.
-void raw_persistent_device_arena_release_all_lanes();
+CEYX_FFI_EXPORT void raw_persistent_device_arena_release_all_lanes();
 
 // What one shrink pass did. Reported rather than logged-only because the Dart
 // idle path logs the byte figure and the gate asserts on the lane
@@ -368,7 +369,7 @@ struct RawArenaShrinkOutcome {
 //     after it reads. The only real clock is the pool's own quiescence window.
 // (f) Lanes below the floor keep their regions resident and untouched; there
 //     is no purgeable state.
-RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(
+CEYX_FFI_EXPORT RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(
     size_t floor);
 
 // The free-function raw_persistent_device_arena_owns_buffer() (a lock-held

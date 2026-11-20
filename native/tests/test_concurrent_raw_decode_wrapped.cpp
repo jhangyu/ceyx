@@ -248,6 +248,8 @@ uint64_t device_readback_bytes() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+  std::atexit(ceyx_native_release_gpu);
   int thread_count = 4;
   int repeat = 2;
   std::vector<std::string> corpus;
