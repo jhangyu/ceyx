@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 from collections import deque
+import ctypes
 import os
 import queue
 import shutil
@@ -129,8 +130,116 @@ def list_processes() -> list[tuple[int, int, int, str]]:
     return processes
 
 
-def process_tree(root_pid: int) -> list[tuple[int, int, int, str]]:
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+JOB_OBJECT_PROCESS_ID_LIST_CLASS = 3
+JOB_PROCESS_ID_LIST_CAPACITY = 4096
+JOB_TERMINATE_EXIT_CODE = 1
+CREATE_SUSPENDED = 0x4
+PROCESS_TERMINATE = 0x1
+PROCESS_SET_QUOTA = 0x100
+PROCESS_SUSPEND_RESUME = 0x800
+
+
+class JobBasicLimits(ctypes.Structure):
+    _fields_ = [
+        ("per_process_user_time", ctypes.c_longlong), ("per_job_user_time", ctypes.c_longlong),
+        ("limit_flags", ctypes.c_ulong), ("minimum_working_set", ctypes.c_size_t),
+        ("maximum_working_set", ctypes.c_size_t), ("active_process_limit", ctypes.c_ulong),
+        ("affinity", ctypes.c_size_t), ("priority_class", ctypes.c_ulong), ("scheduling_class", ctypes.c_ulong),
+    ]
+
+
+class JobExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("basic", JobBasicLimits), ("io_counters", ctypes.c_ulonglong * 6),
+        ("process_memory_limit", ctypes.c_size_t), ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
+    ]
+
+
+class JobProcessIdList(ctypes.Structure):
+    _fields_ = [
+        ("assigned_count", ctypes.c_ulong), ("listed_count", ctypes.c_ulong),
+        ("process_ids", ctypes.c_size_t * JOB_PROCESS_ID_LIST_CAPACITY),
+    ]
+
+
+def windows_api():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = ctypes.c_void_p
+    kernel32.CreateJobObjectW.restype = handle
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.SetInformationJobObject.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    kernel32.QueryInformationJobObject.argtypes = [
+        handle, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+    kernel32.OpenProcess.restype = handle
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint]
+    kernel32.CloseHandle.argtypes = [handle]
+    ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    ntdll.NtResumeProcess.argtypes = [handle]
+    return kernel32, ntdll
+
+
+def start_in_job_object(cmd: list[str], cwd: Path) -> "tuple[subprocess.Popen[str], Optional[int]]":
+    """Windows adapter of start_new_session: the build starts suspended, joins a kill-on-close job
+    object, then resumes, so every descendant is a job member whether or not its parent still lives."""
+    kernel32, ntdll = windows_api()
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError(f"CreateJobObjectW failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+    limits = JobExtendedLimits()
+    limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(
+            job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, ctypes.byref(limits), ctypes.sizeof(limits)):
+        raise OSError(f"SetInformationJobObject failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+    proc = subprocess.Popen(
+        cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        creationflags=NO_WINDOW_FLAG | CREATE_SUSPENDED,
+    )
+    try:
+        process_handle = kernel32.OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME, False, proc.pid)
+        if not process_handle:
+            raise OSError(f"OpenProcess({proc.pid}) failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+        try:
+            if not kernel32.AssignProcessToJobObject(job, process_handle):
+                raise OSError(
+                    f"AssignProcessToJobObject(pid {proc.pid}) failed: winerror {ctypes.get_last_error()}"  # type: ignore[attr-defined]
+                )
+            status = ntdll.NtResumeProcess(process_handle)
+            if status != 0:
+                raise OSError(f"NtResumeProcess(pid {proc.pid}) failed: NTSTATUS {status:#x}")
+        finally:
+            kernel32.CloseHandle(process_handle)
+    except BaseException:
+        proc.kill()
+        kernel32.TerminateJobObject(job, JOB_TERMINATE_EXIT_CODE)
+        kernel32.CloseHandle(job)
+        raise
+    return proc, job
+
+
+def job_process_ids(job: int) -> set[int]:
+    kernel32, _ = windows_api()
+    id_list = JobProcessIdList()
+    if not kernel32.QueryInformationJobObject(
+            job, JOB_OBJECT_PROCESS_ID_LIST_CLASS, ctypes.byref(id_list), ctypes.sizeof(id_list), None):
+        raise OSError(
+            f"QueryInformationJobObject failed: expected <= {JOB_PROCESS_ID_LIST_CAPACITY} job processes, "
+            f"winerror {ctypes.get_last_error()}"  # type: ignore[attr-defined]
+        )
+    return set(id_list.process_ids[:id_list.listed_count])
+
+
+def process_tree(root_pid: int, job: Optional[int]) -> list[tuple[int, int, int, str]]:
+    """Every live descendant of the build: job members on Windows, parent links on POSIX."""
     snapshot = list_processes()
+    if job is not None:
+        members = job_process_ids(job)
+        return [entry for entry in snapshot if entry[0] in members]
     children_of: dict[int, list[tuple[int, int, int, str]]] = {}
     for entry in snapshot:
         children_of.setdefault(entry[1], []).append(entry)
@@ -144,14 +253,10 @@ def process_tree(root_pid: int) -> list[tuple[int, int, int, str]]:
     return tree
 
 
-def kill_process_tree(proc: "subprocess.Popen[str]") -> None:
-    """Kill the build's whole process group (POSIX) or tree (Windows). Safe to call repeatedly."""
-    if IS_WINDOWS:
-        # taskkill rc 128 = already gone, which is the goal state, so rc is not checked.
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-            capture_output=True, creationflags=NO_WINDOW_FLAG,
-        )
+def kill_process_tree(proc: "subprocess.Popen[str]", job: Optional[int]) -> None:
+    """Kill the build's whole process group (POSIX) or job object (Windows). Safe to call repeatedly."""
+    if job is not None:
+        windows_api()[0].TerminateJobObject(job, JOB_TERMINATE_EXIT_CODE)  # no-op once the job is empty
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
@@ -174,21 +279,23 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
         memory_limit_bytes = default_build_tree_memory_limit_bytes()
     print(f"[INFO] Build tree memory limit: {memory_limit_bytes} bytes")
 
-    # Own process group/session: every exit path below kills all descendants.
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        creationflags=NO_WINDOW_FLAG | (subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0),  # type: ignore[attr-defined]
-        start_new_session=not IS_WINDOWS,
-    )
+    # Own process group/session (POSIX) or job object (Windows): every exit path below kills all descendants.
+    job: Optional[int] = None
+    if IS_WINDOWS:
+        proc, job = start_in_job_object(cmd, cwd)
+    else:
+        proc = subprocess.Popen(
+            cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            start_new_session=True,
+        )
     try:
-        return watch_process(proc, idle_timeout_sec, native_dir, build_dir, memory_limit_bytes)
+        return watch_process(proc, job, idle_timeout_sec, native_dir, build_dir, memory_limit_bytes)
     finally:
-        kill_process_tree(proc)
+        try:
+            kill_process_tree(proc, job)
+        finally:
+            if job is not None:
+                windows_api()[0].CloseHandle(job)  # KILL_ON_JOB_CLOSE is the backstop if the kill above raised
 
 
 OUTPUT_END = object()
@@ -204,7 +311,7 @@ def pump_output_lines(stream, output_queue: "queue.Queue") -> None:
         output_queue.put(OUTPUT_END)
 
 
-def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_dir: Path, build_dir: Path,
+def watch_process(proc: "subprocess.Popen[str]", job: Optional[int], idle_timeout_sec: int, native_dir: Path, build_dir: Path,
                   memory_limit_bytes: int) -> int:
     assert proc.stdout is not None
     last_output_time = time.time()
@@ -220,7 +327,7 @@ def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_d
     while True:
         if proc.poll() is not None:
             # Build exited: kill stragglers still holding the pipe open, then drain to end-of-output.
-            kill_process_tree(proc)
+            kill_process_tree(proc, job)
             while True:
                 tail = output_queue.get()
                 if tail is OUTPUT_END:
@@ -237,7 +344,7 @@ def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_d
         # Fail-fast resource bound (not readiness polling).
         if time.monotonic() - last_memory_sample_time >= MEMORY_SAMPLE_INTERVAL_SEC:
             last_memory_sample_time = time.monotonic()
-            tree = process_tree(proc.pid)
+            tree = process_tree(proc.pid, job)
             tree_bytes = sum(entry[2] for entry in tree)
             if tree_bytes > memory_limit_bytes:
                 offenders = sorted(tree, key=lambda entry: entry[2], reverse=True)[:OFFENDING_PROCESS_REPORT_COUNT]
