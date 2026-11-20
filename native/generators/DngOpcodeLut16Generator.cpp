@@ -43,7 +43,7 @@ public:
                                        plane_begin, plane_end, row_pitch, col_pitch,
                                        Expr(0),     Expr(0)};
         Expr in = src(x, y, c);
-        dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), lut(cast<int32_t>(in)), in);
+        dst(x, y, c) = ceyx_area::area_blend(area, x, y, c, lut(cast<int32_t>(in)), in);
     }
 
     void schedule() {
