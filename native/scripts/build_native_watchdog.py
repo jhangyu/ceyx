@@ -2,11 +2,12 @@
 import argparse
 from collections import deque
 import os
-import select
+import queue
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -190,6 +191,19 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
         kill_process_tree(proc)
 
 
+OUTPUT_END = object()
+OUTPUT_WAIT_SEC = 1.0
+
+
+def pump_output_lines(stream, output_queue: "queue.Queue") -> None:
+    """Reader thread: forward every line, then OUTPUT_END when the pipe closes."""
+    try:
+        for line in stream:
+            output_queue.put(line)
+    finally:
+        output_queue.put(OUTPUT_END)
+
+
 def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_dir: Path, build_dir: Path,
                   memory_limit_bytes: int) -> int:
     assert proc.stdout is not None
@@ -199,10 +213,18 @@ def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_d
     active_generator_step = ""
     recent_lines = deque(maxlen=200)
 
+    # One reader thread on every OS (select() does not work on Windows pipes).
+    output_queue: queue.Queue = queue.Queue()
+    threading.Thread(target=pump_output_lines, args=(proc.stdout, output_queue), daemon=True).start()
+
     while True:
         if proc.poll() is not None:
-            # Drain remaining lines after process exits.
-            for tail in proc.stdout:
+            # Build exited: kill stragglers still holding the pipe open, then drain to end-of-output.
+            kill_process_tree(proc)
+            while True:
+                tail = output_queue.get()
+                if tail is OUTPUT_END:
+                    break
                 line = tail.rstrip("\n")
                 if line:
                     print(line)
@@ -228,18 +250,23 @@ def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_d
                 )
                 return MEMORY_LIMIT_EXIT_CODE
 
-        ready, _, _ = select.select([proc.stdout], [], [], 1.0)
-        if ready:
-            line = proc.stdout.readline()
+        try:
+            raw_line = output_queue.get(timeout=OUTPUT_WAIT_SEC)
+        except queue.Empty:
+            raw_line = None
+        if raw_line is OUTPUT_END:
+            # Pipe closed: loop back so poll()/drain path reports the exit code.
+            output_queue.put(OUTPUT_END)
+            continue
+        if raw_line is not None:
+            line = raw_line.rstrip("\n")
             if line:
-                line = line.rstrip("\n")
-                if line:
-                    print(line)
-                    last_step = line
-                    recent_lines.append(line)
-                    if "Generating Halide AOT" in line:
-                        active_generator_step = line
-                last_output_time = time.time()
+                print(line)
+                last_step = line
+                recent_lines.append(line)
+                if "Generating Halide AOT" in line:
+                    active_generator_step = line
+            last_output_time = time.time()
             continue
 
         idle = time.time() - last_output_time
