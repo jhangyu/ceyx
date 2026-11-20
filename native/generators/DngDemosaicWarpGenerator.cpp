@@ -85,8 +85,7 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return rgb_clamped(sx, sy, sc); };
-        define_exact_warp_shared_terms(shared_terms, x, y, c, in);
-        dst(x, y, c) = build_exact_warp_expr(x, y, c, in, shared_terms);
+        define_exact_warp(dst, x, y, c, in, shared_terms);
     }
 
     void schedule() {

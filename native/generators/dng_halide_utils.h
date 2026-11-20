@@ -710,6 +710,22 @@ inline Halide::Expr build_exact_warp_expr(Halide::Var x, Halide::Var y, Halide::
     return b.wrap(exact_warp_resample(b, x, y, c, in, tap, terms));
 }
 
+// Defines `terms` and output(x, y, c) = the exact warp: what a generator calls.
+// Defining a Func runs Halide's recursive IR passes (common subexpression
+// elimination in Function::define_update) over the whole Let chain of the
+// real64 tap, one stack frame per Let: more than 256 KiB of stack on macOS
+// arm64, more than the 1 MiB main-thread stack of Windows. Halide runs
+// lowering and codegen on its own stack of get_compiler_stack_size() bytes
+// (32 MiB, every OS) through run_with_large_stack; the definitions go
+// through the same call, so no platform depends on its main-thread stack.
+inline void define_exact_warp(Halide::Func output, Halide::Var x, Halide::Var y, Halide::Var c,
+                              const ExactWarpBindings& in, ExactWarpSharedTerms& terms) {
+    Halide::Internal::run_with_large_stack([&] {
+        define_exact_warp_shared_terms(terms, x, y, c, in);
+        output(x, y, c) = build_exact_warp_expr(x, y, c, in, terms);
+    });
+}
+
 // The ONE box-filter downscale of the Stage-4 source, shared by every scaled
 // Stage-4 kernel on both families (non-split pre-average RGBA8 and yuv420,
 // split RGBA8 and yuv420), so the families cannot disagree on geometry.
