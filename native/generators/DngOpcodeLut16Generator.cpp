@@ -40,8 +40,7 @@ public:
         lut.dim(0).set_bounds(0, 65536);
 
         ceyx_area::AreaSpecInputs area{top,         left,      bottom,    right,
-                                       plane_begin, plane_end, row_pitch, col_pitch,
-                                       Expr(0),     Expr(0)};
+                                       plane_begin, plane_end, row_pitch, col_pitch};
         Expr in = src(x, y, c);
         dst(x, y, c) = ceyx_area::area_blend(area, x, y, c, lut(cast<int32_t>(in)), in);
     }

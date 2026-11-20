@@ -17,7 +17,6 @@ struct AreaSpecInputs {
     Halide::Expr top, left, bottom, right;     // overlap, buffer coordinates, half-open
     Halide::Expr plane_begin, plane_end;
     Halide::Expr row_pitch, col_pitch;          // >= 1
-    Halide::Expr row_index0, col_index0;        // table index of the overlap's first row / column
 };
 
 // 1 if plane c is in [plane_begin, plane_end), else 0, as an int32 with no

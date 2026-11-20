@@ -44,7 +44,7 @@ public:
         column_segment.dim(1).set_bounds(0, 2);
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
-                                       row_pitch, col_pitch, Expr(0), Expr(0)};
+                                       row_pitch, col_pitch};
 
         Expr plane = clamp(c - plane_begin, 0, max(plane_end - plane_begin - 1, 0));
         Expr segment = clamp(column_segment(x, 0), 0, max(segments - 1, 0));

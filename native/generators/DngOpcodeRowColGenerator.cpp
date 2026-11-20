@@ -54,7 +54,7 @@ public:
         u16_to_f32.dim(0).set_bounds(0, kConversionTableSize);
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
-                                       row_pitch, col_pitch, Expr(0), Expr(0)};
+                                       row_pitch, col_pitch};
 
         // No select on is_scale / by_column: a comparison of a scalar input is a
         // bool kernel argument, which Vulkan on Mali misreads (area_plane_flag).
