@@ -47,14 +47,6 @@ inline Halide::Expr area_blend(const AreaSpecInputs &a, Halide::Expr x, Halide::
     return cast<uint16_t>(original_bits ^ ((original_bits ^ target_bits) & (rect_mask & plane_mask)));
 }
 
-// Per-row / per-column table index of a target pixel (DeltaPerRow and friends).
-inline Halide::Expr area_row_index(const AreaSpecInputs &a, Halide::Expr y) {
-    return a.row_index0 + (y - a.top) / a.row_pitch;
-}
-inline Halide::Expr area_col_index(const AreaSpecInputs &a, Halide::Expr x) {
-    return a.col_index0 + (x - a.left) / a.col_pitch;
-}
-
 }  // namespace ceyx_area
 
 #endif  // CEYX_DNG_AREA_SPEC_EXPR_H
