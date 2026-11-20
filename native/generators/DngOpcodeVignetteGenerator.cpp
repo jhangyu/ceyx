@@ -15,6 +15,7 @@
 // (generators/sdk_f32_exact.h), stored through the SDK's float -> uint16
 // store (f32_to_u16_sdk_store).
 #include "Halide.h"
+#include "dng_halide_utils.h"
 
 #include "sdk_f32_exact.h"
 
@@ -74,19 +75,13 @@ public:
         Expr index = clamp(hi_h + hi_v + (lo_h + lo_v + kRoundHalf) / 65536, 0, kMaskIndexMax);
 
         Expr mask = cast<uint32_t>(gain_table(index));
-        // fl(mask * 2^-bits) = f32_mul(mask, norm_bits), exact: norm_bits is
-        // 2^-bits with 0 <= bits <= 15 (host-checked), so for mask >= 1 the
-        // product only lowers the exponent field by bits and stays normal.
-        // Not f32_mul: its zero/inf tests of norm_bits are loop-invariant, so
-        // Halide passes them to the kernel as bool arguments, which Vulkan on
-        // Mali misreads (dng_area_spec_expr.h area_plane_flag).
-        Expr exponent_offset = u32(kOne) - norm_bits;  // (127 << 23) - ((127 - bits) << 23) = bits << 23
-        Expr scale = select(mask == u32(0), u32(0), f32_from_small_uint(mask) - exponent_offset);
+        Expr scale = f32_mul(f32_from_small_uint(mask), norm_bits);
         Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(src(x, y, c))), scale), u32(kOne));
         dst(x, y, c) = f32_to_u16_sdk_store(value);
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
             dst.bound(c, 0, kPlanes)

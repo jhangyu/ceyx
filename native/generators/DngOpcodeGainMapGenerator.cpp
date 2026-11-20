@@ -13,6 +13,7 @@
 // targets of the area spec keep their value (the SDK's u16 -> float -> u16
 // round trip is the identity).
 #include "Halide.h"
+#include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
 #include "sdk_f32_exact.h"
 
@@ -45,6 +46,7 @@ public:
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
                                        row_pitch, col_pitch};
+        Expr target = ceyx_area::area_target(area, x, y, c);
 
         Expr plane = clamp(c - plane_begin, 0, max(plane_end - plane_begin - 1, 0));
         Expr segment = clamp(column_segment(x, 0), 0, max(segments - 1, 0));
@@ -57,10 +59,11 @@ public:
 
         Expr value = src(x, y, c);
         Expr scaled = f32_min_sdk(f32_mul(u16_to_f32(value), gain), u32(kOne));
-        dst(x, y, c) = ceyx_area::area_blend(area, x, y, c, f32_to_u16_sdk_store(scaled), value);
+        dst(x, y, c) = select(target, f32_to_u16_sdk_store(scaled), value);
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         // ponytail: 3 planes only, like every Stage 3 kernel; a plane-count
         // generator parameter when a 1-plane opcode list (OpcodeList1) needs it.

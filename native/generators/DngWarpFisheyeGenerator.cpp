@@ -4,6 +4,7 @@
 // (generators/sdk_f32_exact.h, generators/dng_area_spec_expr.h). Not called
 // by the host until then.
 #include "Halide.h"
+#include "dng_halide_utils.h"
 
 using namespace Halide;
 
@@ -18,6 +19,7 @@ public:
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
             dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);

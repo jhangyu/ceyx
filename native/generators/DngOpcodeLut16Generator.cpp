@@ -7,6 +7,7 @@
 // uses GuardWithIf: the default ShiftInwards would apply the table twice to
 // the pixels of the overlapping tail tile.
 #include "Halide.h"
+#include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
 
 using namespace Halide;
@@ -42,10 +43,11 @@ public:
         ceyx_area::AreaSpecInputs area{top,         left,      bottom,    right,
                                        plane_begin, plane_end, row_pitch, col_pitch};
         Expr in = src(x, y, c);
-        dst(x, y, c) = ceyx_area::area_blend(area, x, y, c, lut(cast<int32_t>(in)), in);
+        dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), lut(cast<int32_t>(in)), in);
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
             dst.bound(c, 0, kPlanes)

@@ -13,6 +13,7 @@
 // from the SDK table: entry = delta/scale bits of the row/column, 0 elsewhere.
 // It is as long as max(width, height).
 #include "Halide.h"
+#include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
 #include "sdk_f32_exact.h"
 
@@ -56,20 +57,19 @@ public:
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
                                        row_pitch, col_pitch};
 
-        // No select on is_scale / by_column: a comparison of a scalar input is a
-        // bool kernel argument, which Vulkan on Mali misreads (area_plane_flag).
-        Expr operand = table(y + (x - y) * by_column);
+        Expr operand = table(select(by_column != 0, x, y));
         Expr value = u16_to_f32(cast<int32_t>(src(x, y, c)));
         Expr delta_result = ceyx_f32::f32_pin_sdk(ceyx_f32::u32(0), ceyx_f32::f32_add(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr scale_result = ceyx_f32::f32_min_sdk(ceyx_f32::f32_mul(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
-        Expr result = delta_result ^ ((delta_result ^ scale_result) & (ceyx_f32::u32(0) - cast<uint32_t>(is_scale)));
+        Expr result = select(is_scale != 0, scale_result, delta_result);
         Expr stored = ceyx_f32::f32_to_u16_sdk_store(result);
-        dst(x, y, c) = ceyx_area::area_blend(area, x, y, c, stored, src(x, y, c));
+        dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), stored, src(x, y, c));
     }
 
     void schedule() {
+        widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
             dst.bound(c, 0, kPlanes)

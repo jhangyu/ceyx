@@ -19,31 +19,10 @@ struct AreaSpecInputs {
     Halide::Expr row_pitch, col_pitch;          // >= 1
 };
 
-// 1 if plane c is in [plane_begin, plane_end), else 0, as an int32 with no
-// boolean step. With the GPU schedules' unroll(c), c is a constant, so this
-// expression depends only on scalar inputs and Halide passes it to the kernel
-// as an argument. A bool kernel argument must not exist: Halide 21's Vulkan
-// backend emits it as a 1-byte OpTypeBool uniform member (invalid SPIR-V) and
-// Mali reads 4 bytes, ORing neighbouring flags
-// (docs/logs/2026-11-20/mainmerge/ROWCOL/ROOT_CAUSE.md).
-inline Halide::Expr area_plane_flag(const AreaSpecInputs &a, Halide::Expr c) {
-    return Halide::clamp(c - a.plane_begin + 1, 0, 1) * Halide::clamp(a.plane_end - c, 0, 1);
-}
-
-// target_value on the pixels the area spec targets, original elsewhere. The
-// x/y test depends on the pixel and stays in the kernel; the plane test is
-// applied as an all-ones/zero uint32 mask (area_plane_flag), so no bool
-// reaches a kernel argument. Both values must be unsigned 16-bit.
-inline Halide::Expr area_blend(const AreaSpecInputs &a, Halide::Expr x, Halide::Expr y, Halide::Expr c,
-                               Halide::Expr target_value, Halide::Expr original) {
-    using Halide::cast;
-    Halide::Expr in_rect = y >= a.top && y < a.bottom && x >= a.left && x < a.right &&
-                           (y - a.top) % a.row_pitch == 0 && (x - a.left) % a.col_pitch == 0;
-    Halide::Expr rect_mask = Halide::select(in_rect, Halide::UInt(32).max(), Halide::UInt(32).min());
-    Halide::Expr plane_mask = cast<uint32_t>(0 - area_plane_flag(a, c));
-    Halide::Expr original_bits = cast<uint32_t>(original);
-    Halide::Expr target_bits = cast<uint32_t>(target_value);
-    return cast<uint16_t>(original_bits ^ ((original_bits ^ target_bits) & (rect_mask & plane_mask)));
+inline Halide::Expr area_target(const AreaSpecInputs &a, Halide::Expr x, Halide::Expr y, Halide::Expr c) {
+    return y >= a.top && y < a.bottom && x >= a.left && x < a.right &&
+           (y - a.top) % a.row_pitch == 0 && (x - a.left) % a.col_pitch == 0 &&
+           c >= a.plane_begin && c < a.plane_end;
 }
 
 }  // namespace ceyx_area
