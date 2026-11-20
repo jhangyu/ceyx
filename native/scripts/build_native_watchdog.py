@@ -63,7 +63,7 @@ def print_known_issue_hints(lines: list[str], suspected_step: str) -> None:
         )
 
 
-BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM = 0.5
+BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM = 0.25
 MEMORY_SAMPLE_INTERVAL_SEC = 2.0
 MEMORY_LIMIT_EXIT_CODE = 125
 IDLE_TIMEOUT_EXIT_CODE = 124
@@ -171,6 +171,7 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
     memory_limit_bytes = build_tree_memory_limit_bytes
     if memory_limit_bytes is None:
         memory_limit_bytes = default_build_tree_memory_limit_bytes()
+    print(f"[INFO] Build tree memory limit: {memory_limit_bytes} bytes")
 
     # Own process group/session: every exit path below kills all descendants.
     proc = subprocess.Popen(
