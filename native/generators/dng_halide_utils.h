@@ -566,8 +566,6 @@ constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
 // The SDK's real32 store scale (real32) pixelRange for 16-bit output.
 constexpr float kSdkStoreScale16 = 65535.0f;
 
-constexpr int kWeightLoadLanes = 2;  // words per weight load
-
 // A scalar load `buffer(index)` through a Func wrapping an input buffer (the
 // generator's `<buffer>_im`), widened to `lanes` adjacent words
 // buffer(index .. index + lanes - 1) as one vector load. The buffer must have
@@ -623,11 +621,29 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // rounds up to 1.0) reads the next phase like the SDK; the clamp only
     // guards the last entry, where the SDK reads past its table.
     // ponytail: that one unreachable-in-practice case is not reproduced.
-    // The clamp is applied to the phase index, so the base stays a visible
-    // multiple of 16 and Halide can prove the vector loads below aligned.
-    Expr weight_base = b.ops.bind_any(Halide::clamp(fract_y * ew::kSubsamples + fract_x, 0,
-                                                    ew::kSubsamples * ew::kSubsamples - 1) *
-                                      ew::kWeightsPerPhase);
+    // The clamp is applied to the phase index; its row and column halves then
+    // index the kernel taps K, so the tap bases stay visible multiples of 4
+    // and Halide can prove the vector loads below aligned.
+    Expr phase = b.ops.bind_any(Halide::clamp(fract_y * ew::kSubsamples + fract_x, 0,
+                                              ew::kSubsamples * ew::kSubsamples - 1));
+    Expr phase_row_base = b.ops.bind_any((phase / ew::kSubsamples) * ew::kTaps);
+    Expr phase_column_base = b.ops.bind_any((phase % ew::kSubsamples) * ew::kTaps);
+    // The weight of tap (i, j) is RN(RN(K[column][j] * K[row][i]) * S[phase]),
+    // the SDK's construction (dng_resample.cpp:372-392) in strict real32.
+    // One 4-word load per kernel row of taps.
+    auto load_taps = [&](Expr tap_base, Expr (&taps)[ew::kTaps]) {
+        Expr tap_words = b.ops.bind_any(load_dense_lanes(in.weight(tap_base), ew::kTaps));
+        for (int lane = 0; lane < ew::kTaps; ++lane) {
+            taps[lane] = Halide::reinterpret(
+                Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(tap_words, lane)));
+        }
+    };
+    Expr column_taps[ew::kTaps];
+    Expr row_taps[ew::kTaps];
+    load_taps(phase_column_base, column_taps);
+    load_taps(phase_row_base, row_taps);
+    Expr phase_scale = Halide::reinterpret(
+        Halide::Float(32), b.ops.bind(in.weight(ew::kScaleWordOffset + phase)));
 
     // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
     // starting from the first product differs only in the sign of a zero
@@ -637,19 +653,13 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
-        // Two dense 64-bit loads per tap row (adjacent words). Measured on the
-        // Mali-G925: 2 lanes -9.5 percent warp time, 4 lanes +70 percent.
-        Expr weight_pairs[ew::kTaps / kWeightLoadLanes];
-        for (int pair = 0; pair < ew::kTaps / kWeightLoadLanes; ++pair) {
-            weight_pairs[pair] = b.ops.bind_any(
-                load_dense_lanes(in.weight(weight_base + i * ew::kTaps + pair * kWeightLoadLanes), kWeightLoadLanes));
-        }
+        Expr row_tap = row_taps[i];
         for (int j = 0; j < ew::kTaps; ++j) {
             // SDK RefCopyArea16_R32: scale * (real32) s, one rounded f32 multiply.
             Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
                                                       Halide::reinterpret(Halide::Float(32), u32(kSdkInverseFullScale16Bits)));
             Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
-            Expr w = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(weight_pairs[j / kWeightLoadLanes], j % kWeightLoadLanes)));
+            Expr w = Halide::strict_float(Halide::strict_float(column_taps[j] * row_tap) * phase_scale);
             Expr product = Halide::strict_float(w * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
         }

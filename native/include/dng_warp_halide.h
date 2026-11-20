@@ -82,12 +82,18 @@ constexpr int kColWords = kColIdentityBinWord + 1;
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
 constexpr int kModeBoth = 2;
-// dng_resample_weights_2d of the bicubic kernel: 32 x 32 phases of 4 x 4
-// real32 weights, entry = (fract.v * 32 + fract.h) * 16 + row * 4 + column.
+// dng_resample_weights_2d of the bicubic kernel (dng_resample.cpp:372-392):
+// the weight of phase (fract.v, fract.h), row i, column j is
+// RN(RN(K[fract.h][j] * K[fract.v][i]) * S[fract.v * 32 + fract.h]) in real32,
+// where K is the kernel tap (real32) Evaluate (tap + kTapOffset - fract / 32)
+// and S the phase's scale (real32) (1.0 / total of the unscaled weights). The
+// factor buffer holds K (entry = fract * 4 + tap) then S (entry =
+// kScaleWordOffset + phase), all real32 bits.
 constexpr int kSubsamples = 32;
 constexpr int kTaps = 4;
-constexpr int kWeightsPerPhase = kTaps * kTaps;
-constexpr int kWeightCount = kSubsamples * kSubsamples * kWeightsPerPhase;
+constexpr int kKernelTapWords = kSubsamples * kTaps;
+constexpr int kScaleWordOffset = kKernelTapWords;
+constexpr int kFactorWordCount = kKernelTapWords + kSubsamples * kSubsamples;
 // dng_resample_weights_2d::Offset() and Radius() of the bicubic kernel.
 constexpr int kTapOffset = -1;
 constexpr int kRadius = 2;
