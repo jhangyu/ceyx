@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <future>
 #include <limits>
@@ -219,17 +220,88 @@ const std::vector<uint32_t>& sdkBicubicWeights() {
     static const std::vector<uint32_t>* table = [] {
         dng_resample_weights_2d weights;
         weights.Initialize(dng_resample_bicubic::Get(), gDefaultDNGMemoryAllocator);
-        auto* out = new std::vector<uint32_t>(ew::kWeightCount);
+        constexpr int kWeightsPerPhase = ew::kTaps * ew::kTaps;
+        auto* out = new std::vector<uint32_t>(ew::kSubsamples * ew::kSubsamples * kWeightsPerPhase);
         for (int v = 0; v < ew::kSubsamples; ++v) {
             for (int h = 0; h < ew::kSubsamples; ++h) {
                 const real32* w = weights.Weights32(dng_point(v, h));
-                std::memcpy(out->data() + (v * ew::kSubsamples + h) * ew::kWeightsPerPhase, w,
-                            sizeof(real32) * ew::kWeightsPerPhase);
+                std::memcpy(out->data() + (v * ew::kSubsamples + h) * kWeightsPerPhase, w,
+                            sizeof(real32) * kWeightsPerPhase);
             }
         }
         return out;
     }();
     return *table;
+}
+
+real32 wordToFloat(uint32_t word) {
+    real32 value;
+    std::memcpy(&value, &word, sizeof(value));
+    return value;
+}
+
+// The kernel factors the exact warp kernels multiply: K and S of
+// ceyx_exact_warp (dng_warp_halide.h), built by the SDK's own operations
+// (dng_resample.cpp:324-392). Rebuilding every weight word from them with
+// real32 products, in the kernel's order, must reproduce sdkBicubicWeights()
+// bit for bit; a mismatch aborts, naming the first differing word.
+const std::vector<uint32_t>& sdkWeightFactors() {
+    static const std::vector<uint32_t>* factors = [] {
+        const dng_resample_function& kernel = dng_resample_bicubic::Get();
+        auto* out = new std::vector<uint32_t>(ew::kFactorWordCount);
+        std::vector<real32> taps(ew::kKernelTapWords);
+        for (int fract = 0; fract < ew::kSubsamples; ++fract) {
+            const real64 fraction = fract * (1.0 / static_cast<real64>(ew::kSubsamples));
+            for (int tap = 0; tap < ew::kTaps; ++tap) {
+                taps[fract * ew::kTaps + tap] =
+                    static_cast<real32>(kernel.Evaluate(static_cast<real64>(tap + ew::kTapOffset) - fraction));
+            }
+        }
+        std::memcpy(out->data(), taps.data(), sizeof(real32) * taps.size());
+        for (int v = 0; v < ew::kSubsamples; ++v) {
+            for (int h = 0; h < ew::kSubsamples; ++h) {
+                real64 total = 0.0;
+                for (int row = 0; row < ew::kTaps; ++row) {
+                    for (int column = 0; column < ew::kTaps; ++column) {
+                        const real32 product = taps[h * ew::kTaps + column] * taps[v * ew::kTaps + row];
+                        total += product;
+                    }
+                }
+                const real32 scale = static_cast<real32>(1.0 / total);
+                std::memcpy(out->data() + ew::kScaleWordOffset + v * ew::kSubsamples + h, &scale, sizeof(scale));
+            }
+        }
+
+        const std::vector<uint32_t>& expected = sdkBicubicWeights();
+        int checked = 0;
+        for (int v = 0; v < ew::kSubsamples; ++v) {
+            for (int h = 0; h < ew::kSubsamples; ++h) {
+                const real32 scale = wordToFloat((*out)[ew::kScaleWordOffset + v * ew::kSubsamples + h]);
+                for (int row = 0; row < ew::kTaps; ++row) {
+                    for (int column = 0; column < ew::kTaps; ++column) {
+                        const real32 unscaled = wordToFloat((*out)[h * ew::kTaps + column]) *
+                                                wordToFloat((*out)[v * ew::kTaps + row]);
+                        const real32 rebuilt = unscaled * scale;
+                        uint32_t actual;
+                        std::memcpy(&actual, &rebuilt, sizeof(actual));
+                        const int index = ((v * ew::kSubsamples + h) * ew::kTaps + row) * ew::kTaps + column;
+                        if (actual != expected[index]) {
+                            std::fprintf(stderr,
+                                         "[Warp] FATAL: factored bicubic weight word %d (phase v=%d h=%d row=%d "
+                                         "column=%d) is 0x%08x, the SDK table has 0x%08x\n",
+                                         index, v, h, row, column, actual, expected[index]);
+                            std::abort();
+                        }
+                        ++checked;
+                    }
+                }
+            }
+        }
+        std::fprintf(stderr, "[Warp] factored bicubic weights: %d of %zu words equal the SDK table\n", checked,
+                     expected.size());
+        return out;
+    }();
+    return *factors;
 }
 
 // Everything the exact warp kernels read besides the image. Kernels run
@@ -374,13 +446,13 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     }
 
     const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();
-    const std::vector<uint32_t>& weights = sdkBicubicWeights();
+    const std::vector<uint32_t>& weights = sdkWeightFactors();
     in->tile_bounds_buf = Buffer<int32_t>(in->grid.bounds.data(), 4, in->grid.tiles_x, in->grid.tiles_y);
     in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
     in->row_buf = Buffer<uint32_t>(in->row_words.data(), ew::kRowWords, height);
     in->col_buf = Buffer<uint32_t>(in->col_words.data(), ew::kColWords, width);
     // The kernels only read these; Halide's Buffer wants a mutable pointer.
-    in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kWeightCount);
+    in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kFactorWordCount);
     in->thresholds_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.f32_to_u16_threshold), 65536);
     for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf,
                                 &in->thresholds_buf}) {
