@@ -22,17 +22,17 @@
 //                                  SDK dng_utils.h (comparison then select)
 //   f32_pin_overrange              Pin_Overrange of SDK dng_utils.h
 //   f32_from_small_uint            exact conversion of an integer < 2^24
-// The uint16 <-> float conversions of the SDK pixel buffers are table lookups
-// (tables built on the host by the SDK's own routines, dng_opcode_gpu.h):
+//   f32_to_u16_sdk_store           the SDK's float -> uint16 pixel store, in
+//                                  strict native float (see there)
+// The uint16 -> float conversion of the SDK pixel buffers is a table lookup
+// (table built on the host by the SDK's own routine, dng_opcode_gpu.h):
 //   u16 -> float bits: table(u)
-//   float -> u16: f32_to_u16_by_thresholds(y, table)
 
 #include "Halide.h"
 
 namespace ceyx_f32 {
 
 using Halide::Expr;
-using Halide::Func;
 using Halide::cast;
 using Halide::select;
 
@@ -208,19 +208,28 @@ inline Expr f32_from_small_uint(Expr n) {
     return select(n == u32(0), u32(0), bits);
 }
 
-// SDK float -> uint16 store: (uint16)(Pin_Overrange(y) * 65535.0f + 0.5f).
-// The map is monotone in y, so the result is the largest k with
-// thresholds(k) <= Pin_Overrange(y), where thresholds(k) (k = 0..65535, float
-// bits, thresholds(0) = 0) is the smallest float in [0, 1] that stores as k.
-// Positive float patterns compare as unsigned integers. 16 lookups.
-inline Expr f32_to_u16_by_thresholds(Expr y, Func thresholds) {
-    Expr p = f32_pin_overrange(cast<uint32_t>(y));
-    Expr k = cast<int32_t>(0);
-    for (int step = 15; step >= 0; --step) {
-        Expr candidate = k + (1 << step);
-        k = select(thresholds(candidate) <= p, candidate, k);
-    }
-    return cast<uint16_t>(k);
+// The SDK's real32 store scale (real32) pixelRange for 16-bit output.
+constexpr float kSdkStoreScale16 = 65535.0f;
+constexpr float kSdkStoreRoundingOffset = 0.5f;
+
+// SDK float -> uint16 store of float bits y (dng_reference.cpp
+// RefCopyAreaR32_16, dng_sdk built with -ffp-contract=off):
+// (uint16) (Pin_Overrange (y) * 65535.0f + 0.5f) -- one rounded f32 multiply,
+// one rounded f32 add, each kept by strict_float (the Vulkan runtime fork
+// decorates them NoContraction, ceyx_spirv_strict_float.h), then a truncating
+// conversion of a value in [0.5, 65535.5]. Every f32 -> u16 store of an SDK
+// step goes through here.
+// y is bound to a Let first, so strict_float wraps only a Variable: wrapped
+// around an unbound integer-emulated DAG (the opcode kernels' values), the
+// strict-float lowering expanded the shared DAG and the AOT generators grew
+// past 100 GiB (docs/logs/2026-11-20/mainmerge/PANIC/ROOT_CAUSE.md).
+inline Expr f32_to_u16_sdk_store(Expr y) {
+    std::string input_name = Halide::Internal::unique_name('s');
+    Expr input = Halide::Internal::Variable::make(Halide::UInt(32), input_name);
+    Expr pinned = Halide::reinterpret(Halide::Float(32), f32_pin_overrange(input));
+    Expr scaled = Halide::strict_float(pinned * kSdkStoreScale16);
+    Expr rounded = Halide::strict_float(scaled + kSdkStoreRoundingOffset);
+    return Halide::Internal::Let::make(input_name, cast<uint32_t>(y), cast<uint16_t>(cast<uint32_t>(rounded)));
 }
 
 }  // namespace ceyx_f32

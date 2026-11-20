@@ -18,20 +18,17 @@
 //   add, sub, mul, div, sqrt     one IEEE operation
 //   lt                           IEEE ordered a < b (false with NaN, -0 == +0)
 //   min_sdk                      Min_real64 of SDK dng_utils.h (x < y ? x : y)
-//   floor                        IEEE floor (returns binary64)
 //   from_f32                     exact float -> double
 //   to_f32                       double -> float, rounded to nearest even
-//   from_i32                     exact int32 -> double (argument: int32 bits)
-//   to_i32                       C (int32) cast: truncation toward zero; out
-//                                of range saturates and NaN gives 0 (AArch64
-//                                fcvtzs, the CPU the SDK reference runs on)
 //   floor_and_subsample_fraction the two int32 results of DNG SDK
 //                                dng_filter_warp::ProcessArea's
 //                                sInt = (int32) floor (s) and
-//                                sFct = (int32) ((s - (real64) sInt) * 32.0)
-//                                (floor, to_i32, from_i32, sub, mul, to_i32),
+//                                sFct = (int32) ((s - (real64) sInt) * 32.0),
 //                                read from the bits of s by integer shifts;
 //                                the same results for every pattern of s
+//                                (out-of-range int32 casts saturate and NaN
+//                                gives 0: AArch64 fcvtzs, the CPU the SDK
+//                                reference runs on)
 //   atan                         the vendored fdlibm atan the SDK calls
 //                                (third_party/fdlibm), operation by operation
 //
@@ -198,23 +195,6 @@ public:
         return sel(lt(x, y), x, y);
     }
 
-    F64 floor(F64 a) {
-        a = bind(a);
-        U field = exponent_field(a);
-        B negative = ops.bind_bool((a.hi & k(kSignHi)) != k(0));
-        // Fraction bits below the binary point: 1075 - field, for field in [1023, 1074].
-        U nfrac = bind(k(1075) - field);
-        F64 mask = bind(sub64(shl64(F64{k(0), k(1)}, sel(nfrac < k(64), nfrac, k(0))), F64{k(0), k(1)}));
-        B has_fraction = !is_zero64({a.hi & mask.hi, a.lo & mask.lo});
-        F64 truncated{a.hi & ~mask.hi, a.lo & ~mask.lo};
-        F64 down = add64(truncated, add64(mask, F64{k(0), k(1)}));  // one unit up in magnitude
-        F64 in_range = sel(negative && has_fraction, down, truncated);
-        F64 below_one = sel(negative && !is_zero(a), F64{k(kMinusOneHi), k(0)}, F64{a.hi & k(kSignHi), k(0)});
-        return bind(sel(is_nan(a), default_nan(),
-                        sel(field >= k(1075), a,
-                            sel(field < k(1023), below_one, in_range))));
-    }
-
     F64 from_f32(U f) {
         f = ops.bind(f);
         U sign = f & k(0x80000000u);
@@ -259,32 +239,6 @@ public:
                             sel(field == k(0x7FF), sign | k(0x7F800000u),
                                 sel(field == k(0) && frac30 == k(0), sign,
                                     sel(overflow, sign | k(0x7F800000u), finite)))));
-    }
-
-    F64 from_i32(U i) {
-        i = ops.bind(i);
-        U sign = i & k(0x80000000u);
-        U mag = bind(sel(sign != k(0), k(0) - i, i));
-        U lz = bind(clz32(mag));
-        F64 m = shl64(F64{k(0), mag}, k(21) + lz);  // leading bit to bit 52
-        U field = k(1023 + 31) - lz;
-        F64 bits{sign | (field << k(20)) | (m.hi & k(kFractionHi)), m.lo};
-        return bind(sel(mag == k(0), F64{k(0), k(0)}, bits));
-    }
-
-    U to_i32(F64 a) {
-        a = bind(a);
-        U field = bind(exponent_field(a));
-        B negative = (a.hi & k(kSignHi)) != k(0);
-        // |a| in [1, 2^31): integer part = significand >> (1075 - field), shift in [22, 52].
-        F64 m{(a.hi & k(kFractionHi)) | k(kImplicitHi), a.lo};
-        U shift = sel(field >= k(1023) && field < k(1023 + 31), k(1075) - field, k(52));
-        U mag = shr64(m, shift).lo;
-        U value = bind(sel(negative, k(0) - mag, mag));
-        return ops.bind(sel(is_nan(a), k(0),
-                            sel(field < k(1023), k(0),
-                                sel(field >= k(1023 + 31), sel(negative, k(0x80000000u), k(0x7FFFFFFFu)),
-                                    value))));
     }
 
     struct WholeAndFraction {
@@ -428,7 +382,6 @@ private:
     static constexpr uint32_t kDefaultNaNHi = 0x7FF80000u;
     static constexpr uint32_t kFractionHi = 0x000FFFFFu;
     static constexpr uint32_t kImplicitHi = 0x00100000u;
-    static constexpr uint32_t kMinusOneHi = 0xBFF00000u;
     static constexpr uint32_t kTwoPower53Hi = 0x00200000u;                 // 2^53 as a uint64, high word
     static constexpr uint64_t kSaturationLimitPositive = 0x41E07FFFFFE00000ull;  // 2^31 + 2^26 - 1
     static constexpr uint64_t kSaturationLimitNegative = 0x41E0800000000000ull;  // 2^31 + 2^26

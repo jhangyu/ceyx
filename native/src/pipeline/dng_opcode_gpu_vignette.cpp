@@ -33,7 +33,6 @@ constexpr int64_t kMaxCarrySum = (int64_t{1} << 32) - 1;           // ol + sl * 
 // Kernel inputs, kept with the chain: the GPU may still be reading them.
 struct VignetteInputs {
   Buffer<uint32_t> u16_to_f32{65536};
-  Buffer<uint32_t> f32_to_u16_threshold{65536};
   Buffer<uint16_t> gain_table{65537};
 };
 
@@ -111,23 +110,18 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   chain.hold(inputs);
   const DngOpcodeGpuConversionTables &tables = dng_opcode_gpu_conversion_tables();
   std::memcpy(inputs->u16_to_f32.data(), tables.u16_to_f32, sizeof(tables.u16_to_f32));
-  std::memcpy(inputs->f32_to_u16_threshold.data(), tables.f32_to_u16_threshold,
-              sizeof(tables.f32_to_u16_threshold));
   std::memcpy(inputs->gain_table.data(), vignette.GainTable16(), 65537 * sizeof(uint16_t));
   inputs->u16_to_f32.set_host_dirty();
-  inputs->f32_to_u16_threshold.set_host_dirty();
   inputs->gain_table.set_host_dirty();
 
   // In place: every pixel reads and writes only itself (design section 6).
   ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("dng_opcode_vignette", source.buf);
   request.segmented.push_back(ceyx::stage3_pointwise_input(source.buf));
   request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
-  request.fixed.push_back(inputs->f32_to_u16_threshold.raw_buffer());
   request.fixed.push_back(inputs->gain_table.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
         return dng_opcode_vignette(crops[1], inputs->u16_to_f32.raw_buffer(),
-                                   inputs->f32_to_u16_threshold.raw_buffer(),
                                    inputs->gain_table.raw_buffer(), h.origin_hi, h.origin_lo,
                                    h.step_hi, h.step_lo, v.origin_hi, v.origin_lo, v.step_hi,
                                    v.step_lo, norm_bits, crops[0]);

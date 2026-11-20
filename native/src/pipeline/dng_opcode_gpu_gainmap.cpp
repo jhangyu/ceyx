@@ -51,7 +51,6 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
     Buffer<int32_t> column_segment;
     Buffer<uint32_t> segment_gain;
     Buffer<uint32_t> u16_to_f32;
-    Buffer<uint32_t> threshold;
   };
   auto inputs = std::make_shared<Inputs>();
   chain.hold(inputs);
@@ -82,10 +81,8 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   inputs->column_segment = Buffer<int32_t>(inputs->column_data.data(), width, 2);
   inputs->segment_gain = Buffer<uint32_t>(inputs->gain_data.data(), records, height);
   inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(tables.u16_to_f32), 65536);
-  inputs->threshold = Buffer<uint32_t>(const_cast<uint32_t *>(tables.f32_to_u16_threshold), 65536);
   inputs->column_segment.set_host_dirty();
   inputs->u16_to_f32.set_host_dirty();
-  inputs->threshold.set_host_dirty();
   // Segmented (cropped by rows), so it must be on the device before cropping.
   inputs->segment_gain.set_host_dirty();
   if (inputs->segment_gain.copy_to_device(dng_halide_gpu_device_interface()) != 0) {
@@ -100,12 +97,11 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   request.segmented.push_back(
       {inputs->segment_gain.raw_buffer(), ceyx::GpuBindingRole::kInput,
        [records](const ceyx::GpuRect &tile) { return ceyx::GpuRect{0, tile.y0, records, tile.y1}; }});
-  request.fixed = {inputs->column_segment.raw_buffer(), inputs->u16_to_f32.raw_buffer(),
-                   inputs->threshold.raw_buffer()};
+  request.fixed = {inputs->column_segment.raw_buffer(), inputs->u16_to_f32.raw_buffer()};
   const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect &,
                                                       halide_buffer_t *const *crops) {
     return dng_opcode_gainmap(crops[1], inputs->u16_to_f32.raw_buffer(),
-                              inputs->threshold.raw_buffer(), inputs->column_segment.raw_buffer(),
+                              inputs->column_segment.raw_buffer(),
                               crops[2], segments, area.top, area.left, area.bottom, area.right,
                               area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch,
                               crops[0]);

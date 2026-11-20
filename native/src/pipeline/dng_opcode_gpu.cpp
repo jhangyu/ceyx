@@ -113,15 +113,6 @@ bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
 namespace {
 
 constexpr uint32_t kPixelRange16 = 0xFFFF;
-constexpr uint32_t kFloatOneBits = 0x3F800000u;
-
-uint16_t sdkStore16(uint32_t float_bits) {
-  real32 value;
-  std::memcpy(&value, &float_bits, sizeof(value));
-  uint16_t stored = 0;
-  DoCopyAreaR32_16(&value, &stored, 1, 1, 1, 1, 1, 1, 1, 1, 1, kPixelRange16);
-  return stored;
-}
 
 DngOpcodeGpuConversionTables *buildConversionTables() {
   auto *tables = new DngOpcodeGpuConversionTables;
@@ -130,18 +121,6 @@ DngOpcodeGpuConversionTables *buildConversionTables() {
   for (uint32_t u = 0; u < 65536; ++u) all[u] = static_cast<uint16_t>(u);
   DoCopyArea16_R32(all.data(), read.data(), 1, 65536, 1, 65536, 1, 1, 65536, 1, 1, kPixelRange16);
   std::memcpy(tables->u16_to_f32, read.data(), sizeof(tables->u16_to_f32));
-  // Smallest float pattern in [0, 1] stored as >= k; positive patterns are
-  // ordered like their values, and the store is monotone.
-  tables->f32_to_u16_threshold[0] = 0;
-  uint32_t low = 0;
-  for (uint32_t k = 1; k < 65536; ++k) {
-    uint32_t high = kFloatOneBits;  // stores as 65535 >= k
-    while (low < high) {
-      const uint32_t mid = low + (high - low) / 2;
-      if (sdkStore16(mid) >= k) high = mid; else low = mid + 1;
-    }
-    tables->f32_to_u16_threshold[k] = low;
-  }
   return tables;
 }
 

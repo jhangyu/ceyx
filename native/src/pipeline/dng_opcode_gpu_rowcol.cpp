@@ -68,7 +68,6 @@ bool describe(dng_opcode &opcode, RowColSource &out) {
 struct KernelInputs {
   Buffer<uint32_t> table;
   Buffer<uint32_t> u16_to_f32;
-  Buffer<uint32_t> thresholds;
   std::vector<uint32_t> table_storage;
 };
 
@@ -123,11 +122,8 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   const int table_size = static_cast<int>(std::max(width, height));
   inputs->table = Buffer<uint32_t>(inputs->table_storage.data(), table_size);
   inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(conversion.u16_to_f32), 65536);
-  inputs->thresholds =
-      Buffer<uint32_t>(const_cast<uint32_t *>(conversion.f32_to_u16_threshold), 65536);
   inputs->table.set_host_dirty();
   inputs->u16_to_f32.set_host_dirty();
-  inputs->thresholds.set_host_dirty();
 
   // In place: input and output are the same allocation, and each output pixel
   // reads only its own input pixel.
@@ -135,11 +131,10 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   request.segmented.push_back(ceyx::stage3_pointwise_input(image.buf));
   request.fixed.push_back(inputs->table.raw_buffer());
   request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
-  request.fixed.push_back(inputs->thresholds.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
         return dng_opcode_rowcol(crops[1], inputs->table.raw_buffer(),
-                                 inputs->u16_to_f32.raw_buffer(), inputs->thresholds.raw_buffer(),
+                                 inputs->u16_to_f32.raw_buffer(),
                                  args.top, args.left, args.bottom, args.right, args.plane_begin,
                                  args.plane_end, args.row_pitch, args.col_pitch,
                                  source.is_scale ? 1 : 0, source.by_column ? 1 : 0, crops[0]);

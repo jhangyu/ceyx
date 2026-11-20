@@ -13,7 +13,7 @@
 // and t*t is split as hi*2^16 + lo with 32-bit limbs (t < 2^17, host-checked).
 // Then y = Min_real32(s * fl(mask * 2^-bits), 1) in integer binary32
 // (generators/sdk_f32_exact.h), stored through the SDK's float -> uint16
-// thresholds.
+// store (f32_to_u16_sdk_store).
 #include "Halide.h"
 
 #include "sdk_f32_exact.h"
@@ -31,7 +31,6 @@ public:
 
     Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
-    Input<Buffer<uint32_t, 1>> f32_to_u16_threshold{"f32_to_u16_threshold"};
     Input<Buffer<uint16_t, 1>> gain_table{"gain_table"};
     // Q32 origin and step, horizontal and vertical, as (high, low 16 bits).
     Input<int32_t> origin_h_hi{"origin_h_hi"};
@@ -46,7 +45,7 @@ public:
     Output<Buffer<uint16_t, 3>> dst{"dst"};
 
     void generate() {
-        Var x("x"), y("y"), c("c"), i("i");
+        Var x("x"), y("y"), c("c");
 
         src.dim(0).set_stride(kPlanes);
         src.dim(2).set_bounds(0, kPlanes);
@@ -55,11 +54,7 @@ public:
         dst.dim(2).set_bounds(0, kPlanes);
         dst.dim(2).set_stride(1);
         u16_to_f32.dim(0).set_bounds(0, kConversionEntries);
-        f32_to_u16_threshold.dim(0).set_bounds(0, kConversionEntries);
         gain_table.dim(0).set_bounds(0, kGainTableEntries);
-
-        Func thresholds("thresholds");
-        thresholds(i) = f32_to_u16_threshold(clamp(i, 0, kConversionEntries - 1));
 
         // t = (origin + step * pos + 32768) >> 16 and t*t as hi * 2^16 + lo.
         auto square_parts = [&](Expr pos, Expr origin_hi, Expr origin_lo, Expr step_hi, Expr step_lo,
@@ -81,7 +76,7 @@ public:
         Expr mask = cast<uint32_t>(gain_table(index));
         Expr scale = f32_mul(f32_from_small_uint(mask), norm_bits);
         Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(src(x, y, c))), scale), u32(kOne));
-        dst(x, y, c) = f32_to_u16_by_thresholds(value, thresholds);
+        dst(x, y, c) = f32_to_u16_sdk_store(value);
     }
 
     void schedule() {

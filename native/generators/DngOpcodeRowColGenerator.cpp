@@ -4,9 +4,9 @@
 // SDK per target pixel (dng_misc_opcodes.cpp): x = float(u16), then
 //   Delta*: y = Pin_real32(0, x + delta, 1)    (delta = table[k] * fScale, host-computed)
 //   Scale*: y = Min_real32(x * scale, 1)
-// and the float is stored back as uint16. Every float operation is the
-// integer-emulated IEEE operation of sdk_f32_exact.h, so Metal and Vulkan give
-// the same bits. Pixels the opcode does not target keep their value (the SDK's
+// and the float is stored back as uint16 (f32_to_u16_sdk_store). Every other
+// float operation is the integer-emulated IEEE operation of sdk_f32_exact.h,
+// so Metal and Vulkan give the same bits. Pixels the opcode does not target keep their value (the SDK's
 // uint16 -> float -> uint16 round trip is the identity for all 65536 values).
 //
 // `table` is indexed by buffer coordinate (row y or column x), host-expanded
@@ -30,7 +30,6 @@ public:
     Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
     Input<Buffer<uint32_t, 1>> table{"table"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
-    Input<Buffer<uint32_t, 1>> thresholds{"thresholds"};
     Input<int32_t> top{"top"};
     Input<int32_t> left{"left"};
     Input<int32_t> bottom{"bottom"};
@@ -53,12 +52,9 @@ public:
         dst.dim(2).set_bounds(0, kPlanes);
         dst.dim(2).set_stride(1);
         u16_to_f32.dim(0).set_bounds(0, kConversionTableSize);
-        thresholds.dim(0).set_bounds(0, kConversionTableSize);
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
                                        row_pitch, col_pitch, Expr(0), Expr(0)};
-        Func threshold_fn("threshold_fn");
-        threshold_fn(x) = thresholds(x);
 
         Expr operand = table(select(by_column != 0, x, y));
         Expr value = u16_to_f32(cast<int32_t>(src(x, y, c)));
@@ -67,7 +63,7 @@ public:
         Expr scale_result = ceyx_f32::f32_min_sdk(ceyx_f32::f32_mul(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr result = select(is_scale != 0, scale_result, delta_result);
-        Expr stored = ceyx_f32::f32_to_u16_by_thresholds(result, threshold_fn);
+        Expr stored = ceyx_f32::f32_to_u16_sdk_store(result);
         dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), stored, src(x, y, c));
     }
 
