@@ -565,8 +565,6 @@ struct ExactWarpTap {
 // The SDK's 1.0f / 65535 as float bits.
 constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
 
-constexpr int kWeightLoadLanes = 2;  // words per weight load
-
 // A scalar load `buffer(index)` through a Func wrapping an input buffer (the
 // generator's `<buffer>_im`), widened to `lanes` adjacent words
 // buffer(index .. index + lanes - 1) as one vector load. The buffer must have
@@ -631,15 +629,18 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     Expr phase_column_base = b.ops.bind_any((phase % ew::kSubsamples) * ew::kTaps);
     // The weight of tap (i, j) is RN(RN(K[column][j] * K[row][i]) * S[phase]),
     // the SDK's construction (dng_resample.cpp:372-392) in strict real32.
-    Expr column_taps[ew::kTaps];
-    for (int pair = 0; pair < ew::kTaps / kWeightLoadLanes; ++pair) {
-        Expr pair_words = b.ops.bind_any(
-            load_dense_lanes(in.weight(phase_column_base + pair * kWeightLoadLanes), kWeightLoadLanes));
-        for (int lane = 0; lane < kWeightLoadLanes; ++lane) {
-            column_taps[pair * kWeightLoadLanes + lane] = Halide::reinterpret(
-                Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(pair_words, lane)));
+    // One 4-word load per kernel row of taps.
+    auto load_taps = [&](Expr tap_base, Expr (&taps)[ew::kTaps]) {
+        Expr tap_words = b.ops.bind_any(load_dense_lanes(in.weight(tap_base), ew::kTaps));
+        for (int lane = 0; lane < ew::kTaps; ++lane) {
+            taps[lane] = Halide::reinterpret(
+                Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(tap_words, lane)));
         }
-    }
+    };
+    Expr column_taps[ew::kTaps];
+    Expr row_taps[ew::kTaps];
+    load_taps(phase_column_base, column_taps);
+    load_taps(phase_row_base, row_taps);
     Expr phase_scale = Halide::reinterpret(
         Halide::Float(32), b.ops.bind(in.weight(ew::kScaleWordOffset + phase)));
 
@@ -651,7 +652,7 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
-        Expr row_tap = Halide::reinterpret(Halide::Float(32), b.ops.bind(in.weight(phase_row_base + i)));
+        Expr row_tap = row_taps[i];
         for (int j = 0; j < ew::kTaps; ++j) {
             // SDK RefCopyArea16_R32: scale * (real32) s, one rounded f32 multiply.
             Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
