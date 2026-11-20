@@ -312,7 +312,6 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(Halide::Expr word)> param;                    // uint32
     std::function<Halide::Expr(int word, Halide::Expr y)> row;               // uint32, buffer row y
     std::function<Halide::Expr(int word, Halide::Expr x)> col;               // uint32, buffer column x
-    std::function<Halide::Expr(Halide::Expr index)> weight;                  // float bits
     std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
     Halide::Expr mode;
     Halide::Expr origin_x, origin_y;  // SDK bounds.l / bounds.t of the image
@@ -597,6 +596,46 @@ inline Halide::Expr load_dense_lanes(const Halide::Expr& scalar_load, int lanes)
                                 Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0));
 }
 
+// The bicubic factors of one resample phase, computed in the kernel from the
+// closed form of ceyx_exact_warp (dng_warp_halide.h, checked against the SDK
+// table on the host): column_taps[j] = K[fract.h][j], row_taps[i] =
+// K[fract.v][i], scale = S[phase]. weight(i, j) is the SDK's weight of tap row
+// i, column j: RN(RN(K[fract.h][j] * K[fract.v][i]) * S) in strict real32
+// (dng_resample.cpp:372-392). Every value is exact in binary32, so no float
+// mode can change it.
+struct ExactWarpPhaseWeights {
+    Halide::Expr column_taps[ceyx_exact_warp::kTaps];
+    Halide::Expr row_taps[ceyx_exact_warp::kTaps];
+    Halide::Expr scale;
+    Halide::Expr weight(int row, int column) const {
+        return Halide::strict_float(Halide::strict_float(column_taps[column] * row_taps[row]) * scale);
+    }
+};
+
+// `phase` = fract.v * 32 + fract.h, already clamped to [0, 1023].
+inline ExactWarpPhaseWeights exact_warp_phase_weights(ceyx_f64::Builder& b, const Halide::Expr& phase) {
+    using Halide::Expr;
+    namespace ew = ceyx_exact_warp;
+    const Expr fraction_v = b.ops.bind_any(phase / ew::kSubsamples);
+    const Expr fraction_h = b.ops.bind_any(phase % ew::kSubsamples);
+    const Expr numerator_scale(std::ldexp(1.0f, -ew::kTapNumeratorShift));
+    ExactWarpPhaseWeights weights;
+    for (int tap = 0; tap < ew::kTaps; ++tap) {
+        weights.column_taps[tap] = b.ops.bind_any(Halide::strict_float(
+            Halide::cast<float>(ew::bicubicTapNumerator<Expr>(fraction_h, tap)) * numerator_scale));
+        weights.row_taps[tap] = b.ops.bind_any(Halide::strict_float(
+            Halide::cast<float>(ew::bicubicTapNumerator<Expr>(fraction_v, tap)) * numerator_scale));
+    }
+    const auto minimum = [](const Expr& a, const Expr& c) { return Halide::min(a, c); };
+    const Expr key = b.ops.bind_any(ew::bicubicScaleKey<Expr>(fraction_v, fraction_h, minimum));
+    weights.scale = b.ops.bind_any(
+        Halide::select(ew::bicubicScaleIsReduced(key),
+                       Halide::reinterpret(Halide::Float(32),
+                                           Halide::Internal::make_const(Halide::UInt(32), ew::kReducedScaleBits)),
+                       Expr(1.0f)));
+    return weights;
+}
+
 // ProcessArea from the first tap on: clip, 4 x 4 real32 resample, Pin_real32,
 // uint16 store.
 inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
@@ -621,29 +660,9 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // rounds up to 1.0) reads the next phase like the SDK; the clamp only
     // guards the last entry, where the SDK reads past its table.
     // ponytail: that one unreachable-in-practice case is not reproduced.
-    // The clamp is applied to the phase index; its row and column halves then
-    // index the kernel taps K, so the tap bases stay visible multiples of 4
-    // and Halide can prove the vector loads below aligned.
     Expr phase = b.ops.bind_any(Halide::clamp(fract_y * ew::kSubsamples + fract_x, 0,
                                               ew::kSubsamples * ew::kSubsamples - 1));
-    Expr phase_row_base = b.ops.bind_any((phase / ew::kSubsamples) * ew::kTaps);
-    Expr phase_column_base = b.ops.bind_any((phase % ew::kSubsamples) * ew::kTaps);
-    // The weight of tap (i, j) is RN(RN(K[column][j] * K[row][i]) * S[phase]),
-    // the SDK's construction (dng_resample.cpp:372-392) in strict real32.
-    // One 4-word load per kernel row of taps.
-    auto load_taps = [&](Expr tap_base, Expr (&taps)[ew::kTaps]) {
-        Expr tap_words = b.ops.bind_any(load_dense_lanes(in.weight(tap_base), ew::kTaps));
-        for (int lane = 0; lane < ew::kTaps; ++lane) {
-            taps[lane] = Halide::reinterpret(
-                Halide::Float(32), b.ops.bind(Halide::Internal::Shuffle::make_extract_element(tap_words, lane)));
-        }
-    };
-    Expr column_taps[ew::kTaps];
-    Expr row_taps[ew::kTaps];
-    load_taps(phase_column_base, column_taps);
-    load_taps(phase_row_base, row_taps);
-    Expr phase_scale = Halide::reinterpret(
-        Halide::Float(32), b.ops.bind(in.weight(ew::kScaleWordOffset + phase)));
+    const ExactWarpPhaseWeights weights = exact_warp_phase_weights(b, phase);
 
     // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
     // starting from the first product differs only in the sign of a zero
@@ -653,14 +672,12 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
     Expr total;
     for (int i = 0; i < ew::kTaps; ++i) {
-        Expr row_tap = row_taps[i];
         for (int j = 0; j < ew::kTaps; ++j) {
             // SDK RefCopyArea16_R32: scale * (real32) s, one rounded f32 multiply.
             Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
                                                       Halide::reinterpret(Halide::Float(32), u32(kSdkInverseFullScale16Bits)));
             Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
-            Expr w = Halide::strict_float(Halide::strict_float(column_taps[j] * row_tap) * phase_scale);
-            Expr product = Halide::strict_float(w * s);
+            Expr product = Halide::strict_float(weights.weight(i, j) * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
         }
     }

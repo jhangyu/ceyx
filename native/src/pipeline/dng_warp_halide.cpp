@@ -240,54 +240,54 @@ real32 wordToFloat(uint32_t word) {
     return value;
 }
 
-// The kernel factors the exact warp kernels multiply: K and S of
-// ceyx_exact_warp (dng_warp_halide.h), built by the SDK's own operations
-// (dng_resample.cpp:324-392). Rebuilding every weight word from them with
-// real32 products, in the kernel's order, must reproduce sdkBicubicWeights()
-// bit for bit; a mismatch aborts, naming the first differing word.
-const std::vector<uint32_t>& sdkWeightFactors() {
-    static const std::vector<uint32_t>* factors = [] {
+uint32_t floatToWord(real32 value) {
+    uint32_t word;
+    std::memcpy(&word, &value, sizeof(word));
+    return word;
+}
+
+// The kernels' closed-form K and S (dng_warp_halide.h) against the SDK: every
+// K against the SDK's (real32) Evaluate, then every weight word rebuilt from
+// them in the kernels' order, RN(RN(K[h][j] * K[v][i]) * S), against the
+// SDK's own table. Runs once; a mismatch aborts, naming the first differing
+// word.
+void verifyBicubicWeightFormula() {
+    static const bool verified = [] {
         const dng_resample_function& kernel = dng_resample_bicubic::Get();
-        auto* out = new std::vector<uint32_t>(ew::kFactorWordCount);
-        std::vector<real32> taps(ew::kKernelTapWords);
+        const real32 numerator_scale = std::ldexp(1.0f, -ew::kTapNumeratorShift);
+        real32 taps[ew::kSubsamples][ew::kTaps];
         for (int fract = 0; fract < ew::kSubsamples; ++fract) {
             const real64 fraction = fract * (1.0 / static_cast<real64>(ew::kSubsamples));
             for (int tap = 0; tap < ew::kTaps; ++tap) {
-                taps[fract * ew::kTaps + tap] =
+                taps[fract][tap] = static_cast<real32>(ew::bicubicTapNumerator<int32_t>(fract, tap)) * numerator_scale;
+                const real32 sdk_tap =
                     static_cast<real32>(kernel.Evaluate(static_cast<real64>(tap + ew::kTapOffset) - fraction));
-            }
-        }
-        std::memcpy(out->data(), taps.data(), sizeof(real32) * taps.size());
-        for (int v = 0; v < ew::kSubsamples; ++v) {
-            for (int h = 0; h < ew::kSubsamples; ++h) {
-                real64 total = 0.0;
-                for (int row = 0; row < ew::kTaps; ++row) {
-                    for (int column = 0; column < ew::kTaps; ++column) {
-                        const real32 product = taps[h * ew::kTaps + column] * taps[v * ew::kTaps + row];
-                        total += product;
-                    }
+                if (floatToWord(taps[fract][tap]) != floatToWord(sdk_tap)) {
+                    std::fprintf(stderr,
+                                 "[Warp] FATAL: closed-form bicubic tap (fraction %d, tap %d) is 0x%08x, the SDK "
+                                 "Evaluate gives 0x%08x\n",
+                                 fract, tap, floatToWord(taps[fract][tap]), floatToWord(sdk_tap));
+                    std::abort();
                 }
-                const real32 scale = static_cast<real32>(1.0 / total);
-                std::memcpy(out->data() + ew::kScaleWordOffset + v * ew::kSubsamples + h, &scale, sizeof(scale));
             }
         }
-
         const std::vector<uint32_t>& expected = sdkBicubicWeights();
+        const auto minimum = [](int32_t a, int32_t b) { return std::min(a, b); };
         int checked = 0;
         for (int v = 0; v < ew::kSubsamples; ++v) {
             for (int h = 0; h < ew::kSubsamples; ++h) {
-                const real32 scale = wordToFloat((*out)[ew::kScaleWordOffset + v * ew::kSubsamples + h]);
+                const real32 scale = ew::bicubicScaleIsReduced(ew::bicubicScaleKey<int32_t>(v, h, minimum))
+                                         ? wordToFloat(ew::kReducedScaleBits)
+                                         : 1.0f;
                 for (int row = 0; row < ew::kTaps; ++row) {
                     for (int column = 0; column < ew::kTaps; ++column) {
-                        const real32 unscaled = wordToFloat((*out)[h * ew::kTaps + column]) *
-                                                wordToFloat((*out)[v * ew::kTaps + row]);
+                        const real32 unscaled = taps[h][column] * taps[v][row];
                         const real32 rebuilt = unscaled * scale;
-                        uint32_t actual;
-                        std::memcpy(&actual, &rebuilt, sizeof(actual));
+                        const uint32_t actual = floatToWord(rebuilt);
                         const int index = ((v * ew::kSubsamples + h) * ew::kTaps + row) * ew::kTaps + column;
                         if (actual != expected[index]) {
                             std::fprintf(stderr,
-                                         "[Warp] FATAL: factored bicubic weight word %d (phase v=%d h=%d row=%d "
+                                         "[Warp] FATAL: closed-form bicubic weight word %d (phase v=%d h=%d row=%d "
                                          "column=%d) is 0x%08x, the SDK table has 0x%08x\n",
                                          index, v, h, row, column, actual, expected[index]);
                             std::abort();
@@ -297,11 +297,13 @@ const std::vector<uint32_t>& sdkWeightFactors() {
                 }
             }
         }
-        std::fprintf(stderr, "[Warp] factored bicubic weights: %d of %zu words equal the SDK table\n", checked,
-                     expected.size());
-        return out;
+        std::fprintf(stderr,
+                     "[Warp] closed-form bicubic weights: %d of %d taps equal the SDK Evaluate, %d of %zu words "
+                     "equal the SDK table\n",
+                     ew::kSubsamples * ew::kTaps, ew::kSubsamples * ew::kTaps, checked, expected.size());
+        return true;
     }();
-    return *factors;
+    (void)verified;
 }
 
 // Everything the exact warp kernels read besides the image. Kernels run
@@ -316,7 +318,6 @@ struct ExactWarpInputs {
     Buffer<uint32_t> param_buf;
     Buffer<uint32_t> row_buf;
     Buffer<uint32_t> col_buf;
-    Buffer<uint32_t> weights_buf;
 };
 
 // Index of the SDK clip tile holding output coordinate `coord` (clamped, so a
@@ -444,14 +445,12 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
         in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColIdentityBinWord] = identityBin(g.center_h, t.diff);
     }
 
-    const std::vector<uint32_t>& weights = sdkWeightFactors();
+    verifyBicubicWeightFormula();
     in->tile_bounds_buf = Buffer<int32_t>(in->grid.bounds.data(), 4, in->grid.tiles_x, in->grid.tiles_y);
     in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
     in->row_buf = Buffer<uint32_t>(in->row_words.data(), ew::kRowWords, height);
     in->col_buf = Buffer<uint32_t>(in->col_words.data(), ew::kColWords, width);
-    // The kernels only read these; Halide's Buffer wants a mutable pointer.
-    in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kFactorWordCount);
-    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf}) {
+    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf}) {
         b->set_host_dirty();
     }
     in->tile_bounds_buf.set_host_dirty();
@@ -462,7 +461,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
 void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& in) {
     for (halide_buffer_t* b : {in.tile_bounds_buf.raw_buffer(), in.param_buf.raw_buffer(),
                                in.row_buf.raw_buffer(),
-                               in.col_buf.raw_buffer(), in.weights_buf.raw_buffer()}) {
+                               in.col_buf.raw_buffer()}) {
         request.fixed.push_back(b);
     }
 }
@@ -663,7 +662,6 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
             return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                      /*origin_x=*/0, /*origin_y=*/0,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                     in.weights_buf.raw_buffer(),
                                      in.tile_bounds_buf.raw_buffer(),
                                      normalizeCfaPhase(red_x),
                                      normalizeCfaPhase(red_y),
@@ -736,7 +734,6 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
         return rectilinear_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                 source.bounds.l, source.bounds.t,
                                 in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                in.weights_buf.raw_buffer(),
                                 in.tile_bounds_buf.raw_buffer(),
                                 crops[0]);
     });

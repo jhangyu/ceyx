@@ -16,7 +16,6 @@ public:
     Input<int32_t> origin_y{"origin_y"};          // SDK bounds.t
     Input<Buffer<uint32_t>> row_terms{"row_terms", 2};  // word, buffer row
     Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
-    Input<Buffer<uint32_t>> weights{"weights", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
     // CFA phase: parity of the red site's column / row (see
     // dng_halide_utils.h::build_demosaic_expr). Runtime inputs because the
@@ -45,8 +44,6 @@ public:
         Var x("x"), y("y"), c("c");
 
         src.dim(0).set_stride(1);
-        // Dense 128-bit weight loads (load_dense_lanes) need a flat index.
-        weights.dim(0).set_min(0).set_stride(1);
         tile_bounds.dim(0).set_bounds(0, 4);
         dst.dim(0).set_stride(3);
         dst.dim(2).set_bounds(0, 3);
@@ -78,7 +75,6 @@ public:
         in.param = [&](Expr word) { return params(word); };
         in.row = [&](int word, Expr row) { return row_terms(word, row); };
         in.col = [&](int word, Expr column) { return col_terms(word, column); };
-        in.weight = [&](Expr index) { return weights(index); };
         // The host already clamps the tile indices into the grid; the clamp here only
         // gives Halide the bound of tile_bounds dims 1 and 2.
         in.tile_bounds = [&](int kind, Expr tx, Expr ty) {

@@ -86,14 +86,55 @@ constexpr int kModeBoth = 2;
 // the weight of phase (fract.v, fract.h), row i, column j is
 // RN(RN(K[fract.h][j] * K[fract.v][i]) * S[fract.v * 32 + fract.h]) in real32,
 // where K is the kernel tap (real32) Evaluate (tap + kTapOffset - fract / 32)
-// and S the phase's scale (real32) (1.0 / total of the unscaled weights). The
-// factor buffer holds K (entry = fract * 4 + tap) then S (entry =
-// kScaleWordOffset + phase), all real32 bits.
+// and S the phase's scale (real32) (1.0 / total of the unscaled weights).
+// The kernels compute K and S in closed form (no table):
+// - K = N * 2^-kTapNumeratorShift with the integer N of
+//   bicubicTapNumerator. At x = m / 32 every intermediate of the SDK's real64
+//   Evaluate (A = -0.75) is exact and so is its (real32) cast; |N| <= 2^17,
+//   so the int -> float conversion and the power-of-two scale are exact too,
+//   under any float mode.
+// - S is 1 - 2^-24 (kReducedScaleBits) on the 28 phases whose
+//   bicubicScaleKey is one of kReducedScaleKeys, 1.0 on the other 996.
+// The host compares both with the SDK's own table before the first warp
+// (dng_warp_halide.cpp verifyBicubicWeightFormula; a mismatch aborts).
+// Written once over the integer type: int32_t on the host, Halide::Expr in
+// the kernels.
 constexpr int kSubsamples = 32;
 constexpr int kTaps = 4;
-constexpr int kKernelTapWords = kSubsamples * kTaps;
-constexpr int kScaleWordOffset = kKernelTapWords;
-constexpr int kFactorWordCount = kKernelTapWords + kSubsamples * kSubsamples;
+constexpr int kTapNumeratorShift = 17;
+constexpr uint32_t kReducedScaleBits = 0x3F7FFFFFu;
+constexpr int kReducedScaleKeys[] = {31, 49, 94, 198};
+
+// 2^17 * Evaluate (x) of tap `tap` (0..3) at fraction `fraction` (0..31),
+// from the distance m = 32 * |x|: taps 1 and 2 lie in |x| < 1, taps 0 and 3
+// in 1 <= |x| <= 2 (both pieces are 0 at |x| = 1 and |x| = 2, like the SDK).
+template <class Integer>
+Integer bicubicTapNumerator(const Integer& fraction, int tap) {
+    const Integer distance = tap == 0   ? kSubsamples + fraction
+                             : tap == 1 ? fraction
+                             : tap == 2 ? kSubsamples - fraction
+                                        : 2 * kSubsamples - fraction;
+    if (tap == 1 || tap == 2) {
+        return (distance * 5 - 288) * distance * distance + 131072;
+    }
+    return ((distance * -3 + 480) * distance - 24576) * distance + 393216;
+}
+
+// The scale depends only on the folded fractions a = min(v, 32 - v) and
+// b = min(h, 32 - h), symmetrically: key = 17 * min(a, b) + max(a, b).
+template <class Integer, class Minimum>
+Integer bicubicScaleKey(const Integer& fraction_v, const Integer& fraction_h, Minimum minimum) {
+    const Integer folded_v = minimum(fraction_v, kSubsamples - fraction_v);
+    const Integer folded_h = minimum(fraction_h, kSubsamples - fraction_h);
+    const Integer smaller = minimum(folded_v, folded_h);
+    return smaller * (kSubsamples / 2 + 1) + (folded_v + folded_h - smaller);
+}
+
+template <class Integer>
+auto bicubicScaleIsReduced(const Integer& key) {
+    return key == kReducedScaleKeys[0] || key == kReducedScaleKeys[1] || key == kReducedScaleKeys[2] ||
+           key == kReducedScaleKeys[3];
+}
 // dng_resample_weights_2d::Offset() and Radius() of the bicubic kernel.
 constexpr int kTapOffset = -1;
 constexpr int kRadius = 2;
