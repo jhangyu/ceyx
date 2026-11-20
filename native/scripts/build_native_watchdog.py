@@ -4,6 +4,7 @@ from collections import deque
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -62,21 +63,137 @@ def print_known_issue_hints(lines: list[str], suspected_step: str) -> None:
         )
 
 
+BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM = 0.5
+MEMORY_SAMPLE_INTERVAL_SEC = 2.0
+MEMORY_LIMIT_EXIT_CODE = 125
+IDLE_TIMEOUT_EXIT_CODE = 124
+KILL_WAIT_SEC = 5
+OFFENDING_PROCESS_REPORT_COUNT = 5
+WINDOWS_PROCESS_LISTING_COMMAND = (
+    "Get-CimInstance Win32_Process | ForEach-Object "
+    '{ "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $($_.Name)" }'
+)
+NO_WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+IS_WINDOWS = os.name == "nt"
+
+# Set once by main() from --build-tree-memory-limit-gib before any build runs.
+# None means "default_build_tree_memory_limit_bytes()".
+build_tree_memory_limit_bytes: Optional[int] = None
+
+
+def physical_memory_bytes() -> int:
+    if IS_WINDOWS:
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                ("total_physical", ctypes.c_ulonglong), ("avail_physical", ctypes.c_ulonglong),
+                ("total_page_file", ctypes.c_ulonglong), ("avail_page_file", ctypes.c_ulonglong),
+                ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                ("avail_extended_virtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+            raise OSError("GlobalMemoryStatusEx failed: expected physical RAM size, got an error")
+        return status.total_physical
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+def default_build_tree_memory_limit_bytes() -> int:
+    return int(physical_memory_bytes() * BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM)
+
+
+def list_processes() -> list[tuple[int, int, int, str]]:
+    """Snapshot of (pid, parent pid, resident bytes, name) for every process."""
+    if IS_WINDOWS:
+        command = ["powershell", "-NoProfile", "-Command", WINDOWS_PROCESS_LISTING_COMMAND]
+        resident_scale = 1
+    else:
+        command = ["ps", "-axo", "pid=,ppid=,rss=,comm="]
+        resident_scale = 1024  # ps reports KiB
+    done = subprocess.run(command, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"process listing {command} failed: expected rc=0, got rc={done.returncode}, "
+            f"stderr={done.stderr.strip()!r}"
+        )
+    processes = []
+    for line in done.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4:
+            processes.append((int(fields[0]), int(fields[1]), int(fields[2]) * resident_scale, fields[3]))
+    return processes
+
+
+def process_tree(root_pid: int) -> list[tuple[int, int, int, str]]:
+    snapshot = list_processes()
+    children_of: dict[int, list[tuple[int, int, int, str]]] = {}
+    for entry in snapshot:
+        children_of.setdefault(entry[1], []).append(entry)
+    by_pid = {entry[0]: entry for entry in snapshot}
+    tree = [by_pid[root_pid]] if root_pid in by_pid else []
+    pending = [root_pid]
+    while pending:
+        for child in children_of.get(pending.pop(), []):
+            tree.append(child)
+            pending.append(child[0])
+    return tree
+
+
+def kill_process_tree(proc: "subprocess.Popen[str]") -> None:
+    """Kill the build's whole process group (POSIX) or tree (Windows). Safe to call repeatedly."""
+    if IS_WINDOWS:
+        # taskkill rc 128 = already gone, which is the goal state, so rc is not checked.
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            capture_output=True, creationflags=NO_WINDOW_FLAG,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # group already empty
+    try:
+        proc.wait(timeout=KILL_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"build process {proc.pid} still alive {KILL_WAIT_SEC}s after kill of its process tree"
+        )
+
+
 def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_dir: Path, build_dir: Path) -> int:
     print(f"[CMD] {' '.join(cmd)}")
     print(f"[CWD] {cwd}")
 
+    memory_limit_bytes = build_tree_memory_limit_bytes
+    if memory_limit_bytes is None:
+        memory_limit_bytes = default_build_tree_memory_limit_bytes()
+
+    # Own process group/session: every exit path below kills all descendants.
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        bufsize=1,
+        creationflags=NO_WINDOW_FLAG | (subprocess.CREATE_NEW_PROCESS_GROUP if IS_WINDOWS else 0),  # type: ignore[attr-defined]
+        start_new_session=not IS_WINDOWS,
     )
+    try:
+        return watch_process(proc, idle_timeout_sec, native_dir, build_dir, memory_limit_bytes)
+    finally:
+        kill_process_tree(proc)
 
+
+def watch_process(proc: "subprocess.Popen[str]", idle_timeout_sec: int, native_dir: Path, build_dir: Path,
+                  memory_limit_bytes: int) -> int:
     assert proc.stdout is not None
     last_output_time = time.time()
+    last_memory_sample_time = time.monotonic()
     last_step = "(no output yet)"
     active_generator_step = ""
     recent_lines = deque(maxlen=200)
@@ -93,6 +210,22 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
             if proc.returncode != 0:
                 print_known_issue_hints(list(recent_lines), last_step)
             return proc.returncode
+
+        # Fail-fast resource bound (not readiness polling).
+        if time.monotonic() - last_memory_sample_time >= MEMORY_SAMPLE_INTERVAL_SEC:
+            last_memory_sample_time = time.monotonic()
+            tree = process_tree(proc.pid)
+            tree_bytes = sum(entry[2] for entry in tree)
+            if tree_bytes > memory_limit_bytes:
+                offenders = sorted(tree, key=lambda entry: entry[2], reverse=True)[:OFFENDING_PROCESS_REPORT_COUNT]
+                print(
+                    f"[ERROR] Build process tree of pid {proc.pid} exceeds its memory limit: "
+                    f"expected <= {memory_limit_bytes} bytes, actual {tree_bytes} bytes "
+                    f"({len(tree)} processes). Largest: "
+                    + ", ".join(f"{name}[{pid}]={resident}" for pid, _, resident, name in offenders),
+                    file=sys.stderr,
+                )
+                return MEMORY_LIMIT_EXIT_CODE
 
         ready, _, _ = select.select([proc.stdout], [], [], 1.0)
         if ready:
@@ -129,12 +262,7 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
                     print(f"  | {dump_line}", file=sys.stderr)
             print_dependency_hints(native_dir, build_dir, suspected_step)
             print_known_issue_hints(list(recent_lines), suspected_step)
-            proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-            return 124
+            return IDLE_TIMEOUT_EXIT_CODE
 
 
 def default_vcpkg_triplet() -> Optional[str]:
@@ -520,6 +648,15 @@ def main() -> int:
         help="Fail if no build output appears for this many seconds (default: 60)",
     )
     parser.add_argument(
+        "--build-tree-memory-limit-gib",
+        type=float,
+        default=None,
+        help=(
+            "Kill the build and all its descendants when their summed resident memory "
+            f"exceeds this many GiB (default: {BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM:.0%} of physical RAM)"
+        ),
+    )
+    parser.add_argument(
         "--skip-configure",
         action="store_true",
         help="Skip cmake configure step",
@@ -624,6 +761,9 @@ def main() -> int:
         help="(Android only) Only run Stage 1 (host generators + AOT), skip NDK cross-compile.",
     )
     args = parser.parse_args()
+    if args.build_tree_memory_limit_gib is not None:
+        global build_tree_memory_limit_bytes
+        build_tree_memory_limit_bytes = int(args.build_tree_memory_limit_gib * 1024 ** 3)
 
     native_dir = Path(args.native_dir).resolve()
     if not native_dir.exists():
