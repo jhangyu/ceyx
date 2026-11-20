@@ -313,7 +313,6 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(int word, Halide::Expr y)> row;               // uint32, buffer row y
     std::function<Halide::Expr(int word, Halide::Expr x)> col;               // uint32, buffer column x
     std::function<Halide::Expr(Halide::Expr index)> weight;                  // float bits
-    Halide::Func thresholds;                                                 // f32_to_u16_by_thresholds
     std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
     Halide::Expr mode;
     Halide::Expr origin_x, origin_y;  // SDK bounds.l / bounds.t of the image
@@ -564,6 +563,8 @@ struct ExactWarpTap {
 
 // The SDK's 1.0f / 65535 as float bits.
 constexpr uint32_t kSdkInverseFullScale16Bits = 0x37800080u;
+// The SDK's real32 store scale (real32) pixelRange for 16-bit output.
+constexpr float kSdkStoreScale16 = 65535.0f;
 
 constexpr int kWeightLoadLanes = 2;  // words per weight load
 
@@ -654,8 +655,14 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
         }
     }
     total = b.ops.bind(Halide::reinterpret(Halide::UInt(32), total));
-    Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne)));
-    return ceyx_f32::f32_to_u16_by_thresholds(pinned, in.thresholds);
+    Expr pinned = b.ops.bind(ceyx_f32::f32_pin_overrange(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne))));
+    // SDK store (dng_reference.cpp RefCopyArea_R32_16, dng_sdk built with
+    // -ffp-contract=off): (uint16) (Pin_Overrange (v) * scale + 0.5f), one
+    // rounded f32 multiply, one rounded f32 add, then a truncating conversion
+    // of a value in [0.5, 65535.5].
+    Expr scaled = Halide::strict_float(Halide::reinterpret(Halide::Float(32), pinned) * kSdkStoreScale16);
+    Expr rounded = Halide::strict_float(scaled + 0.5f);
+    return Halide::cast<uint16_t>(Halide::cast<uint32_t>(rounded));
 }
 
 // `terms` must already be defined (define_exact_warp_shared_terms).

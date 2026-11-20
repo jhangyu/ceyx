@@ -245,7 +245,6 @@ struct ExactWarpInputs {
     Buffer<uint32_t> row_buf;
     Buffer<uint32_t> col_buf;
     Buffer<uint32_t> weights_buf;
-    Buffer<uint32_t> thresholds_buf;
 };
 
 // Index of the SDK clip tile holding output coordinate `coord` (clamped, so a
@@ -373,7 +372,6 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
         in->col_words[static_cast<size_t>(x) * ew::kColWords + ew::kColIdentityBinWord] = identityBin(g.center_h, t.diff);
     }
 
-    const DngOpcodeGpuConversionTables& tables = dng_opcode_gpu_conversion_tables();
     const std::vector<uint32_t>& weights = sdkBicubicWeights();
     in->tile_bounds_buf = Buffer<int32_t>(in->grid.bounds.data(), 4, in->grid.tiles_x, in->grid.tiles_y);
     in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
@@ -381,9 +379,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     in->col_buf = Buffer<uint32_t>(in->col_words.data(), ew::kColWords, width);
     // The kernels only read these; Halide's Buffer wants a mutable pointer.
     in->weights_buf = Buffer<uint32_t>(const_cast<uint32_t*>(weights.data()), ew::kWeightCount);
-    in->thresholds_buf = Buffer<uint32_t>(const_cast<uint32_t*>(tables.f32_to_u16_threshold), 65536);
-    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf,
-                                &in->thresholds_buf}) {
+    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf, &in->weights_buf}) {
         b->set_host_dirty();
     }
     in->tile_bounds_buf.set_host_dirty();
@@ -394,8 +390,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
 void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& in) {
     for (halide_buffer_t* b : {in.tile_bounds_buf.raw_buffer(), in.param_buf.raw_buffer(),
                                in.row_buf.raw_buffer(),
-                               in.col_buf.raw_buffer(), in.weights_buf.raw_buffer(),
-                               in.thresholds_buf.raw_buffer()}) {
+                               in.col_buf.raw_buffer(), in.weights_buf.raw_buffer()}) {
         request.fixed.push_back(b);
     }
 }
@@ -597,7 +592,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                      /*origin_x=*/0, /*origin_y=*/0,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
                                      in.weights_buf.raw_buffer(),
-                                     in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
+                                     in.tile_bounds_buf.raw_buffer(),
                                      normalizeCfaPhase(red_x),
                                      normalizeCfaPhase(red_y),
                                      width, height,
@@ -670,7 +665,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
                                 source.bounds.l, source.bounds.t,
                                 in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
                                 in.weights_buf.raw_buffer(),
-                                in.thresholds_buf.raw_buffer(), in.tile_bounds_buf.raw_buffer(),
+                                in.tile_bounds_buf.raw_buffer(),
                                 crops[0]);
     });
     if (rc != 0) {

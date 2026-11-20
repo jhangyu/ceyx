@@ -18,7 +18,6 @@ public:
     Input<Buffer<uint32_t>> row_terms{"row_terms", 2};  // word, buffer row
     Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
     Input<Buffer<uint32_t>> weights{"weights", 1};
-    Input<Buffer<uint32_t>> f32_to_u16_threshold{"f32_to_u16_threshold", 1};
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
 
     Output<Buffer<uint16_t>> dst{"dst", 3};
@@ -47,15 +46,11 @@ public:
                                                clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1),
                                                clamp(c, 0, src.dim(2).extent() - 1)));
 
-        Func thresholds("thresholds");
-        Var k("k");
-        thresholds(k) = f32_to_u16_threshold(k);
         ExactWarpBindings in;
         in.param = [&](Expr word) { return params(word); };
         in.row = [&](int word, Expr row) { return row_terms(word, row); };
         in.col = [&](int word, Expr column) { return col_terms(word, column); };
         in.weight = [&](Expr index) { return weights(index); };
-        in.thresholds = thresholds;
         // The host already clamps the tile indices into the grid; the clamp here only
         // gives Halide the bound of tile_bounds dims 1 and 2.
         in.tile_bounds = [&](int kind, Expr tx, Expr ty) {
