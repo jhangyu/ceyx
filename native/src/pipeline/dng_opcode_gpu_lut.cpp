@@ -74,7 +74,6 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
   const dng_area_spec &area =
       is_table ? static_cast<const dng_opcode_MapTable &>(opcode).AreaSpec()
                : static_cast<const dng_opcode_MapPolynomial &>(opcode).PolyAreaSpec();
-  if (area.Overlap(image.bounds).IsEmpty()) return true;  // the SDK runs nothing
   const char *const name = dng_opcode_gpu_name(opcode.OpcodeID());
   const bool eight_bit = image.source_pixel_type == ttByte;
   if (!is_table) {
@@ -99,6 +98,7 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
       for (int i = 0; i < kLutEntries; ++i) (*table)(i) &= kByteMask;
     }
   } else {
+    table->fill(0);  // an 8-bit table fills only entries 0..255
     buildPolynomialLut(host, negative, static_cast<const dng_opcode_MapPolynomial &>(opcode),
                        eight_bit, table->data());
   }

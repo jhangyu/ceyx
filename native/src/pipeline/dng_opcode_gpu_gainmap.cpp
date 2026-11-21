@@ -31,7 +31,6 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
   const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
-  if (gain_map.AreaSpec().Overlap(image.bounds).IsEmpty()) return true;  // the SDK runs nothing
   dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, false);
   if (!dng_opcode_gpu_planes_supported("GainMap", image.planes)) return false;
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;

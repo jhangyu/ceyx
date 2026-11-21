@@ -87,7 +87,6 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   RowColSource source;
   if (!describe(opcode, source)) return dng_opcode_gpu_unimplemented(opcode);
   const DngDeviceImage image = chain.current();
-  if (source.area->Overlap(image.bounds).IsEmpty()) return true;  // the SDK runs nothing
   // Delta* refuse an 8-bit image (BufferPixelType); Scale* take it.
   dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, !source.is_scale);
   if (!dng_opcode_gpu_planes_supported(dng_opcode_gpu_name(opcode.OpcodeID()), image.planes)) return false;

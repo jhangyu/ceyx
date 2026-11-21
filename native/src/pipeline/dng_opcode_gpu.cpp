@@ -118,6 +118,11 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                  static_cast<unsigned>(chain.current().planes));
     return false;
   }
+  // The SDK runs nothing (and checks no pixel type) when an in-place opcode modifies no pixel
+  // (dng_opcodes.cpp:617-622 ModifiedBounds): one decision for every in-place family.
+  if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
+    if (inplace->ModifiedBounds(chain.current().bounds).IsEmpty()) return true;
+  }
   switch (opcode.OpcodeID()) {
     case dngOpcode_WarpRectilinear:
       return dng_opcode_gpu_warp_rectilinear(host, negative, opcode, chain);
