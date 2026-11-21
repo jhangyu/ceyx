@@ -1050,12 +1050,19 @@ bool decodeStages(ConcurrentDngHost &host,
       chain.replace(uploaded);
       srcScale = 1.0f / static_cast<float>(stage2->PixelRange());
     }
+    if (chain.current().planes < 3) {
+      std::cerr << "[Pipeline] Stage2 image planes=" << chain.current().planes
+                << " (expected >= 3 planes before OpcodeList3 and Stage 4)\n";
+      halide_stage2_ol2_clear_device_handoff(host);
+      result.error_code = kDngErrStage3Failed;
+      return false;
+    }
     const auto ol3Start = Clock::now();
     const bool ol3Ok =
         dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), chain);
     stage3Timing.apply_opcode3_ms =
         std::chrono::duration<double, std::milli>(Clock::now() - ol3Start).count();
-    stage4Ok = ol3Ok && chain.current().planes >= 3 &&
+    stage4Ok = ol3Ok &&
                render_stage4_halide_from_device_buffer(
                    host, negative, renderer, chain.current().buf, srcScale, config,
                    result.rgba_ptr, result.rgba_size, result.width, result.height,
