@@ -3,6 +3,10 @@
 
 using namespace Halide;
 
+namespace {
+constexpr int kEightBitPixelRange = 255;
+}  // namespace
+
 // Standalone WarpRectilinear for the GPU opcode chain (an OpcodeList3 that is
 // not a sole WarpRectilinear, and every warp in OpcodeList1/2). A sole
 // WarpRectilinear in OpcodeList3 is fused into Stage3 by DngDemosaicWarp; both
@@ -13,6 +17,9 @@ public:
     // 3: interleaved RGB (x, y, c). 1: the 2-D one-plane image (x, y) of the
     // chain; the SDK warps its single plane with plane 0's coefficients.
     GeneratorParam<int> planes{"planes", ceyx_exact_warp::kChannels};
+    // The image's pixel range: 65535, or 255 for an 8-bit image widened into
+    // the chain's uint16 storage (the SDK loads and stores with the range).
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};         // dimensions: configure()
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     Input<Buffer<uint32_t>> params{"params", 1};
@@ -33,6 +40,11 @@ public:
             throw CompileError("rectilinear_warp planes must be 1 or " +
                                std::to_string(ceyx_exact_warp::kChannels) + ", got " +
                                std::to_string(static_cast<int>(planes)));
+        }
+        if (pixel_range != kEightBitPixelRange && pixel_range != static_cast<int>(ceyx_f32::kSdkPixelRange16)) {
+            throw CompileError("rectilinear_warp pixel_range must be " + std::to_string(kEightBitPixelRange) +
+                               " or " + std::to_string(ceyx_f32::kSdkPixelRange16) + ", got " +
+                               std::to_string(static_cast<int>(pixel_range)));
         }
         const int dimensions = planes == 1 ? 2 : 3;
         src.set_dimensions(dimensions);
@@ -82,6 +94,7 @@ public:
         in.mode = warp_mode;
         in.origin_x = origin_x;
         in.origin_y = origin_y;
+        in.pixel_range = static_cast<uint32_t>(static_cast<int>(pixel_range));
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
         if (rgb) {
             define_exact_warp(dst, x, y, c, in, shared_terms);
