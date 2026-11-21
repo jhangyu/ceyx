@@ -179,8 +179,8 @@ if(NOT DNG_CROSS_BUILD)
         add_custom_command(
             OUTPUT ${DNG_STAGED_HALIDE_DLL}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${HALIDE_DIR}/bin/Release/Halide.dll ${DNG_STAGED_HALIDE_DLL}
-            DEPENDS ${HALIDE_DIR}/bin/Release/Halide.dll
+                    $<TARGET_FILE:Halide::Halide> ${DNG_STAGED_HALIDE_DLL}
+            DEPENDS $<TARGET_FILE:Halide::Halide>
             COMMENT "Staging Halide.dll next to the Halide generators..."
         )
         add_custom_target(dng_stage_halide_dll DEPENDS ${DNG_STAGED_HALIDE_DLL})
