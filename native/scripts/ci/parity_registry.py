@@ -25,8 +25,11 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 4, "role": "adapter",
         "contract": "physicalMemoryBytes: the single physical-RAM query (audit A7)"},
     "native/src/ffi/heap_page_return.cpp": {
-        "guard_lines": 12, "role": "adapter",
-        "contract": "funnel step 4: allocator page return; step 5 cold-page handoff + debug skip toggle (OS env read); ran/unavailable/refused telemetry (TC-1455)"},
+        "guard_lines": 11, "role": "adapter",
+        "contract": "funnel step 4: allocator page return; step 5 cold-page handoff (debug skip toggle read through process_environment_variable); ran/unavailable/refused telemetry (TC-1455)"},
+    "native/include/process_environment.h": {
+        "guard_lines": 2, "role": "adapter",
+        "contract": "process_environment_variable: the one library-side read of the current process environment (Windows GetEnvironmentVariableA, because the /MT DLL has its own CRT environment copy; getenv elsewhere); same value and same not-set meaning on every platform"},
     "native/src/pipeline/gpu_host_memory.cpp": {
         "guard_lines": 5, "role": "adapter",
         "contract": "GPU-visible pool slot memory: Metal no-copy shared buffer over mmap pages / Vulkan HOST_VISIBLE mapped VkBuffer through the arena allocation helper, plus the plain aligned host allocator (Windows _aligned_malloc / POSIX posix_memalign); one registry, find and bind path for every backend"},
