@@ -170,3 +170,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: `ls plugin` shows no `ios` directory; `ls app/ios` shows only the runner shell (`Flutter`, `Podfile`, `Runner`, `Runner.xcodeproj`, `Runner.xcworkspace`, `RunnerTests`); `README.md:452` reads "iOS | Metal | Planned, pending CI/CD".
 - **對應測試名**: none.
 - **裁決出處**: user ruling 2026-11-21 (SOP refresh, "除了iOS不驗收").
+
+## Rulings 2026-11-21 (Linux acceptance)
+
+- **行為**: Linux builds and links on amd64 (`dng_decoder_native`, every Halide generator and test target; commit 2d972114 fixed the zlib link order). Linux GPU decode is not verified: no Linux machine with a real GPU exists, and in the OrbStack docker container the only Vulkan device is llvmpipe, which the GPU capability gate refuses (err=-207).
+- **適用平台**: Linux.
+- **驗證方式**: ubuntu:22.04 amd64 container: full `cmake --build` RC=0 with zero undefined references; `run_tests.py --group host` passes; GPU groups stop at `[RawPipeline] GPU capability gate FAILED: backend=vulkan`. Evidence: `docs/logs/2026-11-21/linux-zlib-link/ACCEPT-LINUX-GATE.md` (gitignored, working tree only).
+- **對應測試名**: host group (CPU); no Linux GPU case runs.
+- **裁決出處**: user ruling 2026-11-21 (SOP refresh, Phase 17 closes on build pass; Linux GPU decode not verified for lack of hardware).
