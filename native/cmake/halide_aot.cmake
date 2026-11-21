@@ -123,7 +123,13 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     add_compile_definitions(DNG_STAGE4_SPLIT_KERNEL=1)
 endif()
 
-# Stage4 render uses same base target with -no_runtime (fixes hardcoded Metal bug)
+# Every AOT kernel (Stage 2 opcodes, Stage 3 demosaic/warp, Stage 4 render) is
+# generated for this one target: the base target with -no_runtime and
+# strict_float. Halide >= 22 writes `#pragma METAL fp math_mode(fast)` into
+# every Metal module built without strict_float (CodeGen_Metal_Dev.cpp,
+# upstream #8900); that pragma overrides the runtime's setFastMathEnabled:false
+# and the offline -fno-fast-math, and moved raw_xtrans_demosaic output by 1 LSB.
+# strict_float makes Metal write math_mode(safe) instead.
 # strict_float on EVERY target (user ruling 2026-11-21: Stage 4 byte-identical to
 # the -ffp-contract=off SDK render reference on Metal and every Vulkan device).
 # Halide applies strict_float before simplification (the float ops become strict
@@ -182,7 +188,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
-    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_demosaic_generator
     COMMENT "Generating Halide AOT Stage3 Demosaic..."
 )
@@ -193,7 +199,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear$
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.h
     COMMAND raw_bayer_demosaic_generator -g raw_bayer_demosaic -f raw_bayer_demosaic
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_bayer_demosaic_generator
     COMMENT "Generating Halide AOT generic Bayer normalize+demosaic..."
 )
@@ -308,7 +314,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_r
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill.h
     COMMAND dng_render_generator -g ceyx_device_zero_fill -f ceyx_device_zero_fill
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_render_generator
     COMMENT "Generating Halide AOT device zero fill..."
 )
@@ -353,7 +359,7 @@ set(DNG_FUSED_BAYER_AOT_TARGETS
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic.h
     COMMAND raw_xtrans_demosaic_generator -g raw_xtrans_demosaic -f raw_xtrans_demosaic
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_xtrans_demosaic_generator
     COMMENT "Generating Halide AOT generic X-Trans normalize+demosaic..."
 )
@@ -365,7 +371,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${D
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize.h
     COMMAND raw_linear_rgb_normalize_generator -g raw_linear_rgb_normalize -f raw_linear_rgb_normalize
-            -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+            -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS raw_linear_rgb_normalize_generator
     COMMENT "Generating Halide AOT generic linear-RGB normalize..."
 )
@@ -509,7 +515,7 @@ add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.h
     COMMAND dng_opcode_polynomial_generator -g dng_opcode_polynomial
         -f dng_opcode_polynomial -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_polynomial_generator
     COMMENT "Generating Halide AOT Stage2 OpcodeList2 MapPolynomial..."
 )
@@ -521,7 +527,7 @@ add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3.h
     COMMAND dng_opcode_polynomial3_generator -g dng_opcode_polynomial3
         -f dng_opcode_polynomial3 -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_polynomial3_generator
     COMMENT "Generating Halide AOT Stage2 OpcodeList2 batched MapPolynomial..."
 )
@@ -532,7 +538,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16.h
     COMMAND dng_opcode_lut16_generator -g dng_opcode_lut16 -f dng_opcode_lut16 -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_lut16_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_opcode_lut16..."
 )
@@ -542,7 +548,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol.h
     COMMAND dng_opcode_rowcol_generator -g dng_opcode_rowcol -f dng_opcode_rowcol -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_rowcol_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_opcode_rowcol..."
 )
@@ -552,7 +558,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap.h
     COMMAND dng_opcode_gainmap_generator -g dng_opcode_gainmap -f dng_opcode_gainmap -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_gainmap_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_opcode_gainmap..."
 )
@@ -562,7 +568,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DN
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette.h
     COMMAND dng_opcode_vignette_generator -g dng_opcode_vignette -f dng_opcode_vignette -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_vignette_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_opcode_vignette..."
 )
@@ -572,7 +578,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${D
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy.h
     COMMAND dng_opcode_trim_copy_generator -g dng_opcode_trim_copy -f dng_opcode_trim_copy -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_opcode_trim_copy_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_opcode_trim_copy..."
 )
@@ -582,7 +588,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
     COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f dng_warp_fisheye -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
+        target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_warp_fisheye_generator
     COMMENT "Generating Halide AOT GPU opcode family dng_warp_fisheye..."
 )
