@@ -157,6 +157,10 @@ if(NOT DNG_CROSS_BUILD)
         ${GEN_DIR}/DngOpcodeBadPixelsConstantGenerator.cpp)
     target_include_directories(dng_opcode_bad_pixels_constant_generator PRIVATE ${GEN_DIR})
     target_link_libraries(dng_opcode_bad_pixels_constant_generator PRIVATE Halide::Generator)
+    add_executable(dng_opcode_bad_pixels_list_generator
+        ${GEN_DIR}/DngOpcodeBadPixelsListGenerator.cpp)
+    target_include_directories(dng_opcode_bad_pixels_list_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_bad_pixels_list_generator PRIVATE Halide::Generator)
 
     add_executable(dng_warp_fisheye_generator ${GEN_DIR}/DngWarpFisheyeGenerator.cpp)
     target_include_directories(dng_warp_fisheye_generator PRIVATE ${GEN_DIR})
