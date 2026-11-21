@@ -3,14 +3,17 @@
 // a test case (user decision 2026-11-22). Shared by every session that moves an
 // opcode list to the GPU; the manifest `list` field selects the list.
 //
-//   parse <dng>                    SDK parse: print the OpcodeList1 opcodes and
-//                                  parameters, the pre-opcode Stage-1 image hash,
+//   parse <dng> [list]             SDK parse (list 1|2|3, default 1): print that list's
+//                                  opcodes and parameters, the pre-opcode image hash,
 //                                  and spool_equal=yes|no (the SDK's
 //                                  dng_opcode_list::Spool of the parsed list vs
 //                                  the bytes stored in the file).
-//   run <manifest.json|dng>...     per sample: SDK side = host.ApplyOpcodeList on
-//                                  a clone of the Stage-1 image at its native
-//                                  pixel type; GPU side =
+//   run <manifest.json|dng>...     per sample: SDK side = per-opcode AboutToApply +
+//                                  Apply on a copy of the pre-image at its native
+//                                  pixel type (list 1: Stage 1; list 2: Stage 2 built
+//                                  with OpcodeList2 cleared; list 3: the image the
+//                                  decode hands to the OpcodeList3 chain, via
+//                                  dng_opcode_gpu_capture_pre_opcode3); GPU side =
 //                                  dng_opcode_gpu_run_list_on_image. One line per
 //                                  sample and a final SUMMARY line.
 //   options: --thread-check        also run the SDK side a second time at the default
@@ -29,8 +32,10 @@
 // value: float signed zero and NaN payloads count as differences.
 //
 // Manifest: a JSON array of objects (or {"samples": [...]}); read per object:
-// `file` (relative to the manifest), `list` (1 = OpcodeList1, default 1),
-// `expect` or `expected` ("ok" | "expected_error" | "skipped"). Other fields are ignored.
+// `file` (relative to the manifest), `list` (1, 2 or 3, default 1),
+// `expect` or `expected` ("ok" | "expected_error" | "skipped"), `poke` (file
+// relative to the manifest: lines `x y plane value`, absolute image coordinates,
+// `#` comments; applied to the pre-image before both sides). Other fields are ignored.
 //
 // Build: cmake --build native/build --target dng_opcode_gpu_differ
 // Run:   ./native/build/dng_opcode_gpu_differ run <manifest.json>
@@ -73,12 +78,13 @@ constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;  // FNV-1a 64 standa
 constexpr uint64_t kFnvPrime = 0x100000001b3ull;
 constexpr size_t kMaxParameterBytesPrinted = 64;
 constexpr uint32_t kFirstSupportedList = 1;
-constexpr uint32_t kLastSupportedList = 1;
+constexpr uint32_t kLastSupportedList = 3;
 
 struct Sample {
   std::string file;
   uint32_t list = 1;
   std::string expect = "ok";
+  std::string poke;  // empty = none
 };
 
 // ---------------------------------------------------------------- manifest --
@@ -163,6 +169,7 @@ class ManifestScanner {
         const std::string value = stringValue();
         if (key == "file") sample.file = value;
         if (key == "expect" || key == "expected") sample.expect = value;
+        if (key == "poke") sample.poke = value;
       } else {
         const size_t begin = position_;
         while (position_ < text_.size() && text_[position_] != ',' && text_[position_] != '}' &&
@@ -192,7 +199,7 @@ std::vector<Sample> loadSamples(int argc, char **argv, int first) {
   for (int i = first; i < argc; ++i) {
     const std::string argument = argv[i];
     if (!endsWith(argument, ".json")) {
-      samples.push_back(Sample{argument, 1, "ok"});
+      samples.push_back(Sample{argument, 1, "ok", ""});
       continue;
     }
     std::ifstream stream(argument, std::ios::binary);
@@ -204,6 +211,8 @@ std::vector<Sample> loadSamples(int argc, char **argv, int first) {
     for (Sample sample : ManifestScanner(text).samples()) {
       const bool absolute = !sample.file.empty() && (sample.file[0] == '/' || sample.file.find(':') != std::string::npos);
       if (!absolute) sample.file = directoryOf(argument) + sample.file;
+      if (!sample.poke.empty() && sample.poke[0] != '/' && sample.poke.find(':') == std::string::npos)
+        sample.poke = directoryOf(argument) + sample.poke;
       samples.push_back(sample);
     }
   }
@@ -288,8 +297,8 @@ struct ParsedNegative {
   std::unique_ptr<dng_file_stream> stream;
   dng_info info;
   AutoPtr<dng_negative> negative;
-  uint32_t opcode_list1_count = 0;
-  uint64_t opcode_list1_offset = 0;
+  uint32_t list_count[kLastSupportedList + 1] = {};   // stored byte count per list number
+  uint64_t list_offset[kLastSupportedList + 1] = {};  // stored file offset per list number
 };
 
 // Mirrors parseDngFile (dng_pipeline.cpp): Stage-1 pixels are read, no opcode list runs.
@@ -303,8 +312,12 @@ void parseNegative(dng_host &host, const std::string &path, ParsedNegative &pars
   parsed.negative->Parse(host, *parsed.stream, parsed.info);
   parsed.negative->PostParse(host, *parsed.stream, parsed.info);
   const dng_ifd &mainIfd = *parsed.info.fIFD[parsed.info.fMainIndex];
-  parsed.opcode_list1_count = mainIfd.fOpcodeList1Count;
-  parsed.opcode_list1_offset = mainIfd.fOpcodeList1Offset;
+  parsed.list_count[1] = mainIfd.fOpcodeList1Count;
+  parsed.list_offset[1] = mainIfd.fOpcodeList1Offset;
+  parsed.list_count[2] = mainIfd.fOpcodeList2Count;
+  parsed.list_offset[2] = mainIfd.fOpcodeList2Offset;
+  parsed.list_count[3] = mainIfd.fOpcodeList3Count;
+  parsed.list_offset[3] = mainIfd.fOpcodeList3Offset;
   parsed.negative->ReadStage1Image(host, *parsed.stream, parsed.info);
 }
 
@@ -353,23 +366,27 @@ std::string decodedParameters(dng_host &host, const dng_opcode &opcode) {
   return text;
 }
 
-bool spoolEqualsFile(dng_host &host, ParsedNegative &parsed) {
-  const dng_opcode_list &list = parsed.negative->OpcodeList1();
-  if (list.IsEmpty()) return parsed.opcode_list1_count == 0;
+dng_opcode_list &listFor(dng_negative &negative, uint32_t list_number);
+Pixels preImagePixels(const std::string &path, uint32_t list_number);
+
+bool spoolEqualsFile(dng_host &host, ParsedNegative &parsed, uint32_t list_number) {
+  const dng_opcode_list &list = listFor(*parsed.negative, list_number);
+  const uint32_t stored_count = parsed.list_count[list_number];
+  if (list.IsEmpty()) return stored_count == 0;
   AutoPtr<dng_memory_block> spool;
   try {
     spool.Reset(list.Spool(host));
   } catch (const dng_exception &) {
     return false;
   }
-  if (!spool.Get() || spool->LogicalSize() != parsed.opcode_list1_count) return false;
-  std::vector<uint8_t> stored(parsed.opcode_list1_count);
-  parsed.stream->SetReadPosition(parsed.opcode_list1_offset);
-  parsed.stream->Get(stored.data(), parsed.opcode_list1_count);
+  if (!spool.Get() || spool->LogicalSize() != stored_count) return false;
+  std::vector<uint8_t> stored(stored_count);
+  parsed.stream->SetReadPosition(parsed.list_offset[list_number]);
+  parsed.stream->Get(stored.data(), stored_count);
   return std::memcmp(stored.data(), spool->Buffer(), stored.size()) == 0;
 }
 
-int parseMode(const std::string &path) {
+int parseMode(const std::string &path, uint32_t list_number) {
   ConcurrentDngHost host;
   ParsedNegative parsed;
   try {
@@ -378,9 +395,9 @@ int parseMode(const std::string &path) {
     std::printf("parse %s err=%s\n", path.c_str(), errorText(error).c_str());
     return 1;
   }
-  const dng_opcode_list &list = parsed.negative->OpcodeList1();
-  const Pixels pre = readPixels(*parsed.negative->Stage1Image());
-  std::printf("parse %s opcodes=%u %ux%u planes=%u pixel_type=%u pre=%s\n", path.c_str(),
+  const dng_opcode_list &list = listFor(*parsed.negative, list_number);
+  const Pixels pre = preImagePixels(path, list_number);
+  std::printf("parse %s list=%u opcodes=%u %ux%u planes=%u pixel_type=%u pre=%s\n", path.c_str(), list_number,
               list.Count(), static_cast<unsigned>(pre.bounds.W()), static_cast<unsigned>(pre.bounds.H()),
               pre.planes, pre.pixel_type, hex16(hashPixels(pre, pre.pixel_type)).c_str());
   for (uint32_t i = 0; i < list.Count(); ++i) {
@@ -389,7 +406,7 @@ int parseMode(const std::string &path) {
                 dng_opcode_gpu_name(opcode.OpcodeID()), opcode.MinVersion(), opcode.Flags(),
                 parametersHex(host, opcode).c_str(), decodedParameters(host, opcode).c_str());
   }
-  std::printf("spool_equal=%s\n", spoolEqualsFile(host, parsed) ? "yes" : "no");
+  std::printf("spool_equal=%s\n", spoolEqualsFile(host, parsed, list_number) ? "yes" : "no");
   return 0;
 }
 
@@ -401,21 +418,90 @@ struct SideResult {
   Pixels pixels;
 };
 
-// ponytail: only the Stage-1 list is wired; OpcodeList2/3 sessions add a case here
-// (the Stage-2 / Stage-3 input image) and raise kLastSupportedList.
 dng_opcode_list &listFor(dng_negative &negative, uint32_t list_number) {
   switch (list_number) {
     case 1: return negative.OpcodeList1();
+    case 2: return negative.OpcodeList2();
+    case 3: return negative.OpcodeList3();
     default:
       std::fprintf(stderr, "list %u not supported\n", list_number);
       std::exit(2);
   }
 }
 
-const dng_image &inputImageFor(dng_negative &negative, uint32_t list_number) {
-  if (list_number == 1) return *negative.Stage1Image();
-  std::fprintf(stderr, "list %u not supported\n", list_number);
-  std::exit(2);
+// The image the list under test starts from, as host pixels. List 1: Stage 1.
+// List 2: Stage 2 built from a parse whose OpcodeList2 is cleared. List 3: the
+// image the decode hands to the OpcodeList3 chain.
+Pixels preImagePixels(const std::string &path, uint32_t list_number) {
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  parseNegative(host, path, parsed);
+  if (list_number == 1) return readPixels(*parsed.negative->Stage1Image());
+  if (list_number == 2) parsed.negative->OpcodeList2().Clear();
+  parsed.negative->BuildStage2Image(host);
+  if (list_number == 2) return readPixels(*parsed.negative->Stage2Image());
+  AutoPtr<dng_image> captured;
+  if (!dng_opcode_gpu_capture_pre_opcode3(host, *parsed.negative, captured))
+    ThrowProgramError("capture_pre_opcode3 failed");
+  return readPixels(*captured);
+}
+
+// Poke file: `x y plane value` per line (absolute image coordinates; the value
+// is a decimal float for a ttFloat pre-image).
+size_t applyPoke(const std::string &path, Pixels &pixels) {
+  std::ifstream stream(path);
+  if (!stream) {
+    std::fprintf(stderr, "cannot read poke file %s\n", path.c_str());
+    std::exit(2);
+  }
+  size_t count = 0;
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    long x, y, plane, value = 0;
+    float float_value = 0.0f;
+    const bool is_float = pixels.pixel_type == ttFloat;
+    const int fields = is_float ? std::sscanf(line.c_str(), "%ld %ld %ld %f", &x, &y, &plane, &float_value)
+                                : std::sscanf(line.c_str(), "%ld %ld %ld %ld", &x, &y, &plane, &value);
+    if (fields != 4) {
+      std::fprintf(stderr, "poke %s: bad line '%s' (expected: x y plane value)\n", path.c_str(), line.c_str());
+      std::exit(2);
+    }
+    if (x < pixels.bounds.l || x >= pixels.bounds.r || y < pixels.bounds.t || y >= pixels.bounds.b ||
+        plane < 0 || plane >= static_cast<long>(pixels.planes)) {
+      std::fprintf(stderr, "poke %s: '%s' outside bounds %s planes=%u\n", path.c_str(), line.c_str(),
+                   boundsText(pixels.bounds).c_str(), pixels.planes);
+      std::exit(2);
+    }
+    const size_t index =
+        (static_cast<size_t>(y - pixels.bounds.t) * pixels.bounds.W() + (x - pixels.bounds.l)) * pixels.planes + plane;
+    if (is_float)
+      std::memcpy(&pixels.values[index], &float_value, sizeof(float));
+    else
+      pixels.values[index] = static_cast<uint32_t>(value);
+    ++count;
+  }
+  return count;
+}
+
+// Builds a host image of `pixel_type` from the pre-image samples (values copied as-is).
+void imageFrom(dng_host &host, const Pixels &pixels, uint32_t pixel_type, AutoPtr<dng_image> &image) {
+  image.Reset(host.Make_dng_image(pixels.bounds, pixels.planes, pixel_type));
+  const uint32_t sample_bytes = bytesPerSample(pixel_type);
+  std::vector<uint8_t> data(pixels.values.size() * sample_bytes);
+  for (size_t i = 0; i < pixels.values.size(); ++i)
+    std::memcpy(data.data() + i * sample_bytes, &pixels.values[i], sample_bytes);  // little-endian host
+  dng_pixel_buffer buffer;
+  buffer.fArea = pixels.bounds;
+  buffer.fPlane = 0;
+  buffer.fPlanes = pixels.planes;
+  buffer.fPixelType = pixel_type;
+  buffer.fPixelSize = sample_bytes;
+  buffer.fData = data.data();
+  buffer.fRowStep = static_cast<int32>(pixels.bounds.W() * pixels.planes);
+  buffer.fColStep = static_cast<int32>(pixels.planes);
+  buffer.fPlaneStep = 1;
+  image->Put(buffer);
 }
 
 std::string opcodeLabel(const dng_opcode_list &list, uint32_t index) {
@@ -423,15 +509,16 @@ std::string opcodeLabel(const dng_opcode_list &list, uint32_t index) {
   return "opcode" + std::to_string(index) + "_" + dng_opcode_gpu_name(list.Entry(index).OpcodeID());
 }
 
-SideResult runSdk(const std::string &path, uint32_t list_number, uint32_t thread_count) {
+SideResult runSdk(const std::string &path, uint32_t list_number, uint32_t thread_count, const Pixels &pre) {
   SideResult result;
   ConcurrentDngHost host(thread_count);
   ParsedNegative parsed;
   parseNegative(host, path, parsed);
-  AutoPtr<dng_image> image(inputImageFor(*parsed.negative, list_number).Clone());
-  // Same loop as dng_opcode_list::Apply for a Stage-1 list (the Halide dispatch there is
-  // Stage-2 only), kept here so a failure names its opcode.
-  // ponytail: the OpcodeList2 session must mirror the Stage-2 dispatch if it needs it.
+  AutoPtr<dng_image> image;
+  imageFrom(host, pre, pre.pixel_type, image);
+  // Same loop as dng_opcode_list::Apply, kept here so a failure names its opcode and so the
+  // Stage-2 GPU hook inside dng_opcode_list::Apply (list 2) is bypassed: the SDK CPU result
+  // is the reference.
   dng_opcode_list &list = listFor(*parsed.negative, list_number);
   uint32_t index = 0;
   try {
@@ -501,13 +588,14 @@ std::string failingGpuOpcodeLabel(const std::string &path, uint32_t list_number,
   return "opcode_unknown";
 }
 
-SideResult runGpu(const std::string &path, uint32_t list_number, DngOpcodeGpuRunStats &stats) {
+SideResult runGpu(const std::string &path, uint32_t list_number, const Pixels &pre, DngOpcodeGpuRunStats &stats) {
   SideResult result;
   ConcurrentDngHost host;
   ParsedNegative parsed;  // a second parse: opcode objects keep state after Apply
   parseNegative(host, path, parsed);
   // The harness upload (dng_opcode_gpu_upload) widens 8-bit and refuses other pixel types.
-  AutoPtr<dng_image> input(inputImageFor(*parsed.negative, list_number).Clone());
+  AutoPtr<dng_image> input;
+  imageFrom(host, pre, pre.pixel_type, input);  // the pre-image (poked, list 2/3) in its own type
   AutoPtr<dng_image> output;
   try {
     if (!dng_opcode_gpu_run_list_on_image(host, *parsed.negative, listFor(*parsed.negative, list_number),
@@ -587,19 +675,16 @@ void runSample(const Sample &sample, bool thread_check, Totals &totals) {
     return;
   }
   Pixels pre;
+  size_t poked = 0;
   SideResult sdk;
   SideResult gpu;
   DngOpcodeGpuRunStats stats;
   try {
-    {
-      ConcurrentDngHost host;
-      ParsedNegative parsed;
-      parseNegative(host, sample.file, parsed);
-      pre = readPixels(inputImageFor(*parsed.negative, sample.list));
-    }
+    pre = preImagePixels(sample.file, sample.list);
+    if (!sample.poke.empty()) poked = applyPoke(sample.poke, pre);
     ++totals.parsed;
-    sdk = runSdk(sample.file, sample.list, 0);
-    gpu = runGpu(sample.file, sample.list, stats);
+    sdk = runSdk(sample.file, sample.list, 0, pre);
+    gpu = runGpu(sample.file, sample.list, pre, stats);
   } catch (const dng_exception &error) {
     std::printf("%s list=%u error=parse_%s\n", name, sample.list, errorText(error).c_str());
     ++totals.errors;
@@ -609,8 +694,8 @@ void runSample(const Sample &sample, bool thread_check, Totals &totals) {
 
   std::string thread_equal;
   if (thread_check) {
-    const SideResult repeat = runSdk(sample.file, sample.list, 0);
-    const SideResult single = runSdk(sample.file, sample.list, 1);
+    const SideResult repeat = runSdk(sample.file, sample.list, 0, pre);
+    const SideResult single = runSdk(sample.file, sample.list, 1, pre);
     thread_equal = std::string(" sdk_repeat_equal=") + (sameResult(repeat, sdk) ? "yes" : "no") +
                    " thread_equal=" + (sameResult(single, sdk) ? "yes" : "no");
   }
@@ -629,6 +714,7 @@ void runSample(const Sample &sample, bool thread_check, Totals &totals) {
                 static_cast<unsigned long long>(comparison.changed),
                 static_cast<unsigned long long>(comparison.differ), comparison.first.c_str(),
                 static_cast<unsigned long long>(stats.device_to_host_copies));
+    if (poked) std::printf(" poked=%zu", poked);
     const bool bounds_equal = sdk.pixels.bounds == gpu.pixels.bounds;
     const bool pass = !expect_error && comparison.differ == 0 && bounds_equal;
     if (expect_error) {
@@ -727,13 +813,13 @@ int main(int argc, char **argv) {
   std::atexit(dng_halide_release_device);
   if (argc >= 2 && std::strcmp(argv[1], "selftest") == 0) return selftestMode();
   if (argc >= 3 && std::strcmp(argv[1], "parse") == 0) {
-    const int result = parseMode(argv[2]);
+    const int result = parseMode(argv[2], argc >= 4 ? static_cast<uint32_t>(std::atoi(argv[3])) : 1);
     std::fflush(stdout);
     return result;
   }
   if (argc >= 3 && std::strcmp(argv[1], "run") == 0) return runMode(argc, argv);
   std::fprintf(stderr,
-               "usage: %s parse <dng>\n"
+               "usage: %s parse <dng> [list 1|2|3]\n"
                "       %s run [--thread-check] <manifest.json|dng>...\n"
                "       %s selftest\n",
                argv[0], argv[0], argv[0]);
