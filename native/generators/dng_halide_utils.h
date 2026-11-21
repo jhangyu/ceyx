@@ -247,6 +247,29 @@ inline Halide::Expr build_demosaic_expr(
 // `key == c` is the own-channel test. Non-matching sites contribute a literal
 // zero weight (not dropped) so the summation order matches the scalar
 // reference term for term.
+// coordinate % 6 for coordinate >= 0, in 32-bit unsigned arithmetic only.
+// Halide lowers a constant-divisor `% 6` on Vulkan through a 64-bit multiply
+// (OpTypeInt 64) and on Metal through a plain `%`; the DNG SDK divides in 32
+// bits. 65536 == 1 (mod 3), so two 16-bit folds keep the value mod 3 below
+// 2^16, where (f * 43691) >> 17 == f / 3 exactly (43691 * 3 == 2^17 + 1) and the
+// product stays below 2^32. The residue mod 2 is the low bit; the pair
+// (mod 2, mod 3) is recombined by CRT: 3 * mod2 + 4 * mod3, minus 6 when >= 6.
+inline Halide::Expr modulo_six_nonnegative(Halide::Expr coordinate) {
+    using Halide::Expr;
+    auto unsigned_constant = [](uint32_t constant) { return Expr(constant); };
+    Expr value = Halide::cast<uint32_t>(coordinate);
+    Expr folded = (value & unsigned_constant(0xFFFF)) + (value >> unsigned_constant(16));
+    folded = (folded & unsigned_constant(0xFFFF)) + (folded >> unsigned_constant(16));
+    Expr third = (folded * unsigned_constant(43691)) >> unsigned_constant(17);
+    Expr mod_three = folded - unsigned_constant(3) * third;
+    Expr combined = unsigned_constant(3) * (value & unsigned_constant(1)) + unsigned_constant(4) * mod_three;
+    Expr residue = Halide::cast<int32_t>(Halide::select(combined >= unsigned_constant(6),
+                                                        combined - unsigned_constant(6), combined));
+    // The residue is in [0, 5] by the arithmetic above; the promise lets bounds
+    // inference size the CFA lookup the way `% 6` did, and emits no code.
+    return Halide::unsafe_promise_clamped(residue, 0, 5);
+}
+
 inline Halide::Expr build_xtrans_demosaic_expr(
     Halide::Expr x, Halide::Expr y, Halide::Expr c,
     std::function<Halide::Expr(Halide::Expr, Halide::Expr)> source_at,
@@ -267,7 +290,7 @@ inline Halide::Expr build_xtrans_demosaic_expr(
     auto key_at = [&](Expr sx, Expr sy) {
         Expr mx = map_repeat_coord_n(sx, width, 6);
         Expr my = map_repeat_coord_n(sy, height, 6);
-        return cfa_at(mx % 6, my % 6);
+        return cfa_at(modulo_six_nonnegative(mx), modulo_six_nonnegative(my));
     };
 
     Expr own = key_at(x, y);
