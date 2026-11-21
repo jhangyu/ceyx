@@ -22,8 +22,8 @@ OPCODE_IDS = {"WarpRectilinear": 1, "FixVignetteRadial": 3, "FixBadPixelsConstan
               "TrimBounds": 6, "MapTable": 7, "MapPolynomial": 8, "GainMap": 9, "DeltaPerRow": 10,
               "DeltaPerColumn": 11, "ScalePerRow": 12, "ScalePerColumn": 13}
 DNG_VERSION_1_3 = 0x01030000
-OPCODE_LIST_ONE_TAG = 51008
-SAMPLE_BIT_DEPTH = 16
+OPCODE_LIST_TAGS = {1: 51008, 2: 51009}
+LIST_TWO_ROWS_FILE = Path(__file__).with_name("opcode_gpu_list2_rows.json")
 TIFF_BYTE, TIFF_ASCII, TIFF_SHORT, TIFF_LONG, TIFF_RATIONAL, TIFF_UNDEFINED, TIFF_SRATIONAL = 1, 2, 3, 4, 5, 7, 10
 PHOTOMETRIC_CFA, PHOTOMETRIC_LINEAR_RAW = 32803, 34892
 RATIONAL_DENOMINATOR = 10000
@@ -33,9 +33,16 @@ BAYER_RGGB = (0, 1, 1, 2)
 # Sizes avoid multiples of the GPU granules; bayer height > 130 so the SDK's 64-row
 # FixBadPixelsConstant band edges (rows 62-65, 126-129) exist.
 BASES = {
-    "bayer16": dict(width=150, height=134, planes=1, cfa=True, active_area=(2, 2, 132, 148),
+    "bayer16": dict(bits=16, width=150, height=134, planes=1, cfa=True, active_area=(2, 2, 132, 148),
                     black=256, white=4095, low=64, high=4095, seed=0x0B16),
-    "linear": dict(width=64, height=48, planes=3, cfa=False, active_area=None,
+    "bayer8": dict(bits=8, width=52, height=38, planes=1, cfa=True, active_area=(2, 2, 36, 50),
+                   black=4, white=255, low=8, high=250, seed=0x0B08),
+    # Opcode list 2 rows: Stage 1 is already full range (black 0, white 65535), so Stage 2 equals Stage 1.
+    "c16": dict(bits=16, width=150, height=134, planes=1, cfa=True, active_area=None,
+                black=0, white=65535, low=64, high=65471, seed=0x5EED + 1),
+    "lr16": dict(bits=16, width=64, height=48, planes=3, cfa=False, active_area=None,
+                 black=0, white=65535, low=64, high=65471, seed=0x5EED + 6),
+    "linear": dict(bits=16, width=64, height=48, planes=3, cfa=False, active_area=None,
                    black=256, white=4095, low=64, high=4095, seed=0x0A03),
 }
 
@@ -123,7 +130,7 @@ def full_area(base, plane=0):
 
 
 def build_rows():
-    bayer, linear = BASES["bayer16"], BASES["linear"]
+    bayer, bayer8, linear = BASES["bayer16"], BASES["bayer8"], BASES["linear"]
     height, width = bayer["height"], bayer["width"]
     shift_table = [index + 1 for index in range(4096)]
     list_points, list_rectangles = [(50, 50), (0, 75), (30, 30), (30, 31), (62, 83)], [(60, 75, 64, 81), (10, 90, 124, 91)]
@@ -153,6 +160,14 @@ def build_rows():
          [fix_bad_pixels_constant(0, 0), map_table(full_area(bayer), shift_table), trim_bounds(10, 12, 120, 140),
           per_line_table("DeltaPerRow", area_spec(0, 0, 110, 128),
                          [37.0 + (index % 5) for index in range(110)])], 0, None),
+        ("bayer8", "map_table_shift_plus_one", [map_table(full_area(bayer8), [min(index + 1, 255) for index in range(256)])],
+         None, None),
+        ("bayer8", "scale_per_column", [per_line_table("ScalePerColumn", full_area(bayer8), [1.25] * bayer8["width"])],
+         None, None),
+        ("bayer8", "gain_map_2x3",
+         [gain_map(full_area(bayer8), 2, 3, (1.0, 0.5), (0.0, 0.0), 1, [1.0, 1.2, 1.4, 0.8, 1.1, 1.6])], None, None),
+        ("bayer8", "fix_vignette_radial", [fix_vignette_radial((0.4, -0.2, 0.1, 0.0, 0.0), 0.5, 0.5)], None, None),
+        ("bayer8", "trim_bounds_interior", [trim_bounds(4, 6, 34, 46)], None, None),
         ("linear", "map_table_three_planes", [map_table(full_area(linear), shift_table)], None, None),
         ("linear", "gain_map_three_map_planes",
          [gain_map(full_area(linear), 2, 2, (1.0, 1.0), (0.0, 0.0), 3,
@@ -213,12 +228,12 @@ def tag_count(tag_type, values):
     return len(values) // 2 if tag_type in (TIFF_RATIONAL, TIFF_SRATIONAL) else len(values)
 
 
-def build_dng(base, samples, opcode_blob, crop):
+def build_dng(base, samples, opcode_blob, list_number, crop):
     width, height, planes = base["width"], base["height"], base["planes"]
-    pixel_bytes = struct.pack("<%dH" % len(samples), *samples)
+    pixel_bytes = struct.pack("<%d%s" % (len(samples), {8: "B", 16: "H"}[base["bits"]]), *samples)
     tags = [
         (254, TIFF_LONG, [0]), (256, TIFF_LONG, [width]), (257, TIFF_LONG, [height]),
-        (258, TIFF_SHORT, [SAMPLE_BIT_DEPTH] * planes), (259, TIFF_SHORT, [1]),
+        (258, TIFF_SHORT, [base["bits"]] * planes), (259, TIFF_SHORT, [1]),
         (262, TIFF_SHORT, [PHOTOMETRIC_CFA if base["cfa"] else PHOTOMETRIC_LINEAR_RAW]),
         (273, TIFF_LONG, [0]),  # strip offset, patched below
         (274, TIFF_SHORT, [1]), (277, TIFF_SHORT, [planes]), (278, TIFF_LONG, [height]),
@@ -228,7 +243,7 @@ def build_dng(base, samples, opcode_blob, crop):
         (50714, TIFF_LONG, [base["black"]] * planes), (50717, TIFF_LONG, [base["white"]] * planes),
         (50721, TIFF_SRATIONAL, rational_pairs(COLOR_MATRIX_1)), (50728, TIFF_RATIONAL, rational_pairs(AS_SHOT_NEUTRAL)),
         (50778, TIFF_SHORT, [21]),  # CalibrationIlluminant1 = D65
-        (OPCODE_LIST_ONE_TAG, TIFF_UNDEFINED, list(opcode_blob)),
+        (OPCODE_LIST_TAGS[list_number], TIFF_UNDEFINED, list(opcode_blob)),
     ]
     if base["cfa"]:
         tags += [(33421, TIFF_SHORT, [2, 2]), (33422, TIFF_BYTE, list(BAYER_RGGB)),
@@ -260,10 +275,29 @@ def build_dng(base, samples, opcode_blob, crop):
     return b"II*\0" + struct.pack("<I", 8) + bytes(ifd) + bytes(out_of_line) + pixel_bytes
 
 
+def list_two_rows():
+    """Rows of the OpcodeList2 session: (base, variant, list tag bytes, planted defects, expected)."""
+    rows = []
+    for entry in json.loads(LIST_TWO_ROWS_FILE.read_text())["rows"]:
+        plant = entry["plant"]
+        if plant and "constant" in plant:
+            plant = plant["constant"]
+        elif plant:
+            plant = ([tuple(point) for point in plant["points"]], [tuple(rect) for rect in plant["rectangles"]])
+        rows.append((entry["base"], "list2_%s_%s" % (entry["kind"], entry["name"]),
+                     bytes.fromhex(entry["list_blob_hex"]), plant, entry["expected"]))
+    return rows
+
+
 def write_samples(directory):
+    """Returns (manifest path, row count, rows the SDK accepts)."""
     directory.mkdir(parents=True, exist_ok=True)
+    rows = [(base_name, variant, opcode_list_bytes(opcodes), plant, "ok", crop, 1)
+            for base_name, variant, opcodes, plant, crop in build_rows()]
+    rows += [(base_name, variant, blob, plant, expected, None, 2)
+             for base_name, variant, blob, plant, expected in list_two_rows()]
     manifest = []
-    for base_name, variant, opcodes, plant, crop in build_rows():
+    for base_name, variant, blob, plant, expected, crop, list_number in rows:
         base = BASES[base_name]
         samples = base_samples(base)
         if isinstance(plant, int):
@@ -271,11 +305,11 @@ def write_samples(directory):
         elif plant:
             plant_listed_defects(samples, base, *plant)
         name = "%s__%s.dng" % (base_name, variant)
-        (directory / name).write_bytes(build_dng(base, samples, opcode_list_bytes(opcodes), crop))
-        manifest.append(dict(file=name, list=1, expected="ok"))
+        (directory / name).write_bytes(build_dng(base, samples, blob, list_number, crop))
+        manifest.append(dict(file=name, list=list_number, expected=expected))
     manifest_path = directory / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=1) + "\n")
-    return manifest_path, len(manifest)
+    return manifest_path, len(manifest), sum(1 for row in manifest if row["expected"] == "ok")
 
 
 def main(argv):
@@ -286,17 +320,17 @@ def main(argv):
     if not differ.is_file():
         print("FAIL: binary not found: %s (build target dng_opcode_gpu_differ)" % differ)
         return 1
-    manifest_path, row_count = write_samples(directory)
+    manifest_path, row_count, accepted_count = write_samples(directory)
     run = subprocess.run([str(differ), "run", str(manifest_path)], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, errors="replace")
     print(run.stdout)
     summary = [line for line in run.stdout.splitlines() if line.startswith("SUMMARY")]
     expected = "samples=%d parsed=%d" % (row_count, row_count)
     ok = (run.returncode == 0 and len(summary) == 1 and expected in summary[0]
-          and "differ0=%d" % row_count in summary[0] and all(field in summary[0] for field in REQUIRED_SUMMARY_FIELDS))
+          and "differ0=%d" % accepted_count in summary[0] and all(field in summary[0] for field in REQUIRED_SUMMARY_FIELDS))
     if not ok:
         print("FAIL: differ rc=%d, wanted SUMMARY with %s differ0=%d %s; got %s"
-              % (run.returncode, expected, row_count, " ".join(REQUIRED_SUMMARY_FIELDS), summary))
+              % (run.returncode, expected, accepted_count, " ".join(REQUIRED_SUMMARY_FIELDS), summary))
         return 1
     return 0
 
