@@ -17,6 +17,7 @@
 #include "dng_demosaic_warp.h"
 #include "device_source_upload.h"
 #include "dng_halide_device.h"
+#include "dng_sdk_tile_extent.h"
 #include "dng_warp_position_bound.h"
 #include "dng_warp_sdk_geometry.h"
 #include "gpu_transfer_counters.h"
@@ -85,17 +86,6 @@ dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, real64 dst_v, rea
         }
     }
     return dng_point_real64(g.center_v + d_v, g.center_h + d_h);
-}
-
-// SDK dng_area_task::FindTileSize for one axis of a task without repeating
-// tiles or unit cell: at most 256, equalised over the tile count.
-int computeSdkTileExtent(int extent) {
-    if (extent <= 0) {
-        return 1;
-    }
-    constexpr int kMaxTileExtent = 256;
-    const int count = (extent + kMaxTileExtent - 1) / kMaxTileExtent;
-    return std::max(1, (extent + count - 1) / count);
 }
 
 }  // namespace

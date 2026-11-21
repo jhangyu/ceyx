@@ -15,6 +15,7 @@
 //     (dng_bad_pixels.cpp:1567, unchanged in Adobe DNG SDK 1.7.1 :1515) and
 //     later fixes of the same tile read those writes.
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <vector>
@@ -26,11 +27,14 @@
 #include <dng_opcodes.h>
 
 #include "HalideBuffer.h"
+#include "dng_bad_pixels_list_codes.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_bad_pixels_list_points.h"
 #include "dng_opcode_bad_pixels_list_rects.h"
 #include "dng_opcode_gpu.h"
+#include "dng_opcode_gpu_badpixels_input.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_sdk_tile_extent.h"
 #include "gpu_segmented_dispatch.h"
 #include "gpu_transfer_counters.h"
 #include "stage3_segment_request.h"
@@ -39,55 +43,14 @@ using Halide::Runtime::Buffer;
 
 namespace {
 
-// dng_opcode_FixBadPixelsList kBadPointPadding / kBadRectPadding
-// (dng_bad_pixels.h:222-223) and SrcRepeat (2, 2) (:823-829).
+using namespace dng_bad_pixels_list;
+
+// dng_opcode_FixBadPixelsList kBadPointPadding (dng_bad_pixels.h:222) and
+// SrcRepeat (2, 2) (:823-829); kBadRectPadding is kRectanglePadding.
 constexpr int32 kPointPadding = 2;
-constexpr int32 kRectanglePadding = 4;
 constexpr int32 kSourceRepeat = 2;
-
-// Offset sets {row, column} of FixClusteredRect (dng_bad_pixels.cpp
-// :1602-1684); the first three sets, four entries each, are FixClusteredPixel's
-// (:1094-1115). {0, 0} ends a set. Same table as the kernel generator.
-constexpr int kOffsetSets = 8;
-constexpr int kOffsetSetSize = 8;
-constexpr int kOffsets[kOffsetSets][kOffsetSetSize][2] = {
-    {{-1, 1}, {-1, -1}, {1, -1}, {1, 1}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, -2}, {-2, 2}, {2, -2}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-1, -3}, {-3, -1}, {1, -3}, {3, -1}, {-1, 3}, {-3, 1}, {1, 3}, {3, 1}},
-    {{-4, 0}, {4, 0}, {0, -4}, {0, 4}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-3, -3}, {-3, 3}, {3, -3}, {3, 3}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, -4}, {-4, -2}, {2, -4}, {4, -2}, {-2, 4}, {-4, 2}, {2, 4}, {4, 2}},
-    {{-4, -4}, {-4, 4}, {4, -4}, {4, 4}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}};
-constexpr int kPointOffsetSets = 3;
-constexpr int kPointOffsetSetSize = 4;
-
-// Kernel codes: (set) | (offset mask << 4); see the generator.
-constexpr int32_t kCodeMaskShift = 4;
-constexpr int32_t kCodeIsolated = 14;
-constexpr int32_t kCodeUnrepaired = 15;
+// winningSetCode result when no set has a valid entry.
 constexpr int32_t kNoWinningSet = -1;
-
-// Rectangle modes and item fields (generator DngOpcodeBadPixelsListRectsGenerator).
-constexpr int32_t kModeSingleColumn = 0;
-constexpr int32_t kModeSingleRow = 1;
-constexpr int32_t kModeClustered = 2;
-constexpr int kItemFields = 9;
-constexpr int kPointFields = 3;
-
-// SDK dng_area_task::FindTileSize for one axis of this task (no repeating
-// tiles, unit cell 1, maximum 256; dng_area_task.cpp:97-196): the tile count
-// of 256-wide tiles, then the extent equalised over that count. The tiles are
-// anchored at the bounds' top-left (dng_tile_iterator.cpp:51-77); the
-// concurrent host slices on tile multiples, so the grid does not depend on the
-// thread count (concurrent_dng_host.h:136-200).
-// ponytail: same formula as computeSdkTileExtent in dng_warp_halide.cpp (not
-// exported there); share one helper when that file's owner exports it.
-int32 sdkTileExtent(int32 extent) {
-  constexpr int32 kMaxTileExtent = 256;
-  const int32 count = (extent + kMaxTileExtent - 1) / kMaxTileExtent;
-  return std::max<int32>(1, (extent + count - 1) / count);
-}
 
 bool isGreen(const dng_point &pt, uint32 phase) {
   return ((static_cast<uint32>(pt.v) + static_cast<uint32>(pt.h) + phase + (phase >> 1)) & 1u) ==
@@ -144,15 +107,10 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
                                         DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
   // dng_filter_opcode::Apply does nothing on empty bounds; Prepare
-  // (dng_bad_pixels.cpp:832-860) refuses more than one plane and any buffer
-  // type but ttShort. The buffer type is the image type (dng_opcodes.h:423),
-  // ttShort exactly when the chain stores 16-bit pixels of range 65535 (a
-  // widened 8-bit seed is ttByte, range 255).
+  // (dng_bad_pixels.cpp:832-860) checks the input otherwise. The buffer type
+  // is the image type (dng_opcodes.h:423).
   if (source.bounds.IsEmpty()) return true;
-  if (source.planes != 1 || source.storage_type != DngStorageType::kUint16 ||
-      source.pixel_range != 65535) {
-    ThrowBadFormat();
-  }
+  dng_opcode_gpu_require_bad_pixel_input(source);
 
   // fList and fBayerPhase are private; the opcode's own serialization
   // (PutData: byte count, phase, point count, rectangle count, points v h,
@@ -244,6 +202,24 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
                  r.b <= bounds.b - kSourceRepeat) {
         mode = kModeSingleRow;
       }
+      // The kernel indexes `plans` with int32 (Halide buffer coordinates), so
+      // the codes of all clustered rectangles together stay below 2^31.
+      // ponytail: overlapping clustered rectangles each keep their own codes;
+      // a list whose clustered rectangles cover more than 2^31 pixels in total
+      // (e.g. 21 whole-image rectangles on a 100 MP image) is refused here.
+      // Share codes per pixel if such lists ever matter.
+      const uint64_t plan_end = static_cast<uint64_t>(plans.size()) +
+                                (mode == kModeClustered ? static_cast<uint64_t>(inside.W()) *
+                                                              static_cast<uint64_t>(inside.H())
+                                                        : 0);
+      if (plan_end > static_cast<uint64_t>(INT32_MAX)) {
+        std::fprintf(stderr,
+                     "[OpcodeGpu] FixBadPixelsList: clustered rectangles cover %llu pixels, the "
+                     "kernel indexes at most %d (rectangle %u)\n",
+                     static_cast<unsigned long long>(plan_end), INT32_MAX,
+                     static_cast<unsigned>(n));
+        return false;
+      }
       const int32_t plan_base = static_cast<int32_t>(plans.size());
       if (mode == kModeClustered) {
         for (int32 v = inside.t; v < inside.b; ++v) {
@@ -263,8 +239,8 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       local.r -= bounds.l;
       rectangles.push_back({mode, local, plan_base});
     }
-    const int32_t tile_width = sdkTileExtent(width);
-    const int32_t tile_height = sdkTileExtent(height);
+    const int32_t tile_width = computeSdkTileExtent(width);
+    const int32_t tile_height = computeSdkTileExtent(height);
     for (int32_t y0 = 0; y0 < height; y0 += tile_height) {
       for (int32_t x0 = 0; x0 < width; x0 += tile_width) {
         const dng_rect tile(y0, x0, std::min(height, y0 + tile_height),
@@ -336,15 +312,15 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
     // One scratch output tile, reused tile after tile: kernels and copies run
     // in submission order on the one queue.
     halide_buffer_t *tile_buffer =
-        chain.allocate(sdkTileExtent(width), sdkTileExtent(height), 1);
+        chain.allocate(computeSdkTileExtent(width), computeSdkTileExtent(height), 1);
     // The padded SDK tile of the point-pass image, copied out of the image so
     // the kernel binds (tile + padding) rows of the tile's own width instead
     // of the image row stride. The whole padded tile is one binding (the
     // replay is serial over the tile), so a binding limit below
     // (256 + 8)^2 * 2 bytes still refuses the largest SDK tiles, loudly.
     halide_buffer_t *staging_buffer =
-        chain.allocate(std::min(width, sdkTileExtent(width) + 2 * kRectanglePadding),
-                       std::min(height, sdkTileExtent(height) + 2 * kRectanglePadding), 1);
+        chain.allocate(std::min(width, computeSdkTileExtent(width) + 2 * kRectanglePadding),
+                       std::min(height, computeSdkTileExtent(height) + 2 * kRectanglePadding), 1);
     if (tile_buffer == nullptr || staging_buffer == nullptr) return false;
     halide_buffer_t point_pass_view = *point_pass;
     halide_buffer_t result_view = *result;

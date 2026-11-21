@@ -22,43 +22,13 @@
 
 #include "Halide.h"
 #include "dng_halide_utils.h"
+#include "../include/dng_bad_pixels_list_codes.h"
 
 using namespace Halide;
 
 namespace {
 
-// Offset sets {row, column} of FixClusteredRect (dng_bad_pixels.cpp
-// :1602-1684); the first three sets are FixClusteredPixel's (:1094-1115).
-// {0, 0} ends a set.
-constexpr int kOffsetSets = 8;
-constexpr int kOffsetSetSize = 8;
-constexpr int kOffsets[kOffsetSets][kOffsetSetSize][2] = {
-    {{-1, 1}, {-1, -1}, {1, -1}, {1, 1}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, -2}, {-2, 2}, {2, -2}, {2, 2}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-1, -3}, {-3, -1}, {1, -3}, {3, -1}, {-1, 3}, {-3, 1}, {1, 3}, {3, 1}},
-    {{-4, 0}, {4, 0}, {0, -4}, {0, 4}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-3, -3}, {-3, 3}, {3, -3}, {3, 3}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{-2, -4}, {-4, -2}, {2, -4}, {4, -2}, {-2, 4}, {-4, 2}, {2, 4}, {4, 2}},
-    {{-4, -4}, {-4, 4}, {4, -4}, {4, 4}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}};
-constexpr int kPointOffsetSets = 3;
-constexpr int kPointOffsetSetSize = 4;
-
-// Codes the host passes per bad pixel: (set) | (offset mask << 4). Set
-// 0..7 = the winning offset set, mask bit e = entry e is IsPointValid.
-constexpr int kCodeSetBits = 15;
-constexpr int kCodeMaskShift = 4;
-constexpr int kCodeIsolated = 14;    // point: FixIsolatedPixel
-constexpr int kCodeUnrepaired = 15;  // rectangle pixel with no valid offset: kept
-
-// Rectangle modes (ProcessArea :1862-1903).
-constexpr int kModeSingleColumn = 0;
-constexpr int kModeSingleRow = 1;
-constexpr int kModeClustered = 2;
-
-// The rectangle pass reads and writes at most this far outside its SDK tile
-// (kBadRectPadding, dng_bad_pixels.h:223).
-constexpr int kRectanglePadding = 4;
+using namespace dng_bad_pixels_list;
 
 using Tap = std::function<Expr(int, int)>;  // (row, column) index -> int32 pixel
 
@@ -379,7 +349,8 @@ public:
             const Expr column_value = single_column_estimate(column_tap, green);
 
             // Non-clustered items carry no plan; the clamp keeps their unused
-            // read inside the buffer.
+            // read inside the buffer. No int32 overflow: the host refuses a
+            // list whose plan base + rectangle area exceeds INT32_MAX.
             const Expr plan_index =
                 items(5, item) + (cx - items(6, item)) + (cy - items(7, item)) * items(8, item);
             const Expr code = cast<int32_t>(plans(
