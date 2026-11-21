@@ -48,7 +48,8 @@ enum
 	dng_error_file_is_damaged,					//!< File is damaged in some way.
 	dng_error_image_too_big_dng,				//!< Image is too big to save as DNG.
 	dng_error_image_too_big_tiff,				//!< Image is too big to save as TIFF.
-	dng_error_unsupported_dng					//!< DNG version is unsupported.
+	dng_error_unsupported_dng,					//!< DNG version is unsupported.
+	dng_error_overflow							//!< Arithmetic overflow.
 	};
 	
 /*****************************************************************************/

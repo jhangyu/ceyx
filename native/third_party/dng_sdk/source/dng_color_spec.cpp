@@ -410,7 +410,14 @@ void dng_color_spec::SetWhiteXY (const dng_xy_coord &white)
 	
 	fCameraWhite = colorMatrix * XYtoXYZ (fWhiteXY);
 	
-	real64 whiteScale = 1.0 / MaxEntry (fCameraWhite);
+	real64 cameraWhiteMaxEntry = MaxEntry (fCameraWhite);
+
+	if (cameraWhiteMaxEntry == 0.0)
+		{
+		ThrowBadFormat ();
+		}
+
+	real64 whiteScale = 1.0 / cameraWhiteMaxEntry;
 	
 	for (uint32 j = 0; j < fChannels; j++)
 		{
@@ -429,6 +436,11 @@ void dng_color_spec::SetWhiteXY (const dng_xy_coord &white)
 	fPCStoCamera = colorMatrix * MapWhiteMatrix (PCStoXY (), fWhiteXY);
 		
 	real64 scale = MaxEntry (fPCStoCamera * PCStoXYZ ());
+
+	if (scale == 0)
+		{
+		ThrowBadFormat ();
+		}
 	
 	fPCStoCamera = (1.0 / scale) * fPCStoCamera;
 

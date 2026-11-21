@@ -23,6 +23,8 @@
 #include "dng_memory.h"
 #include "dng_types.h"
 
+#include <cmath>
+
 /*****************************************************************************/
 
 inline uint32 Abs_int32 (int32 x)
@@ -237,30 +239,68 @@ inline uint32 RoundDown16 (uint32 x)
 
 /******************************************************************************/
 
-inline uint32 RoundUpForPixelSize (uint32 x, uint32 pixelSize)
+inline bool RoundUpForPixelSize (uint32 x,
+								 uint32 pixelSize,
+								 uint32 *result)
 	{
-	
+
+	static const uint32 kTargetMultiple = 16;
+
+	uint32 multiple;
+
 	switch (pixelSize)
 		{
-		
+
 		case 1:
-			return RoundUp16 (x);
-			
 		case 2:
-			return RoundUp8 (x);
-			
 		case 4:
-			return RoundUp4 (x);
-			
 		case 8:
-			return RoundUp2 (x);
-			
+			{
+			multiple = kTargetMultiple / pixelSize;
+			break;
+			}
+
 		default:
-			return RoundUp16 (x);
-					
+			{
+			multiple = kTargetMultiple;
+			break;
+			}
+
 		}
-	
+
+	return RoundUpUint32ToMultiple (x, multiple, result);
+
 	}
+
+/******************************************************************************/
+
+inline uint32 RoundUpForPixelSize (uint32 x,
+								   uint32 pixelSize)
+	{
+
+	uint32 result = 0;
+
+	if (!RoundUpForPixelSize (x, pixelSize, &result))
+		{
+		ThrowOverflow ("RoundUpForPixelSize");
+		}
+
+	return result;
+
+	}
+
+/******************************************************************************/
+
+enum PaddingType
+	{
+	padNone,
+	padSIMDBytes
+	};
+
+uint32 ComputeBufferSize (uint32 pixelType,
+						  const dng_point &tileSize,
+						  uint32 numPlanes,
+						  PaddingType paddingType);
 
 /******************************************************************************/
 
@@ -487,24 +527,61 @@ inline int32 Round_int32 (real32 x)
 
 inline int32 Round_int32 (real64 x)
 	{
-	
-	return (int32) (x > 0.0 ? x + 0.5 : x - 0.5);
-	
+
+	const real64 temp = x > 0.0 ? x + 0.5 : x - 0.5;
+
+	// NaNs will fail this test (because NaNs compare false against
+	// everything) and will therefore also take the else branch.
+
+	if (temp > real64 (std::numeric_limits<int32>::min ()) - 1.0 &&
+		temp < real64 (std::numeric_limits<int32>::max ()) + 1.0)
+		{
+		return (int32) temp;
+		}
+
+	else
+		{
+		ThrowProgramError ("Overflow in Round_int32");
+		// Dummy return.
+		return 0;
+		}
+
 	}
 
-inline uint32 Floor_uint32 (real32 x)
-	{
-	
-	return (uint32) Max_real32 (0.0f, x);
-	
-	}
+/*****************************************************************************/
 
 inline uint32 Floor_uint32 (real64 x)
 	{
-	
-	return (uint32) Max_real64 (0.0, x);
-	
+
+	const real64 temp = Max_real64 (0.0, x);
+
+	// NaNs will fail this test (because NaNs compare false against
+	// everything) and will therefore also take the else branch.
+
+	if (temp < real64 (std::numeric_limits<uint32>::max ()) + 1.0)
+		{
+		return (uint32) temp;
+		}
+
+	else
+		{
+		ThrowProgramError ("Overflow in Floor_uint32");
+		// Dummy return.
+		return 0;
+		}
+
 	}
+
+/*****************************************************************************/
+
+inline uint32 Floor_uint32 (real32 x)
+	{
+
+	return Floor_uint32 (static_cast<real64> (x));
+
+	}
+
+/*****************************************************************************/
 
 inline uint32 Round_uint32 (real32 x)
 	{
@@ -688,6 +765,12 @@ inline void DNG_HSVtoRGB (real32 h,
 	if (s > 0.0f)
 		{
 		
+		// A NaN or infinite hue would make the (int32) cast below undefined
+		// (security fix from DNG SDK 1.7.1).
+
+		if (!std::isfinite (h))
+			ThrowProgramError ("Unexpected NaN or Inf");
+
 		if (h < 0.0f)
 			h += 6.0f;
 			

@@ -22,7 +22,11 @@
 /*****************************************************************************/
 
 #include "dng_classes.h"
+#include "dng_exceptions.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_types.h"
+
+#include <cstdlib>
 
 /*****************************************************************************/
 
@@ -51,6 +55,19 @@ class dng_memory_data
 
 		dng_memory_data (uint32 size);
 		
+		dng_memory_data (const dng_safe_uint32 &size);
+		
+		/// Note: This constructor is for internal use only and should not be
+		/// considered part of the DNG SDK API.
+		///
+		/// Construct memory buffer of count elements of elementSize bytes each.
+		/// \param count Number of elements.
+		/// \param elementSize Size of each element.
+		/// \exception dng_memory_full with fErrorCode equal to dng_error_memory.
+
+		dng_memory_data (uint32 count, 
+						 std::size_t elementSize);
+
 		/// Release memory buffer using free.
 
 		~dng_memory_data ();
@@ -60,6 +77,23 @@ class dng_memory_data
 		/// \exception dng_memory_full with fErrorCode equal to dng_error_memory.
 
 		void Allocate (uint32 size);
+
+		void Allocate (const dng_safe_uint32 &size);
+
+		/// Note: This method is for internal use only and should not be
+		/// considered part of the DNG SDK API.
+		///
+		/// Clear existing memory buffer and allocate new memory of count
+		/// elements of elementSize bytes each.
+		/// \param count Number of elements.
+		/// \param elementSize Size of each element.
+		/// \exception dng_memory_full with fErrorCode equal to dng_error_memory.
+
+		void Allocate (uint32 count, 
+					   std::size_t elementSize);
+
+		void Allocate (const dng_safe_uint32 &count, 
+					   std::size_t elementSize);
 
 		/// Release any allocated memory using free. Object is still valid and
 		/// Allocate can be called again.
@@ -297,7 +331,7 @@ class dng_memory_block
 			//  Linux is 8 byte, but it's using mem_align.  
 			// We should fix the SIMD routines and revisit removing this padding - Alec.
 			
-			return fLogicalSize + 64;
+			return (dng_safe_uint32 (fLogicalSize) + 64u).Get ();
 			
 			}
 		

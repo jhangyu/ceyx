@@ -22,6 +22,7 @@
 #include "dng_info.h"
 #include "dng_negative.h"
 #include "dng_pixel_buffer.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_tag_types.h"
 #include "dng_tile_iterator.h"
 #include "dng_utils.h"
@@ -175,7 +176,9 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
 	if (fBlack_2D_rows)
 		{
 		
-		fBlack_2D_buffer.Reset (host.Allocate (fBlack_2D_rows * fBlack_2D_cols * 4));
+		fBlack_2D_buffer.Reset (host.Allocate (SafeUint32Mult (fBlack_2D_rows, 
+															   fBlack_2D_cols, 
+															   4)));
 		
 		for (j = 0; j < fBlack_2D_rows; j++)
 			{
@@ -242,7 +245,8 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
 	if (fBlack_1D_rows)
 		{
 		
-		fBlack_1D_buffer.Reset (host.Allocate (fBlack_1D_rows * 4));
+		fBlack_1D_buffer.Reset
+			(host.Allocate (SafeUint32Mult (fBlack_1D_rows, 4)));
 		
 		bool allZero = true;
 		
@@ -731,10 +735,13 @@ void dng_linearize_plane::Process (const dng_rect &srcTile)
 			
 			uint32 b2_count = fBlack_2D_cols;
 			uint32 b2_phase = 0;
-			
+
 			if (b2_count)
 				{
 				
+				DNG_REQUIRE (fBlack_2D_rows > 0,
+							 "Bad fBlack_2D_rows in dng_linearize_plane::Process");
+			
 				b2 = fBlack_2D_buffer->Buffer_int32 () +
 					 b2_count * (dstRow % fBlack_2D_rows);
 						 
@@ -834,6 +841,9 @@ void dng_linearize_plane::Process (const dng_rect &srcTile)
 			if (b2_count)
 				{
 				
+				DNG_REQUIRE (fBlack_2D_rows > 0,
+							 "Bad fBlack_2D_rows in dng_linearize_plane::Process");
+			
 				b2 = fBlack_2D_buffer->Buffer_real32 () +
 					 b2_count * (dstRow % fBlack_2D_rows);
 						 
@@ -1266,7 +1276,8 @@ void dng_linearization_info::Parse (dng_host &host,
 	if (rawIFD.fLinearizationTableCount)
 		{
 		
-		uint32 size = rawIFD.fLinearizationTableCount * (uint32) sizeof (uint16);
+		uint32 size = SafeUint32Mult (rawIFD.fLinearizationTableCount,
+									  static_cast<uint32> (sizeof (uint16)));
 		
 		fLinearizationTable.Reset (host.Allocate (size));
 												      
@@ -1285,6 +1296,14 @@ void dng_linearization_info::Parse (dng_host &host,
 	
 	fBlackLevelRepeatRows = rawIFD.fBlackLevelRepeatRows;
 	fBlackLevelRepeatCols = rawIFD.fBlackLevelRepeatCols;
+
+	DNG_REQUIRE (fBlackLevelRepeatRows >= 1 &&
+				 fBlackLevelRepeatRows <= kMaxBlackPattern,
+				 "Invalid fBlackLevelRepeatRows");
+	
+	DNG_REQUIRE (fBlackLevelRepeatCols >= 1 &&
+				 fBlackLevelRepeatCols <= kMaxBlackPattern,
+				 "Invalid fBlackLevelRepeatCols");
 	
 	for (j = 0; j < kMaxBlackPattern; j++)
 		for (k = 0; k < kMaxBlackPattern; k++)
@@ -1298,7 +1317,8 @@ void dng_linearization_info::Parse (dng_host &host,
 	if (rawIFD.fBlackLevelDeltaHCount)
 		{
 		
-		uint32 size = rawIFD.fBlackLevelDeltaHCount * (uint32) sizeof (real64);
+		uint32 size = SafeUint32Mult (rawIFD.fBlackLevelDeltaHCount,
+									  static_cast<uint32> (sizeof (real64)));
 		
 		fBlackDeltaH.Reset (host.Allocate (size));
 		
@@ -1318,7 +1338,8 @@ void dng_linearization_info::Parse (dng_host &host,
 	if (rawIFD.fBlackLevelDeltaVCount)
 		{
 		
-		uint32 size = rawIFD.fBlackLevelDeltaVCount * (uint32) sizeof (real64);
+		uint32 size = SafeUint32Mult (rawIFD.fBlackLevelDeltaVCount,
+									  static_cast<uint32> (sizeof (real64)));
 		
 		fBlackDeltaV.Reset (host.Allocate (size));
 		
@@ -1372,6 +1393,8 @@ real64 dng_linearization_info::MaxBlackLevel (uint32 plane) const
 	// Find maximum value of fBlackDeltaH for each phase of black pattern.
 	
 	real64 maxDeltaH [kMaxBlackPattern];
+
+	memset (maxDeltaH, 0, sizeof (maxDeltaH));
 	
 	for (j = 0; j < fBlackLevelRepeatCols; j++)
 		{
@@ -1387,6 +1410,9 @@ real64 dng_linearization_info::MaxBlackLevel (uint32 plane) const
 		
 		for (j = 0; j < entries; j++)
 			{
+			
+			DNG_REQUIRE (fBlackLevelRepeatCols > 0,
+						 "Bad fBlackLevelRepeatCols in dng_linearization_info::MaxBlackLevel");
 			
 			real64 &entry = maxDeltaH [j % fBlackLevelRepeatCols];
 			
@@ -1407,6 +1433,8 @@ real64 dng_linearization_info::MaxBlackLevel (uint32 plane) const
 		
 	real64 maxDeltaV [kMaxBlackPattern];
 	
+	memset (maxDeltaV, 0, sizeof (maxDeltaV));
+	
 	for (j = 0; j < fBlackLevelRepeatRows; j++)
 		{
 		maxDeltaV [j] = 0.0;
@@ -1421,6 +1449,9 @@ real64 dng_linearization_info::MaxBlackLevel (uint32 plane) const
 		
 		for (j = 0; j < entries; j++)
 			{
+			
+			DNG_REQUIRE (fBlackLevelRepeatRows > 0,
+						 "Bad fBlackLevelRepeatRows in dng_linearization_info::MaxBlackLevel");
 			
 			real64 &entry = maxDeltaV [j % fBlackLevelRepeatRows];
 			

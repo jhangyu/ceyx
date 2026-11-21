@@ -116,6 +116,18 @@ inline void ThrowProgramError (const char * sub_message = NULL)
 
 /*****************************************************************************/
 
+/// \brief Convenience function to throw dng_exception with error code
+/// dng_error_overflow.
+
+inline void ThrowOverflow (const char * sub_message = NULL)
+	{
+	
+	Throw_dng_error (dng_error_overflow, NULL, sub_message);
+	
+	}
+
+/*****************************************************************************/
+
 /// \brief Convenience function to throw dng_exception with error code 
 /// dng_error_not_yet_implemented .
 
