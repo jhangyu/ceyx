@@ -592,6 +592,16 @@ add_custom_target(dng_opcode_trim_copy_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/d
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT})
 
 add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant.h
+    COMMAND dng_opcode_bad_pixels_constant_generator -g dng_opcode_bad_pixels_constant -f dng_opcode_bad_pixels_constant -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_bad_pixels_constant_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_constant..."
+)
+add_custom_target(dng_opcode_bad_pixels_constant_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT})
+
+add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
     COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f dng_warp_fisheye -o ${HALIDE_OUTPUT_DIR}
         target=${AOT_TARGET}-no_runtime
@@ -709,6 +719,7 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
@@ -734,6 +745,7 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_opcode_gainmap_aot_target
     dng_opcode_vignette_aot_target
     dng_opcode_trim_copy_aot_target
+    dng_opcode_bad_pixels_constant_aot_target
     dng_warp_fisheye_aot_target
     raw_bayer_demosaic_aot_target
     raw_bayer_fused_render_aot_target

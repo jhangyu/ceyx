@@ -134,6 +134,7 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
     case dngOpcode_FixVignetteRadial:
       return dng_opcode_gpu_vignette(host, negative, opcode, chain);
     case dngOpcode_FixBadPixelsConstant:
+      return dng_opcode_gpu_fix_bad_pixels_constant(host, negative, opcode, chain);
     case dngOpcode_FixBadPixelsList:
       if (chain.current().planes != 1) {
         ThrowBadFormat();
