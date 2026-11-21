@@ -593,7 +593,11 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   double pixelAspectRatio,
                                   WarpRectilinearParams& params) {
     const dng_warp_params_rectilinear& warp = opcode.WarpParams();
-    if (warp.fPlanes != 1 && warp.fPlanes != ew::kChannels) {
+    // Any plane count the SDK accepts (1 or the negative's colour channels,
+    // up to kMaxColorPlanes); AboutToApply checks it against the negative.
+    static_assert(sizeof(params.rad_params64) / sizeof(params.rad_params64[0]) == kMaxColorPlanes,
+                  "one parameter block per SDK colour plane");
+    if (warp.fPlanes < 1 || warp.fPlanes > kMaxColorPlanes) {
         return false;
     }
 

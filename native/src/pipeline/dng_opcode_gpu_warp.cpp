@@ -52,8 +52,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     WarpRectilinearParams params;
     if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
                                       negative.PixelAspectRatio(), params)) {
-        // AboutToApply already rejected invalid and no-op parameters; the
-        // exact warp takes an opcode of 1 or 3 planes.
+        // AboutToApply already rejected invalid and no-op parameters.
         std::fprintf(stderr, "[Warp] WarpRectilinear with %u planes rejected after AboutToApply\n",
                      static_cast<unsigned>(static_cast<const dng_opcode_WarpRectilinear&>(opcode)
                                                .WarpParams().fPlanes));
