@@ -55,47 +55,39 @@ if(NOT DNG_CROSS_BUILD)
         set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
     endif()
 
-    # Root cause of the cached-ZLIB failure:
-    # HalideConfig.cmake (third_party/halide/lib/cmake/Halide/HalideConfig.cmake)
-    # never calls find_dependency(ZLIB) for the plain `Halide` component (only
-    # for the unused PNG/JPEG components), so `Halide::Generator`'s link
-    # closure never carries an explicit zlib dependency; these generator
-    # executables `-force_load` the vendored static libHalide.a, which pulls
-    # in LLVM's Compression.cpp.o/CRC.cpp.o (referencing zlib's
-    # `_uncompress`/`_compress2`/`_compressBound`/`_crc32`) unconditionally.
-    # Whether that resolves at link time turned out to depend on ambient
-    # linker/SDK state that differs between a fresh configure and a
-    # reconfigure-in-place (mechanically reproduced this round: identical
-    # link.txt succeeded after a fresh configure+build, then failed with
-    # undefined `_uncompress`/`_crc32` after reconfiguring the SAME build
-    # dir and relinking — confirmed by manually re-running the captured
-    # link.txt command, which fails deterministically without `-lz` and
-    # succeeds deterministically with it added). Linking `ZLIB::ZLIB`
-    # explicitly (already resolved earlier in this file, ~line 107) removes
-    # the dependency on that ambient state entirely, on top of (not instead
-    # of) the ZLIB-cache-slate reset above and the ordering-after-Halide
-    # placement of the generic-RAW block.
+    # Root cause of the zlib link failures: HalideConfig.cmake never resolves
+    # zlib for the plain `Halide` component (its INTERFACE_LINK_LIBRARIES hold
+    # empty LINK_ONLY entries). On Linux the Halide target resolves to the
+    # static libHalide.a, which pulls in LLVM's Compression.cpp.o/CRC.cpp.o
+    # (compressBound/compress2/uncompress/crc32). Listing ZLIB::ZLIB on each
+    # generator put libz BEFORE libHalide.a on the link line, and Ubuntu's ld
+    # (--as-needed by default) dropped it, leaving those references undefined.
+    # Making zlib a dependency of Halide::Halide itself (static or shared,
+    # whichever the platform loads) orders libz AFTER the Halide library for
+    # every consumer (generators and test binaries).
+    target_link_libraries(Halide::Halide INTERFACE ZLIB::ZLIB)
+
     add_executable(rectilinear_warp_generator ${GEN_DIR}/RectilinearWarpGenerator.cpp)
     target_include_directories(rectilinear_warp_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-    target_link_libraries(rectilinear_warp_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(rectilinear_warp_generator PRIVATE Halide::Generator)
 
     add_executable(dng_demosaic_generator ${GEN_DIR}/DngDemosaicGenerator.cpp)
     target_include_directories(dng_demosaic_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-    target_link_libraries(dng_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_demosaic_generator PRIVATE Halide::Generator)
 
     # Fused normalize + Bayer demosaic generator for the generic RAW
     # route. New generator on purpose: dng_demosaic_bilinear's AOT output is a
     # pinned regression artifact and the DNG route must not normalize twice.
     add_executable(raw_bayer_demosaic_generator ${GEN_DIR}/RawBayerDemosaicGenerator.cpp)
     target_include_directories(raw_bayer_demosaic_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_bayer_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_bayer_demosaic_generator PRIVATE Halide::Generator)
 
     # Fused Bayer demosaic + Stage-4 render generator (single
     # dispatch, no materialised intermediate; shares the Stage-4 colour
     # arithmetic via dng_render_stage4_expr.h).
     add_executable(raw_bayer_fused_render_generator ${GEN_DIR}/RawBayerFusedRenderGenerator.cpp)
     target_include_directories(raw_bayer_fused_render_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_bayer_fused_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_bayer_fused_render_generator PRIVATE Halide::Generator)
 
     # X-Trans fusion (2026-10-02): fused X-Trans demosaic + Stage-4 render
     # generator, sibling of raw_bayer_fused_render_generator above (same
@@ -103,72 +95,72 @@ if(NOT DNG_CROSS_BUILD)
     # raw_xtrans_demosaic via dng_halide_utils.h).
     add_executable(raw_xtrans_fused_render_generator ${GEN_DIR}/RawXTransFusedRenderGenerator.cpp)
     target_include_directories(raw_xtrans_fused_render_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_xtrans_fused_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_xtrans_fused_render_generator PRIVATE Halide::Generator)
 
     # Foveon fusion (2026-10-02): fused X3F linear-RGB normalize + Stage-4
     # render generator. One executable emits both the rgba8 and the yuv420
     # entry via -g/-f, exactly like raw_bayer_fused_render_generator.
     add_executable(raw_linear_rgb_fused_render_generator ${GEN_DIR}/RawLinearRgbFusedRenderGenerator.cpp)
     target_include_directories(raw_linear_rgb_fused_render_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_linear_rgb_fused_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_linear_rgb_fused_render_generator PRIVATE Halide::Generator)
 
     # Fused normalize + X-Trans 6x6 demosaic generator for the
     # generic RAW route. Separate kernel from the Bayer one: the CFA is a
     # runtime 6x6 buffer, not a 2x2 phase pair.
     add_executable(raw_xtrans_demosaic_generator ${GEN_DIR}/RawXTransDemosaicGenerator.cpp)
     target_include_directories(raw_xtrans_demosaic_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_xtrans_demosaic_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_xtrans_demosaic_generator PRIVATE Halide::Generator)
 
     # Normalize-only pre-pass for the generic-RAW linear-RGB (Foveon
     # X3F) route. No demosaic, no neighbourhood access -- see the class
     # comment in RawLinearRgbNormalizeGenerator.cpp.
     add_executable(raw_linear_rgb_normalize_generator ${GEN_DIR}/RawLinearRgbNormalizeGenerator.cpp)
     target_include_directories(raw_linear_rgb_normalize_generator PRIVATE ${INC_DIR} ${SRC_DIR} ${GEN_DIR})
-    target_link_libraries(raw_linear_rgb_normalize_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(raw_linear_rgb_normalize_generator PRIVATE Halide::Generator)
 
     add_executable(dng_demosaic_warp_generator ${GEN_DIR}/DngDemosaicWarpGenerator.cpp)
     target_include_directories(dng_demosaic_warp_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-    target_link_libraries(dng_demosaic_warp_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_demosaic_warp_generator PRIVATE Halide::Generator)
 
     add_executable(dng_render_generator ${GEN_DIR}/DngRenderGenerator.cpp)
     target_include_directories(dng_render_generator PRIVATE ${INC_DIR} ${GEN_DIR})
-    target_link_libraries(dng_render_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_render_generator PRIVATE Halide::Generator)
 
     # MapPolynomial AOT generator (Stage 2 OpcodeList2 GPU).
     add_executable(dng_opcode_polynomial_generator
         ${GEN_DIR}/DngOpcodePolynomialGenerator.cpp)
     target_include_directories(dng_opcode_polynomial_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_polynomial_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_polynomial_generator PRIVATE Halide::Generator)
 
     # GPU opcode families (src/pipeline/dng_opcode_gpu_kinds.h).
     add_executable(dng_opcode_lut16_generator ${GEN_DIR}/DngOpcodeLut16Generator.cpp)
     target_include_directories(dng_opcode_lut16_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_lut16_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_lut16_generator PRIVATE Halide::Generator)
 
     add_executable(dng_opcode_rowcol_generator ${GEN_DIR}/DngOpcodeRowColGenerator.cpp)
     target_include_directories(dng_opcode_rowcol_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_rowcol_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_rowcol_generator PRIVATE Halide::Generator)
 
     add_executable(dng_opcode_gainmap_generator ${GEN_DIR}/DngOpcodeGainMapGenerator.cpp)
     target_include_directories(dng_opcode_gainmap_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_gainmap_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_gainmap_generator PRIVATE Halide::Generator)
 
     add_executable(dng_opcode_vignette_generator ${GEN_DIR}/DngOpcodeVignetteGenerator.cpp)
     target_include_directories(dng_opcode_vignette_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_vignette_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_vignette_generator PRIVATE Halide::Generator)
 
     add_executable(dng_opcode_trim_copy_generator ${GEN_DIR}/DngOpcodeTrimCopyGenerator.cpp)
     target_include_directories(dng_opcode_trim_copy_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_trim_copy_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_trim_copy_generator PRIVATE Halide::Generator)
 
     add_executable(dng_warp_fisheye_generator ${GEN_DIR}/DngWarpFisheyeGenerator.cpp)
     target_include_directories(dng_warp_fisheye_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_warp_fisheye_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_warp_fisheye_generator PRIVATE Halide::Generator)
 
     add_executable(dng_opcode_polynomial3_generator
         ${GEN_DIR}/DngOpcodePolynomial3Generator.cpp)
     target_include_directories(dng_opcode_polynomial3_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_polynomial3_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+    target_link_libraries(dng_opcode_polynomial3_generator PRIVATE Halide::Generator)
 
     if(WIN32)
         set(CMAKE_MSVC_RUNTIME_LIBRARY ${DNG_SAVED_MSVC_RUNTIME_LIBRARY})

@@ -55,6 +55,72 @@
 
 namespace ceyx {
 
+// numerator - quotient * denominator, exactly, for a quotient within a few
+// ulp of numerator / denominator: the product is split into an exact sum
+// p + error (Dekker, splitter 2^12 + 1), and numerator - p is exact because p
+// is within a factor of two of the numerator (Sterbenz). Every operation is
+// one IEEE operation only under the strict_float target (see
+// divide_correctly_rounded).
+inline Halide::Expr exact_division_residual(const Halide::Expr &numerator,
+                                            const Halide::Expr &quotient,
+                                            const Halide::Expr &denominator) {
+    using Halide::Expr;
+    const float dekker_splitter = 4097.0f;
+    auto split = [&](const Expr &value, Expr &high, Expr &low) {
+        Expr scaled = value * dekker_splitter;
+        high = scaled - (scaled - value);
+        low = value - high;
+    };
+    Expr product = quotient * denominator;
+    Expr quotient_high, quotient_low, denominator_high, denominator_low;
+    split(quotient, quotient_high, quotient_low);
+    split(denominator, denominator_high, denominator_low);
+    Expr product_error = ((quotient_high * denominator_high - product) +
+                          quotient_high * denominator_low + quotient_low * denominator_high) +
+                         quotient_low * denominator_low;
+    return (numerator - product) - product_error;
+}
+
+// numerator / denominator correctly rounded (IEEE binary32, to nearest even),
+// the SDK's real32 division, on every backend. One hardware division, the
+// reciprocal, is only an approximation: Vulkan OpFDiv may be 2.5 ulp off
+// (Metal with fast math off is correctly rounded). The seed
+// numerator * reciprocal and one correction step bring the quotient within
+// one ulp; the exact residual at the midpoint toward the true quotient then
+// decides between the quotient and that neighbour (a binary32 quotient is
+// never exactly a midpoint, so there is no tie). The result is the correctly
+// rounded quotient whatever the reciprocal's error, so Metal and Vulkan agree.
+// Exhaustive check with the reciprocal up to 3 ulp off: every numerator
+// significand against 44 denominators, 0 mismatches
+// (docs/logs/2026-11-21/stage4-exact/stage4-exact-opus.md).
+// REQUIRES the strict_float target (DNG_RENDER_STAGE4_AOT_TARGET,
+// native/cmake/halide_aot.cmake): without it Halide's simplifier deletes the
+// Dekker terms (c - (c - x) -> x) and the result is no longer exact.
+// The denominator's sign is moved to the numerator (exact), so the residual
+// test runs with a positive denominator.
+inline Halide::Expr divide_correctly_rounded(const Halide::Expr &numerator_in,
+                                             const Halide::Expr &denominator_in) {
+    using Halide::Expr;
+    using Halide::select;
+    Expr numerator = select(denominator_in < 0.0f, numerator_in * -1.0f, numerator_in);
+    Expr denominator = Halide::abs(denominator_in);
+    Expr reciprocal = 1.0f / denominator;
+    Expr seed = numerator * reciprocal;
+    Expr corrected = seed + exact_division_residual(numerator, seed, denominator) * reciprocal;
+    Expr residual = exact_division_residual(numerator, corrected, denominator);
+    Expr true_quotient_above = residual > 0.0f;
+    // One representable step toward the true quotient: the bit pattern moves
+    // by one in magnitude, away from zero when the quotient's sign and the
+    // direction agree.
+    Expr corrected_bits = Halide::reinterpret<int32_t>(corrected);
+    Expr step_direction = select(true_quotient_above, 1, -1) * select(corrected_bits >= 0, 1, -1);
+    Expr neighbour = Halide::reinterpret<float>(corrected_bits + step_direction);
+    Expr midpoint_residual = residual - ((neighbour - corrected) * 0.5f) * denominator;
+    Expr take_neighbour = (true_quotient_above && midpoint_residual > 0.0f) ||
+                          (!true_quotient_above && midpoint_residual < 0.0f);
+    return select(take_neighbour, neighbour, corrected);
+}
+
 // Builds the display-referred R, G and B as THREE PLAIN uint8 Exprs.
 //
 // WHY THIS FORM EXISTS, AND WHY IT IS THE PRIMARY ONE
@@ -187,18 +253,22 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr mn = min(r, min(g, b));
             Expr gap = v - mn;
 
+            // One division per pixel: the numerator of the case that is used
+            // is chosen first (the SDK divides only in that case), so every
+            // case keeps exactly its own operations.
             Expr gap_den = select(gap > 0.0f, gap, 1.0f);
-            Expr h_r = (g - b) / gap_den;
-            Expr h_r_fix = select(h_r < 0.0f, h_r + 6.0f, h_r);
-            Expr h_g = 2.0f + (b - r) / gap_den;
-            Expr h_b = 4.0f + (r - g) / gap_den;
+            Expr hue_numerator = select(r == v, g - b,
+                                        g == v, b - r,
+                                                r - g);
+            Expr hue_quotient = divide_correctly_rounded(hue_numerator, gap_den);
+            Expr h_r_fix = select(hue_quotient < 0.0f, hue_quotient + 6.0f, hue_quotient);
 
             h = select(gap > 0.0f,
                        select(r == v, h_r_fix,
-                              g == v, h_g,
-                                      h_b),
+                              g == v, 2.0f + hue_quotient,
+                                      4.0f + hue_quotient),
                        0.0f);
-            s = select(gap > 0.0f, gap / v, 0.0f);
+            s = select(gap > 0.0f, divide_correctly_rounded(gap, select(gap > 0.0f, v, 1.0f)), 0.0f);
         };
 
         auto hsv_to_rgb = [&](Expr h, Expr s, Expr v, Expr& r, Expr& g, Expr& b) {
@@ -379,45 +449,20 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr tg = table_interp(tone_curve, g);
             Expr tb = table_interp(tone_curve, b);
 
-            Expr rr1 = tr;
-            Expr den1 = select((r >= g) && (g > b), r - b, 1.0f);
-            Expr gg1 = tb + ((tr - tb) * (g - b) / den1);
-            Expr bb1 = tb;
-
-            // Case 2: b > r >= g (RGBTone(b, r, g, bb, rr, gg))
-            Expr bb2 = tb;
-            Expr gg2 = tg;
-            Expr den2 = select((r >= g) && !(g > b) && (b > r), b - g, 1.0f);
-            Expr rr2 = gg2 + ((bb2 - gg2) * (r - g) / den2);
-
-            // Case 3: r >= b > g (RGBTone(r, b, g, rr, bb, gg))
-            Expr rr3 = tr;
-            Expr gg3 = tg;
-            Expr den3 = select((r >= g) && !(g > b) && !(b > r) && (b > g), r - g, 1.0f);
-            Expr bb3 = gg3 + ((rr3 - gg3) * (b - g) / den3);
-
-            Expr rr4 = tr;
-            Expr gg4 = tg;
-            Expr bb4 = tg;
-
-            // Case 5: g > r >= b (RGBTone(g, r, b, gg, rr, bb))
-            Expr gg5 = tg;
-            Expr bb5 = tb;
-            Expr den5 = select(!(r >= g) && (r >= b), g - b, 1.0f);
-            Expr rr5 = bb5 + ((gg5 - bb5) * (r - b) / den5);
-
-            // Case 6: b > g > r (RGBTone(b, g, r, bb, gg, rr))
-            Expr bb6 = tb;
-            Expr rr6 = tr;
-            Expr den6 = select(!(r >= g) && !(r >= b) && (b > g), b - r, 1.0f);
-            Expr gg6 = rr6 + ((bb6 - rr6) * (g - r) / den6);
-
-            // Case 7: g >= b > r (RGBTone(g, b, r, gg, bb, rr))
-            Expr gg7 = tg;
-            Expr rr7 = tr;
-            Expr den7 = select(!(r >= g) && !(r >= b) && !(b > g), g - r, 1.0f);
-            Expr bb7 = rr7 + ((gg7 - rr7) * (b - r) / den7);
-
+            // SDK RGBTone: in each ordering case one channel is interpolated
+            // between the tone values of the other two,
+            //   base + ((top - base) * numerator / denominator),
+            // and the other two channels are tone values. Only the case that
+            // is used divides, so its base, top, numerator and denominator are
+            // chosen first and there is one division per pixel; each case keeps
+            // exactly its own operations. Every denominator is positive in its
+            // own case; case 4 (no interpolation) divides by 1 and is unused.
+            //   1: r >= g > b   g = tb + (tr - tb) * (g - b) / (r - b)
+            //   2: b > r >= g   r = tg + (tb - tg) * (r - g) / (b - g)
+            //   3: r >= b > g   b = tg + (tr - tg) * (b - g) / (r - g)
+            //   5: g > r >= b   r = tb + (tg - tb) * (r - b) / (g - b)
+            //   6: b > g > r    g = tr + (tb - tr) * (g - r) / (b - r)
+            //   7: g >= b > r   b = tr + (tg - tr) * (b - r) / (g - r)
             Expr c1 = (r >= g) && (g > b);
             Expr c2 = (r >= g) && !(g > b) && (b > r);
             Expr c3 = (r >= g) && !(g > b) && !(b > r) && (b > g);
@@ -425,27 +470,17 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr c5 = !(r >= g) && (r >= b);
             Expr c6 = !(r >= g) && !(r >= b) && (b > g);
 
-            rr = select(c1, rr1,
-                        c2, rr2,
-                        c3, rr3,
-                        c4, rr4,
-                        c5, rr5,
-                        c6, rr6,
-                            rr7);
-            gg = select(c1, gg1,
-                        c2, gg2,
-                        c3, gg3,
-                        c4, gg4,
-                        c5, gg5,
-                        c6, gg6,
-                            gg7);
-            bb = select(c1, bb1,
-                        c2, bb2,
-                        c3, bb3,
-                        c4, bb4,
-                        c5, bb5,
-                        c6, bb6,
-                            bb7);
+            Expr base = select(c1, tb, c2, tg, c3, tg, c4, tg, c5, tb, c6, tr, tr);
+            Expr top = select(c1, tr, c2, tb, c3, tr, c4, tg, c5, tg, c6, tb, tg);
+            Expr numerator = select(c1, g - b, c2, r - g, c3, b - g, c4, 0.0f, c5, r - b, c6, g - r, b - r);
+            Expr denominator = select(c1, r - b, c2, b - g, c3, r - g, c4, 1.0f, c5, g - b, c6, b - r, g - r);
+            Expr interpolated = base + divide_correctly_rounded((top - base) * numerator, denominator);
+
+            rr = select(c2 || c5, interpolated, tr);
+            gg = select(c1 || c6, interpolated, tg);
+            bb = select(c3 || !(c1 || c2 || c4 || c5 || c6), interpolated,
+                        c4, tg,
+                            tb);
         };
 
         Expr t_r, t_g, t_b;

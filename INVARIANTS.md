@@ -121,11 +121,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **對應測試名**: none — the check is a scratch probe.
 - **裁決出處**: Windows generator stack overflow fix, option chosen in `docs/logs/2026-11-20/mainmerge/STACK/RESULT_STACK.md`.
 
-- **行為**: Accepted cross-platform tolerance for files without a lens warp: Vulkan output may differ from the Metal output by at most 1 level on at most 0.01 % of pixels. Cause: the shared Stage 4 colour body runs with Halide's strict float semantics dropped on Vulkan (measured on L1010070 with identical Stage 3 input: 1041-1044 pixels, 0.0017 %, all 1 level; the 8 RAW corpus samples on Mali, Adreno and Windows: 0.001-0.0025 %, max 1). Evidence: `native/scripts/tmp/leicagap/HYPOTHESES.md` (E2a/E2c, cost sheet) and `native/scripts/tmp/idle-spec/windows_hash_finding.md` in the idle worktree (gitignored).
-- **適用平台**: Vulkan (Android, Windows, Linux) compared with macOS Metal.
-- **驗證方式**: pixel diff of the same decode on Metal and on a Vulkan device; the reference hashes in `native/tests/raw_bayer_output_hashes.json` and `kernel_regression_baselines.json` are Metal-only and are checked on macOS only.
-- **對應測試名**: none — no cross-platform hash comparison exists in the suite.
-- **裁決出處**: user ruling C1-7a, 2026-10-25 (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md`).
+- **行為**: The Stage 4 render (the shared colour body `build_dng_render_stage4_rgb8_exprs`, `native/generators/dng_render_stage4_expr.h`) is byte-identical to the Adobe DNG SDK render reference on Metal and on every Vulkan device; no cross-platform tolerance is accepted. Three mechanisms, one implementation on every platform: (1) every Stage 4 AOT target carries `strict_float` (`DNG_RENDER_STAGE4_AOT_TARGET`, `native/cmake/halide_aot.cmake`, no platform condition), which stops Halide's simplifier from reordering float operations (the rewrite that moved bytes was `x * (y * c) -> (x * y) * c` on the hue scale); (2) every Stage 4 division is `divide_correctly_rounded` (`native/generators/dng_render_stage4_expr.h`): the hardware division is only a seed (Vulkan OpFDiv may be 2.5 ulp off), an exact residual and a midpoint test return the correctly rounded quotient, and on Metal (already correctly rounded) the seed is returned unchanged; (3) the host passes every kernel the same parameters: a 2-D hue/saturation map stays 2-D (`ensureSafeHueSatMap`, `native/src/pipeline/dng_render_halide.cpp`), because interpolating two copies of a layer is not the layer in float. This replaces the C1-7a tolerance (Vulkan within 1 level on at most 0.01 % of pixels).
+- **適用平台**: macOS Metal, Android Vulkan (Mali-G925, Adreno 750), Windows Vulkan (Intel Arc 140V). Linux Vulkan: same code, no device run.
+- **驗證方式**: decode matrix on each platform: on host platforms (macOS, Windows) the Stage 4 SHA gate (`lossless_halide_stage4`, `lossy_halide_stage4` in `native/tests/kernel_regression_baselines.json`) passes; on Android (`--platform android`, which runs no SHA gate) Stage 4 PSNR against the on-device SDK render is 999.00 dB (no differing byte) for both samples; the division helper was checked exhaustively on the CPU (every numerator significand x 44 denominators x seed error -3..+3 ulp, 0 mismatches). Evidence: `docs/logs/2026-11-21/stage4-exact/stage4-exact-opus.md` (gitignored, working tree only).
+- **對應測試名**: gpu-decode `decode-matrix` (`native/tests/run_decode_matrix.py`) SHA gates `lossless_halide_stage4` and `lossy_halide_stage4`; phone group `matrix` case.
+- **裁決出處**: user ruling 2026-11-21 "繼續追到完全相同" (`docs/logs/2026-11-21/stage4-exact-CONTRACT.md`), which supersedes user ruling C1-7a, 2026-10-25 (`docs/logs/2026-10-25/ROUND_N1_CONTRACT.md`).
 
 ## Rulings 2026-10-25 (GPU shared-producer width check)
 
@@ -162,3 +162,19 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: U4: X-Trans kernels carry no Int64 SPIR-V capability and X-Trans output hashes equal before and after on Mac, Mali, Adreno, Arc. U5: every Vulkan target string in `native/cmake/halide_aot.cmake` contains `vk_float16`. U6: device creation with one requirement forced absent returns an error naming the feature (scratch red run), and succeeds on Mali, Adreno, Arc. U1, U2, U3: not yet verifiable (migration pending).
 - **對應測試名**: none in the suite (scratch checks only; no suite test is added without the user).
 - **裁決出處**: user rulings U1-U6 of 2026-11-21, `docs/logs/2026-11-21/gpu-numeric-types-CONTRACT.md` section "Phase 2" (gitignored, working tree only). Evidence: `docs/logs/2026-11-21/f64-research/SUMMARY.md`.
+
+## Rulings 2026-11-21 (iOS acceptance)
+
+- **行為**: iOS has no acceptance gate and is not accepted. The plugin has no iOS part (`plugin/` holds `android`, `linux`, `macos`, `windows`, `lib`, `test` only) and `app/ios` is a Flutter runner shell. `README.md:452` lists iOS as planned.
+- **適用平台**: iOS.
+- **驗證方式**: `ls plugin` shows no `ios` directory; `ls app/ios` shows only the runner shell (`Flutter`, `Podfile`, `Runner`, `Runner.xcodeproj`, `Runner.xcworkspace`, `RunnerTests`); `README.md:452` reads "iOS | Metal | Planned, pending CI/CD".
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-11-21 (SOP refresh, "除了iOS不驗收").
+
+## Rulings 2026-11-21 (Linux acceptance)
+
+- **行為**: Linux builds and links on amd64 (`dng_decoder_native`, every Halide generator and test target; commit 2d972114 fixed the zlib link order). Linux GPU decode is not verified: no Linux machine with a real GPU exists, and in the OrbStack docker container the only Vulkan device is llvmpipe, which the GPU capability gate refuses (err=-207).
+- **適用平台**: Linux.
+- **驗證方式**: ubuntu:22.04 amd64 container: full `cmake --build` RC=0 with zero undefined references; `run_tests.py --group host` passes; GPU groups stop at `[RawPipeline] GPU capability gate FAILED: backend=vulkan`. Evidence: `docs/logs/2026-11-21/linux-zlib-link/ACCEPT-LINUX-GATE.md` (gitignored, working tree only).
+- **對應測試名**: host group (CPU); no Linux GPU case runs.
+- **裁決出處**: user ruling 2026-11-21 (SOP refresh, Phase 17 closes on build pass; Linux GPU decode not verified for lack of hardware).

@@ -419,27 +419,6 @@ void toIdentityHueSatMap(std::vector<float>& table,
 
 namespace {  // reopen the file-local namespace.
 
-void promoteHueSatMapTo3D(std::vector<float>& table,
-                          int32_t& val_div) {
-    if (val_div >= 2) {
-        return;
-    }
-
-    const size_t entry_count = table.size() / 3;
-    std::vector<float> promoted(entry_count * 2u * 3u);
-    for (int comp = 0; comp < 3; ++comp) {
-        const size_t old_base = static_cast<size_t>(comp) * entry_count;
-        const size_t new_base = static_cast<size_t>(comp) * entry_count * 2u;
-        for (size_t i = 0; i < entry_count; ++i) {
-            const float value = table[old_base + i];
-            promoted[new_base + i] = value;
-            promoted[new_base + entry_count + i] = value;
-        }
-    }
-    table.swap(promoted);
-    val_div = 2;
-}
-
 bool isSafeHueSatMap(const std::vector<float>& table,
                      int32_t hue_div,
                      int32_t sat_div,
@@ -472,7 +451,6 @@ void ensureSafeHueSatMap(std::vector<float>& table,
     if (!isSafeHueSatMap(table, hue_div, sat_div, val_div, has_table)) {
         toIdentityHueSatMap(table, hue_div, sat_div, val_div, has_table);
     }
-    promoteHueSatMapTo3D(table, val_div);
 }
 
 }  // namespace
@@ -665,11 +643,12 @@ bool buildRenderParams(dng_host& host,
         }
     }
 
-#if defined(DNG_STAGE4_SPLIT_KERNEL)
-    // The split kernel reads the hue/sat maps as one flat,
-    // component-major table and always samples the 3D path, so the shape must be
-    // sanitized + promoted here. The Tuple kernel takes an (n,3) 2D buffer and
-    // does its own 2D/3D selection — kernel-variant concern, not platform.
+    // Every Stage-4 kernel reads the hue/sat maps in the one packed layout
+    // (stage4_packed_colour_table_layout.h) and handles a 2-D map (val_div 1)
+    // itself, exactly as the SDK does: no value interpolation, so the map node
+    // is used as is. Only the shape is sanitized here; the map is never
+    // promoted to 3-D, because interpolating two copies of a layer,
+    // (1 - v) * A + v * A, is not A in float and moved Stage 4 bytes.
     ensureSafeHueSatMap(params.huesat_table,
                         params.huesat_hue_div,
                         params.huesat_sat_div,
@@ -680,7 +659,6 @@ bool buildRenderParams(dng_host& host,
                         params.look_sat_div,
                         params.look_val_div,
                         params.look_has_table);
-#endif
 
     return true;
 }
