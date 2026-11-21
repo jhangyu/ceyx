@@ -221,8 +221,9 @@ bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &i
 
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
   DngDeviceImage result;
-  if (image.PixelType() != ttShort || image.Bounds().IsEmpty()) {
-    std::fprintf(stderr, "[OpcodeGpu] upload needs a non-empty 16-bit image (pixel type %u)\n",
+  const bool eight_bit = image.PixelType() == ttByte;
+  if ((image.PixelType() != ttShort && !eight_bit) || image.Bounds().IsEmpty()) {
+    std::fprintf(stderr, "[OpcodeGpu] upload needs a non-empty 8- or 16-bit image (pixel type %u)\n",
                  static_cast<unsigned>(image.PixelType()));
     return result;
   }
@@ -232,7 +233,24 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   const dng_const_tile_buffer tile(image, image.Bounds());
   const uint16_t *pixels = nullptr;
   std::vector<uint16_t> gathered;
-  if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
+  if (eight_bit) {
+    // Values 0..255 are widened as they are (pixel_range 255), not scaled to 16 bits.
+    const size_t count = static_cast<size_t>(width) * height * planes;
+    std::vector<uint8_t> bytes(count);
+    dng_pixel_buffer gather;
+    gather.fArea = image.Bounds();
+    gather.fPlane = 0;
+    gather.fPlanes = planes;
+    gather.fPixelType = ttByte;
+    gather.fPixelSize = sizeof(uint8_t);
+    gather.fData = bytes.data();
+    gather.fRowStep = static_cast<int32>(width * planes);
+    gather.fColStep = static_cast<int32>(planes);
+    gather.fPlaneStep = 1;
+    image.Get(gather);
+    gathered.assign(bytes.begin(), bytes.end());
+    pixels = gathered.data();
+  } else if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
       tile.fRowStep == static_cast<int32>(width * planes) &&
       tile.fColStep == static_cast<int32>(planes) && tile.fPlaneStep == 1) {
     pixels = tile.ConstPixel_uint16(image.Bounds().t, image.Bounds().l, 0);
@@ -273,6 +291,10 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   result.buf = device;
   result.bounds = image.Bounds();
   result.planes = planes;
+  if (eight_bit) {
+    result.pixel_range = 255;
+    result.source_pixel_type = ttByte;
+  }
   return result;
 }
 
