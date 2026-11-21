@@ -30,7 +30,7 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &negati
 // TrimBounds (dng_opcode_gpu_trim.cpp).
 bool dng_opcode_gpu_trim(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                          DngDeviceOpcodeChain &chain);
-// WarpRectilinear, WarpFisheye (dng_warp_halide.cpp).
+// WarpRectilinear, WarpFisheye (dng_opcode_gpu_warp.cpp).
 bool dng_opcode_gpu_warp_rectilinear(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                                      DngDeviceOpcodeChain &chain);
 bool dng_opcode_gpu_warp_fisheye(dng_host &host, dng_negative &negative, dng_opcode &opcode,
