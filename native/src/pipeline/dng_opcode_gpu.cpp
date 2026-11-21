@@ -3,11 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
 #include <dng_area_task.h>
-#include <dng_bottlenecks.h>
 #include <dng_exceptions.h>
 #include <dng_host.h>
 #include <dng_image.h>
@@ -20,6 +18,7 @@
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu_harness.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_pixel_range.h"
 #include "gpu_transfer_counters.h"
 
 using Halide::Runtime::Buffer;
@@ -97,15 +96,6 @@ uint32_t kernelPlanes(uint32_t opcodeId) {
     case dngOpcode_WarpRectilinear:  // 1- and 3-plane archives (dng_opcode_gpu_warp.cpp)
       return 0;
     case dngOpcode_WarpFisheye:
-    case dngOpcode_FixVignetteRadial:
-    case dngOpcode_TrimBounds:
-    case dngOpcode_MapTable:
-    case dngOpcode_MapPolynomial:
-    case dngOpcode_GainMap:
-    case dngOpcode_DeltaPerRow:
-    case dngOpcode_DeltaPerColumn:
-    case dngOpcode_ScalePerRow:
-    case dngOpcode_ScalePerColumn:
       return kThreePlaneKernelPlanes;
     default:
       return 0;
@@ -176,28 +166,6 @@ bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
     }
   }
   return true;
-}
-
-namespace {
-
-constexpr uint32_t kPixelRange16 = 0xFFFF;
-
-DngOpcodeGpuConversionTables *buildConversionTables() {
-  auto *tables = new DngOpcodeGpuConversionTables;
-  std::vector<uint16_t> all(65536);
-  std::vector<real32> read(65536);
-  for (uint32_t u = 0; u < 65536; ++u) all[u] = static_cast<uint16_t>(u);
-  DoCopyArea16_R32(all.data(), read.data(), 1, 65536, 1, 65536, 1, 1, 65536, 1, 1, kPixelRange16);
-  std::memcpy(tables->u16_to_f32, read.data(), sizeof(tables->u16_to_f32));
-  return tables;
-}
-
-}  // namespace
-
-const DngOpcodeGpuConversionTables &dng_opcode_gpu_conversion_tables() {
-  // Leaked on purpose: immutable, process lifetime.
-  static const DngOpcodeGpuConversionTables *const tables = buildConversionTables();
-  return *tables;
 }
 
 bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &image,
@@ -294,7 +262,7 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   result.bounds = image.Bounds();
   result.planes = planes;
   if (eight_bit) {
-    result.pixel_range = 255;
+    result.pixel_range = kSdkPixelRange8;
     result.source_pixel_type = ttByte;
   }
   return result;
