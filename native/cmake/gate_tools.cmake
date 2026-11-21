@@ -1,5 +1,6 @@
-# gate_tools.cmake - opt-in verification tools: built on demand, never run by CI
-# or the test suite (user decision 2026-11-22). Sources live in native/tools/gate/.
+# gate_tools.cmake - verification tools: built with the native build, driven by the
+# one run_tests.py opcode-differ case, never referenced by a CI workflow (user
+# decisions 2026-11-22). Sources live in native/tools/gate/.
 # Same source on every platform: host targets (macOS, Windows, Linux) link the
 # pipeline sources statically like test_decode, the Android cross build links the
 # shipped .so like test_decode_android (tests_early.cmake).
