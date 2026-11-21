@@ -185,17 +185,18 @@ jobs:
   # --------------------------------------------------------------------------
   verify-dart:
     name: dart analyze (compile-only)
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.50.1"
           channel: stable
           cache: true
 
@@ -228,7 +229,7 @@ jobs:
     # needs no native/third_party/heif-dist. Halide/LibRaw fetch + cache mirror
     # macos_build.yml (configure requires both).
     name: Build native test targets
-    runs-on: macos-14
+    runs-on: macos-26
     timeout-minutes: 45
     env:
       # VCPKG_BASELINE is NOT set here (ruling 5, 2026-09-01): a hardcoded
@@ -284,7 +285,7 @@ jobs:
       # `origin/main`, you must re-add `fetch-depth: 0` -- and re-run that
       # probe, including its positive control, to show the need is real.
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -298,9 +299,9 @@ jobs:
       # same deterministic interpreter, rather than depending on an
       # unverified runner default.
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # WI-6 (pyci push 2): selftest is the FIRST *guard* of this job, ahead
       # of every other guard, mirroring Halcyon's ci.yml. It exercises the
@@ -351,7 +352,7 @@ jobs:
           brew install cmake ninja jpeg-turbo
 
       - name: Cache vendored Halide v21 distribution
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
           key: halide-v21-${{ runner.os }}-arm64-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
@@ -360,7 +361,7 @@ jobs:
         run: python3 native/scripts/build_deps.py fetch halide
 
       - name: Cache vendored LibRaw distribution
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/native/third_party/libraw
@@ -409,7 +410,7 @@ jobs:
           exit $rc
 
       - name: Cache CMake build directory
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/build
           key: native-build-matrix-${{ runner.os }}-arm64-${{ hashFiles('native/CMakeLists.txt') }}
@@ -514,14 +515,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # The ONLY step in this job. Its body is deliberately one line: the
       # docker argv (image digest included) is rendered inside
@@ -651,12 +652,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # `always()` above means a FAILED dist leg no longer blocks this job via
       # `needs:`, so its result is re-asserted here. Skipped is fine (non-tag
@@ -711,7 +712,7 @@ jobs:
       # The artifact name is still the release asset stem, so there remains no
       # second place where asset names are spelled out.
       - name: Download asset artifacts from this run
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ github.workspace }}/downloaded-artifacts
           pattern: "*-*-*"
@@ -821,7 +822,7 @@ jobs:
       # provenance file into a release asset candidate.
       - name: Upload artifacts.lock as a run artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: artifacts-lock
           path: ${{ github.workspace }}/release-staging/artifacts.lock

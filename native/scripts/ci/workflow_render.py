@@ -57,7 +57,7 @@ from . import targets
 # rendered dists here; the hand-written legs' literal copies are held equal
 # to it by ci_conventions_check.py C11. Not a per-platform fact, so it does
 # not live in targets.py (targets.py docstring: per-platform facts only).
-PYTHON_VERSION = "3.11"
+PYTHON_VERSION = "3.15"
 
 # The enumerated render set. A name here with no committed file, or a
 # mismatch against one, fails `--check`.
@@ -833,10 +833,10 @@ jobs:
     timeout-minutes: {d['timeout_minutes']}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "{PYTHON_VERSION}"
 
@@ -866,7 +866,7 @@ jobs:
         run: python3 native/scripts/ci.py dist-list --dist {dist}
 
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: {artifact}
           path: ${{{{ github.workspace }}}}/{dist}
@@ -936,10 +936,10 @@ jobs:
           echo "core.autocrlf=$(git config --global core.autocrlf)"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "{PYTHON_VERSION}"
 
@@ -968,7 +968,7 @@ jobs:
         run: python3 native/scripts/ci.py dist-list --dist {dist}
 
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: {d['dist_prefix']}-dist-windows-${{{{ matrix.arch_tag }}}}
           path: ${{{{ github.workspace }}}}/{dist}

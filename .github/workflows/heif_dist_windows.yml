@@ -115,12 +115,12 @@ jobs:
           echo "core.autocrlf=$(git config --global core.autocrlf)"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # Ruling 5 (2026-09-01): native/vcpkg/vcpkg.json's "builtin-baseline" is
       # the ONLY authority for this SHA; every workflow reads it here instead
@@ -246,7 +246,7 @@ jobs:
       # tracked source path consumed by cmake/heif.cmake, not an artifact name,
       # and renaming it is out of scope here.
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: heif-dist-windows-${{ matrix.arch_tag }}
           path: ${{ github.workspace }}/${{ matrix.dist }}

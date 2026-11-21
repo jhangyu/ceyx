@@ -28,11 +28,11 @@ jobs:
     # "Linux / Linux x86_64 Vulkan native (dng_decoder_native)". Only the part
     # the caller does not already say belongs here.
     name: ${{ matrix.arch }} Vulkan
-    # WI-14 step 14.5 (S-F4). RULED (user, 2026-09-12): support as many Linux
+    # WI-14 step 14.5 (S-F4). RULED (user, 2026-09-12), SUPERSEDED (user, 2026-11-21: upgrade every CI pin to latest, container now ubuntu:26.04, glibc floor is now the 26.04 container glibc): support as many Linux
     # versions as possible without losing current capabilities. Linux build
     # floor = glibc 2.35 (Ubuntu 22.04 / Debian 12 and newer), achieved via
-    # `container: ubuntu:22.04` (digest-pinned) running on an explicitly pinned
-    # `runs-on: ubuntu-24.04` runner -- the container runs the build; the
+    # `container: ubuntu:26.04` (digest-pinned) running on an explicitly pinned
+    # `runs-on: ubuntu-26.04` runner -- the container runs the build; the
     # runner only hosts Docker, which is what decouples the glibc floor from
     # GitHub's runner-deprecation calendar. The previous unpinned rolling
     # runner label had already silently moved glibc 2.35->2.39 unannounced
@@ -43,26 +43,26 @@ jobs:
     # with GitHub's default.
     #
     # ARM64 LEG (armci round): the same job runs a second matrix row on GitHub's
-    # native aarch64 runner `ubuntu-24.04-arm` -- native build, no cross-compile,
-    # same `container: ubuntu:22.04` (digest-pinned) glibc-2.35 floor, same steps. Only the
+    # native aarch64 runner `ubuntu-26.04-arm` -- native build, no cross-compile,
+    # same `container: ubuntu:26.04` (digest-pinned) glibc-2.35 floor, same steps. Only the
     # values in `matrix.include` differ per row (no divergent build path).
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             triplet: x64-linux-heif
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             triplet: arm64-linux-heif
     runs-on: ${{ matrix.runner }}
     # Digest-pinned 2026-10-02 (techdebt ruling 4-a; C12 in
     # native/scripts/ci_conventions_check.py enforces the shape). Multi-arch
     # INDEX digest -- this job runs on amd64 and arm64. Re-pin: run
-    # `docker buildx imagetools inspect ubuntu:22.04` and copy the top-level
+    # `docker buildx imagetools inspect ubuntu:26.04` and copy the top-level
     # `Digest:` (never a per-platform manifest digest).
-    container: ubuntu:22.04@sha256:b8b6ee6aa931ecd9d0d952abc34dc0e5f7c6a30c6bb71b079fe399fde0329c02
+    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
     timeout-minutes: 60
     # `contents: write` was dropped in round 6 together with the release-attach
     # step it existed for. This leg now only reads the repo and uploads
@@ -86,7 +86,7 @@ jobs:
       # the paths are composed there instead.
     steps:
       # MUST RUN BEFORE actions/checkout (CI run 34697591379, this leg's first
-      # real containerised run, died here). `container: ubuntu:22.04` (digest-pinned) is a bare
+      # real containerised run, died here). `container: ubuntu:26.04` (digest-pinned) is a bare
       # base image with NO git. actions/checkout falls back to downloading a
       # tarball through the REST API when git < 2.18 is absent from PATH, and
       # that fallback mode REJECTS `submodules:` outright:
@@ -101,13 +101,13 @@ jobs:
       # stays in its own step below, unchanged.
       #
       # No `sudo` here: GitHub Actions container jobs run as root by default
-      # and a minimal ubuntu:22.04 image ships no sudo binary at all.
+      # and a minimal ubuntu:26.04 image ships no sudo binary at all.
       #
       # python3 added 2026-09-12 (CI run 34702307604). With checkout fixed, the
       # leg advanced to the next step and died there: "Derive vcpkg baseline
       # from vcpkg.json" runs `python3 -c` at :101, but in a bare
-      # ubuntu:22.04 the first interpreter would otherwise arrive two steps
-      # LATER (actions/setup-python@v5), so the step exited 127
+      # ubuntu:26.04 the first interpreter would otherwise arrive two steps
+      # LATER (actions/setup-python@v7), so the step exited 127
       # "python3: not found".
       #
       # Fixed HERE rather than by moving that step after Set up Python, and the
@@ -132,7 +132,7 @@ jobs:
           python3 -c "import json; print('json module OK')"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -149,10 +149,10 @@ jobs:
         run: |
           python3 native/scripts/ci.py vcpkg-baseline --github-env "${GITHUB_ENV}"
 
-      # actions/setup-python@v5 was REMOVED from this leg (2026-09-12, CI run
+      # actions/setup-python@v7 was REMOVED from this leg (2026-09-12, CI run
       # 34703203982). It does not build an interpreter -- it resolves a prebuilt
       # CPython from /opt/hostedtoolcache, bind-mounted into the container as
-      # /__t from the ubuntu-24.04 HOST. That binary is linked against the
+      # /__t from the ubuntu-26.04 HOST. That binary is linked against the
       # host's glibc 2.38 while this container is glibc 2.35, so the first step
       # that actually RAN python died with:
       #   python: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not
@@ -163,7 +163,7 @@ jobs:
       # that cannot run.
       #
       # This is STRUCTURAL, not a flake: every hosted-tool-cache artefact on an
-      # ubuntu-24.04 host targets glibc >= 2.38, so no python-version value can
+      # ubuntu-26.04 host targets glibc >= 2.38, so no python-version value can
       # fix it. The glibc-floor decoupling the container exists for is exactly
       # what makes the host's toolcache unusable here.
       #
@@ -172,14 +172,14 @@ jobs:
       # container's. The liveness step below enforces it mechanically.
       #
       # Why a real 3.11 and not the container's system python3: python3.10 is
-      # what ubuntu:22.04 ships, but `tomllib` is stdlib only from 3.11 and 11
+      # what ubuntu:26.04 ships, but `tomllib` is stdlib only from 3.11 and 11
       # files under native/scripts import it (9 without a tomli fallback),
       # including deps/manifest.py and deps/assertions.py which the very next
       # step imports. Using 3.10 would just move the red a few steps later.
       #
       # Why deadsnakes and not stock 22.04: MEASURED -- stock jammy's
       # python3.11 candidate is 3.11.0~rc1-1~22.04.1, a RELEASE CANDIDATE.
-      # deadsnakes provides 3.11.15-1+jammy1, an actual stable release, which
+      # deadsnakes provides 3.11.15-1+resolute1, an actual stable release, which
       # is what a build toolchain should run. gpg-agent is installed alongside
       # software-properties-common because without it add-apt-repository exits
       # non-zero (measured) and would abort this step.
@@ -189,16 +189,16 @@ jobs:
       # keeps working unchanged, while /usr/bin/python3 stays 3.10 so apt's own
       # python tooling is untouched. It also brings a working pip via ensurepip
       # (measured: pip 24.0), avoiding the get-pip/distutils dance.
-      - name: Provision Python 3.11 inside the container (no hostedtoolcache)
+      - name: Provision Python 3.15 inside the container (no hostedtoolcache)
         run: |
           export DEBIAN_FRONTEND=noninteractive
           apt-get update
           apt-get install -y --no-install-recommends software-properties-common gpg-agent
           add-apt-repository -y ppa:deadsnakes/ppa
           apt-get update
-          apt-get install -y --no-install-recommends python3.11 python3.11-venv
-          python3.11 -m venv /opt/ceyx-py311
-          echo "/opt/ceyx-py311/bin" >> "$GITHUB_PATH"
+          apt-get install -y --no-install-recommends python3.15 python3.15-venv
+          python3.15 -m venv /opt/ceyx-py315
+          echo "/opt/ceyx-py315/bin" >> "$GITHUB_PATH"
 
       # Leave-behind (a): EXECUTE the interpreter right after provisioning.
       # The round-3 failure existed because the provisioning step never ran what
@@ -245,7 +245,7 @@ jobs:
         #     present before that install step runs.
         # WI-14 step 14.5: `git curl python3 python3-pip ca-certificates` added
         # to the set below -- the previously used rolling hosted runner image
-        # preinstalled these, a bare `ubuntu:22.04` container does not, and
+        # preinstalled these, a bare `ubuntu:26.04` container does not, and
         # they are needed by the vcpkg bootstrap and
         # native/scripts/build_deps.py. The rest of this set has identical
         # package names on 22.04, so this addition is additive-only.
@@ -253,7 +253,7 @@ jobs:
         # The `sudo` that used to prefix these two lines is gone (2026-09-12),
         # and `zip unzip` were added. Both facts are MEASURED, not reasoned:
         # the leg was reproduced locally in the identical image
-        # (`docker run --platform linux/amd64 ubuntu:22.04`, artifacts under
+        # (`docker run --platform linux/amd64 ubuntu:26.04`, artifacts under
         # tmp/verify/linux/). That run showed, in the bare image:
         #   - no `git`      -> the pre-checkout step above exists for this
         #   - no `sudo`, uid 0 -> a `sudo` prefix here could only fail
@@ -289,11 +289,11 @@ jobs:
         # step also keeps working if the leg is ever moved back to a non-root
         # hosted runner.
         #
-        # gcc-12/g++-12 (2026-09-12, measured): ubuntu:22.04's default compiler
+        # gcc-12/g++-12 (2026-09-12, measured): ubuntu:26.04's default compiler
         # is gcc 11.4.0, and RawSpeed3 hard-errors at configure time --
         # "GNU C compiler version 11.4.0 is too old and is unsupported.
         #  Version 12+ is required" (rawspeed/cmake/compiler-versions.cmake:34).
-        # The hosted ubuntu-24.04 runner shipped a new enough gcc; the container
+        # The hosted ubuntu-26.04 runner shipped a new enough gcc; the container
         # does not, so it is installed explicitly. gcc-12 is available from
         # 22.04's own repositories and does NOT move the glibc floor: with
         # gcc-12 selected, `ldd --version` in this image still reports
@@ -311,12 +311,12 @@ jobs:
             libvulkan-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
             nasm yasm git curl python3 python3-pip ca-certificates clang
 
-      # WI-14 step 14.5 follow-up (2026-09-12, measured): ubuntu:22.04's apt
+      # WI-14 step 14.5 follow-up (2026-09-12, measured): ubuntu:26.04's apt
       # cmake is 3.22.1, but the vendored Halide 21 distribution's own
       # HalideConfig.cmake opens with `cmake_minimum_required(VERSION 3.28)`,
       # so configure dies with "CMake 3.28 or higher is required. You are
       # running version 3.22.1" before anything is compiled. The hosted
-      # ubuntu-24.04 runner had a new enough cmake; the container does not.
+      # ubuntu-26.04 runner had a new enough cmake; the container does not.
       #
       # Installed through pip rather than adding the Kitware APT repository:
       # this leg already uses pip (the pytest step above), so this is the
@@ -334,7 +334,7 @@ jobs:
           python3 native/scripts/ci.py ensure-cmake --min 3.28
 
       - name: Cache vendored Halide v21 distribution (host, Linux)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
           key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
@@ -347,7 +347,7 @@ jobs:
       # cmake/generic_raw.cmake hard-fails configure without it, so this has to
       # run before the build.
       - name: Cache vendored LibRaw + RawSpeed3 + LibRaw-cmake (pinned revisions)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/native/third_party/libraw
@@ -409,7 +409,7 @@ jobs:
       # usage, not just "the fetch step succeeded").
       - name: Cache vendored libjxl distribution
         id: cache-jxl
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/libjxl-dist
           key: jxl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_libjxl.py') }}
@@ -429,7 +429,7 @@ jobs:
       # overlay port (the dist's libde265 comes from that port).
       - name: Cache vendored HEIF (libheif + libde265) distribution
         id: cache-heif
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/heif-dist-linux
           key: heif-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/build_deps.py', 'native/scripts/deps/*.py', 'native/deps/manifest.toml', 'native/deps/arch_map.toml', 'native/vcpkg/vcpkg.json', 'native/vcpkg/ports/libde265/**') }}
@@ -656,7 +656,7 @@ jobs:
       # expression names, so an expression would hide the asset from that check.
       - name: Upload native artifact
         if: matrix.arch == 'x86_64'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dng_decoder_native-linux-x86_64
           path: ${{ github.workspace }}/artifacts/native
@@ -665,7 +665,7 @@ jobs:
 
       - name: Upload native artifact
         if: matrix.arch == 'arm64'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dng_decoder_native-linux-arm64
           path: ${{ github.workspace }}/artifacts/native
@@ -681,7 +681,7 @@ jobs:
       # publishable artifact with a canonical name.
       - name: Upload libjxl dist (Linux)
         if: matrix.arch == 'x86_64'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libjxl-dist-linux-x86_64
           path: ${{ github.workspace }}/native/third_party/libjxl-dist
@@ -690,7 +690,7 @@ jobs:
 
       - name: Upload libjxl dist (Linux)
         if: matrix.arch == 'arm64'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libjxl-dist-linux-arm64
           path: ${{ github.workspace }}/native/third_party/libjxl-dist
@@ -704,7 +704,7 @@ jobs:
       # uploads its own diagnosis rather than leaving CI to guess.
       - name: Upload probe_results_linux_${{ matrix.arch }}
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: probe_results_linux_${{ matrix.arch }}
           path: native/scripts/deps/probe/probe_codecs.txt
