@@ -105,7 +105,8 @@ uint32_t kernelPlanes(uint32_t opcodeId) {
 // One opcode on the chain. The bad-pixel opcodes accept only single-plane
 // images in the SDK (dng_bad_pixels.cpp: ThrowBadFormat otherwise), so on a
 // multi-plane image they fail exactly as the SDK does; single-plane images
-// reach them only in the OpcodeList1 phase. An opcode the SDK does not know
+// reach them through dng_opcode_gpu_apply_list, called from dng_pipeline.cpp
+// (OpcodeList3) and dng_opcode_gpu_run_list_on_image (harness). An opcode the SDK does not know
 // (dng_opcode_Unknown) is skipped when optional and a bad-format error
 // otherwise, as dng_opcode_Unknown::Apply does.
 bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
