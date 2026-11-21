@@ -83,7 +83,7 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   const uint32_t *const u16_to_f32_table =
       dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
-  const bool eight_bit = source.pixel_range == kOpcodePixelRange8;
+  const bool eight_bit = source.pixel_range == kSdkPixelRange8;
   auto &vignette = static_cast<dng_opcode_FixVignetteRadial &>(opcode);
   const int width = source.buf->dim[0].extent;
   const int height = source.buf->dim[1].extent;

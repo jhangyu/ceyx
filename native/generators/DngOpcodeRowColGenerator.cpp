@@ -29,7 +29,7 @@ constexpr int kConversionTableSize = 65536;
 class DngOpcodeRowColGenerator : public Generator<DngOpcodeRowColGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
-    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> table{"table"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};

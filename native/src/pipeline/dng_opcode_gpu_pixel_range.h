@@ -3,12 +3,11 @@
 
 #include <cstdint>
 
-// Pixel ranges a float-math opcode kernel is built for: 16-bit images (65535)
-// and widened 8-bit images (255, DngDeviceImage::pixel_range). The kernels'
-// store uses the range (generators f32_to_u16_sdk_store_range) and the host
-// supplies the SDK load table 1.0f / range for it.
-constexpr uint32_t kOpcodePixelRange16 = 65535;
-constexpr uint32_t kOpcodePixelRange8 = 255;
+#include "dng_pixel_range.h"
+
+// The float-math opcode kernels are built for the pixel ranges of dng_pixel_range.h
+// (DngDeviceImage::pixel_range). The kernels' store uses the range (generators
+// f32_to_u16_sdk_store_range) and the host supplies the SDK load table 1.0f / range for it.
 constexpr uint32_t kOpcodeConversionEntries = 65536;
 
 // The SDK's uint16 -> float load (DoCopyArea16_R32 with `pixel_range`) of every

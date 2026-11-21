@@ -100,7 +100,7 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   const uint32_t *const u16_to_f32_table =
       dng_opcode_gpu_u16_to_f32_checked(dng_opcode_gpu_name(opcode.OpcodeID()), image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
-  const bool eight_bit = image.pixel_range == kOpcodePixelRange8;
+  const bool eight_bit = image.pixel_range == kSdkPixelRange8;
   DngAreaSpecArgs args;
   if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel
 

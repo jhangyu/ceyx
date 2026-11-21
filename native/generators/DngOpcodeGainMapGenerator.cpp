@@ -23,7 +23,7 @@ using namespace Halide;
 class DngOpcodeGainMapGenerator : public Generator<DngOpcodeGainMapGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
-    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};    // 65536 float bits
     Input<Buffer<int32_t, 2>> column_segment{"column_segment"};  // (x, 0) segment, (x, 1) x - start

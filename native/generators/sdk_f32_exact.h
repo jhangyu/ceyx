@@ -29,6 +29,7 @@
 // (table built on the host by the SDK's own routine, dng_opcode_gpu.h):
 //   u16 -> float bits: table(u)
 
+#include <cstring>
 
 #include "Halide.h"
 #include "../include/dng_pixel_range.h"
@@ -238,6 +239,16 @@ inline Expr f32_to_u16_sdk_store_range(Expr y, uint32_t pixel_range) {
 // The 16-bit store (pixel range 65535).
 inline Expr f32_to_u16_sdk_store(Expr y) {
     return f32_to_u16_sdk_store_range(y, kSdkPixelRange16);
+}
+
+// Float bits of the SDK's load scale 1.0f / (real32) pixel_range
+// (dng_reference.cpp RefCopyArea16_R32 / RefCopyArea8_R32), one IEEE division
+// on the generator host.
+inline uint32_t sdk_inverse_pixel_range_bits(uint32_t pixel_range) {
+    const float inverse = 1.0f / static_cast<float>(pixel_range);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &inverse, sizeof(bits));
+    return bits;
 }
 
 }  // namespace ceyx_f32

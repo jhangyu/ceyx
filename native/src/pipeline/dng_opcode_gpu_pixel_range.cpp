@@ -23,10 +23,10 @@ const uint32_t *buildTable(uint32_t pixel_range) {
 }  // namespace
 
 const uint32_t *dng_opcode_gpu_u16_to_f32(uint32_t pixel_range) {
-  static const uint32_t *const table16 = buildTable(kOpcodePixelRange16);
-  static const uint32_t *const table8 = buildTable(kOpcodePixelRange8);
-  if (pixel_range == kOpcodePixelRange16) return table16;
-  if (pixel_range == kOpcodePixelRange8) return table8;
+  static const uint32_t *const table16 = buildTable(kSdkPixelRange16);
+  static const uint32_t *const table8 = buildTable(kSdkPixelRange8);
+  if (pixel_range == kSdkPixelRange16) return table16;
+  if (pixel_range == kSdkPixelRange8) return table8;
   return nullptr;
 }
 
@@ -41,7 +41,7 @@ const uint32_t *dng_opcode_gpu_u16_to_f32_checked(const char *opcode_name, uint3
   const uint32_t *const table = dng_opcode_gpu_u16_to_f32(pixel_range);
   if (table == nullptr) {
     std::fprintf(stderr, "[OpcodeGpu] %s needs pixel range %u or %u, got %u\n", opcode_name,
-                 kOpcodePixelRange8, kOpcodePixelRange16, pixel_range);
+                 kSdkPixelRange8, kSdkPixelRange16, pixel_range);
   }
   return table;
 }
