@@ -115,7 +115,11 @@ public:
                    .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
                    .unroll(c);
             } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
+                // GuardWithIf: a one-plane image may be smaller than one tile
+                // (the SDK accepts any size; it then runs as a single tile),
+                // where the default ShiftInwards tail would write before the
+                // output buffer.
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
             }
             // Once per pixel for all three channels, in the thread's registers.
             shared_terms.radius_squared.compute_at(dst, xi);
