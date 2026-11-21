@@ -2286,7 +2286,7 @@ def _run_psnr_gate(
             marker = "PASS" if ok else "FAIL"
             print(
                 f"[MATRIX PSNR GATE] {round_label} {run.case_name} {stage_attr}: "
-                f"{psnr:.2f} dB {'≥' if ok else '<'} {threshold} dB  [{marker}]"
+                f"{psnr:.2f} dB {'>=' if ok else '<'} {threshold} dB  [{marker}]"
             )
             if ok:
                 continue
