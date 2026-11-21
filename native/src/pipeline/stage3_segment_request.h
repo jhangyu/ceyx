@@ -1,6 +1,6 @@
 // Segmentation requests shared by the Stage 3 kernel call sites
 // (dng_warp_halide.cpp S1-S3, raw_gpu_pipeline.cpp S6-S8). Every Stage 3
-// kernel writes an interleaved RGB16 frame indexed by absolute coordinates;
+// kernel writes a frame indexed by absolute coordinates;
 // these builders give gpu_run_segmented that frame's tile domain, granules and
 // the regions its inputs need (A128_SPEC.md 3.3/3.4).
 #ifndef CEYX_STAGE3_SEGMENT_REQUEST_H
@@ -13,12 +13,9 @@
 
 namespace ceyx {
 
-// Granule of an interleaved RGB16 output column: 32 px * 6 B = 192 B, a
-// multiple of the 64 B alignment floor.
-inline constexpr int64_t kStage3Rgb16GranuleX = 32;
-
-// Request whose tile domain is the whole RGB16 output frame `dst`, with
-// `dst` as its first segmented binding (crops[0] in the dispatch).
+// Request whose tile domain is the whole output frame `dst` (any plane count
+// or element type), with `dst` as its first segmented binding (crops[0] in the
+// dispatch). Both granules follow dst's own byte strides.
 inline GpuSegmentRequest stage3_segment_request(const char *kernel, halide_buffer_t *dst) {
     GpuBindingLimits limits;
     // ponytail: the rc is not checked here; gpu_run_segmented repeats the
@@ -28,9 +25,11 @@ inline GpuSegmentRequest stage3_segment_request(const char *kernel, halide_buffe
     GpuSegmentRequest request;
     request.kernel = kernel;
     request.domain = {0, 0, dst->dim[0].extent, dst->dim[1].extent};
-    request.granule_x = kStage3Rgb16GranuleX;
-    request.granule_y = gpu_segment_alignment_granule(
-        static_cast<int64_t>(dst->dim[1].stride) * dst->type.bytes(), limits);
+    const int64_t elem = dst->type.bytes();
+    request.granule_x =
+        gpu_segment_alignment_granule(static_cast<int64_t>(dst->dim[0].stride) * elem, limits);
+    request.granule_y =
+        gpu_segment_alignment_granule(static_cast<int64_t>(dst->dim[1].stride) * elem, limits);
     request.segmented.push_back(
         {dst, GpuBindingRole::kOutput, [](const GpuRect &tile) { return tile; }});
     return request;
