@@ -145,9 +145,12 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
   const DngDeviceImage source = chain.current();
   // dng_filter_opcode::Apply does nothing on empty bounds; Prepare
   // (dng_bad_pixels.cpp:832-860) refuses more than one plane and any buffer
-  // type but ttShort (the SDK buffer type of a 16-bit-storage image).
+  // type but ttShort. The buffer type is the image type (dng_opcodes.h:423),
+  // ttShort exactly when the chain stores 16-bit pixels of range 65535 (a
+  // widened 8-bit seed is ttByte, range 255).
   if (source.bounds.IsEmpty()) return true;
-  if (source.planes != 1 || source.storage_type != DngStorageType::kUint16) {
+  if (source.planes != 1 || source.storage_type != DngStorageType::kUint16 ||
+      source.pixel_range != 65535) {
     ThrowBadFormat();
   }
 
