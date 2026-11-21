@@ -108,7 +108,7 @@ from raw_contract import (
     parse_dims_from_path,
 )
 
-PSNR_ABORT_MESSAGE = "[Contract] 合約檢查未通過，中止 PSNR 計算。"
+PSNR_ABORT_MESSAGE = "[Contract] contract check failed, PSNR computation aborted."
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +124,7 @@ def load_legacy_rgb(path: Path) -> Tuple[int, int, bytes]:
     """載入舊版 rendered.rgb（8-byte header）。"""
     data = path.read_bytes()
     if len(data) < 8:
-        print(f"ERROR: {path.name} 太小，無法讀取 8-byte header")
+        print(f"ERROR: {path.name} is too small to hold the 8-byte header")
         sys.exit(1)
     w = struct.unpack_from("<I", data, 0)[0]
     h = struct.unpack_from("<I", data, 4)[0]
@@ -136,7 +136,7 @@ def load_jpeg(path: Path) -> Tuple[int, int, bytes]:
     try:
         from PIL import Image
     except ImportError:
-        print("ERROR: Pillow 未安裝。請執行：pip3 install Pillow")
+        print("ERROR: Pillow is not installed. Run: pip3 install Pillow")
         sys.exit(1)
     img = Image.open(path).convert("RGB")
     w, h = img.size
@@ -215,9 +215,8 @@ def compute_psnr_per_channel_numpy(
     print()
     passed = overall_psnr >= threshold or not math.isfinite(overall_psnr)
     status = "PASS" if passed else "FAIL"
-    marker = "✅" if passed else "❌"
-    print(f"  {marker} [{status}] PSNR {overall_psnr_str} dB "
-          f"{'≥' if passed else '<'} {threshold} dB threshold")
+    print(f"  [{status}] PSNR {overall_psnr_str} dB "
+          f"{'>=' if passed else '<'} {threshold} dB threshold")
 
 
 def compute_psnr_fallback(
@@ -242,10 +241,10 @@ def compute_psnr_fallback(
     psnr = (10.0 * math.log10(max_val ** 2 / mse)) if mse > 0.0 else math.inf
     psnr_str = f"{psnr:.2f}" if math.isfinite(psnr) else "999.00"
 
-    print(f"\n  PSNR: {psnr_str} dB  (numpy 未安裝，僅輸出整體 PSNR)")
+    print(f"\n  PSNR: {psnr_str} dB  (numpy not installed, overall PSNR only)")
     passed = psnr >= threshold or not math.isfinite(psnr)
     status = "PASS" if passed else "FAIL"
-    print(f"  [{'✅' if passed else '❌'}] [{status}] {psnr_str} dB vs {threshold} dB threshold")
+    print(f"  [{status}] {psnr_str} dB vs {threshold} dB threshold")
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +263,7 @@ def run_jpeg_mode(path_a: Path, path_b: Path, threshold: float = 36.0) -> None:
         # 嘗試從檔名解析尺寸
         dims = parse_dims_from_path(path_a)
         if dims is None:
-            print(f"ERROR: 無法從 '{path_a.name}' 解析尺寸，請改用 --mode raw 並指定 --width/--height/--planes")
+            print(f"ERROR: cannot parse the size from '{path_a.name}', use --mode raw with --width/--height/--planes")
             sys.exit(1)
         wa, ha, planes_a = dims
         raw_a = path_a.read_bytes()
@@ -317,7 +316,7 @@ def resolve_raw_params(
         if explicit_planes is not None:
             p = explicit_planes
     else:
-        print(f"ERROR [{label}]: 無法從 '{path.name}' 解析尺寸，請明確指定 --width / --height / --planes")
+        print(f"ERROR [{label}]: cannot parse the size from '{path.name}', pass --width / --height / --planes")
         sys.exit(1)
 
     # pixel_size：CLI 優先，否則從檔案大小推算
@@ -326,8 +325,8 @@ def resolve_raw_params(
     else:
         bps = infer_pixel_size(path, w, h, p)
         if bps is None:
-            print(f"ERROR [{label}]: 無法從檔案大小推算 pixel_size（{path.stat().st_size} bytes）。"
-                  f"請明確指定 --pixel-size 1 或 --pixel-size 2")
+            print(f"ERROR [{label}]: cannot infer pixel_size from the file size ({path.stat().st_size} bytes). "
+                  f"pass --pixel-size 1 or --pixel-size 2")
             sys.exit(1)
 
     print(f"  {label}: {path.name}  {w}x{h} planes={p} pixel_size={bps} "
@@ -356,7 +355,7 @@ def run_raw_mode(args: argparse.Namespace, threshold: float = 36.0) -> None:
     raw_contract.run_pair_contracts(
         path_a, path_b,
         (w_a, h_a, p_a, bps_a, layout_a), (w_b, h_b, p_b, bps_b, layout_b),
-        "file_a", "file_b", "×", PSNR_ABORT_MESSAGE,
+        "file_a", "file_b", "x", PSNR_ABORT_MESSAGE,
     )
 
     # 載入資料（合約已通過）
@@ -368,7 +367,7 @@ def run_raw_mode(args: argparse.Namespace, threshold: float = 36.0) -> None:
         import numpy  # noqa: F401
         compute_psnr_per_channel_numpy(data_a, data_b, w_a, h_a, p_a, bps_a, layout_a, threshold=threshold)
     except ImportError:
-        print("  (numpy 未安裝，使用純 Python fallback，無 per-channel 統計)")
+        print("  (numpy not installed, pure Python fallback, no per-channel statistics)")
         compute_psnr_fallback(data_a, data_b, bps_a, threshold=threshold)
 
 
@@ -426,13 +425,13 @@ def main() -> int:
 
     for p in (path_a, path_b):
         if not p.exists():
-            print(f"ERROR: 找不到檔案：{p}")
+            print(f"ERROR: file not found: {p}")
             return 1
 
     threshold = float(args.min_psnr)
 
     print("=" * 65)
-    print("  compare_psnr.py — Stage Contract + PSNR/Channel Statistics")
+    print("  compare_psnr.py - Stage Contract + PSNR/Channel Statistics")
     print("=" * 65)
 
     if args.mode == "jpeg":
