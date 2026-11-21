@@ -4,12 +4,16 @@
 using namespace Halide;
 
 // Standalone WarpRectilinear for the GPU opcode chain (an OpcodeList3 that is
-// not a sole WarpRectilinear). A sole WarpRectilinear is fused into Stage3 by
-// DngDemosaicWarp; both use the one exact warp expression
-// (build_exact_warp_expr), so the output equals the DNG SDK's Apply.
+// not a sole WarpRectilinear, and every warp in OpcodeList1/2). A sole
+// WarpRectilinear in OpcodeList3 is fused into Stage3 by DngDemosaicWarp; both
+// use the one exact warp expression (build_exact_warp_expr), so the output
+// equals the DNG SDK's Apply.
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
-    Input<Buffer<uint16_t>> src{"src", 3};      // x, y, c
+    // 3: interleaved RGB (x, y, c). 1: the 2-D one-plane image (x, y) of the
+    // chain; the SDK warps its single plane with plane 0's coefficients.
+    GeneratorParam<int> planes{"planes", ceyx_exact_warp::kChannels};
+    Input<Buffer<uint16_t>> src{"src"};         // dimensions: configure()
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     Input<Buffer<uint32_t>> params{"params", 1};
     Input<int32_t> warp_mode{"warp_mode"};
@@ -19,29 +23,51 @@ public:
     Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
 
-    Output<Buffer<uint16_t>> dst{"dst", 3};
+    Output<Buffer<uint16_t>> dst{"dst"};
     Func src_clamped{"src_clamped"};
+    Func one_plane_warp{"one_plane_warp"};  // planes == 1: the warp of plane 0
     ExactWarpSharedTerms shared_terms;
+
+    void configure() {
+        if (planes != 1 && planes != ceyx_exact_warp::kChannels) {
+            throw CompileError("rectilinear_warp planes must be 1 or " +
+                               std::to_string(ceyx_exact_warp::kChannels) + ", got " +
+                               std::to_string(static_cast<int>(planes)));
+        }
+        const int dimensions = planes == 1 ? 2 : 3;
+        src.set_dimensions(dimensions);
+        dst.set_dimensions(dimensions);
+    }
 
     void generate() {
         Var x("x"), y("y"), c("c");
+        const bool rgb = planes == ceyx_exact_warp::kChannels;
 
-        // Stage3 RGB interleaved buffers.
-        src.dim(0).set_stride(3);
-        src.dim(2).set_bounds(0, 3);
-        src.dim(2).set_stride(1);
+        // Stage3 RGB interleaved buffers; a one-plane buffer keeps the
+        // default dense x stride.
+        if (rgb) {
+            src.dim(0).set_stride(3);
+            src.dim(2).set_bounds(0, 3);
+            src.dim(2).set_stride(1);
+        }
         tile_bounds.dim(0).set_bounds(0, 4);
-        dst.dim(0).set_stride(3);
-        dst.dim(2).set_bounds(0, 3);
-        dst.dim(2).set_stride(1);
+        if (rgb) {
+            dst.dim(0).set_stride(3);
+            dst.dim(2).set_bounds(0, 3);
+            dst.dim(2).set_stride(1);
+        }
 
         // Clamps to the bounds of the buffer passed in (the SDK's edge_repeat
         // read): the host passes either the whole frame or a row band that
         // contains every tap of the output tile and reaches the frame edge
         // wherever a tap does, so the clamp is exact.
-        src_clamped(x, y, c) = cast<int32_t>(src(clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1),
-                                               clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1),
-                                               clamp(c, 0, src.dim(2).extent() - 1)));
+        Expr clamped_x = clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1);
+        Expr clamped_y = clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1);
+        if (rgb) {
+            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y, clamp(c, 0, src.dim(2).extent() - 1)));
+        } else {
+            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y));
+        }
 
         ExactWarpBindings in;
         in.param = [&](Expr word) { return params(word); };
@@ -57,33 +83,55 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
-        define_exact_warp(dst, x, y, c, in, shared_terms);
+        if (rgb) {
+            define_exact_warp(dst, x, y, c, in, shared_terms);
+        } else {
+            // Plane 0's parameter block (the host propagates plane 0 to every
+            // block, as the SDK's PropagateToAllPlanes does).
+            define_exact_warp(one_plane_warp, x, y, c, in, shared_terms);
+            dst(x, y) = one_plane_warp(x, y, 0);
+        }
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
+        const bool rgb = planes == ceyx_exact_warp::kChannels;
 
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
-               .unroll(c);
+            if (rgb) {
+                dst.bound(c, 0, 3)
+                   .reorder(c, x, y)
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
+                   .unroll(c);
+            } else {
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
+            }
             // Once per pixel for all three channels, in the thread's registers.
             shared_terms.radius_squared.compute_at(dst, xi);
             shared_terms.tangential_sums.compute_at(dst, xi);
             shared_terms.clip_window.compute_at(dst, xi);
             // The packed first taps: fast path, then the real64 branch.
-            shared_terms.tap.compute_at(dst, xi).unroll(c);
-            shared_terms.tap.update().unroll(c);
+            if (rgb) {
+                shared_terms.tap.compute_at(dst, xi).unroll(c);
+                shared_terms.tap.update().unroll(c);
+            } else {
+                shared_terms.tap.compute_at(dst, xi);
+            }
         } else {
             Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 4);
+            if (rgb) {
+                dst.bound(c, 0, 3)
+                   .reorder(c, x, y)
+                   .split(y, yo, yi, 32)
+                   .parallel(yo)
+                   .vectorize(x, 4);
+            } else {
+                dst.split(y, yo, yi, 32)
+                   .parallel(yo)
+                   .vectorize(x, 4);
+            }
             shared_terms.tap.compute_at(dst, yi);
         }
         // Loop partitioning would search the exact-arithmetic expression for

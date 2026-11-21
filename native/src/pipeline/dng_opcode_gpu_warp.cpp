@@ -13,30 +13,44 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_warp_halide.h"
 #include "rectilinear_warp.h"
+#include "rectilinear_warp_p1.h"
 #include "stage3_segment_request.h"
 
 namespace ew = ceyx_exact_warp;
 
 // One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
-// reads the chain's current RGB16 image and writes a new chain-owned buffer
-// with the same SDK bounds. A sole WarpRectilinear in OpcodeList3 never gets
-// here: it is fused into dng_stage3_device_dispatch or, unscaled, into the
-// Stage-4 colour kernel. Every exact warp kernel shares one expression
-// (dng_halide_utils.h exact warp).
+// reads the chain's current image (3-plane RGB16, or the 2-D one-plane image
+// of OpcodeList1/2 on a CFA mosaic) and writes a new chain-owned buffer with
+// the same SDK bounds and plane count. A sole WarpRectilinear in OpcodeList3
+// never gets here: it is fused into dng_stage3_device_dispatch or, unscaled,
+// into the Stage-4 colour kernel. Every exact warp kernel shares one
+// expression (dng_halide_utils.h exact warp).
 bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
                                      DngDeviceOpcodeChain& chain) {
     const DngDeviceImage source = chain.current();
-    if (source.planes != ew::kChannels) {
-        std::fprintf(stderr, "[Warp] WarpRectilinear needs a 3-plane image, got %u planes\n",
+    const bool one_plane = source.planes == 1;
+    if (!one_plane && source.planes != ew::kChannels) {
+        std::fprintf(stderr, "[Warp] WarpRectilinear needs a 1- or 3-plane image, got %u planes\n",
                      static_cast<unsigned>(source.planes));
         return false;
     }
     WarpRectilinearParams params;
     if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
                                       negative.PixelAspectRatio(), params)) {
-        // AboutToApply already rejected invalid and no-op parameters.
-        std::fprintf(stderr, "[Warp] WarpRectilinear parameters rejected after AboutToApply\n");
+        // AboutToApply already rejected invalid and no-op parameters; the
+        // exact warp takes an opcode of 1 or 3 planes.
+        std::fprintf(stderr, "[Warp] WarpRectilinear with %u planes rejected after AboutToApply\n",
+                     static_cast<unsigned>(static_cast<const dng_opcode_WarpRectilinear&>(opcode)
+                                               .WarpParams().fPlanes));
         return false;
+    }
+    if (one_plane) {
+        // The SDK filter of a one-plane image propagates plane 0 to its only
+        // plane and takes the clip windows over that plane alone
+        // (dng_filter_warp: PropagateToAllPlanes (fDstPlanes), SrcArea); the
+        // radial / tangential branch still follows every opcode plane
+        // (IsRadNOPAll / IsTanNOPAll), which extractWarpRectilinearParams set.
+        params.planes = 1;
     }
     const int width = source.buf->dim[0].extent;
     const int height = source.buf->dim[1].extent;
@@ -52,7 +66,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     }
     chain.hold(inputs);
     ExactWarpInputs& in = *inputs;
-    halide_buffer_t* output = chain.allocate(width, height, ew::kChannels);
+    halide_buffer_t* output = chain.allocate(width, height, static_cast<int>(source.planes));
     if (output == nullptr) {
         return false;
     }
@@ -66,18 +80,19 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
          }});
     addExactWarpFixedBindings(request, in);
     const ExactWarpKernelArguments warp = exactWarpKernelArguments(in);
+    const auto kernel = one_plane ? rectilinear_warp_p1 : rectilinear_warp;
     const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                         halide_buffer_t* const* crops) {
-        return rectilinear_warp(crops[1], warp.params, warp.mode,
-                                source.bounds.l, source.bounds.t,
-                                warp.row_terms, warp.column_terms,
-                                warp.tile_bounds,
-                                crops[0]);
+        return kernel(crops[1], warp.params, warp.mode,
+                      source.bounds.l, source.bounds.t,
+                      warp.row_terms, warp.column_terms,
+                      warp.tile_bounds,
+                      crops[0]);
     });
     if (rc != 0) {
         return false;
     }
-    chain.replace({output, source.bounds, ew::kChannels});
+    chain.replace({output, source.bounds, source.planes});
     return true;
 }
 
