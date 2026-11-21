@@ -78,6 +78,8 @@ bool axisFitsKernel(const char *axis, int64_t origin, int64_t step, int64_t leng
 bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
+  // Whole image is modified (dng_inplace_opcode::ModifiedBounds), so the SDK always gets to its type rules.
+  dng_opcode_gpu_check_float_buffer_type(source.source_pixel_type, false);
   if (!dng_opcode_gpu_planes_supported("FixVignetteRadial", source.planes)) return false;
   const bool mosaic = source.planes == kOpcodeMosaicPlanes;
   const uint32_t *const u16_to_f32_table =

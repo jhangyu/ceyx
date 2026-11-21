@@ -5,6 +5,8 @@
 #include <vector>
 
 #include <dng_bottlenecks.h>
+#include <dng_exceptions.h>
+#include <dng_tag_types.h>
 #include <dng_types.h>
 
 namespace {
@@ -35,6 +37,11 @@ bool dng_opcode_gpu_planes_supported(const char *opcode_name, uint32_t planes) {
   std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n", opcode_name,
                kOpcodeMosaicPlanes, kOpcodeRgbPlanes, planes);
   return false;
+}
+
+void dng_opcode_gpu_check_float_buffer_type(uint32_t source_pixel_type, bool byte_refused) {
+  if (source_pixel_type == ttByte && byte_refused) ThrowBadFormat();
+  if (source_pixel_type == ttLong) ThrowNotYetImplemented();
 }
 
 const uint32_t *dng_opcode_gpu_u16_to_f32_checked(const char *opcode_name, uint32_t pixel_range) {
