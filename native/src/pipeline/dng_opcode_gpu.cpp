@@ -119,7 +119,7 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
     return false;
   }
   // The SDK runs nothing (and checks no pixel type) when an in-place opcode modifies no pixel
-  // (dng_opcodes.cpp:617-622 ModifiedBounds): one decision for every in-place family.
+  // (dng_inplace_opcode::Apply, dng_opcodes.cpp:542-555): one decision for every in-place family.
   if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
     if (inplace->ModifiedBounds(chain.current().bounds).IsEmpty()) return true;
   }
