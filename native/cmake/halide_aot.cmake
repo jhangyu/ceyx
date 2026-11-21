@@ -24,17 +24,17 @@ else()
     if(APPLE)
         set(AOT_TARGET "host-metal-no_asserts-no_bounds_query")
     elseif(ANDROID)
-        # Strict Android Vulkan device contract: arm64-v8a Vulkan with Halide vk_int8/vk_int16/vk_int64.
-        set(AOT_TARGET "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query")
+        # Strict Android Vulkan device contract: arm64-v8a Vulkan with Halide vk_int8/vk_int16/vk_int64/vk_float16.
+        set(AOT_TARGET "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
     elseif(WIN32)
         # W6a (2026-08-21, Windows port): same strict Vulkan device contract as
         # Android, x86-64 host. The pipeline has no CPU fallback route
         # (dng_pipeline.cpp requireGpuBackend), so a GPU feature is mandatory
         # rather than optional here.
-        set(AOT_TARGET "x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query")
+        set(AOT_TARGET "x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
     elseif(UNIX AND NOT APPLE)
         # Linux port (2026-08-28): native host Vulkan build, same strict device
-        # contract as Android/Windows (vk_int8/vk_int16/vk_int64). `host` picks
+        # contract as Android/Windows (vk_int8/vk_int16/vk_int64/vk_float16). `host` picks
         # the runner's own arch; the Halide Vulkan runtime dlopen's libvulkan.so.1
         # at runtime, so no Vulkan SDK is needed at build time. Must sit AFTER the
         # ANDROID arm — Android also matches UNIX AND NOT APPLE — so this branch is
@@ -60,14 +60,14 @@ else()
         # Other Linux hosts keep `host` — no published artifact exists for
         # them, so there is no baseline to pin to.
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-            set(AOT_TARGET "x86-64-linux-sse41-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query")
+            set(AOT_TARGET "x86-64-linux-sse41-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
         elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
             # Same portable-baseline reasoning as the x86_64 branch: pin the
             # ARMv8.0 floor instead of the builder's detected `host` features
             # (dotprod/fp16/sve ...), so the artifact runs off the build machine.
-            set(AOT_TARGET "arm-64-linux-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query")
+            set(AOT_TARGET "arm-64-linux-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
         else()
-            set(AOT_TARGET "host-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query")
+            set(AOT_TARGET "host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
         endif()
     else()
         set(AOT_TARGET "host-no_asserts-no_bounds_query")
@@ -107,7 +107,7 @@ message(STATUS "Halide AOT lib extension: ${DNG_AOT_LIB_EXT}; Stage4 split kerne
 # (below, after the AOT commands) supplies the single Vulkan module from
 # native/halide_runtime_fork whenever the AOT target uses the Vulkan backend.
 # Selected by the AOT target's backend, like DNG_STAGE4_SPLIT_KERNEL above.
-string(REGEX REPLACE "-(vulkan|vk_int8|vk_int16|vk_int64)" "" DNG_HALIDE_RUNTIME_AOT_TARGET "${AOT_TARGET}")
+string(REGEX REPLACE "-(vulkan|vk_int8|vk_int16|vk_int64|vk_float16)" "" DNG_HALIDE_RUNTIME_AOT_TARGET "${AOT_TARGET}")
 if(AOT_TARGET MATCHES "windows")
     set(DNG_HALIDE_RUNTIME_OBJECT ${HALIDE_OUTPUT_DIR}/halide_runtime.obj)
 else()
@@ -126,10 +126,12 @@ endif()
 # Stage4 render uses same base target with -no_runtime (fixes hardcoded Metal bug)
 # Route A adoption (P16, 2026-06-12): the macOS Metal production Stage4 render is
 # pinned to IEEE stepwise via strict_float so its output is byte-exact against the
-# -ffp-contract=off SDK render reference (dng_reference.cpp, see below). The Android
-# Vulkan target is intentionally left unchanged — Halide v21 Vulkan
-# unstrictify_float() drops strict semantics, making strict_float a no-op there
-# (documented semantic gap; Android re-verified in W7 integration). Generic host
+# -ffp-contract=off SDK render reference (dng_reference.cpp, see below). The Vulkan
+# targets are intentionally left unchanged — Halide v21 Vulkan
+# unstrictify_float() drops strict semantics, so strict_float adds nothing to the
+# generated SPIR-V there. The runtime fork restores it at load time: NoContraction
+# on every float add/sub/mul plus the float-controls execution modes the device
+# reports (native/halide_runtime_fork/ceyx_spirv_strict_float.h). Generic host
 # CPU build also unchanged.
 if(APPLE AND NOT ANDROID AND NOT (DNG_AOT_TARGET_OVERRIDE AND DNG_AOT_TARGET_OVERRIDE MATCHES "android"))
     set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-strict_float-no_runtime")

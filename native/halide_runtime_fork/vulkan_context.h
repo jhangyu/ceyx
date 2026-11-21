@@ -787,6 +787,46 @@ int vk_create_device(void *user_context, const StringTable &requested_layers, Vk
         standard_features_ptr = &device_features;  // pass v1.0 standard features
     }
 
+    // [CEYX-FORK] Every AOT kernel is compiled with vk_int8/vk_int16/vk_int64/vk_float16 and the
+    // strict-float pass declares RTE and SignedZeroInfNanPreserve, so a device that lacks one of
+    // these must fail here, by name, instead of running modules with unenabled capabilities.
+    // DenormPreserve is not required: the strict-float pass drops it when the device lacks it.
+    VkPhysicalDeviceFloatControlsProperties float_controls_properties = {};
+    float_controls_properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+    if (vkGetPhysicalDeviceProperties2 == nullptr) {
+        error(user_context) << "Vulkan: vkGetPhysicalDeviceProperties2 is unavailable; cannot read float controls of device '"
+                            << device_properties.deviceName << "'\n";
+        return halide_error_code_device_interface_no_device;
+    }
+    VkPhysicalDeviceProperties2 float_controls_query = {};
+    float_controls_query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    float_controls_query.pNext = &float_controls_properties;
+    vkGetPhysicalDeviceProperties2(*physical_device, &float_controls_query);
+
+    const VkPhysicalDeviceFeatures &queried_features = extended_features_ptr ? device_features_ext.features : device_features;
+    struct RequiredDeviceFeature {
+        const char *name;
+        VkBool32 supported;
+    };
+    const RequiredDeviceFeature required_device_features[] = {
+        {"shaderInt8", shader_f16_i8_ext.shaderInt8},
+        {"shaderInt16", queried_features.shaderInt16},
+        {"shaderInt64", queried_features.shaderInt64},
+        {"shaderFloat16", shader_f16_i8_ext.shaderFloat16},
+        {"storageBuffer8BitAccess", storage_8bit_ext.storageBuffer8BitAccess},
+        {"storageBuffer16BitAccess", storage_16bit_ext.storageBuffer16BitAccess},
+        {"shaderRoundingModeRTEFloat32", float_controls_properties.shaderRoundingModeRTEFloat32},
+        {"shaderSignedZeroInfNanPreserveFloat32", float_controls_properties.shaderSignedZeroInfNanPreserveFloat32},
+    };
+    for (const RequiredDeviceFeature &feature : required_device_features) {
+        if (feature.supported != VK_TRUE) {
+            error(user_context) << "Vulkan: required device feature " << feature.name
+                                << " expected true, actual false, on device '" << device_properties.deviceName
+                                << "' (apiVersion " << major_version << "." << minor_version << ")\n";
+            return halide_error_code_device_interface_no_device;
+        }
+    }
+
     VkDeviceCreateInfo device_create_info = {
         VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         extended_features_ptr,  // Extended struct ptr (used here for requesting chain of extended features)

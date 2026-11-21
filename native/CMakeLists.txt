@@ -117,7 +117,7 @@ set(DNG_PREBUILT_AOT_DIR "" CACHE PATH
     "Path to prebuilt AOT artifacts (used when DNG_CROSS_BUILD=ON)")
 
 set(DNG_AOT_TARGET_OVERRIDE "" CACHE STRING
-    "Override AOT target string (e.g. arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query)")
+    "Override AOT target string (e.g. arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query)")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/pipeline.cmake)
 
