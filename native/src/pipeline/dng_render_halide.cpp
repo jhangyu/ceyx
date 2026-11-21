@@ -186,6 +186,14 @@ dng_point computeOutputSize(const dng_negative& negative,
     return dst_size;
 }
 
+// The one scaled test of Stage 4: a source crop rendered to a different
+// extent takes a scaled kernel. dng_render_stage4_renders_unscaled answers
+// it for the pipeline before Stage 3, the renderer at dispatch.
+bool stage4ExtentIsScaled(int source_width, int source_height,
+                          int destination_width, int destination_height) {
+    return source_width != destination_width || source_height != destination_height;
+}
+
 
 // struct RenderParams moved to include/dng_render_params.h (extract-only: no
 // member added, removed, reordered or re-defaulted).
@@ -1274,7 +1282,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     (void)ctx;
 #endif
 
-    const bool scaled = (src_w != dst_w || src_h != dst_h);
+    const bool scaled = stage4ExtentIsScaled(src_w, src_h, dst_w, dst_h);
     // Scope boundary, enforced rather than documented: the fused kernel
     // covers the UNSCALED Stage-4 variant only. There is no fused _scaled or
     // _scaled_preavg archive, so a scaled request must REFUSE here rather than
@@ -1574,8 +1582,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // frame. All read at absolute coordinates offset by crop_l/crop_t.
     // The absolute (uncropped) Stage-3 rect a tile's pixels read.
     const auto stage3_region = [&](const ceyx::GpuRect& tile) {
-        const ceyx::GpuRect s = stage4_source_rect(tile);
-        return ceyx::GpuRect{s.x0 + crop_l, s.y0 + crop_t, s.x1 + crop_l, s.y1 + crop_t};
+        const ceyx::GpuRect source_rect = stage4_source_rect(tile);
+        return ceyx::GpuRect{source_rect.x0 + crop_l, source_rect.y0 + crop_t,
+                             source_rect.x1 + crop_l, source_rect.y1 + crop_t};
     };
     // The exact warp source: the demosaic frame region a tile's warp taps read
     // (the kernel's tap_* inputs), from the same planner as dng_demosaic_warp.
@@ -1586,7 +1595,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                           int64_t flat_row_elements,
                                           const auto& stage4_kernel) -> int {
         const auto source_region = [&, source, flat_row_elements](const ceyx::GpuRect& tile) {
-            const ceyx::GpuRect a = stage3_region(tile);
+            const ceyx::GpuRect absolute_rect = stage3_region(tile);
             if (fused_exact_warp) {
                 // 3x3 bilinear taps of the demosaic frame, CFA repeat 2.
                 return ceyx::gpu_region_expand_cfa(exactWarpDemosaicFrame(exact_warp_taps(tile)), 1, 2,
@@ -1594,14 +1603,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             }
             if (fused_mosaic_source != nullptr) {
                 // 3x3 Bayer taps (repeat 2), 5x5 X-Trans window (repeat 6).
-                return fused_xtrans ? ceyx::gpu_region_expand_cfa(a, 2, 6, mosaic_width, mosaic_height)
-                                    : ceyx::gpu_region_expand_cfa(a, 1, 2, mosaic_width, mosaic_height);
+                return fused_xtrans ? ceyx::gpu_region_expand_cfa(absolute_rect, 2, 6, mosaic_width, mosaic_height)
+                                    : ceyx::gpu_region_expand_cfa(absolute_rect, 1, 2, mosaic_width, mosaic_height);
             }
             if (source->dimensions == 1) {
-                return ceyx::GpuRect{a.y0 * flat_row_elements + a.x0 * 3, 0,
-                                     (a.y1 - 1) * flat_row_elements + (a.x1 - 1) * 3 + 3, 1};
+                return ceyx::GpuRect{absolute_rect.y0 * flat_row_elements + absolute_rect.x0 * 3, 0,
+                                     (absolute_rect.y1 - 1) * flat_row_elements + (absolute_rect.x1 - 1) * 3 + 3, 1};
             }
-            return a;
+            return absolute_rect;
         };
         ceyx::GpuBindingLimits limits;
         // A failed query leaves the floor alignment for the granules below;
@@ -2707,6 +2716,15 @@ void dng_render_stage4_output_size(const dng_negative& negative,
     const dng_point dst_size = computeOutputSize(negative, renderer);
     out_w = static_cast<uint32_t>(dst_size.h);
     out_h = static_cast<uint32_t>(dst_size.v);
+}
+
+bool dng_render_stage4_renders_unscaled(const dng_negative& negative,
+                                        const dng_render& renderer) {
+    // The extents render_stage4_halide_from_device_buffer dispatches with.
+    const dng_point dst_size = computeOutputSize(negative, renderer);
+    const dng_rect crop_area = negative.DefaultCropArea();
+    return !stage4ExtentIsScaled(static_cast<int>(crop_area.W()), static_cast<int>(crop_area.H()),
+                                 dst_size.h, dst_size.v);
 }
 
 // Stage4 prewarm at one size: one identity-parameter dispatch of the same

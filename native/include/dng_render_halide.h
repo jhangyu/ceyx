@@ -19,6 +19,11 @@ CEYX_FFI_EXPORT void dng_render_stage4_output_size(const dng_negative& negative,
                                    uint32_t& out_w,
                                    uint32_t& out_h);
 
+// True when Stage 4 renders DefaultCropArea 1:1 (the unscaled kernels): the
+// same scaled test render_stage4_halide_from_device_buffer dispatches by.
+bool dng_render_stage4_renders_unscaled(const dng_negative& negative,
+                                        const dng_render& renderer);
+
 struct halide_buffer_t;
 struct Stage4DeviceFrameConsumer;  // dng_render_params.h
 struct FusedMosaicSource;          // dng_render_params.h

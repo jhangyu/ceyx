@@ -151,9 +151,10 @@ struct NormalizedMosaicSource {
 
 // DNG: the Stage-2 mosaic (already linear uint16, no normalization) demosaiced
 // into a frame, then the exact WarpRectilinear evaluated per output pixel.
-// Every piece is dng_demosaic_warp's (DngDemosaicWarpGenerator.cpp), built
-// for the same AOT target (DNG_RENDER_STAGE4_AOT_TARGET): the same demosaic,
-// the same frame schedule, the same warp expression (dng_halide_utils.h), so
+// The frame and the warp are dng_demosaic_warp's (ExactWarpDemosaicFrame,
+// dng_halide_utils.h), built for the same AOT target
+// (DNG_RENDER_STAGE4_AOT_TARGET): the same demosaic, the same frame schedule,
+// the same warp expression, so
 // each channel is the uint16 dng_demosaic_warp stores into the Stage-3 RGB16
 // region. Here it stays in the thread's registers and that region never
 // exists.
@@ -176,45 +177,25 @@ struct ExactWarpDemosaicFrameSource {
     GeneratorInput<int32_t> tap_y_min{"tap_y_min"};
     GeneratorInput<int32_t> tap_y_max{"tap_y_max"};
 
-    Func demosaic{"demosaic"};
-    Func demosaic_local{"demosaic_local"};
-    Func rgb_clamped{"rgb_clamped"};
+    // dng_demosaic_warp's frame and warp: one builder (dng_halide_utils.h).
+    ExactWarpDemosaicFrame frame;
     Func exact_warp{"exact_warp"};
     // The warp result per output pixel, staged per GPU thread so each channel
     // is evaluated once however often the colour body reads it. int32, not
     // uint16: the value is in [0, 65535] (bit-exact both ways) and a staged
     // Func stays >= 32 bits wide (header note on the Adreno miscompile).
     Func warped{"warped"};
-    ExactWarpSharedTerms shared_terms;
 
     template <typename MosaicInput>
     void define(MosaicInput& src, Var x, Var y, Var c, Expr red_x, Expr red_y,
                 Expr mosaic_width, Expr mosaic_height) {
         tile_bounds.dim(0).set_bounds(0, 4);
-        auto cfa_sample = [&](Expr sx, Expr sy) {
-            return src(map_repeat_coord(sx, mosaic_width), map_repeat_coord(sy, mosaic_height));
-        };
-        demosaic(x, y, c) = build_demosaic_expr(x, y, c, cfa_sample, red_x, red_y);
-        // Local-origin view of the tap region (allocation min literal 0, see
-        // the W6 H6 note in DngDemosaicWarpGenerator.cpp schedule()).
-        demosaic_local(x, y, c) = demosaic(x + tap_x_min, y + tap_y_min, c);
-        rgb_clamped(x, y, c) = cast<int32_t>(demosaic_local(clamp(x, tap_x_min, tap_x_max) - tap_x_min,
-                                                          clamp(y, tap_y_min, tap_y_max) - tap_y_min,
-                                                          clamp(c, 0, 2)));
-        ExactWarpBindings in;
-        in.param = [&](Expr word) { return params(word); };
-        in.row = [&](int word, Expr row) { return row_terms(word, row); };
-        in.col = [&](int word, Expr column) { return column_terms(word, column); };
-        in.tile_bounds = [&](int kind, Expr tile_x, Expr tile_y) {
-            return tile_bounds(kind, clamp(tile_x, 0, tile_bounds.dim(1).extent() - 1),
-                               clamp(tile_y, 0, tile_bounds.dim(2).extent() - 1));
-        };
-        in.mode = warp_mode;
-        // The demosaiced image the SDK warps has bounds (0, 0, height, width).
-        in.origin_x = 0;
-        in.origin_y = 0;
-        in.sample = [&](Expr sx, Expr sy, Expr sc) { return rgb_clamped(sx, sy, sc); };
-        define_exact_warp(exact_warp, x, y, c, in, shared_terms);
+        // The demosaiced image the SDK warps has bounds (0, 0, height, width):
+        // origin (0, 0).
+        frame.define(exact_warp, x, y, c, src, red_x, red_y, mosaic_width, mosaic_height,
+                     {tap_x_min, tap_x_max, tap_y_min, tap_y_max},
+                     bind_exact_warp_inputs(params, row_terms, column_terms, tile_bounds,
+                                            warp_mode, 0, 0));
         warped(x, y, c) = cast<int32_t>(exact_warp(x, y, c));
     }
 
@@ -222,7 +203,7 @@ struct ExactWarpDemosaicFrameSource {
 
     void schedule_rgba8(const Target& target, Func dst) {
         schedule_source(target, dst, Var(target.has_gpu_feature() ? "xi" : "yi"));
-        schedule_warp_mode_kernels(dst);
+        ExactWarpDemosaicFrame::schedule_warp_mode_kernels(dst, warp_mode);
     }
 
     void schedule_yuv420(const Target& target, const ceyx::Yuv420ColourBlock& colour_block,
@@ -236,24 +217,16 @@ struct ExactWarpDemosaicFrameSource {
         for (Func plane : planes) {
             plane.never_partition_all();
         }
-        schedule_warp_mode_kernels(*planes.begin());
+        ExactWarpDemosaicFrame::schedule_warp_mode_kernels(*planes.begin(), warp_mode);
     }
 
 private:
-    // The frame once per dispatch (compute_root, dng_demosaic_warp's schedule),
-    // the warp once per output pixel at `pixel_loop` of `consumer`.
+    // The frame once per dispatch (dng_demosaic_warp's schedule), the warp
+    // once per output pixel at `pixel_loop` of `consumer`.
     void schedule_source(const Target& target, Func consumer, Var pixel_loop) {
         Var x("x"), y("y"), c("c");
+        frame.schedule_frame(target);
         if (target.has_gpu_feature()) {
-            // dng_demosaic_warp's [W1 materialization] and [W6 H6 fix].
-            Var dxo("dxo"), dyo("dyo"), dxi("dxi"), dyi("dyi");
-            demosaic_local.compute_root()
-                    .bound(c, 0, 3)
-                    .reorder(c, x, y)
-                    .align_bounds(x, 8, 0)
-                    .align_bounds(y, 8, 0)
-                    .gpu_tile(x, y, dxo, dyo, dxi, dyi, 8, 8)
-                    .unroll(c);
             // One point, three channels, in the thread's registers.
             warped.compute_at(consumer, pixel_loop)
                   .bound(c, 0, 3)
@@ -261,31 +234,9 @@ private:
                   .bound_extent(y, 1)
                   .unroll(c);
         } else {
-            demosaic_local.compute_root()
-                    .bound(c, 0, 3)
-                    .reorder(c, x, y)
-                    .split(y, Var("dyo"), Var("dyi"), 32)
-                    .parallel(Var("dyo"))
-                    .vectorize(x, 8);
             warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
         }
-        // Once per pixel for all three channels, as in dng_demosaic_warp.
-        shared_terms.radius_squared.compute_at(consumer, pixel_loop);
-        shared_terms.tangential_sums.compute_at(consumer, pixel_loop);
-        shared_terms.clip_window.compute_at(consumer, pixel_loop);
-        // The packed first taps: fast path, then the real64 branch.
-        shared_terms.tap.compute_at(consumer, pixel_loop).unroll(c);
-        shared_terms.tap.update().unroll(c);
-    }
-
-    // dng_demosaic_warp's: no loop partitioning (the exact-arithmetic
-    // expression has no boundary worth splitting and the search does not
-    // finish in minutes) and one kernel per SDK branch (GetSrcPixelPosition),
-    // chosen at run time.
-    void schedule_warp_mode_kernels(Func output) {
-        output.never_partition_all();
-        output.specialize(warp_mode == ceyx_exact_warp::kModeRadial);
-        output.specialize(warp_mode == ceyx_exact_warp::kModeTangential);
+        frame.schedule_pixel_terms(target, consumer, pixel_loop);
     }
 };
 

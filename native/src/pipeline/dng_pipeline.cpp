@@ -708,7 +708,7 @@ bool dispatchBayerStage3(dng_host &host,
         stage2Ptr, static_cast<int>(width), static_cast<int>(height), warpParams,
         ceyx::raw_persistent_device_arena_for_current_lane());
     if (timing) {
-      timing->fused_demosaic_warp_ms =
+      timing->mosaic_upload_ms =
           std::chrono::duration<double, std::milli>(Clock::now() - dispatchStart)
               .count();
     }
@@ -985,12 +985,9 @@ bool decodeStages(ConcurrentDngHost &host,
     BayerStage3OnDevice stage3;
     // Stage 4 renders the crop 1:1 (the unscaled kernels; no fused scaled
     // kernel exists).
-    const dng_rect cropArea = negative.DefaultCropArea();
-    const bool stage4RendersUnscaled =
-        plannedW == static_cast<uint32_t>(cropArea.W()) &&
-        plannedH == static_cast<uint32_t>(cropArea.H());
     if (!dispatchBayerStage3(host, negative, config, &stage3Timing, stage3,
-                             /*host_step_follows=*/false, stage4RendersUnscaled)) {
+                             /*host_step_follows=*/false,
+                             dng_render_stage4_renders_unscaled(negative, renderer))) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }

@@ -104,6 +104,9 @@ int computeSdkTileExtent(int extent) {
 // Per SDK tile (anchored at the bounds' top-left, SDK dng_tile_iterator), the
 // clip window of ProcessArea in buffer coordinates:
 // [hMin, hMax] x [vMin, vMax] of the first tap (after the resample offset).
+// External linkage, as ExactWarpInputs (which holds one) has.
+}  // namespace
+
 struct TileClippingGrid {
     int tile_width = 1;
     int tile_height = 1;
@@ -117,6 +120,8 @@ struct TileClippingGrid {
         return bounds[idx];
     }
 };
+
+namespace {
 
 // SDK dng_filter_warp::SrcArea of each tile, then ProcessArea's
 // hMin = srcArea.l, hMax = srcArea.r - wCount - 1 (same for v).
@@ -506,8 +511,8 @@ bool isWholeFrame(const ceyx::GpuRect& tile, int64_t width, int64_t height) {
 }
 
 // The kernels reading a demosaiced frame materialize the tap region with
-// align_bounds(x/y, 8, 0) (DngDemosaicWarpGenerator.cpp and
-// RawBayerFusedRenderGenerator.cpp ExactWarpDemosaicFrameSource schedules).
+// align_bounds(x/y, 8, 0) (ExactWarpDemosaicFrame::schedule_frame in
+// generators/dng_halide_utils.h).
 constexpr int64_t kDemosaicWarpFrameAlign = 8;
 constexpr int64_t kStage3BytesPerPixel = 6;
 
@@ -518,21 +523,21 @@ int64_t roundUpToFrameAlign(int64_t n) {
 }  // namespace
 
 void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& inputs) {
-    for (halide_buffer_t* b : {inputs.tile_bounds_buf.raw_buffer(), inputs.param_buf.raw_buffer(),
-                               inputs.row_buf.raw_buffer(),
-                               inputs.col_buf.raw_buffer()}) {
-        request.fixed.push_back(b);
+    for (halide_buffer_t* binding : {inputs.tile_bounds_buf.raw_buffer(), inputs.param_buf.raw_buffer(),
+                                     inputs.row_buf.raw_buffer(),
+                                     inputs.col_buf.raw_buffer()}) {
+        request.fixed.push_back(binding);
     }
 }
 
 ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region) {
     // The whole frame for an unsegmented whole-frame dispatch, so it is the
     // kernel call the two-stage route has always made.
-    const WarpTapRect t = isWholeFrame(region, inputs.width, inputs.height)
-                              ? WarpTapRect{0, inputs.width - 1, 0, inputs.height - 1}
-                              : warpTapRect(inputs.grid, region, inputs.width, inputs.height);
-    return {static_cast<int32_t>(t.x_min), static_cast<int32_t>(t.x_max),
-            static_cast<int32_t>(t.y_min), static_cast<int32_t>(t.y_max)};
+    const WarpTapRect tap_rect = isWholeFrame(region, inputs.width, inputs.height)
+                                     ? WarpTapRect{0, inputs.width - 1, 0, inputs.height - 1}
+                                     : warpTapRect(inputs.grid, region, inputs.width, inputs.height);
+    return {static_cast<int32_t>(tap_rect.x_min), static_cast<int32_t>(tap_rect.x_max),
+            static_cast<int32_t>(tap_rect.y_min), static_cast<int32_t>(tap_rect.y_max)};
 }
 
 ceyx::GpuRect exactWarpDemosaicFrame(const ExactWarpTapRegion& taps) {
@@ -691,7 +696,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         };
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect& tile,
                                                       halide_buffer_t* const* crops) {
-            const ExactWarpTapRegion t = exactWarpTapRegion(in, tile);
+            const ExactWarpTapRegion tap_region = exactWarpTapRegion(in, tile);
             return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                      /*origin_x=*/0, /*origin_y=*/0,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
@@ -699,7 +704,8 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                      normalizeCfaPhase(red_x),
                                      normalizeCfaPhase(red_y),
                                      width, height,
-                                     t.x_min, t.x_max, t.y_min, t.y_max,
+                                     tap_region.x_min, tap_region.x_max,
+                                     tap_region.y_min, tap_region.y_max,
                                      crops[0]);
         });
     }

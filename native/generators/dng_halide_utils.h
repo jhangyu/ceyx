@@ -749,6 +749,143 @@ inline void define_exact_warp(Halide::Func output, Halide::Var x, Halide::Var y,
     });
 }
 
+// Inclusive bounds of the region of the demosaiced frame the bicubic taps of
+// one dispatch read (dng_warp_halide.h exactWarpTapRegion; the whole frame for
+// an unsegmented dispatch).
+struct ExactWarpTapRegion {
+    Halide::Expr x_min, x_max, y_min, y_max;
+};
+
+// The ONE bilinear-demosaic frame + exact WarpRectilinear, shared by
+// dng_demosaic_warp (the warp is the kernel output) and the fused DNG render
+// kernels (the warp is read per output pixel by the colour body), so the
+// scaled and unscaled DNG routes cannot decode differently. Func names are
+// part of the emitted IR: keep them.
+struct ExactWarpDemosaicFrame {
+    Halide::Func demosaic{"demosaic"};
+    Halide::Func demosaic_local{"demosaic_local"};
+    Halide::Func rgb_clamped{"rgb_clamped"};
+    ExactWarpSharedTerms shared_terms;
+
+    // Defines output(x, y, c) = the exact warp of the demosaiced mosaic.
+    // `bindings` carries everything but `sample`, which this sets to the
+    // clamped frame. mosaic_width/height are the FULL mosaic extents: the host
+    // may bind a row/column crop of the mosaic (segmented dispatch), so the
+    // CFA edge wrap must not use the bound buffer's extent.
+    template <typename MosaicInput>
+    void define(Halide::Func output, Halide::Var x, Halide::Var y, Halide::Var c,
+                MosaicInput& mosaic, Halide::Expr red_x, Halide::Expr red_y,
+                Halide::Expr mosaic_width, Halide::Expr mosaic_height,
+                const ExactWarpTapRegion& tap_region, ExactWarpBindings bindings) {
+        using namespace Halide;
+        auto cfa_sample = [&](Expr sample_x, Expr sample_y) {
+            Expr mosaic_x = map_repeat_coord(sample_x, mosaic_width);
+            Expr mosaic_y = map_repeat_coord(sample_y, mosaic_height);
+            return mosaic(mosaic_x, mosaic_y);
+        };
+        demosaic(x, y, c) = build_demosaic_expr(x, y, c, cfa_sample, red_x, red_y);
+        // Local-origin view of the tap region: the materialized frame covers
+        // only [x_min, x_max] x [y_min, y_max] and its allocation min stays
+        // literal 0 (see the W6 H6 note in schedule_frame()). CFA parity still
+        // uses absolute coordinates.
+        demosaic_local(x, y, c) = demosaic(x + tap_region.x_min, y + tap_region.y_min, c);
+        // The demosaiced image clamped to the tap region (equal to the clamp
+        // to the whole frame, the SDK's edge_repeat read: see warpTapRect).
+        rgb_clamped(x, y, c) = cast<int32_t>(
+            demosaic_local(clamp(x, tap_region.x_min, tap_region.x_max) - tap_region.x_min,
+                           clamp(y, tap_region.y_min, tap_region.y_max) - tap_region.y_min,
+                           clamp(c, 0, 2)));
+        bindings.sample = [&](Expr sample_x, Expr sample_y, Expr sample_channel) {
+            return rgb_clamped(sample_x, sample_y, sample_channel);
+        };
+        define_exact_warp(output, x, y, c, bindings, shared_terms);
+    }
+
+    // The frame once per dispatch.
+    void schedule_frame(const Halide::Target& target) {
+        Halide::Var x("x"), y("y"), c("c");
+        if (target.has_gpu_feature()) {
+            // [W1 materialization] compute_root demosaic into a 3D device buffer so
+            // the bicubic warp samples a precomputed plane instead of running the
+            // 144 gather/px demosaic per tap.
+            // [W6 H6 fix] align_bounds(x/y, 8, 0) forces this materialized allocation's
+            // buffer min to literal 0 (no halo-derived min expression). The default
+            // TailStrategy otherwise emits a non-trivial min (max(min(src.ext,8),1)+-8
+            // form) that Vulkan/Adreno mishandles as a buffer-head device base offset,
+            // corrupting the first rows of the R plane.
+            Halide::Var frame_x_outer("dxo"), frame_y_outer("dyo"), frame_x_inner("dxi"),
+                frame_y_inner("dyi");
+            demosaic_local.compute_root()
+                    .bound(c, 0, 3)
+                    .reorder(c, x, y)
+                    .align_bounds(x, 8, 0)
+                    .align_bounds(y, 8, 0)
+                    .gpu_tile(x, y, frame_x_outer, frame_y_outer, frame_x_inner, frame_y_inner, 8, 8)
+                    .unroll(c);
+        } else {
+            demosaic.compute_root()
+                    .bound(c, 0, 3)
+                    .reorder(c, x, y)
+                    .split(y, Halide::Var("dyo"), Halide::Var("dyi"), 32)
+                    .parallel(Halide::Var("dyo"))
+                    .vectorize(x, 8);
+        }
+    }
+
+    // The per-pixel warp terms at `pixel_loop` of `consumer`: on GPU once per
+    // pixel for all three channels, in the thread's registers.
+    void schedule_pixel_terms(const Halide::Target& target, Halide::Func consumer,
+                              Halide::Var pixel_loop) {
+        Halide::Var c("c");
+        if (target.has_gpu_feature()) {
+            shared_terms.radius_squared.compute_at(consumer, pixel_loop);
+            shared_terms.tangential_sums.compute_at(consumer, pixel_loop);
+            shared_terms.clip_window.compute_at(consumer, pixel_loop);
+            // The packed first taps: fast path, then the real64 branch.
+            shared_terms.tap.compute_at(consumer, pixel_loop).unroll(c);
+            shared_terms.tap.update().unroll(c);
+        } else {
+            shared_terms.tap.compute_at(consumer, pixel_loop);
+        }
+    }
+
+    // Loop partitioning would search the exact-arithmetic expression for
+    // boundary conditions; it finds none worth splitting and does not finish
+    // in minutes. One kernel per SDK branch (GetSrcPixelPosition), chosen at
+    // run time.
+    static void schedule_warp_mode_kernels(Halide::Func output, Halide::Expr warp_mode) {
+        output.never_partition_all();
+        output.specialize(warp_mode == ceyx_exact_warp::kModeRadial);
+        output.specialize(warp_mode == ceyx_exact_warp::kModeTangential);
+    }
+};
+
+// ExactWarpBindings over the generator Inputs that carry the warp arguments
+// (argument words: ceyx_exact_warp in include/dng_warp_halide.h), `sample`
+// left to ExactWarpDemosaicFrame::define.
+template <typename ParamsInput, typename TermsInput, typename TileBoundsInput>
+inline ExactWarpBindings bind_exact_warp_inputs(ParamsInput& params, TermsInput& row_terms,
+                                                TermsInput& column_terms,
+                                                TileBoundsInput& tile_bounds,
+                                                Halide::Expr warp_mode, Halide::Expr origin_x,
+                                                Halide::Expr origin_y) {
+    using Halide::Expr;
+    ExactWarpBindings bindings;
+    bindings.param = [&params](Expr word) { return params(word); };
+    bindings.row = [&row_terms](int word, Expr row) { return row_terms(word, row); };
+    bindings.col = [&column_terms](int word, Expr column) { return column_terms(word, column); };
+    // The host already clamps the tile indices into the grid; the clamp here only
+    // gives Halide the bound of tile_bounds dims 1 and 2.
+    bindings.tile_bounds = [&tile_bounds](int kind, Expr tile_x, Expr tile_y) {
+        return tile_bounds(kind, clamp(tile_x, 0, tile_bounds.dim(1).extent() - 1),
+                           clamp(tile_y, 0, tile_bounds.dim(2).extent() - 1));
+    };
+    bindings.mode = warp_mode;
+    bindings.origin_x = origin_x;
+    bindings.origin_y = origin_y;
+    return bindings;
+}
+
 // The ONE box-filter downscale of the Stage-4 source, shared by every scaled
 // Stage-4 kernel on both families (non-split pre-average RGBA8 and yuv420,
 // split RGBA8 and yuv420), so the families cannot disagree on geometry.
