@@ -334,7 +334,15 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
     // in submission order on the one queue.
     halide_buffer_t *tile_buffer =
         chain.allocate(sdkTileExtent(width), sdkTileExtent(height), 1);
-    if (tile_buffer == nullptr) return false;
+    // The padded SDK tile of the point-pass image, copied out of the image so
+    // the kernel binds (tile + padding) rows of the tile's own width instead
+    // of the image row stride. The whole padded tile is one binding (the
+    // replay is serial over the tile), so a binding limit below
+    // (256 + 8)^2 * 2 bytes still refuses the largest SDK tiles, loudly.
+    halide_buffer_t *staging_buffer =
+        chain.allocate(std::min(width, sdkTileExtent(width) + 2 * kRectanglePadding),
+                       std::min(height, sdkTileExtent(height) + 2 * kRectanglePadding), 1);
+    if (tile_buffer == nullptr || staging_buffer == nullptr) return false;
     halide_buffer_t point_pass_view = *point_pass;
     halide_buffer_t result_view = *result;
     ceyx::GpuBindingLimits limits;
@@ -361,11 +369,33 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       // Every output sub-tile replays the whole SDK tile: it reads the tile
       // and its rectangle padding, edge-repeated.
       const ceyx::GpuRect sdk_tile{tile.x0, tile.y0, tile.x1, tile.y1};
+      const ceyx::GpuRect padded = ceyx::gpu_region_expand_cfa(sdk_tile, kRectanglePadding,
+                                                               kSourceRepeat, width, height);
+      halide_buffer_t staging_view = *staging_buffer;
+      halide_dimension_t staging_dims[2] = {staging_view.dim[0], staging_view.dim[1]};
+      staging_dims[0].min = static_cast<int32_t>(padded.x0);
+      staging_dims[0].extent = static_cast<int32_t>(padded.x1 - padded.x0);
+      staging_dims[1].min = static_cast<int32_t>(padded.y0);
+      staging_dims[1].extent = static_cast<int32_t>(padded.y1 - padded.y0);
+      staging_view.dim = staging_dims;
+      const int staging_rc = halide_buffer_copy(nullptr, &point_pass_view,
+                                                staging_view.device_interface, &staging_view);
+      if (staging_rc != 0) {
+        std::fprintf(stderr,
+                     "[OpcodeGpu] FixBadPixelsList padded tile copy failed rc=%d (x %lld..%lld, y "
+                     "%lld..%lld)\n",
+                     staging_rc, static_cast<long long>(padded.x0),
+                     static_cast<long long>(padded.x1), static_cast<long long>(padded.y0),
+                     static_cast<long long>(padded.y1));
+        return false;
+      }
+      staging_buffer->flags = staging_view.flags;
+      ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToDevice,
+                              static_cast<uint64_t>(padded.x1 - padded.x0) *
+                                  static_cast<uint64_t>(padded.y1 - padded.y0) * sizeof(uint16_t));
       request.segmented.push_back(
-          {&point_pass_view, ceyx::GpuBindingRole::kInput, [=](const ceyx::GpuRect &) {
-             return ceyx::gpu_region_expand_cfa(sdk_tile, kRectanglePadding, kSourceRepeat, width,
-                                                height);
-           }});
+          {&staging_view, ceyx::GpuBindingRole::kInput,
+           [=](const ceyx::GpuRect &) { return padded; }});
       request.fixed.push_back(item_buffer->raw_buffer());
       request.fixed.push_back(plan_buffer->raw_buffer());
       const uint64_t scratch_bytes = static_cast<uint64_t>(tile_w + 2 * kRectanglePadding) *
