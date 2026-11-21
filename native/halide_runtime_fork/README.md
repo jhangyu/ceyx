@@ -52,6 +52,12 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    by `dng_halide_release_device` and by an exit handler registered right
    after device selection, so it runs before this one. Explicit release
    (`ceyx_native_release_gpu` -> `halide_device_release`) is unchanged.
+   This ordering holds where atexit runs at `exit()`: an executable or an ELF
+   shared library. In the Windows DLL built with the static CRT (/MT), atexit
+   handlers registered inside the DLL run at its `DLL_PROCESS_DETACH`, after
+   the Vulkan driver DLL has already been detached (Intel igvk64.dll then fails
+   fast with 0xC0000409). The handlers are therefore a safety net, and the host
+   owns the release: it calls `ceyx_native_release_gpu` itself (raw_ffi_api.h).
 7. **No zero-fill of new device buffers** (`fb5da44c`, `vulkan.cpp` header note 8).
    Upstream records a `vkCmdFillBuffer` per allocation, also when it reuses a
    region. The fork leaves device memory uninitialized, as Metal and CPU do:

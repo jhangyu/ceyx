@@ -28,6 +28,7 @@
 
 #include "dng_opcodelist2_halide.h"
 
+#include "process_environment.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -129,7 +130,8 @@ bool stage2_opcodelist2_halide_enabled() {
 // pre-warm decision happens before any RouteConfig load on the cold path.
 bool ol2_prewarm_enabled() {
     static const bool enabled = []() {
-        const char *v = std::getenv("DNG_STAGE2_OL2_PREWARM");
+        const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_STAGE2_OL2_PREWARM");
+        const char *v = v_value ? v_value->c_str() : nullptr;
         return !(v && v[0] == '0');
     }();
     return enabled;
@@ -143,7 +145,8 @@ bool ol2_prewarm_enabled() {
 // load when timing is disabled.
 bool map_poly_timing_enabled() {
     static const bool enabled = []() {
-        const char *v = std::getenv("DNG_MAP_POLY_TIMING");
+        const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_MAP_POLY_TIMING");
+        const char *v = v_value ? v_value->c_str() : nullptr;
         return v && v[0] != '\0' && v[0] != '0';
     }();
     return enabled;

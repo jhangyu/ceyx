@@ -59,6 +59,7 @@
 // is mandatory here rather than the locking one.
 #include "dng_pipeline.h"
 
+#include "process_environment.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -291,7 +292,8 @@ int queue_cap() {
   // The env override is retained for diagnostics, with its upper bound raised
   // from a bare 8 to the allocation-sanity constant so it can still express
   // any value the slot pool can actually be configured to.
-  const char *env = std::getenv("DNG_METAL_QUEUE_CAP");
+  const std::optional<std::string> env_value = ceyx::process_environment_variable("DNG_METAL_QUEUE_CAP");
+  const char *env = env_value ? env_value->c_str() : nullptr;
   if (env && env[0]) {
     const long kEnvMax =
         static_cast<long>(PipelineConfig::kAbsoluteMaxDecodeSlots);
@@ -306,7 +308,8 @@ int queue_cap() {
 
 bool logging_enabled() {
   static const bool on = []() {
-    const char *env = std::getenv("DNG_METAL_QUEUE_LOG");
+    const std::optional<std::string> env_value = ceyx::process_environment_variable("DNG_METAL_QUEUE_LOG");
+    const char *env = env_value ? env_value->c_str() : nullptr;
     return env && env[0];
   }();
   return on;

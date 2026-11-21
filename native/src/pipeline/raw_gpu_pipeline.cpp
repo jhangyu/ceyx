@@ -1,5 +1,6 @@
 #include "raw_gpu_pipeline.h"
 
+#include "process_environment.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -570,7 +571,8 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // agreement claim would have no control to compare against. Same purpose
     // and same mechanism as the DNG route's DNG_FUSED_DEMOSAIC_WARP, which Y11
     // already drives.
-    const char* fused_env = std::getenv("DNG_RAW_FUSED_BAYER_RENDER");
+    const std::optional<std::string> fused_env_value = ceyx::process_environment_variable("DNG_RAW_FUSED_BAYER_RENDER");
+    const char *fused_env = fused_env_value ? fused_env_value->c_str() : nullptr;
     const bool fused_disabled_by_env = (fused_env && fused_env[0] == '0');
     const bool use_fused_bayer_render =
         (src_w == out_w && src_h == out_h) && !fused_disabled_by_env;
@@ -840,7 +842,8 @@ RawErrorCode runXTransBranch(const RawGpuInput& input,
     // archive exists for any format) or
     // DNG_RAW_FUSED_XTRANS_RENDER=0. Nothing else: no backend test, no format
     // test. Read once per decode, consulted nowhere else.
-    const char* fused_xtrans_env = std::getenv("DNG_RAW_FUSED_XTRANS_RENDER");
+    const std::optional<std::string> fused_xtrans_env_value = ceyx::process_environment_variable("DNG_RAW_FUSED_XTRANS_RENDER");
+    const char *fused_xtrans_env = fused_xtrans_env_value ? fused_xtrans_env_value->c_str() : nullptr;
     const bool fused_xtrans_disabled_by_env =
         (fused_xtrans_env && fused_xtrans_env[0] == '0');
     const bool use_fused_xtrans_render =
@@ -967,7 +970,8 @@ RawErrorCode runLinearRgbBranch(const RawGpuInput& input,
     // per decode, consulted nowhere else. It exists so the fused and two-stage
     // arms are comparable ON THE SAME INPUT in one process (gates N2 / Y14),
     // and as the runtime kill-switch short of a revert.
-    const char* fused_env = std::getenv("DNG_RAW_FUSED_LINEAR_RGB_RENDER");
+    const std::optional<std::string> fused_env_value = ceyx::process_environment_variable("DNG_RAW_FUSED_LINEAR_RGB_RENDER");
+    const char *fused_env = fused_env_value ? fused_env_value->c_str() : nullptr;
     const bool fused_disabled_by_env = (fused_env && fused_env[0] == '0');
     const bool use_fused_linear_rgb_render =
         (src_w == out_w && src_h == out_h) && !fused_disabled_by_env;
@@ -1472,7 +1476,8 @@ int raw_pipeline_gpu_available() {
     // is an untested error branch. Read once per decode, through the same
     // getenv discipline PipelineConfig already uses, and consulted nowhere
     // else.
-    const char* forced = std::getenv("DNG_RAW_FORCE_GPU_UNAVAILABLE");
+    const std::optional<std::string> forced_value = ceyx::process_environment_variable("DNG_RAW_FORCE_GPU_UNAVAILABLE");
+    const char *forced = forced_value ? forced_value->c_str() : nullptr;
     if (forced && forced[0] == '1') return 0;
     // One probe, not a second opinion: this is the same capability gate the DNG
     // route's requireGpuBackend already calls.

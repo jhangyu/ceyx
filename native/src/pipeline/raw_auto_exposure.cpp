@@ -2,6 +2,7 @@
 // No LibRaw/Halide/DNG SDK header included.
 #include "raw_auto_exposure.h"
 
+#include "process_environment.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -165,8 +166,9 @@ RawAutoExposureResult raw_auto_exposure_estimate(const uint16_t* samples,
             v = std::max(0.0f, v);
             h[c] = v;
         }
-        if (const char* trace = std::getenv("CEYX_AE_HISTOGRAM_TRACE")) {
-            if (trace[0] == '1') {
+        if (const std::optional<std::string> trace =
+                ceyx::process_environment_variable("CEYX_AE_HISTOGRAM_TRACE")) {
+            if ((*trace)[0] == '1') {
                 // Direct proof the histogram path ran, per §6.6 AC 6. Never
                 // inferred from a timing change.
                 std::fprintf(stderr,
@@ -255,8 +257,9 @@ RawAutoExposureResult raw_auto_exposure_estimate(const uint16_t* samples,
                 }
             }
         }
-        if (const char* trace = std::getenv("CEYX_AE_HISTOGRAM_TRACE")) {
-            if (trace[0] == '1') {
+        if (const std::optional<std::string> trace =
+                ceyx::process_environment_variable("CEYX_AE_HISTOGRAM_TRACE")) {
+            if ((*trace)[0] == '1') {
                 std::fprintf(stderr,
                              "[CEYX_AE_HISTOGRAM] arm=interleaved n0=%llu n1=%llu n2=%llu\n",
                              static_cast<unsigned long long>(class_count[0]),

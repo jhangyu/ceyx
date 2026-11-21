@@ -7,6 +7,7 @@
 
 #include "gpu_capability.h"
 
+#include "process_environment.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,7 +37,8 @@ State &state() {  // state_lock()
 }
 
 GpuMemoryModelOverride read_override_from_environment() {
-  const char *value = std::getenv("CEYX_GPU_MEMORY_MODEL");
+  const std::optional<std::string> value_value = ceyx::process_environment_variable("CEYX_GPU_MEMORY_MODEL");
+  const char *value = value_value ? value_value->c_str() : nullptr;
   if (value != nullptr && std::strcmp(value, "discrete") == 0) {
     return GpuMemoryModelOverride::kForcedDiscrete;
   }

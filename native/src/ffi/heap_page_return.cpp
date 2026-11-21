@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 
+#include "process_environment.h"
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -91,13 +93,9 @@ ColdHandoff handoff_cold_pages() {
 }
 
 bool cold_handoff_skipped_for_debug() {
-#if defined(_WIN32)
-  char v[2] = {};
-  return GetEnvironmentVariableA("CEYX_DEBUG_SKIP_COLD_HANDOFF", v, sizeof v) == 1 && v[0] == '1';
-#else
-  const char *v = std::getenv("CEYX_DEBUG_SKIP_COLD_HANDOFF");
-  return v != nullptr && v[0] == '1' && v[1] == '\0';
-#endif
+  const std::optional<std::string> value =
+      process_environment_variable("CEYX_DEBUG_SKIP_COLD_HANDOFF");
+  return value.has_value() && *value == "1";
 }
 
 }  // namespace ceyx

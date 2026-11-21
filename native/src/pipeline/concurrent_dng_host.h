@@ -1,5 +1,6 @@
 #pragma once
 
+#include "process_environment.h"
 #include <dng_host.h>
 #include <dng_area_task.h>
 #include <dng_exceptions.h>
@@ -288,7 +289,8 @@ private:
     // process instead of one per PerformAreaTask entry / per slice.
     static bool stage1TimingEnabled() {
         static const bool enabled = []() {
-            const char *v = std::getenv("DNG_STAGE1_TIMING");
+            const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_STAGE1_TIMING");
+            const char *v = v_value ? v_value->c_str() : nullptr;
             return v && v[0] && v[0] != '0';
         }();
         return enabled;

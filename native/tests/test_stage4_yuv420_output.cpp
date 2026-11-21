@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <new>
@@ -2381,6 +2382,8 @@ void run_y12() {
 }  // namespace
 
 int main(int argc, char **argv) {
+    // Halide #8497: release the GPU while the driver is alive, not in the DLL-unload destructor.
+    std::atexit(ceyx_native_release_gpu);
     /* Optional case filter: argv[1] = lowercase case id (e.g. "y13") runs only
      * that case; no argument runs the full suite. Lets device runs split per
      * case to fit a foreground time budget. */

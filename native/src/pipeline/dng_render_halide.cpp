@@ -1,5 +1,6 @@
 #include "dng_render_halide.h"
 
+#include "process_environment.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -115,7 +116,8 @@ using Halide::Runtime::Buffer;
 // exported via a header).
 bool pipelineVerbose() {
     static const bool cached = []() {
-        const char *v = std::getenv("DNG_PIPELINE_VERBOSE");
+        const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_PIPELINE_VERBOSE");
+        const char *v = v_value ? v_value->c_str() : nullptr;
         return v && v[0] != '0';
     }();
     return cached;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "process_environment.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -272,12 +273,14 @@ struct PipelineConfig {
 
 private:
   static bool envExplicitZero(const char *key) {
-    const char *v = std::getenv(key);
+    const std::optional<std::string> value = ceyx::process_environment_variable(key);
+    const char *v = value ? value->c_str() : nullptr;
     return v && v[0] == '0';
   }
 
   static uint32_t envPositiveU32(const char *key) {
-    const char *v = std::getenv(key);
+    const std::optional<std::string> value = ceyx::process_environment_variable(key);
+    const char *v = value ? value->c_str() : nullptr;
     if (!v || !v[0]) {
       return 0;
     }

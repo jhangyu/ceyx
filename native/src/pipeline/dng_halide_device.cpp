@@ -1,4 +1,5 @@
 #include "dng_halide_device.h"
+#include "process_environment.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -42,7 +43,8 @@ namespace {
 enum class GpuBackend { kMetal, kVulkan, kUnsupported };
 
 GpuBackend resolve_backend() {
-    const char* env = std::getenv("DNG_GPU_BACKEND");
+    const std::optional<std::string> env_value = ceyx::process_environment_variable("DNG_GPU_BACKEND");
+    const char *env = env_value ? env_value->c_str() : nullptr;
     if (env) {
         if (env[0] == 'm' || env[0] == 'M') return GpuBackend::kMetal;
         if (env[0] == 'v' || env[0] == 'V') return GpuBackend::kVulkan;
@@ -120,7 +122,9 @@ bool dng_halide_select_gpu_device() {
     // with atexit when it creates the context, which the selection above did.
     // Exit handlers run in reverse order of registration, so this handler,
     // registered after it, releases ceyx's device objects before the device is
-    // destroyed. Same registration on every backend.
+    // destroyed. Same registration on every backend. Both are safety nets: in
+    // a Windows /MT DLL they run at DLL unload, after the Vulkan driver is
+    // gone, so the host calls ceyx_native_release_gpu itself (raw_ffi_api.h).
     static std::once_flag exit_release_registered;
     std::call_once(exit_release_registered, [] { std::atexit(release_ceyx_device_objects); });
     return true;
@@ -147,7 +151,8 @@ int gpu_binding_limits(GpuBindingLimits *out) {
         return -1;
     }
     uint64_t limit = record.device_max_binding_bytes;
-    const char *env = std::getenv("CEYX_GPU_BINDING_LIMIT_BYTES");
+    const std::optional<std::string> env_value = ceyx::process_environment_variable("CEYX_GPU_BINDING_LIMIT_BYTES");
+    const char *env = env_value ? env_value->c_str() : nullptr;
     if (env != nullptr) {
         char *end = nullptr;
         const unsigned long long value = std::strtoull(env, &end, 10);

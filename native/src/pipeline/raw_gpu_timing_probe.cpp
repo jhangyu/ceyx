@@ -47,6 +47,7 @@
 
 #if defined(__APPLE__)
 
+#include "process_environment.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -96,7 +97,8 @@ std::atomic<int> g_gate{-1};
 bool timing_enabled() {
   int cached = g_gate.load(std::memory_order_relaxed);
   if (cached >= 0) return cached != 0;
-  const char *value = std::getenv("CEYX_GPU_TIMING");
+  const std::optional<std::string> value_value = ceyx::process_environment_variable("CEYX_GPU_TIMING");
+  const char *value = value_value ? value_value->c_str() : nullptr;
   const int decided =
       (value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0)
           ? 1

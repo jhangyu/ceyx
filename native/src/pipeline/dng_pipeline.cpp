@@ -1,5 +1,6 @@
 #include "dng_pipeline.h"
 
+#include "process_environment.h"
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -58,7 +59,8 @@ using Clock = std::chrono::high_resolution_clock;
 // (DiagnosticConfig category in dng_pipeline_config.h).
 bool pipelineVerbose() {
   static const bool cached = []() {
-    const char *v = std::getenv("DNG_PIPELINE_VERBOSE");
+    const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_PIPELINE_VERBOSE");
+    const char *v = v_value ? v_value->c_str() : nullptr;
     return v && v[0] != '0';
   }();
   return cached;
@@ -1071,7 +1073,8 @@ static std::shared_mutex &pipelineSingleFlightMutex() {
 
 void dngRaceDelay() {
   static const int delay_us = []() {
-    const char *v = std::getenv("DNG_RACE_DELAY_US");
+    const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_RACE_DELAY_US");
+    const char *v = v_value ? v_value->c_str() : nullptr;
     return v ? std::atoi(v) : 0;
   }();
   if (delay_us > 0) {
@@ -1179,7 +1182,8 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // name predates the Metal archive; it is documented in
   // halide_runtime_fork/README.md).
   {
-    const char *defeat = std::getenv("DNG_VK_SKIP_PREWARM_ON_HIT");
+    const std::optional<std::string> defeat_value = ceyx::process_environment_variable("DNG_VK_SKIP_PREWARM_ON_HIT");
+    const char *defeat = defeat_value ? defeat_value->c_str() : nullptr;
     const bool allowSkip = !(defeat && defeat[0] == '0' && defeat[1] == '\0');
     if (allowSkip) {
       const int cacheStatus = preparePersistentPipelineCache();

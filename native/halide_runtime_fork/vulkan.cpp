@@ -32,7 +32,8 @@
 //      dng_pipeline.cpp via weak references).
 //   7. halide_vulkan_cleanup (the at-exit destructor) is replaced by
 //      halide_vulkan_release_at_exit, registered with atexit at first context
-//      creation, so the exit release runs before the driver's own teardown.
+//      creation. It is a safety net only; the host still owns the release
+//      (see the note at halide_vulkan_release_at_exit).
 //   8. halide_vulkan_device_malloc does not zero-fill the region (upstream
 //      records and submits a vkCmdFillBuffer per allocation, also when it
 //      reuses a region). Device memory is uninitialized as on Metal: Halide
@@ -1619,13 +1620,23 @@ WEAK __attribute__((constructor)) void register_vulkan_allocation_pool() {
 // have destroyed its own statics: on the Mali driver (Android 16)
 // vkDestroyDevice then aborts with "pthread_mutex_lock called on a destroyed
 // mutex" (Halide issue 8497, closed upstream as a driver problem with no
-// runtime change). Exit handlers run in reverse order of registration, and
-// this one is registered in halide_vulkan_acquire_context right after the
-// context (and with it the driver) is created, so it runs before the driver's
-// teardown. Any exit handler registered earlier (for example a host's
-// atexit(ceyx_native_release_gpu)) then finds no context and makes no driver
-// call. Explicit release is unchanged: ceyx_native_release_gpu ->
-// halide_device_release -> halide_vulkan_device_release.
+// runtime change). This handler is registered in halide_vulkan_acquire_context
+// right after the context (and with it the driver) is created.
+//
+// WHEN IT RUNS depends on where the runtime is linked:
+//   - Linked into an executable, or into an ELF shared library: atexit
+//     handlers run at exit(), in reverse order of registration, so this one
+//     runs before the driver's teardown.
+//   - Linked into a Windows DLL with the static CRT (/MT, the shipped
+//     dng_decoder_native): atexit goes into the DLL's own CRT table, which
+//     runs at the DLL's DLL_PROCESS_DETACH. The Vulkan driver DLL (Intel
+//     igvk64.dll), loaded later, is already detached by then, and
+//     vkDestroyDevice fails fast (0xC0000409).
+// So this handler is not the release a host can rely on. The host contract
+// is the explicit release (raw_ffi_api.h ceyx_native_release_gpu ->
+// halide_device_release -> halide_vulkan_device_release), called from the
+// host itself, for example with atexit in the executable; this handler then
+// finds no context and makes no driver call.
 WEAK void halide_vulkan_release_at_exit() {
     if (halide_vulkan_is_initialized()) {
         halide_vulkan_device_release(nullptr);

@@ -84,6 +84,7 @@
 
 #if defined(__APPLE__)
 
+#include "process_environment.h"
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -141,7 +142,8 @@ inline std::atomic<int> &metal_api_gate_max_occupancy() {
 
 inline bool metal_api_gate_enabled() {
     static const bool on = []() {
-        const char *e = std::getenv("CEYX_METAL_API_GATE");
+        const std::optional<std::string> e_value = ceyx::process_environment_variable("CEYX_METAL_API_GATE");
+        const char *e = e_value ? e_value->c_str() : nullptr;
         return !(e != nullptr && std::strcmp(e, "0") == 0);
     }();
     return on;

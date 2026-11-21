@@ -7,6 +7,7 @@
 
 #include "raw_timing_log.h"
 
+#include "process_environment.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +29,8 @@ std::atomic<int> g_gate{-1};
 bool gate_enabled() {
   const int cached = g_gate.load(std::memory_order_relaxed);
   if (cached >= 0) return cached != 0;
-  const char *value = std::getenv("CEYX_RAW_TIMING_LOG");
+  const std::optional<std::string> value_value = ceyx::process_environment_variable("CEYX_RAW_TIMING_LOG");
+  const char *value = value_value ? value_value->c_str() : nullptr;
   // Historically this gate accepted exactly "1" and nothing else. Keeping that
   // strictness (rather than the GPU probe's "any non-empty non-zero") means an
   // existing CEYX_RAW_TIMING_LOG=1 invocation behaves identically, and a typo
