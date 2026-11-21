@@ -691,6 +691,12 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     if not ndk_path.exists():
         print(f"[ERROR] NDK path does not exist: {ndk_path}", file=sys.stderr)
         return 1
+    import pinned_ndk
+    try:
+        pinned_ndk.resolve(str(ndk_path))
+    except RuntimeError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        return 1
     toolchain_file = ndk_path / "build" / "cmake" / "android.toolchain.cmake"
     if not toolchain_file.exists():
         print(f"[ERROR] NDK toolchain not found: {toolchain_file}", file=sys.stderr)

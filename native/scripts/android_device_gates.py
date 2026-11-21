@@ -342,10 +342,7 @@ def stage(device, args):
 
 
 def resolve_ndk(requested):
-    if requested:
-        return requested
-    found = run_decode_matrix._select_ndk_candidate(run_decode_matrix._candidate_ndk_roots())
-    return str(found) if found else ""
+    return str(run_decode_matrix.resolve_ndk_root(requested))
 
 
 def announce_setup(text):
@@ -369,9 +366,6 @@ def main(argv=None, announce=announce_setup):
 
     args.android_ndk = resolve_ndk(args.android_ndk)
     if args.build:
-        if not args.android_ndk:
-            print("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
-            return 1
         return build(args)
 
     try:
@@ -391,9 +385,6 @@ def main(argv=None, announce=announce_setup):
         Device(args.adb, serial, args.build_dir).shell(f"rm -rf {REMOTE_ROOT}")
         print(f"CLEAN device={serial} removed {REMOTE_ROOT}")
         return 0
-    if not args.android_ndk:
-        announce("GATE android-device FAIL: no Android NDK (--android-ndk / ANDROID_NDK_HOME)")
-        return 1
     current, detail = build_is_current(args.build_dir)
     if not current:
         announce(f"GATE android-device FAIL: {detail}; build it with: {BUILD_COMMAND}")

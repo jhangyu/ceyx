@@ -178,3 +178,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: ubuntu:22.04 amd64 container: full `cmake --build` RC=0 with zero undefined references; `run_tests.py --group host` passes; GPU groups stop at `[RawPipeline] GPU capability gate FAILED: backend=vulkan`. Evidence: `docs/logs/2026-11-21/linux-zlib-link/ACCEPT-LINUX-GATE.md` (gitignored, working tree only).
 - **對應測試名**: host group (CPU); no Linux GPU case runs.
 - **裁決出處**: user ruling 2026-11-21 (SOP refresh, Phase 17 closes on build pass; Linux GPU decode not verified for lack of hardware).
+
+## Rulings 2026-11-22 (version principle)
+
+- **行為**: Shipped artifacts support the oldest possible runtimes (widest support range). The development environment uses the newest versions. The minimum runtime of every shipped binary (Linux glibc, macOS deployment target, Android minSdk, Windows subsystem version) does not rise because of a toolchain or dependency upgrade. Compilers, SDKs, CI runners, CI actions, build tools and libraries are kept at the newest release verified from their registry, except where the newest release would raise a shipped minimum runtime.
+- **適用平台**: macOS, Android, Windows, Linux (all shipped artifacts and all build environments).
+- **驗證方式**: `native/deps/min_runtime_expected.toml` holds the declared floors. Each build leg runs `ci.py min-runtime --platform <platform>`, which calls `assert_min_runtime_matches_declared.py`. That script exits 1 when the measured floor differs from the declared one (`measured != declared`, any direction), so a rise fails the build and a floor change needs an edit of the toml in the same push. Version pins are checked against their registry by hand when they are changed (no mechanical check).
+- **對應測試名**: assert_min_runtime_matches_declared (CI build integrity check, not a suite test).
+- **裁決出處**: user ruling 2026-11-22 ("版本原則應該是，編譯出來給使用者用的版本支援度能夠越舊越好（支援範圍越廣越好），但開發環境則應該是越新越好，請計入invariants").

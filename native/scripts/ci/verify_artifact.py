@@ -316,7 +316,7 @@ def import_closure(
         except AssertionFailed:
             report.error(
                 f"llvm-readelf not found at {ndk_home}/toolchains/llvm/prebuilt/*/bin "
-                "— NDK layout may have changed (r27c expected)."
+                "— NDK layout may have changed (r30 expected)."
             )
             return 1
         matches = sorted(
@@ -730,7 +730,7 @@ def assert_exports(
         except AssertionFailed:
             report.error(
                 f"llvm-nm not found at {ndk_home}/toolchains/llvm/prebuilt/*/bin "
-                "— NDK layout may have changed (r27c expected)."
+                "— NDK layout may have changed (r30 expected)."
             )
             return 1
         result = run.run_to_file([llvm_nm, "-D", so], "android_so_dynsyms.txt")

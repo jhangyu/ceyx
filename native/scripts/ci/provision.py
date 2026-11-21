@@ -22,7 +22,6 @@ docstring; these six subcommands are implemented here):
     verify-interpreter    linux_build.yml:185-198 (the hostedtoolcache-glibc
                       mismatch check; container-specific, but the check
                       itself has no platform branch of its own)
-    ensure-cmake      linux_build.yml:312-317
 
 Extended by WI-29 (push 8b, the dist-workflow python-ization): the "Install
 Ninja" and "Install build prerequisites (apt)" step bodies are shared with
@@ -56,7 +55,6 @@ from __future__ import annotations
 import json
 import os
 import platform
-import re
 import sys
 from pathlib import Path
 
@@ -78,7 +76,7 @@ def vcpkg_baseline(vcpkg_json_path: str, github_env_path: str) -> int:
 def _vcpkg_env():
     """vcpkg publishes no prebuilt cmake/ninja for aarch64 Linux and refuses to
     bootstrap/install there unless told to use the system ones (the workflow's
-    apt + ensure-cmake steps provide them). Derived from the HOST arch, so the
+    apt steps provide them). Derived from the HOST arch, so the
     x86_64 and macOS legs keep env=None (unchanged)."""
     if sys.platform == "linux" and platform.machine().lower() in ("aarch64", "arm64"):
         return {**os.environ, "VCPKG_FORCE_SYSTEM_BINARIES": "1"}
@@ -298,50 +296,16 @@ def verify_interpreter(forbid_hostedtoolcache: bool) -> int:
     ):
         report.error(
             f"python3 resolved to {resolved_path}, a hostedtoolcache binary. Those are linked "
-            "against the ubuntu-24.04 host's glibc 2.38 and cannot run in this glibc 2.35 "
+            "against the ubuntu-26.04 host's glibc 2.43 and cannot run in this glibc 2.35 "
             "container (CI run 34703203982)."
         )
         return 1
 
     version_info = sys.version_info[:2]
-    if version_info < (3, 11):
-        report.error(f"interpreter too old: {sys.version.split()[0]} (need >= 3.11)")
+    if version_info < (3, 12):
+        report.error(f"interpreter too old: {sys.version.split()[0]} (need >= 3.12)")
         return 1
     report.plain(f"interpreter alive: {sys.version.split()[0]} | tomllib+json OK")
-    return 0
-
-
-def ensure_cmake(min_version: str) -> int:
-    """Replaces linux_build.yml:312-317: installs a pinned-minimum CMake
-    via pip (the container ships 3.22, Halide 21 needs >= 3.28), then
-    re-parses `cmake --version`'s own output to prove the PATH resolution
-    -- not just the pip install -- actually landed a new-enough binary."""
-    pip_result = run.run([sys.executable, "-m", "pip", "install",
-                           "--disable-pip-version-check", f"cmake>={min_version}"])
-    if pip_result.stdout:
-        report.plain(pip_result.stdout.rstrip("\n"))
-    if pip_result.returncode != 0:
-        report.error(f"pip install cmake>={min_version} failed (rc={pip_result.returncode}).")
-        return pip_result.returncode
-
-    version_result = run.run(["cmake", "--version"])
-    if version_result.stdout:
-        report.plain(version_result.stdout.rstrip("\n"))
-    if version_result.returncode != 0:
-        report.error(f"cmake --version failed (rc={version_result.returncode}).")
-        return version_result.returncode
-
-    match = re.search(r"(\d+)\.(\d+)", version_result.stdout.split()[2]) if len(
-        version_result.stdout.split()
-    ) > 2 else None
-    if not match:
-        report.error(f"could not parse a version out of cmake --version's output: {version_result.stdout!r}")
-        return 1
-    found = (int(match.group(1)), int(match.group(2)))
-    wanted = tuple(int(x) for x in min_version.split(".")[:2])
-    if found < wanted:
-        report.error(f"cmake on PATH is older than {min_version}; Halide 21 will not configure.")
-        return 1
     return 0
 
 

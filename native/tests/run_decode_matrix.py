@@ -576,57 +576,11 @@ def _libcxx_path(ndk_path: Path, abi: str) -> Optional[Path]:
     return matches[0] if matches else None
 
 
-def _candidate_ndk_roots() -> list[Path]:
-    """Scan known Android SDK locations for installed NDK versions.
-
-    Used only as a last-resort fallback when neither --android-ndk nor
-    ANDROID_NDK_HOME name an NDK root. A candidate is valid when it contains
-    build/cmake/android.toolchain.cmake (same check as the CLI-supplied path
-    below).
-    """
-    sdk_roots: list[Path] = []
-    for env_var in ("ANDROID_SDK_ROOT", "ANDROID_HOME"):
-        val = os.environ.get(env_var)
-        if val:
-            sdk_roots.append(Path(val).expanduser())
-    sdk_roots.append(Path.home() / "Library" / "Android" / "sdk")
-    sdk_roots.append(Path("/opt/homebrew/share/android-commandlinetools"))
-
-    candidates: list[Path] = []
-    seen: set[Path] = set()
-    for sdk_root in sdk_roots:
-        ndk_dir = sdk_root / "ndk"
-        if not ndk_dir.is_dir():
-            continue
-        for entry in sorted(ndk_dir.iterdir()):
-            if not entry.is_dir():
-                continue
-            resolved = entry.resolve()
-            if resolved in seen:
-                continue
-            toolchain = entry / "build" / "cmake" / "android.toolchain.cmake"
-            if toolchain.exists():
-                candidates.append(entry)
-                seen.add(resolved)
-    return candidates
-
-
-def _select_ndk_candidate(candidates: list[Path]) -> Optional[Path]:
-    """Prefer the r27 series (matches the toolchain the shipped .so was built
-    with); otherwise fall back to the highest version found."""
-    if not candidates:
-        return None
-
-    def sort_key(path: Path) -> tuple:
-        name = path.name
-        is_r27 = name.startswith("27.")
-        try:
-            version_tuple = tuple(int(part) for part in name.split("."))
-        except ValueError:
-            version_tuple = (0,)
-        return (is_r27, version_tuple)
-
-    return sorted(candidates, key=sort_key, reverse=True)[0]
+def resolve_ndk_root(explicit: Optional[str]) -> Path:
+    """The NDK root, pinned to targets.py's android ndk_version (native/scripts/pinned_ndk.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import pinned_ndk
+    return pinned_ndk.resolve(explicit)
 
 
 def _adb_stage_binaries(
@@ -3038,31 +2992,14 @@ def main() -> int:
                 seen_libs.add(resolved)
 
         # test_decode_android links libc++_shared.so; it must always be
-        # staged, flag or no flag. Resolve an NDK root: explicit
-        # --android-ndk / ANDROID_NDK_HOME first (validated strictly, no
-        # fallback if the caller named one), else auto-detect by scanning
-        # known Android SDK ndk/ directories.
-        if args.android_ndk:
-            ndk_path = Path(args.android_ndk).expanduser().resolve()
-            toolchain = ndk_path / "build" / "cmake" / "android.toolchain.cmake"
-            if not toolchain.exists():
-                ap.error(
-                    f"Invalid --android-ndk root (missing {toolchain}); pass "
-                    "a valid NDK root, e.g. "
-                    "/opt/homebrew/share/android-commandlinetools/ndk/27.0.12077973"
-                )
-        else:
-            auto_candidates = _candidate_ndk_roots()
-            ndk_path = _select_ndk_candidate(auto_candidates)
-            if ndk_path is None:
-                ap.error(
-                    "Cannot stage libc++_shared.so: no --android-ndk given, "
-                    "ANDROID_NDK_HOME is unset, and no NDK with "
-                    "build/cmake/android.toolchain.cmake was found under a "
-                    "known Android SDK ndk/ directory. Pass "
-                    "--android-ndk /path/to/ndk."
-                )
-            print(f"[INFO] Auto-detected Android NDK: {ndk_path}")
+        # staged, flag or no flag. The NDK root is pinned to the targets.py
+        # android ndk_version: an explicit --android-ndk / ANDROID_NDK_HOME of
+        # another version, or no installed NDK of that version, is an error.
+        try:
+            ndk_path = resolve_ndk_root(args.android_ndk)
+        except RuntimeError as error:
+            ap.error(str(error))
+        print(f"[INFO] Android NDK: {ndk_path}")
 
         libcxx = _libcxx_path(ndk_path, args.android_abi)
         if not libcxx or not libcxx.exists():

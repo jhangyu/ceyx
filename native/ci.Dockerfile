@@ -9,7 +9,7 @@
 # Two command strings that "agree by construction in the author's head"
 # is the defect that requirement exists to remove.
 #
-# WHY A DIGEST AND NEVER A TAG: `python:3.11` is a MUTABLE POINTER. The
+# WHY A DIGEST AND NEVER A TAG: `python:3.15` is a MUTABLE POINTER. The
 # Docker Hub tag is re-pushed on every patch/base-OS refresh, so a gate
 # pinned to the tag silently changes what it tests between two runs that
 # report the same string. `python@sha256:...` is content-addressed and
@@ -17,12 +17,12 @@
 # the bottom of this file and commit the diff -- deliberately a reviewed
 # edit, not an automatic resolution.
 #
-# WHY THIS IMAGE AND NOT `-slim`: probed, not assumed. `python:3.11-slim`
+# WHY THIS IMAGE AND NOT `-slim`: probed, not assumed. `python:3.15-slim`
 # has NO `git` binary, and a guard shells out to git (`git ls-files` in
 # check_cmake_sources_tracked.py), so on -slim
 # it would fail for a reason that has nothing to do with the property they
 # guard -- a false red, which is as corrosive as a false green. The full
-# `python:3.11` image ships git 2.47.3. Using it as-is also means the gate
+# `python:3.15` image ships git 2.47.3. Using it as-is also means the gate
 # needs NO `docker build` at all, which is what lets the run command carry a
 # REAL, shareable digest; see "WHY THERE IS NO BUILD STEP" below.
 #
@@ -56,7 +56,7 @@
 # builds on every run. `docker build -f native/ci.Dockerfile .` still works
 # and still yields the same environment, for a human who wants a shell in
 # it.
-FROM python@sha256:8ce0c4b7bad2a0939d3fe311e30f1f12b491b0ba335fe1f2daa1b99894588503
+FROM python@sha256:46837ed3105db0029b6d656816185c6258e3b39690532fb782428e0a5fd76182
 
 # The bind mount is read-only, so Python must not try to write .pyc files
 # next to the sources it imports. Set here as well as in the run command so
@@ -69,7 +69,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 WORKDIR /w
 
 # RE-PIN PROCEDURE (reviewed edit, never automated):
-#   1. docker pull --platform linux/amd64 python:3.11
+#   1. docker pull --platform linux/amd64 python:3.15
 #   2. read the `Digest: sha256:...` line it prints
 #   3. replace the digest in the FROM line above with it
 #   4. re-run the probe and confirm BOTH still hold, because the whole gate
