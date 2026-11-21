@@ -157,6 +157,11 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_warp_fisheye_generator PRIVATE ${GEN_DIR})
     target_link_libraries(dng_warp_fisheye_generator PRIVATE Halide::Generator)
 
+    # Stage 2 linearize (linearization table, black, white, clamp, active-area crop).
+    add_executable(dng_linearize_generator ${GEN_DIR}/DngLinearizeGenerator.cpp)
+    target_include_directories(dng_linearize_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_linearize_generator PRIVATE Halide::Generator)
+
     add_executable(dng_opcode_polynomial3_generator
         ${GEN_DIR}/DngOpcodePolynomial3Generator.cpp)
     target_include_directories(dng_opcode_polynomial3_generator PRIVATE ${GEN_DIR})
