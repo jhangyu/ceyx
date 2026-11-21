@@ -1,8 +1,8 @@
 // The GPU opcode module: DNG SDK opcode lists applied to an image that lives
 // on the device, byte-identical to the SDK's CPU Apply (design:
-// docs/logs/2026-10-25/OL3_GPU_DESIGN.md). One module for every opcode list:
-// OpcodeList3 now; OpcodeList2 and OpcodeList1 reuse the same runner and the
-// same family kernels later.
+// docs/logs/2026-10-25/OL3_GPU_DESIGN.md). One module for every opcode list, run through
+// dng_opcode_gpu_apply_list: OpcodeList3 from dng_pipeline.cpp, any list from
+// the harness dng_opcode_gpu_run_list_on_image.
 //
 // There is no host fallback: an opcode the GPU cannot apply is a decode error.
 // The chain's buffers are device-only (host == nullptr), so no step can copy
