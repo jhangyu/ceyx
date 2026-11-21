@@ -829,8 +829,11 @@ def context(args, **overrides) -> GroupContext:
     if artifact_dir.exists():
         shutil.rmtree(artifact_dir)
     artifact_dir.mkdir(parents=True)
+    # Children write to log files; without UTF-8 a cp950/cp1252 Windows locale aborts them on non-ASCII output.
+    sys.path.insert(0, str(SCRIPTS))
+    import prepush
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
-                        env=dict(os.environ), python=args.python, adb_serial=args.adb_serial,
+                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES}, python=args.python, adb_serial=args.adb_serial,
                         dist_equivalence_args=args.dist_equivalence_args, **overrides)
 
 
