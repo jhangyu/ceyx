@@ -4,7 +4,7 @@
 // =============================================================================
 // R3-3 (2026-07-05): VkPipelineCache cross-launch persistence.
 //
-// NEW FILE — NOT part of upstream Halide v21.0.0. This header contains ALL of
+// NEW FILE — NOT part of upstream Halide v22.1.0. This header contains ALL of
 // the pipeline-cache persistence logic added by the runtime fork, so that the
 // patched copies of upstream files (vulkan.cpp / vulkan_resources.h in this
 // directory) carry a minimal diff vs third-party sources in ./upstream/.

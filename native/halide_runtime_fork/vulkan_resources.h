@@ -2,8 +2,8 @@
 #define HALIDE_RUNTIME_VULKAN_RESOURCES_H
 
 // =============================================================================
-// [CEYX-FORK] Forked copy of Halide v21.0.0 src/runtime/vulkan_resources.h
-// Upstream: https://github.com/halide/Halide/blob/v21.0.0/src/runtime/vulkan_resources.h
+// [CEYX-FORK] Forked copy of Halide v22.1.0 src/runtime/vulkan_resources.h
+// Upstream: https://github.com/halide/Halide/blob/v22.1.0/src/runtime/vulkan_resources.h
 // Pristine copy: ./upstream/vulkan_resources.h (diff against it for the delta).
 // Changes (all tagged [CEYX-FORK]):
 //   1. Include dng_vk_pipeline_cache_persist.h (persistence logic lives there).
@@ -26,14 +26,19 @@
 //   7. vk_record_host_read_barrier: a SHADER_WRITE or TRANSFER_WRITE ->
 //      HOST_READ memory barrier recorded at the end of every dispatch and
 //      every device copy (vulkan.cpp header note 10).
-//   8. vk_update_descriptor_set binds each storage buffer at the byte span its
-//      halide_buffer_t dims address (from the crop head offset to one past the
-//      highest addressed byte), not to the end of the region. A crop of a
-//      large buffer thus binds only the crop, which keeps a segmented dispatch
-//      inside the device's per-binding limit (maxStorageBufferRange; Adreno
-//      drops writes past 2^27 bytes of a larger binding). The limit itself is
-//      checked by ceyx host code before the dispatch (gpu_binding_limits in
+//   8. vk_storage_binding_of: each storage buffer is bound at the byte span its
+//      halide_buffer_t dims address (from the crop offset to one past the
+//      highest addressed byte), not the whole region. A crop of a large buffer
+//      thus binds only the crop, which keeps a segmented dispatch inside the
+//      device's per-binding limit (maxStorageBufferRange; Adreno drops writes
+//      past 2^27 bytes of a larger binding). The limit itself is checked by
+//      ceyx host code before the dispatch (gpu_binding_limits in
 //      native/include/gpu_capability.h), the same check on every backend.
+//      Upstream v22 (Halide #8954) binds the whole owner buffer and passes
+//      each crop as an element index offset in the scalar uniform buffer; the
+//      fork keeps that kernel interface but binds from the crop offset rounded
+//      down to minStorageBufferOffsetAlignment and passes only the remainder
+//      as the index offset (0 for the planner's aligned crops).
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -51,7 +56,7 @@ namespace Runtime {
 namespace Internal {
 namespace Vulkan {
 
-// Defines the specialization constants used for dynamically overiding the dispatch size
+// Defines the specialization constants used for dynamically overriding the dispatch size
 struct VulkanWorkgroupSizeBinding {
     uint32_t constant_id[3] = {0};  // zero if unused
 };
@@ -319,12 +324,10 @@ bool vk_needs_scalar_uniform_buffer(void *user_context,
                                     size_t arg_sizes[],
                                     void *args[],
                                     int8_t arg_is_buffer[]) {
-    int i = 0;
-    while (arg_sizes[i] > 0) {
-        if (!arg_is_buffer[i]) {
-            return true;
-        }
-        i++;
+
+    // if any args exist, we need at least 1x uniform buffer
+    if (arg_sizes[0] > 0) {
+        return true;
     }
     return false;
 }
@@ -559,6 +562,56 @@ int vk_create_descriptor_set(void *user_context,
     return halide_error_code_success;
 }
 
+// [CEYX-FORK] note 8. Where a storage buffer argument is bound. The kernel
+// reads element (index + index_offset) of the binding, where index 0 is the
+// element at the buffer's mins; index_offset is the per-buffer value the
+// scalar uniform buffer carries after the scalar arguments.
+struct VulkanStorageBinding {
+    VkDeviceSize offset = 0;   // byte offset of the binding in the owner's VkBuffer
+    VkDeviceSize size = 0;     // bytes bound: index_offset elements plus the addressed span
+    int32_t index_offset = 0;  // elements from the binding start to the buffer's first element
+};
+
+int vk_storage_binding_of(void *user_context, VulkanMemoryAllocator *allocator, size_t arg_index,
+                          const halide_buffer_t *halide_buffer, VulkanStorageBinding *binding) {
+    const MemoryRegion *device_region = reinterpret_cast<const MemoryRegion *>(halide_buffer->device);
+    if (device_region == nullptr) {
+        error(user_context) << "Vulkan: storage buffer argument " << (uint32_t)arg_index << " has no device region (expected a device allocation)\n";
+        return halide_error_code_internal_error;
+    }
+    // The crop's byte offset in the owner: indexing.offset counts elements of
+    // the buffer's type (vk_device_crop_from_offset).
+    const int64_t element_bytes = (int64_t)halide_buffer->type.bytes();
+    const int64_t crop_bytes = (int64_t)device_region->indexing.offset * element_bytes;
+    // The kernel addresses end_offset() elements from the buffer's mins.
+    const int64_t addressed_bytes = (int64_t)halide_buffer->end_offset() * element_bytes;
+    const int64_t region_bytes = (int64_t)device_region->allocation.size - crop_bytes;
+    if (crop_bytes < 0 || addressed_bytes <= 0 || addressed_bytes > region_bytes) {
+        error(user_context) << "Vulkan: storage buffer argument " << (uint32_t)arg_index << " addresses "
+                            << addressed_bytes << " bytes from crop offset " << crop_bytes
+                            << ", expected 1.." << region_bytes << " bytes (the device region it is bound to)\n";
+        return halide_error_code_internal_error;
+    }
+    // A descriptor offset must be a multiple of minStorageBufferOffsetAlignment.
+    // The segmented-dispatch planner already aligns its crops (gpu_segmented_dispatch.cpp);
+    // any other crop binds from the aligned byte below it and the kernel skips
+    // the remainder through index_offset.
+    const VkDeviceSize device_alignment = allocator->current_physical_device_limits().minStorageBufferOffsetAlignment;
+    const int64_t alignment = device_alignment > 0 ? (int64_t)device_alignment : 1;
+    const int64_t bind_offset = (crop_bytes / alignment) * alignment;
+    const int64_t remainder_bytes = crop_bytes - bind_offset;
+    if ((remainder_bytes % element_bytes) != 0) {
+        error(user_context) << "Vulkan: storage buffer argument " << (uint32_t)arg_index << " crop offset " << crop_bytes
+                            << " is " << remainder_bytes << " bytes past the binding alignment " << alignment
+                            << ", expected a multiple of the element size " << element_bytes << "\n";
+        return halide_error_code_internal_error;
+    }
+    binding->offset = (VkDeviceSize)bind_offset;
+    binding->size = (VkDeviceSize)(remainder_bytes + addressed_bytes);
+    binding->index_offset = (int32_t)(remainder_bytes / element_bytes);
+    return halide_error_code_success;
+}
+
 int vk_update_descriptor_set(void *user_context,
                              VulkanMemoryAllocator *allocator,
                              VkBuffer *scalar_args_buffer,
@@ -629,7 +682,8 @@ int vk_update_descriptor_set(void *user_context,
         if (arg_is_buffer[i]) {
 
             // get the allocated region for the buffer
-            MemoryRegion *device_region = reinterpret_cast<MemoryRegion *>(((halide_buffer_t *)args[i])->device);
+            halide_buffer_t *halide_buffer = (halide_buffer_t *)args[i];
+            MemoryRegion *device_region = reinterpret_cast<MemoryRegion *>(halide_buffer->device);
             MemoryRegion *owner = allocator->owner_of(user_context, device_region);
 
             // retrieve the buffer from the region
@@ -639,20 +693,14 @@ int vk_update_descriptor_set(void *user_context,
                 return halide_error_code_internal_error;
             }
 
-            VkDeviceSize range_offset = device_region->range.head_offset;
-            // [CEYX-FORK] note 8: bind the addressed span, not to the region end.
-            // The kernel indexes from the binding start (the element at the
-            // buffer's mins), so the span is end_offset() elements.
-            const halide_buffer_t *halide_buffer = (const halide_buffer_t *)args[i];
-            const int64_t addressed_bytes = (int64_t)halide_buffer->end_offset() * (int64_t)halide_buffer->type.bytes();
-            const int64_t region_bytes = (int64_t)device_region->size - (int64_t)device_region->range.head_offset - (int64_t)device_region->range.tail_offset;
-            if (addressed_bytes <= 0 || addressed_bytes > region_bytes) {
-                error(user_context) << "Vulkan: storage buffer argument " << (uint32_t)i << " addresses "
-                                    << addressed_bytes << " bytes from crop offset " << (uint64_t)range_offset
-                                    << ", expected 1.." << region_bytes << " bytes (the device region it is bound to)\n";
-                return halide_error_code_internal_error;
+            // [CEYX-FORK] note 8: bind the addressed span, not the whole region.
+            VulkanStorageBinding storage_binding;
+            int binding_error = vk_storage_binding_of(user_context, allocator, i, halide_buffer, &storage_binding);
+            if (binding_error != halide_error_code_success) {
+                return binding_error;
             }
-            VkDeviceSize range_size = (VkDeviceSize)addressed_bytes;
+            VkDeviceSize range_offset = storage_binding.offset;
+            VkDeviceSize range_size = storage_binding.size;
             VkDescriptorBufferInfo device_buffer_info = {
                 *device_buffer,  // the buffer
                 range_offset,    // range offset
@@ -696,14 +744,36 @@ size_t vk_estimate_scalar_uniform_buffer_size(void *user_context,
                                               size_t arg_sizes[],
                                               void *args[],
                                               int8_t arg_is_buffer[]) {
-    int i = 0;
-    int scalar_uniform_buffer_size = 0;
-    while (arg_sizes[i] > 0) {
+    size_t scalar_arg_sizes = 0;
+    uint32_t buffer_count = 0;
+
+    // Add up all arg sizes for scalar params
+    for (size_t i = 0; arg_sizes[i] > 0; i++) {
         if (!arg_is_buffer[i]) {
-            scalar_uniform_buffer_size += arg_sizes[i];
+            size_t arg_size = arg_sizes[i];
+            scalar_arg_sizes = aligned_offset(scalar_arg_sizes, arg_size);
+            scalar_arg_sizes += arg_size;
+        } else {
+            buffer_count++;
         }
-        i++;
     }
+
+    // Add space for index offsets for storage buffers (to support arbitrary crops)
+    size_t buffer_offset_arg_sizes = buffer_count * sizeof(int32_t);
+
+    size_t end_of_scalar_args = aligned_offset(scalar_arg_sizes, sizeof(int32_t));
+    size_t scalar_uniform_buffer_size = end_of_scalar_args + buffer_offset_arg_sizes;
+
+#ifdef DEBUG_RUNTIME
+    debug(user_context)
+        << " vk_estimate_scalar_uniform_buffer_size (user_context: " << user_context << "): "
+        << "scalar_uniform_buffer_size: " << (uint32_t)scalar_uniform_buffer_size << ", "
+        << "scalar_arg_sizes: " << (uint32_t)scalar_arg_sizes << ", "
+        << "end_of_scalar_args: " << (uint32_t)end_of_scalar_args << ", "
+        << "buffer_count: " << (uint32_t)buffer_count << ", "
+        << "buffer_offset_arg_sizes: " << (uint32_t)buffer_offset_arg_sizes << ")\n";
+#endif
+
     return scalar_uniform_buffer_size;
 }
 
@@ -771,14 +841,45 @@ int vk_update_scalar_uniform_buffer(void *user_context,
     }
 
     // [CEYX-FORK] Clear the bytes past the packed arguments (note 6).
-    memset(host_ptr, 0, region->size);
+    memset(host_ptr, 0, region->allocation.size);
 
-    // copy to the host-visible scalar uniform buffer
+    // Copy all scalar params to the (host-visible/coherent) scalar uniform buffer
     size_t arg_offset = 0;
+    size_t buffer_count = 0;
     for (size_t i = 0; arg_sizes[i] > 0; i++) {
         if (!arg_is_buffer[i]) {
-            memcpy(host_ptr + arg_offset, args[i], arg_sizes[i]);
-            arg_offset += arg_sizes[i];
+            size_t arg_size = arg_sizes[i];
+            arg_offset = aligned_offset(arg_offset, arg_size);
+            halide_debug_assert(user_context, (arg_offset + arg_size) <= region->allocation.size);
+            memcpy(host_ptr + arg_offset, args[i], arg_size);
+            arg_offset += arg_size;
+        } else {
+            buffer_count++;
+        }
+    }
+
+    // Copy all storage buffer offsets (to support arbitrary crops)
+    if (buffer_count) {
+
+        // Force alignment for the buffer offsets (e.g. all Int32 members in Uniform blocks must be 4-byte aligned)
+        arg_offset = aligned_offset(arg_offset, sizeof(int32_t));
+
+        // Copy all storage buffer offsets (to support arbitrary crops)
+        for (size_t i = 0; arg_sizes[i] > 0; i++) {
+            if (arg_is_buffer[i]) {
+
+                // [CEYX-FORK] note 8: the index offset counts from the bound
+                // span's start (vk_storage_binding_of), not from the region start.
+                VulkanStorageBinding storage_binding;
+                int binding_error = vk_storage_binding_of(user_context, allocator, i, (const halide_buffer_t *)args[i], &storage_binding);
+                if (binding_error != halide_error_code_success) {
+                    allocator->unmap(user_context, region);
+                    return binding_error;
+                }
+                halide_debug_assert(user_context, (arg_offset + sizeof(int32_t)) <= region->allocation.size);
+                memcpy(host_ptr + arg_offset, &(storage_binding.index_offset), sizeof(int32_t));
+                arg_offset += sizeof(int32_t);
+            }
         }
     }
     // [CEYX-FORK] vulkan_memory.h note 8: the rule may pick a non-coherent type.
@@ -1009,7 +1110,7 @@ int vk_setup_compute_pipeline(void *user_context,
             } else {
                 // dynamic allocation
                 if (shared_mem_constant_id > 0) {
-                    error(user_context) << "Vulkan: Multiple dynamic shared memory allocations found! Only one is suported!!\n";
+                    error(user_context) << "Vulkan: Multiple dynamic shared memory allocations found! Only one is supported!!\n";
                     result = VK_ERROR_TOO_MANY_OBJECTS;
                     break;
                 }
@@ -1217,7 +1318,7 @@ VulkanShaderBinding *vk_decode_shader_bindings(void *user_context, VulkanMemoryA
     // ... [4] Dynamic workgroup dimensions bound to specialization constants
     // ....... [0] Constant id to use for local_size_x (zero if it was statically declared and not bound to a specialization constant)
     // ....... [1] Constant id to use for local_size_y
-    // ....... [2] Constant id ot use for local_size_z
+    // ....... [2] Constant id to use for local_size_z
     //
     // NOTE: See CodeGen_Vulkan_Dev::SPIRV_Emitter::encode_header() for the encoding
     //
@@ -1620,7 +1721,7 @@ VulkanCompiledShaderModule *vk_compile_shader_module(void *user_context, VulkanM
     VkShaderModuleCreateInfo shader_info = {
         VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         nullptr,                      // pointer to structure extending this
-        0,                            // flags (curently unused)
+        0,                            // flags (currently unused)
         (size_t)binary_size,          // code size in bytes
         (const uint32_t *)binary_ptr  // source
     };
@@ -1878,7 +1979,7 @@ int vk_do_multidimensional_copy(void *user_context, VkCommandBuffer command_buff
 
 int vk_device_crop_from_offset(void *user_context,
                                const struct halide_buffer_t *src,
-                               int64_t offset,
+                               int64_t byte_offset,
                                struct halide_buffer_t *dst) {
 
     VulkanContext ctx(user_context);
@@ -1891,7 +1992,7 @@ int vk_device_crop_from_offset(void *user_context,
     uint64_t t_before = halide_current_time_ns(user_context);
 #endif
 
-    if (offset < 0) {
+    if (byte_offset < 0) {
         error(user_context) << "Vulkan: Invalid offset for device crop!\n";
         return halide_error_code_device_crop_failed;
     }
@@ -1899,12 +2000,16 @@ int vk_device_crop_from_offset(void *user_context,
     // get the allocated region for the device
     MemoryRegion *device_region = reinterpret_cast<MemoryRegion *>(src->device);
     if (device_region == nullptr) {
-        error(user_context) << "Vulkan: Failed to crop region! Invalide device region!\n";
+        error(user_context) << "Vulkan: Failed to crop region! Invalid device region!\n";
         return halide_error_code_device_crop_failed;
     }
 
-    // create the croppeg region from the allocated region
-    MemoryRegion *cropped_region = ctx.allocator->create_crop(user_context, device_region, (uint64_t)offset);
+    // create the cropped region from the allocated region by computing a relative offset
+    // from the start of the region as an index based on the declared type size which
+    // will be passed as a shader parameter to adjust the indices during loads/stores
+    RegionIndexing region_indexing = {};
+    region_indexing.offset = byte_offset / src->type.bytes();
+    MemoryRegion *cropped_region = ctx.allocator->create_crop(user_context, device_region, region_indexing);
     if ((cropped_region == nullptr) || (cropped_region->handle == nullptr)) {
         error(user_context) << "Vulkan: Failed to crop region! Unable to create memory region!\n";
         return halide_error_code_device_crop_failed;

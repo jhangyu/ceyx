@@ -2,13 +2,14 @@
 #define HALIDE_RUNTIME_VULKAN_EXTENSIONS_H
 
 // =============================================================================
-// [CEYX-FORK] Forked copy of Halide v21.0.0 src/runtime/vulkan_extensions.h
+// [CEYX-FORK] Forked copy of Halide v22.1.0 src/runtime/vulkan_extensions.h
 // Pristine copy: ./upstream/vulkan_extensions.h (diff against it for the delta).
 // Changes (all tagged [CEYX-FORK]):
 //   1. Optional device extensions for external memory (display surfaces on
 //      Halide's VkDevice): VK_KHR_external_memory(_fd/_win32),
 //      VK_ANDROID_external_memory_android_hardware_buffer,
-//      VK_EXT_queue_family_foreign. Unsupported names are skipped.
+//      VK_EXT_queue_family_foreign. Appended to upstream's per-API-version
+//      list on every API version; unsupported names are skipped.
 //   2. halide_vulkan_set_device_uuid / _get_device_uuid: pick the physical
 //      device by VkPhysicalDeviceIDProperties::deviceUUID (used by
 //      vk_select_device_for_context).
@@ -156,14 +157,14 @@ uint32_t vk_get_requested_layers(void *user_context, StringTable &layer_table) {
 }
 
 uint32_t vk_get_required_instance_extensions(void *user_context, StringTable &ext_table) {
-    const char *required_ext_table[] = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME};
-    const uint32_t required_ext_count = sizeof(required_ext_table) / sizeof(required_ext_table[0]);
-    ext_table.fill(user_context, (const char **)required_ext_table, required_ext_count);
-    return required_ext_count;
+    // Don't require any instance extensions (unless there are features we can't query for later ...)
+    return 0;
 }
 
 uint32_t vk_get_optional_instance_extensions(void *user_context, StringTable &ext_table) {
-    const char *optional_ext_table[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+    const char *optional_ext_table[] = {
+        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,  //< promoted to core in v1.1
+        VK_EXT_DEBUG_UTILS_EXTENSION_NAME};                      //< optional on all versions
     const uint32_t optional_ext_count = sizeof(optional_ext_table) / sizeof(optional_ext_table[0]);
     ext_table.fill(user_context, (const char **)optional_ext_table, optional_ext_count);
     return optional_ext_count;
@@ -210,32 +211,77 @@ uint32_t vk_get_supported_instance_extensions(void *user_context, StringTable &e
     return avail_ext_count;
 }
 
-uint32_t vk_get_required_device_extensions(void *user_context, StringTable &ext_table) {
-    const char *required_ext_table[] = {
-        VK_KHR_8BIT_STORAGE_EXTENSION_NAME,
-        VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME};
-    const uint32_t required_ext_count = sizeof(required_ext_table) / sizeof(required_ext_table[0]);
-    ext_table.fill(user_context, (const char **)required_ext_table, required_ext_count);
+uint32_t vk_get_required_device_extensions(void *user_context, uint32_t major_version, uint32_t minor_version, StringTable &ext_table) {
+    // Only require device extensions that have *not* been promoted to the current major, minor version
+    // supported by the Vulkan device (since the extension string may be missing once it has been promoted)
+    const char *before_v1p1_ext_table[] = {
+        VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME};  // promoted to core in v1.1
+    const uint32_t before_v1p1_ext_count = sizeof(before_v1p1_ext_table) / sizeof(before_v1p1_ext_table[0]);
+
+    const char *before_v1p2_ext_table[] = {
+        before_v1p1_ext_table[0],
+        VK_KHR_8BIT_STORAGE_EXTENSION_NAME};  // promoted to core in v1.2
+    const uint32_t before_v1p2_ext_count = sizeof(before_v1p2_ext_table) / sizeof(before_v1p2_ext_table[0]);
+
+    uint32_t required_ext_count = 0;
+    if (major_version >= 1) {
+        if (minor_version < 1) {
+            ext_table.fill(user_context, (const char **)before_v1p1_ext_table, before_v1p1_ext_count);
+            required_ext_count = before_v1p1_ext_count;
+        } else if (minor_version < 2) {
+            ext_table.fill(user_context, (const char **)before_v1p2_ext_table, before_v1p2_ext_count);
+            required_ext_count = before_v1p2_ext_count;
+        }
+    }
     return required_ext_count;
 }
 
-uint32_t vk_get_optional_device_extensions(void *user_context, StringTable &ext_table) {
-    const char *optional_ext_table[] = {
-        "VK_KHR_portability_subset",  //< necessary for running under Molten (aka Vulkan on Mac)
-        VK_KHR_MAINTENANCE_5_EXTENSION_NAME,
-        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
-        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
-        VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME,
-        // [CEYX-FORK] External memory for display surfaces that share
-        // Halide's VkDevice. One list on every platform; names the device
-        // does not support are skipped by vk_create_device.
+uint32_t vk_get_optional_device_extensions(void *user_context, uint32_t major_version, uint32_t minor_version, StringTable &ext_table) {
+    // Only add optional device extensions that have *not* been promoted to the current major, minor version
+    // supported by the Vulkan device (since the extension string may be missing once it has been promoted)
+    const char *before_v1p1_ext_table[] = {
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME};  //< promoted to core in v1.1
+    const uint32_t before_v1p1_ext_count = sizeof(before_v1p1_ext_table) / sizeof(before_v1p1_ext_table[0]);
+
+    const char *before_v1p2_ext_table[] = {
+        before_v1p1_ext_table[0],
+        "VK_KHR_portability_subset",                   //< requires v1.1, always optional, necessary for running under Molten (aka Vulkan on Mac)
+        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,     //< promoted to core in v1.2
+        VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME};  //< promoted to core in v1.2
+    const uint32_t before_v1p2_ext_count = sizeof(before_v1p2_ext_table) / sizeof(before_v1p2_ext_table[0]);
+
+    const char *v1p3_ext_table[] = {
+        "VK_KHR_portability_subset",           //< requires v1.1, always optional, necessary for running under Molten (aka Vulkan on Mac)
+        VK_KHR_MAINTENANCE_5_EXTENSION_NAME};  //< requires v1.3
+    const uint32_t v1p3_ext_count = sizeof(v1p3_ext_table) / sizeof(v1p3_ext_table[0]);
+
+    uint32_t optional_ext_count = 0;
+    if (major_version >= 1) {
+        if (minor_version < 1) {
+            ext_table.fill(user_context, (const char **)before_v1p1_ext_table, before_v1p1_ext_count);
+            optional_ext_count = before_v1p1_ext_count;
+        } else if (minor_version < 2) {
+            ext_table.fill(user_context, (const char **)before_v1p2_ext_table, before_v1p2_ext_count);
+            optional_ext_count = before_v1p2_ext_count;
+        } else if (minor_version >= 3) {
+            ext_table.fill(user_context, (const char **)v1p3_ext_table, v1p3_ext_count);
+            optional_ext_count = v1p3_ext_count;
+        }
+    }
+    // [CEYX-FORK] External memory for display surfaces that share Halide's
+    // VkDevice. One list on every platform and API version (none of these is
+    // core in 1.1-1.3 except VK_KHR_external_memory, listed for 1.0 devices);
+    // names the device does not support are skipped by vk_create_device.
+    const char *ceyx_external_memory_ext_table[] = {
         "VK_KHR_external_memory",
         "VK_KHR_external_memory_fd",
         "VK_KHR_external_memory_win32",
         "VK_ANDROID_external_memory_android_hardware_buffer",
         "VK_EXT_queue_family_foreign"};
-    const uint32_t optional_ext_count = sizeof(optional_ext_table) / sizeof(optional_ext_table[0]);
-    ext_table.fill(user_context, (const char **)optional_ext_table, optional_ext_count);
+    for (const char *ext_name : ceyx_external_memory_ext_table) {
+        ext_table.append(user_context, ext_name);
+        optional_ext_count++;
+    }
     return optional_ext_count;
 }
 
