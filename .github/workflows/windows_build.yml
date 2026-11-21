@@ -332,9 +332,9 @@ jobs:
       # own-RC semantics preserved exactly, including the "SHA_RC=$?"
       # marker never printing on a sha256 mismatch (the shell's own abort
       # happened before that echo ran) -- see the module's own docstring.
-      - name: Build zlib 1.3.1 (static, /MT) for the Windows toolchain
+      - name: Build zlib 1.4 (static, /MT) for the Windows toolchain
         working-directory: ${{ github.workspace }}
-        run: python3 native/scripts/ci.py build-zlib --version 1.3.1 --workspace "${{ github.workspace }}"
+        run: python3 native/scripts/ci.py build-zlib --version 1.4 --workspace "${{ github.workspace }}"
 
       # cmake is invoked directly rather than through
       # native/scripts/build_native_watchdog.py: that script's watchdog loop
