@@ -678,6 +678,9 @@ struct BayerStage3OnDevice {
   }
 };
 
+// Colour count of the CFA the Bayer Stage 3 kernels demosaic (R, G, B).
+constexpr uint32_t kStage3CfaColorCount = 3;
+
 bool dispatchBayerStage3(dng_host &host,
                          dng_negative &negative,
                          const PipelineConfig &config,
@@ -686,6 +689,18 @@ bool dispatchBayerStage3(dng_host &host,
                          bool host_step_follows,
                          bool stage4_renders_unscaled) {
   if (!requireGpuBackend("Stage3")) {
+    return false;
+  }
+  // The Stage 3/4 kernels are 3-channel: a CFA of any other colour count (for
+  // example a 4-colour RGBE pattern, which resolveCfaPhase accepts) would
+  // render wrong colours with no error.
+  const dng_mosaic_info *mosaicInfo = negative.GetMosaicInfo();
+  if (!mosaicInfo || mosaicInfo->fColorPlanes != kStage3CfaColorCount) {
+    std::cerr << "[Pipeline] Stage3 refused: expected a CFA with "
+              << kStage3CfaColorCount << " colours, got "
+              << (mosaicInfo ? std::to_string(mosaicInfo->fColorPlanes)
+                             : std::string("no mosaic info"))
+              << "\n";
     return false;
   }
   dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
