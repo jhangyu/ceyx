@@ -19,7 +19,7 @@ jobs:
     # Linux Vulkan native library (AC-L1..AC-L4). Runtime gates (capability
     # probe AC-R1, backend smoke AC-R2, decode/PSNR AC-R3/R4) are NOT run here —
     # a GitHub-hosted ubuntu-latest runner exposes only the lavapipe software
-    # ICD, whose feature support for the strict vk_int8/vk_int16/vk_int64
+    # ICD, whose feature support for the strict vk_int8/vk_int16/vk_int64/vk_float16
     # contract is not guaranteed; those gates run in the local Linux container
     # environment instead (see docs/logs/2026-08-28/Task_linux_vulkan_ci_run.md).
     # Display name only. GitHub renders this as "<caller job> / <this job>",
@@ -453,7 +453,7 @@ jobs:
         # Native single-stage build: on Linux the host IS the target, so the
         # default --platform host path is correct (no cross-compile, unlike
         # Android). halide_aot.cmake's `elseif(UNIX AND NOT APPLE)` branch
-        # selects host-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query
+        # selects host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query
         # and turns the split Stage 4 kernel ON automatically; ffi.cmake links
         # no Vulkan library (the Halide runtime dlopen()s libvulkan.so.1).
         # --idle-timeout-sec raised above the 60s default as a CI margin.

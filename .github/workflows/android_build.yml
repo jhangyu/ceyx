@@ -111,7 +111,7 @@ jobs:
         # point (native/scripts/build_native_watchdog.py --platform android):
         #   Stage 1 (host): builds the Halide generators natively and runs
         #     AOT codegen for the strict Android Vulkan target
-        #     (arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-...), matching
+        #     (arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-...), matching
         #     native/CMakePresets.json's "android-vulkan-stage1" preset.
         #   Stage 2 (NDK cross-compile): configures with the NDK toolchain
         #     file and DNG_PREBUILT_AOT_DIR pointing at Stage 1's output,

@@ -20,19 +20,19 @@
     {
       "name": "android-vulkan-stage1",
       "displayName": "Android Vulkan Stage 1 (host generators)",
-      "description": "Build host-side Halide generators and run AOT for strict Android ARM64 Vulkan target requiring vk_int8/vk_int16/vk_int64",
+      "description": "Build host-side Halide generators and run AOT for strict Android ARM64 Vulkan target requiring vk_int8/vk_int16/vk_int64/vk_float16",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build-android/host-generators",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "DNG_HOST_GENERATORS_ONLY": "ON",
-        "DNG_AOT_TARGET_OVERRIDE": "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query"
+        "DNG_AOT_TARGET_OVERRIDE": "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query"
       }
     },
     {
       "name": "android-vulkan",
       "displayName": "Android Vulkan (cross-compile)",
-      "description": "Android ARM64 cross-compile with strict Halide Vulkan GPU backend (vk_int8/vk_int16/vk_int64; Stage 2 requires Stage 1 first)",
+      "description": "Android ARM64 cross-compile with strict Halide Vulkan GPU backend (vk_int8/vk_int16/vk_int64/vk_float16; Stage 2 requires Stage 1 first)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-android/android-arm64",
       "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
@@ -61,7 +61,7 @@
     {
       "name": "linux-vulkan",
       "displayName": "Linux Vulkan (native)",
-      "description": "Single-stage native Linux x86-64 build with the Halide Vulkan GPU backend. The host is the target, so no host/target split is needed (unlike Android). Runtime prerequisite: a Vulkan ICD on the host (libvulkan1 plus a driver such as mesa-vulkan-drivers); the Halide Vulkan runtime dlopen's libvulkan.so.1 rather than linking it, so no Vulkan SDK is required at build time. The strict AOT target (host-vulkan-vk_int8-vk_int16-vk_int64-...) is selected automatically by native/cmake/halide_aot.cmake, not pinned here.",
+      "description": "Single-stage native Linux x86-64 build with the Halide Vulkan GPU backend. The host is the target, so no host/target split is needed (unlike Android). Runtime prerequisite: a Vulkan ICD on the host (libvulkan1 plus a driver such as mesa-vulkan-drivers); the Halide Vulkan runtime dlopen's libvulkan.so.1 rather than linking it, so no Vulkan SDK is required at build time. The strict AOT target (host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-...) is selected automatically by native/cmake/halide_aot.cmake, not pinned here.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-linux",
       "cacheVariables": {
