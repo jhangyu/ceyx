@@ -124,20 +124,18 @@ if(DNG_STAGE4_SPLIT_KERNEL)
 endif()
 
 # Stage4 render uses same base target with -no_runtime (fixes hardcoded Metal bug)
-# Route A adoption (P16, 2026-06-12): the macOS Metal production Stage4 render is
-# pinned to IEEE stepwise via strict_float so its output is byte-exact against the
-# -ffp-contract=off SDK render reference (dng_reference.cpp, see below). The Vulkan
-# targets are intentionally left unchanged — Halide v21 Vulkan
-# unstrictify_float() drops strict semantics, so strict_float adds nothing to the
-# generated SPIR-V there. The runtime fork restores it at load time: NoContraction
-# on every float add/sub/mul plus the float-controls execution modes the device
-# reports (native/halide_runtime_fork/ceyx_spirv_strict_float.h). Generic host
-# CPU build also unchanged.
-if(APPLE AND NOT ANDROID AND NOT (DNG_AOT_TARGET_OVERRIDE AND DNG_AOT_TARGET_OVERRIDE MATCHES "android"))
-    set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-strict_float-no_runtime")
-else()
-    set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-no_runtime")
-endif()
+# strict_float on EVERY target (user ruling 2026-11-21: Stage 4 byte-identical to
+# the -ffp-contract=off SDK render reference on Metal and every Vulkan device).
+# Halide applies strict_float before simplification (the float ops become strict
+# intrinsics), so it removes the simplifier's float rewrites on every backend --
+# e.g. `x * (y * c) -> (x * y) * c` reordered the Stage 4 hue scale and moved
+# bytes on Vulkan. The Vulkan backend turns the intrinsics back into plain ops
+# only when it writes SPIR-V; the runtime fork then adds NoContraction to every
+# float add/sub/mul plus the float-controls execution modes the device reports
+# (native/halide_runtime_fork/ceyx_spirv_strict_float.h). The Stage 4 division
+# helper (dng_render_stage4_expr.h, divide_correctly_rounded) is exact only
+# under strict_float.
+set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-strict_float-no_runtime")
 
 # =============================================================================
 # AOT custom commands (only when NOT cross-building — cross-build uses prebuilt)
