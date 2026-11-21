@@ -54,6 +54,10 @@ bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
     return false;
   }
   // dng_simple_image::Trim re-origins the image to (0, 0), so later opcodes see bounds (0, 0, H, W).
-  chain.replace({output, dng_rect(trim.H(), trim.W()), source.planes});
+  // Storage, pixel range and source type stay those of the source image.
+  DngDeviceImage trimmed = source;
+  trimmed.buf = output;
+  trimmed.bounds = dng_rect(trim.H(), trim.W());
+  chain.replace(trimmed);
   return true;
 }
