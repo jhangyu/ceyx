@@ -6,7 +6,7 @@ import FlutterMacOS
 import Foundation
 
 import ceyx
-import file_picker
+import file_picker_darwin
 
 func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
   CeyxDisplayPlugin.register(with: registry.registrar(forPlugin: "CeyxDisplayPlugin"))
