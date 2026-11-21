@@ -41,12 +41,12 @@ jobs:
           echo "core.autocrlf=$(git config --global core.autocrlf)"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       - name: Install Ninja
         run: python native/scripts/ci.py provision ninja
@@ -73,7 +73,7 @@ jobs:
         run: python3 native/scripts/ci.py dist-list --dist ${{ matrix.dist }}
 
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libomp-dist-windows-${{ matrix.arch_tag }}
           path: ${{ github.workspace }}/${{ matrix.dist }}

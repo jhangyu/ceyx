@@ -31,13 +31,13 @@ jobs:
     # Display name only; renders as "Android / arm64-v8a Vulkan". See
     # linux_build.yml for why the platform word is not repeated here.
     name: arm64-v8a Vulkan
-    # WI-14 step 14.5: pinned to ubuntu-24.04 for REPRODUCIBILITY ONLY -- this
+    # WI-14 step 14.5: pinned to ubuntu-26.04 for REPRODUCIBILITY ONLY -- this
     # is not a glibc-floor fix the way linux_build.yml's container is.
     # Android's shipped floor is `minSdk` (a Gradle DECLARATION, not a binary
     # property) and its .so links Bionic from the NDK sysroot, never the
     # host's glibc, so no container is warranted here. Do not "fix" this
     # asymmetry with linux_build.yml by adding one.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     # `contents: write` was dropped in round 6 together with the release-attach
     # step it existed for. This leg now only reads the repo and uploads
@@ -50,14 +50,14 @@ jobs:
       ARTIFACT_DIR: ${{ github.workspace }}/artifacts
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       - name: Install build prerequisites (apt)
         run: |
@@ -69,11 +69,11 @@ jobs:
         id: setup_ndk
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27c
+          ndk-version: r30
           add-to-path: false
 
       - name: Cache vendored Halide v21 distribution (host, Linux)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
           key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
@@ -95,7 +95,7 @@ jobs:
         # script) because the pinned revisions live in the script but the
         # patches applied on top of them are separate tracked files that can
         # change independently and must invalidate the cache.
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/native/third_party/libraw
@@ -378,7 +378,7 @@ jobs:
       # (-DCEYX_ENABLE_JXL=OFF): no Android libjxl dist has actually been
       # committed yet (see the build step's comment above).
       - name: Upload native artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dng_decoder_native-android-arm64-v8a
           path: ${{ github.workspace }}/artifacts/native
