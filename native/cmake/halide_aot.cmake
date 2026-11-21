@@ -608,7 +608,7 @@ add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_w
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
 
 # Stage 2 linearize, six archives from one generator. All six use the
-# strict_float target (DNG_RENDER_STAGE4_AOT_TARGET = AOT_TARGET + strict_float):
+# strict_float target (GPU_STRICT_FLOAT_AOT_TARGET = AOT_TARGET + strict_float):
 # the uint32/float32 variants repeat the SDK's real32 order (memory.md Gotcha
 # 119; Vulkan NoContraction comes from the runtime fork); the uint16 variants
 # are integer-only, so the feature changes nothing there.
@@ -620,7 +620,7 @@ foreach(_dng_linearize_input IN LISTS DNG_LINEARIZE_AOT_INPUTS)
         add_custom_command(
             OUTPUT ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}.h
             COMMAND dng_linearize_generator -g dng_linearize -f ${_dng_linearize_name} -o ${HALIDE_OUTPUT_DIR}
-                target=${DNG_RENDER_STAGE4_AOT_TARGET}
+                target=${GPU_STRICT_FLOAT_AOT_TARGET}
                 input_type=${_dng_linearize_type} layout=${_dng_linearize_layout}
             DEPENDS dng_linearize_generator
             COMMENT "Generating Halide AOT Stage2 linearize ${_dng_linearize_name}..."
