@@ -752,7 +752,7 @@ inline void define_exact_warp(Halide::Func output, Halide::Var x, Halide::Var y,
 // Inclusive bounds of the region of the demosaiced frame the bicubic taps of
 // one dispatch read (dng_warp_halide.h exactWarpTapRegion; the whole frame for
 // an unsegmented dispatch).
-struct ExactWarpTapRegion {
+struct ExactWarpTapRegionExpressions {
     Halide::Expr x_min, x_max, y_min, y_max;
 };
 
@@ -776,7 +776,7 @@ struct ExactWarpDemosaicFrame {
     void define(Halide::Func output, Halide::Var x, Halide::Var y, Halide::Var c,
                 MosaicInput& mosaic, Halide::Expr red_x, Halide::Expr red_y,
                 Halide::Expr mosaic_width, Halide::Expr mosaic_height,
-                const ExactWarpTapRegion& tap_region, ExactWarpBindings bindings) {
+                const ExactWarpTapRegionExpressions& tap_region, ExactWarpBindings bindings) {
         using namespace Halide;
         auto cfa_sample = [&](Expr sample_x, Expr sample_y) {
             Expr mosaic_x = map_repeat_coord(sample_x, mosaic_width);

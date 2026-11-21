@@ -184,8 +184,6 @@ struct DngPipelineStage3Timing {
   // The dng_demosaic_warp dispatch. 0 on the route that evaluates the warp
   // inside the Stage-4 colour kernel: that time is part of Stage 4.
   double fused_demosaic_warp_ms = 0.0;
-  // Mosaic and warp-input upload of that route (no Stage-3 dispatch).
-  double mosaic_upload_ms = 0.0;
   double fast_warp_setup_ms = 0.0;
   double inject_put_ms = 0.0;
   double apply_opcode3_ms = 0.0;

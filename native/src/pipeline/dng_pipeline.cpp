@@ -707,11 +707,6 @@ bool dispatchBayerStage3(dng_host &host,
     stage3.handle = dng_stage3_device_prepare_warp_render(
         stage2Ptr, static_cast<int>(width), static_cast<int>(height), warpParams,
         ceyx::raw_persistent_device_arena_for_current_lane());
-    if (timing) {
-      timing->mosaic_upload_ms =
-          std::chrono::duration<double, std::milli>(Clock::now() - dispatchStart)
-              .count();
-    }
     if (!stage3.handle) {
       std::cerr << "[Pipeline] Stage3 mosaic upload for the fused warp render failed\n";
       return false;

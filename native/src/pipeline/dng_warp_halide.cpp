@@ -101,12 +101,12 @@ int computeSdkTileExtent(int extent) {
     return std::max(1, (extent + count - 1) / count);
 }
 
+}  // namespace
+
 // Per SDK tile (anchored at the bounds' top-left, SDK dng_tile_iterator), the
 // clip window of ProcessArea in buffer coordinates:
 // [hMin, hMax] x [vMin, vMax] of the first tap (after the resample offset).
 // External linkage, as ExactWarpInputs (which holds one) has.
-}  // namespace
-
 struct TileClippingGrid {
     int tile_width = 1;
     int tile_height = 1;
