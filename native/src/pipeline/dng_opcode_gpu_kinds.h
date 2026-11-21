@@ -27,6 +27,10 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
 // images, any opcode list; writes a new chain buffer.
 bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &negative,
                                             dng_opcode &opcode, DngDeviceOpcodeChain &chain);
+// FixBadPixelsList (dng_opcode_gpu_badpixels_list.cpp); single-plane images,
+// any opcode list; writes a new chain buffer.
+bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &negative,
+                                        dng_opcode &opcode, DngDeviceOpcodeChain &chain);
 // TrimBounds (dng_opcode_gpu_trim.cpp).
 bool dng_opcode_gpu_trim(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                          DngDeviceOpcodeChain &chain);

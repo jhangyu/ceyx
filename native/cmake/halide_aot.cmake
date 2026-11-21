@@ -605,6 +605,26 @@ add_custom_target(dng_opcode_bad_pixels_constant_aot_target DEPENDS ${HALIDE_OUT
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT})
 
 add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points.h
+    COMMAND dng_opcode_bad_pixels_list_generator -g dng_opcode_bad_pixels_list_points -f dng_opcode_bad_pixels_list_points -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_bad_pixels_list_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_list_points..."
+)
+add_custom_target(dng_opcode_bad_pixels_list_points_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects.h
+    COMMAND dng_opcode_bad_pixels_list_generator -g dng_opcode_bad_pixels_list_rects -f dng_opcode_bad_pixels_list_rects -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_bad_pixels_list_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_list_rects..."
+)
+add_custom_target(dng_opcode_bad_pixels_list_rects_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
+
+add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
     COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f dng_warp_fisheye -o ${HALIDE_OUTPUT_DIR}
         target=${AOT_TARGET}-no_runtime
@@ -722,6 +742,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
     ${DNG_OPCODE_AOT_LIBS}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
@@ -744,6 +766,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_opcode_polynomial3_aot_target
     ${DNG_OPCODE_AOT_TARGETS}
     dng_opcode_bad_pixels_constant_aot_target
+    dng_opcode_bad_pixels_list_points_aot_target
+    dng_opcode_bad_pixels_list_rects_aot_target
     dng_warp_fisheye_aot_target
     raw_bayer_demosaic_aot_target
     raw_bayer_fused_render_aot_target

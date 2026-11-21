@@ -11,21 +11,17 @@
 
 #include "dng_opcode_bad_pixels_constant.h"
 #include "dng_opcode_gpu.h"
+#include "dng_opcode_gpu_badpixels_input.h"
 #include "dng_opcode_gpu_kinds.h"
 #include "stage3_segment_request.h"
 
 bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_opcode &opcode,
                                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
-  // The SDK's check (dng_opcode_FixBadPixelsConstant::Apply: 1 plane and
-  // ttShort), same error. The SDK image is ttShort exactly when the chain
-  // stores 16-bit pixels of range 65535 (a widened 8-bit seed is ttByte, range
-  // 255; 32-bit and float storage are ttLong / ttFloat). An 8-bit file after
+  // dng_opcode_FixBadPixelsConstant::Apply checks the input before its
+  // empty-bounds return (dng_bad_pixels.cpp:128-138). An 8-bit file after
   // linearization is ttShort, so the Stage 1 source type is not part of it.
-  if (source.planes != 1 || source.storage_type != DngStorageType::kUint16 ||
-      source.pixel_range != 65535) {
-    ThrowBadFormat();
-  }
+  dng_opcode_gpu_require_bad_pixel_input(source);
   if (source.bounds.IsEmpty()) return true;
 
   // fConstant and fBayerPhase are private; the opcode's own serialization

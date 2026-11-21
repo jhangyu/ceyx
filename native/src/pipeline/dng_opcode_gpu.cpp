@@ -127,10 +127,7 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
     case dngOpcode_FixBadPixelsConstant:
       return dng_opcode_gpu_fix_bad_pixels_constant(host, negative, opcode, chain);
     case dngOpcode_FixBadPixelsList:
-      if (chain.current().planes != 1) {
-        ThrowBadFormat();
-      }
-      return dng_opcode_gpu_unimplemented(opcode);
+      return dng_opcode_gpu_fix_bad_pixels_list(host, negative, opcode, chain);
     case dngOpcode_TrimBounds:
       return dng_opcode_gpu_trim(host, negative, opcode, chain);
     case dngOpcode_MapTable:
