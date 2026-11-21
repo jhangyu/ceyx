@@ -13,12 +13,20 @@
 //                                  pixel type; GPU side =
 //                                  dng_opcode_gpu_run_list_on_image. One line per
 //                                  sample and a final SUMMARY line.
-//   options: --thread-check        also run the SDK side with one thread and
-//                                  report thread_equal=yes|no per sample.
+//   options: --thread-check        also run the SDK side a second time at the default
+//                                  thread count and once with one thread; report
+//                                  sdk_repeat_equal=yes|no (run-to-run randomness)
+//                                  and thread_equal=yes|no (1 thread vs N threads)
+//                                  per sample.
+//   selftest                       built-in red/green checks of the comparison
+//                                  (float sign of zero and NaN payloads).
 //
 // Image hash: FNV-1a 64 over the samples in row-major, pixel-interleaved order,
 // each sample as little-endian bytes of the image's native pixel type
-// (ttByte 1, ttShort 2, ttLong / ttFloat 4 bytes).
+// (ttByte / ttSByte 1, ttShort / ttSShort 2, ttLong / ttSLong / ttFloat 4 bytes;
+// the SDK has no half-float pixel type: 16-bit float data is a ttShort or
+// ttFloat image). Samples are compared as raw bit patterns (uint32), never by
+// value: float signed zero and NaN payloads count as differences.
 //
 // Manifest: a JSON array of objects (or {"samples": [...]}); read per object:
 // `file` (relative to the manifest), `list` (1 = OpcodeList1, default 1),
@@ -55,6 +63,7 @@
 #include <dng_tag_values.h>
 
 #include "concurrent_dng_host.h"
+#include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_harness.h"
 
@@ -212,9 +221,12 @@ struct Pixels {
 
 uint32_t bytesPerSample(uint32_t pixel_type) {
   switch (pixel_type) {
-    case ttByte: return 1;
-    case ttShort: return 2;
+    case ttByte:
+    case ttSByte: return 1;
+    case ttShort:
+    case ttSShort: return 2;
     case ttLong:
+    case ttSLong:
     case ttFloat: return 4;
     default:
       std::fprintf(stderr, "unsupported pixel type %u\n", pixel_type);
@@ -383,6 +395,12 @@ int parseMode(const std::string &path) {
 
 // --------------------------------------------------------------------- run --
 
+// Thrown by the GPU input stage for a pixel type the GPU path cannot take.
+struct GpuInputError {
+  explicit GpuInputError(std::string text) : message(std::move(text)) {}
+  std::string message;
+};
+
 struct SideResult {
   bool ok = false;
   std::string error;  // empty when ok
@@ -406,28 +424,44 @@ const dng_image &inputImageFor(dng_negative &negative, uint32_t list_number) {
   std::exit(2);
 }
 
+std::string opcodeLabel(const dng_opcode_list &list, uint32_t index) {
+  if (index >= list.Count()) return "result_read";
+  return "opcode" + std::to_string(index) + "_" + dng_opcode_gpu_name(list.Entry(index).OpcodeID());
+}
+
 SideResult runSdk(const std::string &path, uint32_t list_number, uint32_t thread_count) {
   SideResult result;
   ConcurrentDngHost host(thread_count);
   ParsedNegative parsed;
   parseNegative(host, path, parsed);
   AutoPtr<dng_image> image(inputImageFor(*parsed.negative, list_number).Clone());
+  // Same loop as dng_opcode_list::Apply for a Stage-1 list (the Halide dispatch there is
+  // Stage-2 only), kept here so a failure names its opcode.
+  // ponytail: the OpcodeList2 session must mirror the Stage-2 dispatch if it needs it.
+  dng_opcode_list &list = listFor(*parsed.negative, list_number);
+  uint32_t index = 0;
   try {
-    host.ApplyOpcodeList(listFor(*parsed.negative, list_number), *parsed.negative, image);
+    for (; index < list.Count(); ++index) {
+      dng_opcode &opcode = list.Entry(index);
+      if (opcode.AboutToApply(host, *parsed.negative)) opcode.Apply(host, *parsed.negative, image);
+    }
     result.pixels = readPixels(*image);
     result.ok = true;
   } catch (const dng_exception &error) {
-    result.error = errorText(error);
+    result.error = errorText(error) + "@" + opcodeLabel(list, index);
   }
   return result;
 }
 
 // The GPU upload takes ttShort only; an 8-bit image is widened value-for-value.
+// Any other pixel type has no GPU input path: it is reported, never converted.
 void widenedCopy(dng_host &host, const dng_image &source, AutoPtr<dng_image> &widened) {
   if (source.PixelType() == ttShort) {
     widened.Reset(source.Clone());
     return;
   }
+  if (source.PixelType() != ttByte)
+    throw GpuInputError("gpu_input_pixel_type_" + std::to_string(source.PixelType()));
   const Pixels pixels = readPixels(source);
   widened.Reset(host.Make_dng_image(pixels.bounds, pixels.planes, ttShort));
   std::vector<uint16_t> data(pixels.values.begin(), pixels.values.end());
@@ -444,6 +478,60 @@ void widenedCopy(dng_host &host, const dng_image &source, AutoPtr<dng_image> &wi
   widened->Put(buffer);
 }
 
+// True when the GPU run of `list` on the widened input fails (false return or exception).
+bool gpuRunFails(dng_host &host, dng_negative &negative, const dng_opcode_list &list,
+                 const dng_image &input) {
+  AutoPtr<dng_image> output;
+  DngOpcodeGpuRunStats ignored;
+  try {
+    return !dng_opcode_gpu_run_list_on_image(host, negative, list, input, output, &ignored);
+  } catch (const dng_exception &) {
+    return true;
+  }
+}
+
+// The library reports a failing step only on stderr, so the first failing opcode is found
+// again by running the list prefixes (spooled bytes cut after opcode k) on fresh parses:
+// the first prefix that fails ends in the failing opcode. Failure path only.
+std::string failingGpuOpcodeLabel(const std::string &path, uint32_t list_number, const dng_image &input) {
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  parseNegative(host, path, parsed);
+  const dng_opcode_list &full = listFor(*parsed.negative, list_number);
+  AutoPtr<dng_memory_block> spool;
+  try {
+    spool.Reset(full.Spool(host));
+  } catch (const dng_exception &) {
+    return "opcode_unknown";
+  }
+  if (!spool.Get()) return "opcode_unknown";
+  const uint8_t *bytes = spool->Buffer_uint8();
+  const uint32_t size = spool->LogicalSize();
+  std::vector<uint32_t> ends;  // byte offset after each opcode's entry
+  {
+    dng_stream walker(bytes, size);
+    walker.SetBigEndian();
+    const uint32_t count = walker.Get_uint32();
+    for (uint32_t i = 0; i < count; ++i) {
+      AutoPtr<dng_opcode> opcode(host.Make_dng_opcode(walker.Get_uint32(), walker));
+      ends.push_back(static_cast<uint32_t>(walker.Position()));
+    }
+  }
+  for (uint32_t k = 0; k < ends.size(); ++k) {
+    std::vector<uint8_t> prefix(bytes, bytes + ends[k]);
+    const uint32_t prefix_count = k + 1;
+    for (int byte = 0; byte < 4; ++byte) prefix[byte] = static_cast<uint8_t>(prefix_count >> (8 * (3 - byte)));
+    dng_stream stream(prefix.data(), static_cast<uint32_t>(prefix.size()));
+    stream.SetBigEndian();
+    dng_opcode_list prefix_list(list_number);
+    prefix_list.Parse(host, stream, static_cast<uint32_t>(prefix.size()), 0);
+    ParsedNegative fresh;
+    parseNegative(host, path, fresh);
+    if (gpuRunFails(host, *fresh.negative, prefix_list, input)) return opcodeLabel(prefix_list, k);
+  }
+  return "opcode_unknown";
+}
+
 SideResult runGpu(const std::string &path, uint32_t list_number, DngOpcodeGpuRunStats &stats) {
   SideResult result;
   ConcurrentDngHost host;
@@ -453,15 +541,20 @@ SideResult runGpu(const std::string &path, uint32_t list_number, DngOpcodeGpuRun
   AutoPtr<dng_image> output;
   try {
     widenedCopy(host, inputImageFor(*parsed.negative, list_number), input);
+  } catch (const GpuInputError &error) {
+    result.error = error.message;
+    return result;
+  }
+  try {
     if (!dng_opcode_gpu_run_list_on_image(host, *parsed.negative, listFor(*parsed.negative, list_number),
                                           *input, output, &stats)) {
-      result.error = "gpu_run_failed";
+      result.error = "gpu_run_failed@" + failingGpuOpcodeLabel(path, list_number, *input);
       return result;
     }
     result.pixels = readPixels(*output);
     result.ok = true;
   } catch (const dng_exception &error) {
-    result.error = errorText(error);
+    result.error = errorText(error) + "@" + failingGpuOpcodeLabel(path, list_number, *input);
   }
   return result;
 }
@@ -496,6 +589,13 @@ Comparison compare(const Pixels &pre, const SideResult &sdk, const SideResult &g
     }
   }
   return comparison;
+}
+
+// Bit-for-bit equality of two SDK runs (outcome, error text, bounds, raw sample bits).
+bool sameResult(const SideResult &a, const SideResult &b) {
+  return a.ok == b.ok && a.error == b.error &&
+         (!a.ok || (a.pixels.bounds == b.pixels.bounds && a.pixels.planes == b.pixels.planes &&
+                    a.pixels.values == b.pixels.values));
 }
 
 struct Totals {
@@ -545,11 +645,10 @@ void runSample(const Sample &sample, bool thread_check, Totals &totals) {
 
   std::string thread_equal;
   if (thread_check) {
+    const SideResult repeat = runSdk(sample.file, sample.list, 0);
     const SideResult single = runSdk(sample.file, sample.list, 1);
-    const bool equal = single.ok == sdk.ok && single.error == sdk.error &&
-                       (!sdk.ok || (single.pixels.bounds == sdk.pixels.bounds &&
-                                    single.pixels.values == sdk.pixels.values));
-    thread_equal = std::string(" thread_equal=") + (equal ? "yes" : "no");
+    thread_equal = std::string(" sdk_repeat_equal=") + (sameResult(repeat, sdk) ? "yes" : "no") +
+                   " thread_equal=" + (sameResult(single, sdk) ? "yes" : "no");
   }
 
   const bool expect_error = sample.expect == "expected_error";
@@ -605,23 +704,75 @@ int runMode(int argc, char **argv) {
     return 2;
   }
   Totals totals;
-  for (const Sample &sample : samples) runSample(sample, thread_check, totals);
+  for (const Sample &sample : samples) {
+    runSample(sample, thread_check, totals);
+    std::fflush(stdout);
+  }
   std::printf("SUMMARY samples=%d parsed=%d errors=%d differ0=%d d2h_total=%llu blind=%d\n", totals.samples,
               totals.parsed, totals.errors, totals.differ0, static_cast<unsigned long long>(totals.d2h_total),
               totals.blind);
+  std::fflush(stdout);
   return totals.errors == 0 && totals.blind == 0 ? 0 : 1;
+}
+
+// Red/green check of compare() on raw bit patterns: each pair must differ in exactly one sample.
+int selftestMode() {
+  struct Case {
+    const char *name;
+    uint32_t reference_bits;
+    uint32_t other_bits;
+    uint64_t expected_differ;
+  };
+  const Case cases[] = {
+      {"float_sign_of_zero", 0x00000000u, 0x80000000u, 1},
+      {"float_nan_payload", 0x7fc00000u, 0x7fc00001u, 1},
+      {"float_equal_value_same_bits", 0x3f800000u, 0x3f800000u, 0},
+      {"long_high_bit", 0x00000001u, 0x80000001u, 1},
+  };
+  int failures = 0;
+  for (const Case &testcase : cases) {
+    Pixels pre;
+    pre.bounds = dng_rect(1, 1);
+    pre.planes = 1;
+    pre.pixel_type = ttFloat;
+    pre.values = {testcase.reference_bits};
+    SideResult sdk;
+    sdk.ok = true;
+    sdk.pixels = pre;
+    SideResult gpu = sdk;
+    gpu.pixels.values = {testcase.other_bits};
+    const Comparison comparison = compare(pre, sdk, gpu);
+    const bool pass = comparison.differ == testcase.expected_differ;
+    std::printf("selftest %s differ=%llu expected=%llu %s\n", testcase.name,
+                static_cast<unsigned long long>(comparison.differ),
+                static_cast<unsigned long long>(testcase.expected_differ), pass ? "ok" : "FAIL");
+    if (!pass) ++failures;
+  }
+  std::printf("SELFTEST failures=%d\n", failures);
+  return failures == 0 ? 0 : 1;
 }
 
 }  // namespace
 
 int main(int argc, char **argv) {
   // Line-buffered rows: library diagnostics on stderr land between rows, never inside one.
+  // MSVC treats _IOLBF as full buffering, so every row and the usage text are also flushed explicitly.
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
-  if (argc >= 3 && std::strcmp(argv[1], "parse") == 0) return parseMode(argv[2]);
+  // Halide #8497: release the GPU while the driver is alive, not in the runtime's exit destructor
+  // (0xC0000409 in the Intel Vulkan driver on Windows, commit a9ed6605 for the DLL test hosts).
+  std::atexit(dng_halide_release_device);
+  if (argc >= 2 && std::strcmp(argv[1], "selftest") == 0) return selftestMode();
+  if (argc >= 3 && std::strcmp(argv[1], "parse") == 0) {
+    const int result = parseMode(argv[2]);
+    std::fflush(stdout);
+    return result;
+  }
   if (argc >= 3 && std::strcmp(argv[1], "run") == 0) return runMode(argc, argv);
   std::fprintf(stderr,
                "usage: %s parse <dng>\n"
-               "       %s run [--thread-check] <manifest.json|dng>...\n",
-               argv[0], argv[0]);
+               "       %s run [--thread-check] <manifest.json|dng>...\n"
+               "       %s selftest\n",
+               argv[0], argv[0], argv[0]);
+  std::fflush(stderr);
   return 2;
 }
