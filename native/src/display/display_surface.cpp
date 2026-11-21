@@ -57,7 +57,7 @@ std::vector<uint8_t> build_test_pattern(int32_t width, int32_t height, int32_t p
 // The layout display_surface_write_from_device_buffer accepts (its header).
 bool buffer_matches_surface(const halide_buffer_t &buffer, int32_t width, int32_t height) {
   return buffer.dimensions == 3 && buffer.type.code == halide_type_uint &&
-         buffer.type.bits == 8 && buffer.type.lanes == 1 && buffer.dim[0].extent == width &&
+         buffer.type.bits == 8 && buffer.dim[0].extent == width &&
          buffer.dim[0].stride == 4 && buffer.dim[1].extent == height &&
          buffer.dim[1].stride == width * 4 && buffer.dim[2].extent == 4 &&
          buffer.dim[2].stride == 1;
