@@ -8,13 +8,17 @@
 
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_trim_copy.h"
+#include "dng_opcode_trim_copy_p1.h"
 #include "stage3_segment_request.h"
 
 bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
                          DngDeviceOpcodeChain &chain) {
   const dng_rect trim = static_cast<const dng_opcode_TrimBounds &>(opcode).TrimRect();
   const DngDeviceImage source = chain.current();
+  if (!dng_opcode_gpu_planes_supported("TrimBounds", source.planes)) return false;
+  const bool mosaic = source.planes == kOpcodeMosaicPlanes;
   // The SDK's check (dng_opcode_TrimBounds::Apply), same error.
   if (trim.IsEmpty() || (trim & source.bounds) != trim) {
     ThrowBadFormat();
@@ -34,13 +38,18 @@ bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
                                }});
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_trim_copy(crops[1], dx, dy, crops[0]);
+        const auto kernel = mosaic ? dng_opcode_trim_copy_p1 : dng_opcode_trim_copy;
+        return kernel(crops[1], dx, dy, crops[0]);
       });
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] TrimBounds copy kernel failed rc=%d\n", rc);
     return false;
   }
   // dng_simple_image::Trim re-origins the image to (0, 0), so later opcodes see bounds (0, 0, H, W).
-  chain.replace({output, dng_rect(trim.H(), trim.W()), source.planes});
+  // Storage, pixel range and source type stay those of the source image.
+  DngDeviceImage trimmed = source;
+  trimmed.buf = output;
+  trimmed.bounds = dng_rect(trim.H(), trim.W());
+  chain.replace(trimmed);
   return true;
 }

@@ -91,17 +91,6 @@ bool dng_opcode_gpu_unimplemented(const dng_opcode &opcode);
 // SDK name of an opcode ID (for messages).
 const char *dng_opcode_gpu_name(uint32_t opcode_id);
 
-// The SDK's uint16 -> float pixel-buffer conversion for an image of pixel
-// range 65535 (SDK RefCopyArea16_R32, run through the SDK's own bottleneck
-// function), as a table for the kernels (generators/sdk_f32_exact.h; the
-// float -> uint16 store is computed in the kernels, f32_to_u16_sdk_store):
-//   u16_to_f32[u]          float bits of the value the SDK reads for u
-// Built once per process; never changes.
-struct DngOpcodeGpuConversionTables {
-  uint32_t u16_to_f32[65536];
-};
-const DngOpcodeGpuConversionTables &dng_opcode_gpu_conversion_tables();
-
 // The kernel scalars of a dng_area_spec on a device image
 // (generators/dng_area_spec_expr.h), from the SDK's dng_area_spec::Overlap in
 // buffer coordinates. Returns false when the opcode touches no pixel (empty

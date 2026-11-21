@@ -17,8 +17,12 @@
 #include "HalideBuffer.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gainmap.h"
+#include "dng_opcode_gainmap_p1.h"
+#include "dng_opcode_gainmap_p1_r255.h"
+#include "dng_opcode_gainmap_r255.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "stage3_segment_request.h"
 
 using Halide::Runtime::Buffer;
@@ -26,11 +30,11 @@ using Halide::Runtime::Buffer;
 bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
-  if (image.planes != 3) {
-    std::fprintf(stderr, "[OpcodeGpu] GainMap needs a 3-plane image, got %u planes\n",
-                 static_cast<unsigned>(image.planes));
-    return false;
-  }
+  if (!dng_opcode_gpu_planes_supported("GainMap", image.planes)) return false;
+  const bool mosaic = image.planes == kOpcodeMosaicPlanes;
+  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
+  if (u16_to_f32_table == nullptr) return false;
+  const bool eight_bit = image.pixel_range == kSdkPixelRange8;
   const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
   DngAreaSpecArgs area;
   if (!dng_opcode_gpu_area_args(gain_map.AreaSpec(), image, area)) return true;  // no pixel changes
@@ -77,10 +81,9 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
     }
   }
 
-  const DngOpcodeGpuConversionTables &tables = dng_opcode_gpu_conversion_tables();
   inputs->column_segment = Buffer<int32_t>(inputs->column_data.data(), width, 2);
   inputs->segment_gain = Buffer<uint32_t>(inputs->gain_data.data(), records, height);
-  inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(tables.u16_to_f32), 65536);
+  inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(u16_to_f32_table), kOpcodeConversionEntries);
   inputs->column_segment.set_host_dirty();
   inputs->u16_to_f32.set_host_dirty();
   // Segmented (cropped by rows), so it must be on the device before cropping.
@@ -100,11 +103,11 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed = {inputs->column_segment.raw_buffer(), inputs->u16_to_f32.raw_buffer()};
   const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect &,
                                                       halide_buffer_t *const *crops) {
-    return dng_opcode_gainmap(crops[1], inputs->u16_to_f32.raw_buffer(),
-                              inputs->column_segment.raw_buffer(),
-                              crops[2], segments, area.top, area.left, area.bottom, area.right,
-                              area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch,
-                              crops[0]);
+    const auto kernel = mosaic ? (eight_bit ? dng_opcode_gainmap_p1_r255 : dng_opcode_gainmap_p1)
+                               : (eight_bit ? dng_opcode_gainmap_r255 : dng_opcode_gainmap);
+    return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->column_segment.raw_buffer(),
+                  crops[2], segments, area.top, area.left, area.bottom, area.right,
+                  area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch, crops[0]);
   });
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] GainMap kernel failed rc=%d\n", rc);

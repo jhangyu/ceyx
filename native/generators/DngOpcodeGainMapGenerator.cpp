@@ -15,13 +15,16 @@
 #include "Halide.h"
 #include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
+#include "dng_opcode_planes.h"
 #include "sdk_f32_exact.h"
 
 using namespace Halide;
 
 class DngOpcodeGainMapGenerator : public Generator<DngOpcodeGainMapGenerator> {
 public:
-    Input<Buffer<uint16_t, 3>> src{"src"};                  // x, y, c interleaved
+    GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
+    Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};    // 65536 float bits
     Input<Buffer<int32_t, 2>> column_segment{"column_segment"};  // (x, 0) segment, (x, 1) x - start
     Input<Buffer<uint32_t, 2>> segment_gain{"segment_gain"};    // (((p * segments) + s) * 2 + {base, step}, y)
@@ -29,26 +32,25 @@ public:
     Input<int32_t> top{"top"}, left{"left"}, bottom{"bottom"}, right{"right"};
     Input<int32_t> plane_begin{"plane_begin"}, plane_end{"plane_end"};
     Input<int32_t> row_pitch{"row_pitch"}, col_pitch{"col_pitch"};
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    Output<Buffer<uint16_t>> dst{"dst"};
+
+    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
 
     void generate() {
         using namespace ceyx_f32;
         Var x("x"), y("y"), c("c");
 
-        src.dim(0).set_stride(3);
-        src.dim(2).set_bounds(0, 3);
-        src.dim(2).set_stride(1);
-        dst.dim(0).set_stride(3);
-        dst.dim(2).set_bounds(0, 3);
-        dst.dim(2).set_stride(1);
+        ceyx_planes::constrain_layout(src, planes);
+        ceyx_planes::constrain_layout(dst, planes);
         u16_to_f32.dim(0).set_bounds(0, 65536);
         column_segment.dim(1).set_bounds(0, 2);
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
                                        row_pitch, col_pitch};
-        Expr target = ceyx_area::area_target(area, x, y, c);
+        Expr plane_coordinate = ceyx_planes::plane_coordinate(planes, c);
+        Expr target = ceyx_area::area_target(area, x, y, plane_coordinate);
 
-        Expr plane = clamp(c - plane_begin, 0, max(plane_end - plane_begin - 1, 0));
+        Expr plane = clamp(plane_coordinate - plane_begin, 0, max(plane_end - plane_begin - 1, 0));
         Expr segment = clamp(column_segment(x, 0), 0, max(segments - 1, 0));
         Expr offset = clamp(column_segment(x, 1), 0, (1 << 24) - 1);
         Expr record = clamp((plane * segments + segment) * 2, 0,
@@ -57,17 +59,21 @@ public:
         Expr step = segment_gain(record + 1, y);
         Expr gain = f32_add(base, f32_mul(step, f32_from_small_uint(offset)));
 
-        Expr value = src(x, y, c);
+        Expr value = ceyx_planes::pixel_at(src, planes, x, y, c);
         Expr scaled = f32_min_sdk(f32_mul(u16_to_f32(value), gain), u32(kOne));
-        dst(x, y, c) = select(target, f32_to_u16_sdk_store(scaled), value);
+        ceyx_planes::define_pixel(dst, planes, x, y, c,
+                                  select(target,
+                                         f32_to_u16_sdk_store_range(
+                                             scaled, ceyx_planes::checked_pixel_range(pixel_range)),
+                                         value));
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
-        // ponytail: 3 planes only, like every Stage 3 kernel; a plane-count
-        // generator parameter when a 1-plane opcode list (OpcodeList1) needs it.
-        dst.bound(c, 0, 3).reorder(c, x, y).unroll(c);
+        if (planes == ceyx_planes::kRgbPlanes) {
+            dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y).unroll(c);
+        }
         if (get_target().has_gpu_feature()) {
             // GuardWithIf, not the default ShiftInwards: a shifted tail block
             // recomputes pixels of its neighbour, and in place it would read
