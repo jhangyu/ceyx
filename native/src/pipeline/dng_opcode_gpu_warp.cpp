@@ -1,0 +1,87 @@
+// The warp steps of the GPU opcode chain (dng_opcode_gpu_kinds.h). The exact
+// warp inputs and the Stage-3 warp routes live in dng_warp_halide.cpp.
+
+#include <cstdio>
+#include <memory>
+
+#include <dng_host.h>
+#include <dng_lens_correction.h>
+#include <dng_negative.h>
+#include <dng_rect.h>
+
+#include "dng_opcode_gpu.h"
+#include "dng_opcode_gpu_kinds.h"
+#include "dng_warp_halide.h"
+#include "rectilinear_warp.h"
+#include "stage3_segment_request.h"
+
+namespace ew = ceyx_exact_warp;
+
+// One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
+// reads the chain's current RGB16 image and writes a new chain-owned buffer
+// with the same SDK bounds. A sole WarpRectilinear in OpcodeList3 never gets
+// here: it is fused into dng_stage3_device_dispatch or, unscaled, into the
+// Stage-4 colour kernel. Every exact warp kernel shares one expression
+// (dng_halide_utils.h exact warp).
+bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
+                                     DngDeviceOpcodeChain& chain) {
+    const DngDeviceImage source = chain.current();
+    if (source.planes != ew::kChannels) {
+        std::fprintf(stderr, "[Warp] WarpRectilinear needs a 3-plane image, got %u planes\n",
+                     static_cast<unsigned>(source.planes));
+        return false;
+    }
+    WarpRectilinearParams params;
+    if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
+                                      negative.PixelAspectRatio(), params)) {
+        // AboutToApply already rejected invalid and no-op parameters.
+        std::fprintf(stderr, "[Warp] WarpRectilinear parameters rejected after AboutToApply\n");
+        return false;
+    }
+    const int width = source.buf->dim[0].extent;
+    const int height = source.buf->dim[1].extent;
+    if (width != source.bounds.W() || height != source.bounds.H()) {
+        std::fprintf(stderr, "[Warp] device image %dx%d does not match its bounds %dx%d\n",
+                     width, height, source.bounds.W(), source.bounds.H());
+        return false;
+    }
+
+    std::shared_ptr<ExactWarpInputs> inputs = buildExactWarpInputs(source.bounds, params);
+    if (inputs == nullptr) {
+        return false;
+    }
+    chain.hold(inputs);
+    ExactWarpInputs& in = *inputs;
+    halide_buffer_t* output = chain.allocate(width, height, ew::kChannels);
+    if (output == nullptr) {
+        return false;
+    }
+
+    ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("rectilinear_warp", output);
+    request.segmented.push_back(
+        {source.buf, ceyx::GpuBindingRole::kInput, [&](const ceyx::GpuRect& tile) {
+             // Full rows: the kernel clamps columns to the source buffer's bounds.
+             const ExactWarpTapRegion t = exactWarpTileTapRegion(in, tile);
+             return ceyx::GpuRect{0, t.y_min, width, t.y_max + 1};
+         }});
+    addExactWarpFixedBindings(request, in);
+    const ExactWarpKernelArguments warp = exactWarpKernelArguments(in);
+    const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                        halide_buffer_t* const* crops) {
+        return rectilinear_warp(crops[1], warp.params, warp.mode,
+                                source.bounds.l, source.bounds.t,
+                                warp.row_terms, warp.column_terms,
+                                warp.tile_bounds,
+                                crops[0]);
+    });
+    if (rc != 0) {
+        return false;
+    }
+    chain.replace({output, source.bounds, ew::kChannels});
+    return true;
+}
+
+bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative&, dng_opcode& opcode,
+                                 DngDeviceOpcodeChain&) {
+    return dng_opcode_gpu_unimplemented(opcode);
+}
