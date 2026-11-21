@@ -1,0 +1,495 @@
+diff --git a/native/third_party/dng_sdk/source/dng_linearization_info.cpp b/native/third_party/dng_sdk/source/dng_linearization_info.cpp
+index 3f4fd5c8..51936b11 100644
+--- a/native/third_party/dng_sdk/source/dng_linearization_info.cpp
++++ b/native/third_party/dng_sdk/source/dng_linearization_info.cpp
+@@ -29,7 +29,7 @@
+ 
+ /*****************************************************************************/
+ 
+-class dng_linearize_plane
++class dng_linearize_plane : private dng_linearize_tables
+ 	{
+ 	
+ 	private:
+@@ -44,20 +44,7 @@ class dng_linearize_plane
+ 		uint32 fSrcPixelType;
+ 		uint32 fDstPixelType;
+ 		
+-		bool fReal32;
+-		
+-		real32 fScale;
+-		
+-		AutoPtr<dng_memory_block> fScale_buffer;
+-		
+-		uint32 fBlack_2D_rows;
+-		uint32 fBlack_2D_cols;
+-		
+-		AutoPtr<dng_memory_block> fBlack_2D_buffer;
+-		
+-		uint32 fBlack_1D_rows;
+-		
+-		AutoPtr<dng_memory_block> fBlack_1D_buffer;
++		// Tables come from dng_linearization_info::BuildLinearizeTables.
+ 		
+ 	public:
+ 	
+@@ -75,27 +62,11 @@ class dng_linearize_plane
+ 
+ /*****************************************************************************/
+ 
+-dng_linearize_plane::dng_linearize_plane (dng_host &host,
+-										  dng_linearization_info &info,
+-										  const dng_image &srcImage,
+-										  dng_image &dstImage,
+-										  uint32 plane)
+-							 
+-	:	fSrcImage (srcImage)
+-	,	fDstImage (dstImage)
+-	,	fPlane (plane)
+-	,	fActiveArea (info.fActiveArea)
+-	,	fSrcPixelType (srcImage.PixelType ())
+-	,	fDstPixelType (dstImage.PixelType ())
+-	,	fReal32 (false)
+-	,	fScale (0.0f)
+-	,	fScale_buffer ()
+-	,	fBlack_2D_rows (0)
+-	,	fBlack_2D_cols (0)
+-	,	fBlack_2D_buffer ()
+-	,	fBlack_1D_rows (0)
+-	,	fBlack_1D_buffer ()
+-	
++void dng_linearization_info::BuildLinearizeTables (dng_host &host,
++												   uint32 srcPixelType,
++												   uint32 dstPixelType,
++												   uint32 plane,
++												   dng_linearize_tables &tables) const
+ 	{
+ 	
+ 	uint32 j;
+@@ -103,10 +74,10 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 	
+ 	// Make sure the source pixel type is supported.
+ 	
+-	if (fSrcPixelType != ttByte  &&
+-		fSrcPixelType != ttShort &&
+-		fSrcPixelType != ttLong  &&
+-		fSrcPixelType != ttFloat)
++	if (srcPixelType != ttByte  &&
++		srcPixelType != ttShort &&
++		srcPixelType != ttLong  &&
++		srcPixelType != ttFloat)
+ 		{
+ 		
+ 		DNG_REPORT ("Unsupported source pixel type");
+@@ -115,8 +86,8 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 		}
+ 		
+-	if (fDstPixelType != ttShort &&
+-		fDstPixelType != ttFloat)
++	if (dstPixelType != ttShort &&
++		dstPixelType != ttFloat)
+ 		{
+ 		
+ 		DNG_REPORT ("Unsupported destination pixel type");
+@@ -125,8 +96,8 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 		}
+ 	
+-	if (fSrcPixelType == ttFloat &&
+-		fDstPixelType != ttFloat)
++	if (srcPixelType == ttFloat &&
++		dstPixelType != ttFloat)
+ 		{
+ 		
+ 		DNG_REPORT ("Cannot convert floating point stage1 to non-floating stage2");
+@@ -137,14 +108,14 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 	
+ 	// Are we using floating point math?
+ 	
+-	fReal32 = (fSrcPixelType == ttLong ||
+-			   fDstPixelType == ttFloat);
++	tables.fReal32 = (srcPixelType == ttLong ||
++			   dstPixelType == ttFloat);
+ 	
+ 	// Find the scale for this plane.
+ 	
+-	real64 maxBlack = info.MaxBlackLevel (plane);
++	real64 maxBlack = MaxBlackLevel (plane);
+ 	
+-	real64 minRange = info.fWhiteLevel [plane] - maxBlack;
++	real64 minRange = fWhiteLevel [plane] - maxBlack;
+ 	
+ 	if (minRange <= 0.0)
+ 		{
+@@ -153,58 +124,58 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 	real64 scale = 1.0 / minRange;
+ 	
+-	fScale = (real32) scale;
++	tables.fScale = (real32) scale;
+ 		
+ 	// Calculate two-dimensional black pattern, if any.
+ 	
+-	if (info.fBlackDeltaH.Get ())
++	if (fBlackDeltaH.Get ())
+ 		{
+ 		
+-		fBlack_2D_rows = info.fBlackLevelRepeatRows;
+-		fBlack_2D_cols = info.fActiveArea.W ();
++		tables.fBlack_2D_rows = fBlackLevelRepeatRows;
++		tables.fBlack_2D_cols = fActiveArea.W ();
+ 		
+ 		}
+ 		
+-	else if (info.fBlackLevelRepeatCols > 1)
++	else if (fBlackLevelRepeatCols > 1)
+ 		{
+ 		
+-		fBlack_2D_rows = info.fBlackLevelRepeatRows;
+-		fBlack_2D_cols = info.fBlackLevelRepeatCols;
++		tables.fBlack_2D_rows = fBlackLevelRepeatRows;
++		tables.fBlack_2D_cols = fBlackLevelRepeatCols;
+ 		
+ 		}
+ 		
+-	if (fBlack_2D_rows)
++	if (tables.fBlack_2D_rows)
+ 		{
+ 		
+-		fBlack_2D_buffer.Reset (host.Allocate (SafeUint32Mult (fBlack_2D_rows, 
+-															   fBlack_2D_cols, 
++		tables.fBlack_2D_buffer.Reset (host.Allocate (SafeUint32Mult (tables.fBlack_2D_rows, 
++															   tables.fBlack_2D_cols, 
+ 															   4)));
+ 		
+-		for (j = 0; j < fBlack_2D_rows; j++)
++		for (j = 0; j < tables.fBlack_2D_rows; j++)
+ 			{
+ 			
+-			for (k = 0;  k < fBlack_2D_cols; k++)
++			for (k = 0;  k < tables.fBlack_2D_cols; k++)
+ 				{
+ 				
+-				real64 x = info.fBlackLevel [j]
+-											[k % info.fBlackLevelRepeatCols]
++				real64 x = fBlackLevel [j]
++											[k % fBlackLevelRepeatCols]
+ 											[plane];
+ 				
+-				if (info.fBlackDeltaH.Get ())
++				if (fBlackDeltaH.Get ())
+ 					{
+ 					
+-					x += info.fBlackDeltaH->Buffer_real64 () [k];
++					x += fBlackDeltaH->Buffer_real64 () [k];
+ 					
+ 					}
+ 					
+ 				x *= scale;
+ 					
+-				uint32 index = j * fBlack_2D_cols + k;
++				uint32 index = j * tables.fBlack_2D_cols + k;
+ 				
+-				if (fReal32)
++				if (tables.fReal32)
+ 					{
+ 					
+-					fBlack_2D_buffer->Buffer_real32 () [index] = (real32) x;
++					tables.fBlack_2D_buffer->Buffer_real32 () [index] = (real32) x;
+ 					
+ 					}
+ 					
+@@ -215,7 +186,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 					
+ 					int32 y = Round_int32 (x);
+ 					
+-					fBlack_2D_buffer->Buffer_int32 () [index] = y;
++					tables.fBlack_2D_buffer->Buffer_int32 () [index] = y;
+ 					
+ 					}
+ 				
+@@ -227,47 +198,47 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 	// Calculate one-dimensional (per row) black pattern, if any.
+ 	
+-	if (info.fBlackDeltaV.Get ())
++	if (fBlackDeltaV.Get ())
+ 		{
+ 		
+-		fBlack_1D_rows = info.fActiveArea.H ();
++		tables.fBlack_1D_rows = fActiveArea.H ();
+ 		
+ 		}
+ 		
+-	else if (fBlack_2D_rows == 0 &&
+-			 (info.fBlackLevelRepeatRows > 1 || fSrcPixelType != ttShort))
++	else if (tables.fBlack_2D_rows == 0 &&
++			 (fBlackLevelRepeatRows > 1 || srcPixelType != ttShort))
+ 		{
+ 		
+-		fBlack_1D_rows = info.fBlackLevelRepeatRows;
++		tables.fBlack_1D_rows = fBlackLevelRepeatRows;
+ 		
+ 		}
+ 		
+-	if (fBlack_1D_rows)
++	if (tables.fBlack_1D_rows)
+ 		{
+ 		
+-		fBlack_1D_buffer.Reset
+-			(host.Allocate (SafeUint32Mult (fBlack_1D_rows, 4)));
++		tables.fBlack_1D_buffer.Reset
++			(host.Allocate (SafeUint32Mult (tables.fBlack_1D_rows, 4)));
+ 		
+ 		bool allZero = true;
+ 		
+-		for (j = 0; j < fBlack_1D_rows; j++)
++		for (j = 0; j < tables.fBlack_1D_rows; j++)
+ 			{
+ 			
+ 			real64 x = 0.0;
+ 			
+-			if (fBlack_2D_rows == 0)
++			if (tables.fBlack_2D_rows == 0)
+ 				{
+ 				
+-				x = info.fBlackLevel [j % info.fBlackLevelRepeatRows] 
++				x = fBlackLevel [j % fBlackLevelRepeatRows] 
+ 									 [0] 
+ 									 [plane];
+ 				
+ 				}
+ 			
+-			if (info.fBlackDeltaV.Get ())
++			if (fBlackDeltaV.Get ())
+ 				{
+ 				
+-				x += info.fBlackDeltaV->Buffer_real64 () [j];
++				x += fBlackDeltaV->Buffer_real64 () [j];
+ 				
+ 				}
+ 				
+@@ -275,10 +246,10 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 				
+ 			x *= scale;
+ 			
+-			if (fReal32)
++			if (tables.fReal32)
+ 				{
+ 				
+-				fBlack_1D_buffer->Buffer_real32 () [j] = (real32) x;
++				tables.fBlack_1D_buffer->Buffer_real32 () [j] = (real32) x;
+ 				
+ 				}
+ 				
+@@ -289,7 +260,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 				
+ 				int32 y = Round_int32 (x);
+ 				
+-				fBlack_1D_buffer->Buffer_int32 () [j] = y;
++				tables.fBlack_1D_buffer->Buffer_int32 () [j] = y;
+ 				
+ 				}
+ 			
+@@ -298,9 +269,9 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		if (allZero)
+ 			{
+ 			
+-			fBlack_1D_rows = 0;
++			tables.fBlack_1D_rows = 0;
+ 			
+-			fBlack_1D_buffer.Reset ();
++			tables.fBlack_1D_buffer.Reset ();
+ 			
+ 			}
+ 			
+@@ -308,8 +279,8 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 	// Calculate scale table, if any.
+ 	
+-	if (fSrcPixelType != ttLong &&
+-		fSrcPixelType != ttFloat)
++	if (srcPixelType != ttLong &&
++		srcPixelType != ttFloat)
+ 		{
+ 		
+ 		// Find linearization table, if any.
+@@ -318,24 +289,24 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		
+ 		uint32 lutEntries = 0;
+ 		
+-		if (info.fLinearizationTable.Get ())
++		if (fLinearizationTable.Get ())
+ 			{
+ 			
+-			lut = info.fLinearizationTable->Buffer_uint16 ();
++			lut = fLinearizationTable->Buffer_uint16 ();
+ 			
+-			lutEntries = info.fLinearizationTable->LogicalSize () >> 1;
++			lutEntries = fLinearizationTable->LogicalSize () >> 1;
+ 			
+ 			}
+ 			
+ 		// If the black level does not vary from pixel to pixel, then
+ 		// the entire process can be a single LUT.
+ 		
+-		if (fBlack_1D_rows == 0 &&
+-		    fBlack_2D_rows == 0)
++		if (tables.fBlack_1D_rows == 0 &&
++		    tables.fBlack_2D_rows == 0)
+ 			{
+ 		
+-			fScale_buffer.Reset (host.Allocate (0x10000 *
+-											    TagTypeSize (fDstPixelType)));
++			tables.fScale_buffer.Reset (host.Allocate (0x10000 *
++											    TagTypeSize (dstPixelType)));
+ 											    
+ 			for (j = 0; j < 0x10000; j++)
+ 				{
+@@ -355,7 +326,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 					
+ 				// Subtract constant black level.
+ 				
+-				real64 y = x - info.fBlackLevel [0] [0] [plane];
++				real64 y = x - fBlackLevel [0] [0] [plane];
+ 				
+ 				// Apply scale.
+ 				
+@@ -367,19 +338,19 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 				
+ 				// Store output value in table.
+ 				
+-				if (fDstPixelType == ttShort)
++				if (dstPixelType == ttShort)
+ 					{
+ 					
+ 					uint16 z = (uint16) Round_uint32 (y * 0x0FFFF);
+ 					
+-					fScale_buffer->Buffer_uint16 () [j] = z;
++					tables.fScale_buffer->Buffer_uint16 () [j] = z;
+ 					
+ 					}
+ 					
+ 				else
+ 					{
+ 					
+-					fScale_buffer->Buffer_real32 () [j] = (real32) y;
++					tables.fScale_buffer->Buffer_real32 () [j] = (real32) y;
+ 					
+ 					}
+ 				
+@@ -392,7 +363,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		else
+ 			{
+ 		
+-			fScale_buffer.Reset (host.Allocate (0x10000 * 4));
++			tables.fScale_buffer.Reset (host.Allocate (0x10000 * 4));
+ 											    
+ 			for (j = 0; j < 0x10000; j++)
+ 				{
+@@ -416,10 +387,10 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 					
+ 				// Store output value in table.
+ 				
+-				if (fReal32)
++				if (tables.fReal32)
+ 					{
+ 					
+-					fScale_buffer->Buffer_real32 () [j] = (real32) y;
++					tables.fScale_buffer->Buffer_real32 () [j] = (real32) y;
+ 					
+ 					}
+ 					
+@@ -428,7 +399,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 					
+ 					int32 z = Round_int32 (y * 0x0FFFF * 256.0);
+ 
+-					fScale_buffer->Buffer_int32 () [j] = z;
++					tables.fScale_buffer->Buffer_int32 () [j] = z;
+ 
+ 					}
+ 
+@@ -444,17 +415,17 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 	// table built with the integer case's own arithmetic, and the simple LUT
+ 	// case applies it (same output values, one table read per pixel).
+ 
+-	if (!fReal32 &&
+-		fDstPixelType == ttShort &&
+-		fSrcPixelType != ttLong &&
+-		fSrcPixelType != ttFloat &&
+-		fBlack_1D_rows == 0 &&
+-		fBlack_2D_rows != 0)
++	if (!tables.fReal32 &&
++		dstPixelType == ttShort &&
++		srcPixelType != ttLong &&
++		srcPixelType != ttFloat &&
++		tables.fBlack_1D_rows == 0 &&
++		tables.fBlack_2D_rows != 0)
+ 		{
+ 
+-		const int32 *blackTable = fBlack_2D_buffer->Buffer_int32 ();
++		const int32 *blackTable = tables.fBlack_2D_buffer->Buffer_int32 ();
+ 
+-		const uint32 blackEntryCount = fBlack_2D_rows * fBlack_2D_cols;
++		const uint32 blackEntryCount = tables.fBlack_2D_rows * tables.fBlack_2D_cols;
+ 
+ 		bool constantBlack = true;
+ 
+@@ -466,7 +437,7 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 		if (constantBlack)
+ 			{
+ 
+-			const int32 *scaleTable = fScale_buffer->Buffer_int32 ();
++			const int32 *scaleTable = tables.fScale_buffer->Buffer_int32 ();
+ 
+ 			AutoPtr<dng_memory_block> table (host.Allocate (0x10000 * (uint32) sizeof (uint16)));
+ 
+@@ -487,18 +458,43 @@ dng_linearize_plane::dng_linearize_plane (dng_host &host,
+ 
+ 				}
+ 
+-			fScale_buffer.Reset (table.Release ());
++			tables.fScale_buffer.Reset (table.Release ());
+ 
+-			fBlack_2D_rows = 0;
+-			fBlack_2D_cols = 0;
++			tables.fBlack_2D_rows = 0;
++			tables.fBlack_2D_cols = 0;
+ 
+-			fBlack_2D_buffer.Reset ();
++			tables.fBlack_2D_buffer.Reset ();
+ 
+ 			}
+ 
+ 		}
+ 
+ 	}
++
++/*****************************************************************************/
++
++dng_linearize_plane::dng_linearize_plane (dng_host &host,
++										  dng_linearization_info &info,
++										  const dng_image &srcImage,
++										  dng_image &dstImage,
++										  uint32 plane)
++
++	:	fSrcImage (srcImage)
++	,	fDstImage (dstImage)
++	,	fPlane (plane)
++	,	fActiveArea (info.fActiveArea)
++	,	fSrcPixelType (srcImage.PixelType ())
++	,	fDstPixelType (dstImage.PixelType ())
++
++	{
++
++	info.BuildLinearizeTables (host,
++							   fSrcPixelType,
++							   fDstPixelType,
++							   plane,
++							   *this);
++
++	}
+ 							 
+ /*****************************************************************************/
+ 
