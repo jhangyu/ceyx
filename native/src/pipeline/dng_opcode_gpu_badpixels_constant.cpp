@@ -33,12 +33,7 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_
   dng_memory_stream stream(host.Allocator());
   opcode.PutData(stream);
   stream.SetReadPosition(0);
-  const uint32 byte_count = stream.Get_uint32();
-  if (byte_count != 8) {
-    std::fprintf(stderr, "[OpcodeGpu] FixBadPixelsConstant data: expected 8 bytes, got %u\n",
-                 static_cast<unsigned>(byte_count));
-    return false;
-  }
+  stream.Get_uint32();  // byte count, always 8 (dng_bad_pixels.cpp:88)
   const uint32 constant = stream.Get_uint32();
   const uint32 phase = stream.Get_uint32();
 
