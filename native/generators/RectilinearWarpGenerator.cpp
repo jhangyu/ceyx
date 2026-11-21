@@ -3,10 +3,6 @@
 
 using namespace Halide;
 
-namespace {
-constexpr int kEightBitPixelRange = 255;
-}  // namespace
-
 // Standalone WarpRectilinear for the GPU opcode chain (an OpcodeList3 that is
 // not a sole WarpRectilinear, and every warp in OpcodeList1/2). A sole
 // WarpRectilinear in OpcodeList3 is fused into Stage3 by DngDemosaicWarp; both
@@ -19,7 +15,7 @@ public:
     GeneratorParam<int> planes{"planes", ceyx_exact_warp::kChannels};
     // The image's pixel range: 65535, or 255 for an 8-bit image widened into
     // the chain's uint16 storage (the SDK loads and stores with the range).
-    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};         // dimensions: configure()
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     Input<Buffer<uint32_t>> params{"params", 1};
@@ -41,9 +37,9 @@ public:
                                std::to_string(ceyx_exact_warp::kChannels) + ", got " +
                                std::to_string(static_cast<int>(planes)));
         }
-        if (pixel_range != kEightBitPixelRange && pixel_range != static_cast<int>(ceyx_f32::kSdkPixelRange16)) {
-            throw CompileError("rectilinear_warp pixel_range must be " + std::to_string(kEightBitPixelRange) +
-                               " or " + std::to_string(ceyx_f32::kSdkPixelRange16) + ", got " +
+        if (pixel_range != static_cast<int>(kSdkPixelRange8) && pixel_range != static_cast<int>(kSdkPixelRange16)) {
+            throw CompileError("rectilinear_warp pixel_range must be " + std::to_string(kSdkPixelRange8) +
+                               " or " + std::to_string(kSdkPixelRange16) + ", got " +
                                std::to_string(static_cast<int>(pixel_range)));
         }
         const int dimensions = planes == 1 ? 2 : 3;

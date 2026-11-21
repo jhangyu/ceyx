@@ -343,7 +343,7 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(Halide::Expr x, Halide::Expr y, Halide::Expr c)> sample;
     // The image's pixel range (65535, or 255 for a widened 8-bit image): the
     // SDK's load scale 1.0f / range and store scale (real32) range.
-    uint32_t pixel_range = ceyx_f32::kSdkPixelRange16;
+    uint32_t pixel_range = kSdkPixelRange16;
 };
 
 // GetSrcPixelPosition terms of output pixel (x, y) that do not depend on the

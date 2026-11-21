@@ -32,6 +32,7 @@
 #include <cstring>
 
 #include "Halide.h"
+#include "../include/dng_pixel_range.h"
 
 namespace ceyx_f32 {
 
@@ -211,8 +212,6 @@ inline Expr f32_from_small_uint(Expr n) {
     return select(n == u32(0), u32(0), bits);
 }
 
-// The pixel range of a 16-bit image (the store scale (real32) pixelRange).
-constexpr uint32_t kSdkPixelRange16 = 65535u;
 constexpr float kSdkStoreRoundingOffset = 0.5f;
 
 // SDK float -> integer pixel store of float bits y into an image of pixel

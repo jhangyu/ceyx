@@ -534,11 +534,10 @@ void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs
 ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region) {
     // The whole frame for an unsegmented whole-frame dispatch, so it is the
     // kernel call the two-stage route has always made.
-    const WarpTapRect tap_rect = isWholeFrame(region, inputs.width, inputs.height)
-                                     ? WarpTapRect{0, inputs.width - 1, 0, inputs.height - 1}
-                                     : warpTapRect(inputs.grid, region, inputs.width, inputs.height);
-    return {static_cast<int32_t>(tap_rect.x_min), static_cast<int32_t>(tap_rect.x_max),
-            static_cast<int32_t>(tap_rect.y_min), static_cast<int32_t>(tap_rect.y_max)};
+    if (isWholeFrame(region, inputs.width, inputs.height)) {
+        return {0, static_cast<int32_t>(inputs.width - 1), 0, static_cast<int32_t>(inputs.height - 1)};
+    }
+    return exactWarpTileTapRegion(inputs, region);
 }
 
 ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& tile) {

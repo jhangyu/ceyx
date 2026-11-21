@@ -11,6 +11,7 @@
 
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_pixel_range.h"
 #include "dng_warp_halide.h"
 #include "rectilinear_warp.h"
 #include "rectilinear_warp_p1.h"
@@ -19,12 +20,6 @@
 #include "stage3_segment_request.h"
 
 namespace ew = ceyx_exact_warp;
-
-namespace {
-// DngDeviceImage::pixel_range of a widened 8-bit image and of a 16-bit one.
-constexpr uint32_t kEightBitPixelRange = 255;
-constexpr uint32_t kSixteenBitPixelRange = 65535;
-}  // namespace
 
 // One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
 // reads the chain's current image (3-plane RGB16, or the 2-D one-plane image
@@ -42,16 +37,16 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
                      static_cast<unsigned>(source.planes));
         return false;
     }
-    // ponytail: uint16 storage only; the float instances are a later card (R2-float).
+    // ponytail: uint16 storage only; a float image is refused until the warp has float instances.
     if (source.storage_type != DngStorageType::kUint16) {
         std::fprintf(stderr, "[Warp] WarpRectilinear needs uint16 storage, got storage type %u\n",
                      static_cast<unsigned>(source.storage_type));
         return false;
     }
-    const bool eight_bit = source.pixel_range == kEightBitPixelRange;
-    if (!eight_bit && source.pixel_range != kSixteenBitPixelRange) {
+    const bool eight_bit = source.pixel_range == kSdkPixelRange8;
+    if (!eight_bit && source.pixel_range != kSdkPixelRange16) {
         std::fprintf(stderr, "[Warp] WarpRectilinear needs pixel range %u or %u, got %u\n",
-                     kEightBitPixelRange, kSixteenBitPixelRange, source.pixel_range);
+                     kSdkPixelRange8, kSdkPixelRange16, source.pixel_range);
         return false;
     }
     WarpRectilinearParams params;
