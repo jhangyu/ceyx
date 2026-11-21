@@ -42,6 +42,7 @@
 
 // [CEYX-FORK] persistence logic (must follow vulkan_memory.h).
 #include "dng_vk_pipeline_cache_persist.h"
+#include "ceyx_spirv_strict_float.h"  // [CEYX-FORK] exp/vkstrict NoContraction + float controls
 
 // --------------------------------------------------------------------------
 
@@ -1602,6 +1603,20 @@ VulkanCompiledShaderModule *vk_compile_shader_module(void *user_context, VulkanM
                         << "binary_size: " << (uint32_t)binary_size << ")\n";
 #endif
 
+    // [CEYX-FORK] exp/vkstrict: load the strict-float rewrite of the module.
+    // ponytail: the error returns before vkCreateShaderModule leak this copy; they fail the call anyway.
+    size_t strict_words = 0;
+    bool strict_failed = false;
+    uint32_t *strict_binary = ceyx_spirv_make_strict(user_context, allocator, binary_ptr, binary_size / sizeof(uint32_t),
+                                                     &strict_words, &strict_failed);
+    if (strict_failed) {
+        return nullptr;
+    }
+    if (strict_binary != nullptr) {
+        binary_ptr = strict_binary;
+        binary_size = strict_words * sizeof(uint32_t);
+    }
+
     VkShaderModuleCreateInfo shader_info = {
         VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         nullptr,                      // pointer to structure extending this
@@ -1638,6 +1653,9 @@ VulkanCompiledShaderModule *vk_compile_shader_module(void *user_context, VulkanM
     compiled_module->shader_count = shader_count;
 
     VkResult result = vkCreateShaderModule(allocator->current_device(), &shader_info, allocator->callbacks(), &compiled_module->shader_module);
+    if (strict_binary != nullptr) {
+        free(strict_binary);
+    }
     if ((result != VK_SUCCESS)) {
         error(user_context) << "Vulkan: vkCreateShaderModule Failed! Error returned: " << vk_get_error_name(result) << "\n";
         vk_host_free(user_context, compiled_module->shader_bindings, allocator->callbacks());

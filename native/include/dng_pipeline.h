@@ -275,9 +275,9 @@ CEYX_FFI_EXPORT bool dng_pipeline_warmup_for_size(int32_t width, int32_t height)
 // removed after the migration — it stays as a permanent debugging instrument.
 CEYX_FFI_EXPORT void dngRaceDelay();
 
-// The negative's host Stage3 image, built the way the decode's OpcodeList3
-// host step builds it (Bayer: Stage3 on the device, one copy into the host
-// image, the remaining OpcodeList3; otherwise the SDK build). For harnesses.
+// The negative's host Stage3 image. use_halide_bayer (Bayer only): Stage3 on
+// the device, OpcodeList3 on the GPU opcode chain, one copy into the host
+// image; otherwise the SDK build (SDK OpcodeList3). For harnesses.
 CEYX_FFI_EXPORT bool dng_pipeline_run_stage3(dng_host &host,
                              dng_negative &negative,
                              bool use_halide_bayer,

@@ -40,6 +40,14 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
+    src/pipeline/dng_warp_position_bound.cpp
+    src/pipeline/dng_warp_sdk_geometry.cpp
+    src/pipeline/dng_opcode_gpu.cpp
+    src/pipeline/dng_opcode_gpu_lut.cpp
+    src/pipeline/dng_opcode_gpu_rowcol.cpp
+    src/pipeline/dng_opcode_gpu_gainmap.cpp
+    src/pipeline/dng_opcode_gpu_vignette.cpp
+    src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/dng_render_halide.cpp
     # C3 param cache (plan 2026-09-11): dng_render_halide.cpp references the
     # render-parameter upload cache, whose Metal body needs the shared device
@@ -70,10 +78,12 @@ set(CEYX_KERNEL_TEST_SOURCES
 # test_concurrent_decode receives further keyword-less calls later (generic-RAW
 # block) and CMake forbids mixing the plain and PRIVATE forms on one target.
 function(ceyx_link_pipeline_static target)
+    # The shipping library's pipeline AOT list (halide_aot.cmake), so a new
+    # kernel family is linked here without editing this file.
     if(DNG_USE_LIBJPEG)
-        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${JPEG_LIBRARIES})
+        target_link_libraries(${target} dng_sdk Halide::Halide ${DNG_PIPELINE_AOT_LIBS} ${JPEG_LIBRARIES})
     else()
-        target_link_libraries(${target} dng_sdk Halide::Halide halide_runtime ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+        target_link_libraries(${target} dng_sdk Halide::Halide ${DNG_PIPELINE_AOT_LIBS})
     endif()
     # R2 sized decode: a target compiling dng_render_halide.cpp needs the
     # scaled kernel the sized dispatch calls (non-split branch only).
@@ -81,12 +91,7 @@ function(ceyx_link_pipeline_static target)
         target_link_libraries(${target} ${DNG_STAGE4_NONSPLIT_AOT_LIBS})
         add_dependencies(${target} ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
     endif()
-    add_dependencies(${target} halide_runtime_target)
-    add_dependencies(${target} dng_demosaic_aot_target)
-    add_dependencies(${target} dng_demosaic_warp_aot_target)
-    add_dependencies(${target} dng_warp_aot_target)
-    add_dependencies(${target} dng_opcode_polynomial_aot_target)
-    add_dependencies(${target} dng_opcode_polynomial3_aot_target)
+    add_dependencies(${target} ${DNG_PIPELINE_AOT_TARGETS})
     # dng_render_halide.cpp dispatches the fused
     # Bayer pair and the yuv420 Stage-4 variant, so every target compiling it
     # links them, exactly as ffi.cmake does for the shipping library.

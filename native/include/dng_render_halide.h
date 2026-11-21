@@ -51,8 +51,8 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               const Stage4DeviceFrameConsumer*
                                                   device_frame_consumer = nullptr);
 
-// Stage4 from the negative's host Stage3 image (the OpcodeList3 host step):
-// one upload of that image, then the same device runner as above.
+// Stage4 from the negative's host Stage3 image (the host-source Stage4 test
+// selector): one upload of that image, then the same device runner as above.
 bool render_stage4_halide_from_stage3_image(dng_host& host,
                                             dng_negative& negative,
                                             const dng_render& renderer,

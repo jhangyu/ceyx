@@ -37,6 +37,8 @@
 #include "decode_context.h"
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
+#include "dng_opcode_gpu.h"
+#include "dng_opcode_gpu_harness.h"
 #include "dng_opcodelist2_halide.h"
 #include "dng_render_halide.h"
 #include "dng_warp_halide.h"
@@ -621,23 +623,26 @@ bool extractStage2Bayer16(dng_image *stage2,
 }
 
 // Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
-// OpcodeList3 is fused into the demosaic kernel; any other OpcodeList3 is left
-// for runOpcodeList3. Owns the device allocation and the Stage2 copy the
-// kernel reads.
+// OpcodeList3 is fused into the demosaic kernel; any other OpcodeList3 runs on
+// the GPU opcode chain seeded with the demosaic output. Owns the device
+// allocation and the Stage2 copy the kernel reads.
 struct BayerStage3OnDevice {
   DngStage3DeviceHandle *handle = nullptr;
   std::vector<uint16_t> stage2_copy;
-  // True when OpcodeList3 still has opcodes to apply on the host image.
-  bool opcodes_on_host = false;
+  // True when OpcodeList3 still has opcodes to apply (not fused).
+  bool opcodes_pending = false;
   // Registered for the handle's whole life; released BEFORE the handle so a
   // later decode can never see a stale entry for a freed allocation.
   std::unique_ptr<ScopedStage3Workspace> exclusivity_scope;
+  // The current Stage3: the dispatch output, then each OpcodeList3 step's.
+  std::unique_ptr<DngDeviceOpcodeChain> chain;
 
   BayerStage3OnDevice() = default;
   BayerStage3OnDevice(const BayerStage3OnDevice &) = delete;
   BayerStage3OnDevice &operator=(const BayerStage3OnDevice &) = delete;
   ~BayerStage3OnDevice() {
     exclusivity_scope.reset();
+    chain.reset();
     dng_stage3_device_release(handle);
   }
 };
@@ -682,14 +687,14 @@ bool dispatchBayerStage3(dng_host &host,
               .count();
     }
   }
-  stage3.opcodes_on_host = !fuseWarp && opcodeList3.Count() != 0;
+  stage3.opcodes_pending = !fuseWarp && opcodeList3.Count() != 0;
 
   const auto dispatchStart = Clock::now();
   stage3.handle = dng_stage3_device_dispatch(
       stage2Ptr, static_cast<int>(width), static_cast<int>(height),
       fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
       ceyx::raw_persistent_device_arena_for_current_lane(),
-      /*stage3_stays_on_device=*/!host_step_follows && !stage3.opcodes_on_host &&
+      /*stage3_stays_on_device=*/!host_step_follows &&
           config.route.stage3_stage4_device_handoff);
   if (timing) {
     const double ms = std::chrono::duration<double, std::milli>(
@@ -703,33 +708,37 @@ bool dispatchBayerStage3(dng_host &host,
   }
   stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
       stage3.handle, stage3WorkspaceOwner(host));
+  stage3.chain = std::make_unique<DngDeviceOpcodeChain>(DngDeviceImage{
+      dng_stage3_device_buffer(stage3.handle),
+      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3});
   return true;
 }
 
 // One device-to-host copy of the current device Stage3 into a new host SDK
-// image: the step before a host opcode, or before the host-source Stage4.
+// image: the step before the host-source Stage4 (a test route selector) and
+// the harness, both after OpcodeList3.
 bool copyStage3ToHostImage(dng_host &host, BayerStage3OnDevice &stage3,
                            AutoPtr<dng_image> &image,
                            DngPipelineStage3Timing *timing) {
-  halide_buffer_t *device = dng_stage3_device_buffer(stage3.handle);
-  const uint32_t width = static_cast<uint32_t>(device->dim[0].extent);
-  const uint32_t height = static_cast<uint32_t>(device->dim[1].extent);
+  const DngDeviceImage &device = stage3.chain->current();
+  const uint32_t width = static_cast<uint32_t>(device.buf->dim[0].extent);
+  const uint32_t height = static_cast<uint32_t>(device.buf->dim[1].extent);
 
   const auto makeStart = Clock::now();
-  image.Reset(allocStage3Image(host, width, height, 3).Release());
+  image.Reset(allocStage3Image(host, width, height, device.planes).Release());
   auto *simple = dynamic_cast<dng_simple_image *>(image.Get());
   if (!simple) return false;
   dng_pixel_buffer pixels;
   simple->GetPixelBuffer(pixels);
-  if (pixels.fPixelType != ttShort || pixels.fColStep != 3 ||
-      pixels.fPlaneStep != 1 || !pixels.fData) {
+  if (pixels.fPixelType != ttShort ||
+      pixels.fColStep != static_cast<int32>(device.planes) || pixels.fPlaneStep != 1 ||
+      !pixels.fData) {
     return false;
   }
   const auto copyStart = Clock::now();
   dngRaceDelay();
-  if (!dng_stage3_device_copy_to_host(stage3.handle,
-                                      static_cast<uint16_t *>(pixels.fData),
-                                      pixels.fRowStep)) {
+  if (!dng_opcode_gpu_copy_to_host(device, static_cast<uint16_t *>(pixels.fData),
+                                   pixels.fRowStep)) {
     std::cerr << "[Pipeline] Stage3 device-to-host copy failed\n";
     return false;
   }
@@ -741,55 +750,29 @@ bool copyStage3ToHostImage(dng_host &host, BayerStage3OnDevice &stage3,
   return true;
 }
 
-// The OpcodeList3 host step, opcode by opcode in list order. WarpRectilinear
-// runs on the device (dng_stage3_device_apply_warp); every other opcode is
-// CPU-only and runs on a host image, its inherent host step. Stage3 crosses
-// between the two only when the next opcode needs the other side: one copy to
-// the host before a host opcode, one upload (inside the warp call) before a
-// warp that follows a host opcode. On return `image` holds the finished Stage3
-// when the last opcode ran on the host, and is empty when it is the handle's
-// device buffer.
-bool runOpcodeList3(dng_host &host, dng_negative &negative,
-                    BayerStage3OnDevice &stage3, AutoPtr<dng_image> &image,
-                    DngPipelineStage3Timing *timing) {
+// OpcodeList3 of a Bayer negative on the GPU opcode chain, when it was not
+// fused into the dispatch. No host step: a step that fails is a decode error.
+bool runOpcodeList3OnDevice(dng_host &host, dng_negative &negative,
+                            BayerStage3OnDevice &stage3,
+                            DngPipelineStage3Timing *timing) {
+  if (!stage3.opcodes_pending) return true;
   const auto start = Clock::now();
-  double copyMs = 0.0;
-  const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
-  for (uint32_t i = 0; i < opcodeList3.Count(); ++i) {
-    dng_opcode &opcode = const_cast<dng_opcode &>(opcodeList3.Entry(i));
-    if (!opcode.AboutToApply(host, negative))
-      continue;
-    if (opcode.OpcodeID() == dngOpcode_WarpRectilinear) {
-      if (!dng_stage3_device_apply_warp(
-              stage3.handle,
-              static_cast<const dng_opcode_WarpRectilinear &>(opcode),
-              negative.PixelAspectRatio(), image.Get())) {
-        std::cerr << "[Pipeline] WarpRectilinear GPU kernel failed\n";
-        return false;
-      }
-      image.Reset();
-      continue;
-    }
-    if (!image.Get()) {
-      const auto copyStart = Clock::now();
-      if (!copyStage3ToHostImage(host, stage3, image, timing)) return false;
-      copyMs += std::chrono::duration<double, std::milli>(Clock::now() - copyStart).count();
-    }
-    opcode.Apply(host, negative, image);
-  }
+  const bool ok =
+      dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), *stage3.chain);
   if (timing) {
     timing->apply_opcode3_ms =
-        std::chrono::duration<double, std::milli>(Clock::now() - start).count() - copyMs;
+        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
   }
-  return true;
+  return ok;
 }
 
-// The finished Stage3 as the negative's host Stage3 image, copying it from
-// the device when the host step left it there.
+// The finished Stage3 as the negative's host Stage3 image (one copy from the
+// device).
 bool setHostStage3Image(dng_host &host, dng_negative &negative,
-                        BayerStage3OnDevice &stage3, AutoPtr<dng_image> &image,
+                        BayerStage3OnDevice &stage3,
                         DngPipelineStage3Timing *timing) {
-  if (!image.Get() && !copyStage3ToHostImage(host, stage3, image, timing)) {
+  AutoPtr<dng_image> image;
+  if (!copyStage3ToHostImage(host, stage3, image, timing)) {
     return false;
   }
   negative.SetStage3Image(image);
@@ -825,12 +808,10 @@ bool runStage3WithConfig(dng_host &host,
   }
   const auto start = Clock::now();
   BayerStage3OnDevice stage3;
-  AutoPtr<dng_image> image;
   if (!dispatchBayerStage3(host, negative, config, timing, stage3,
                            /*host_step_follows=*/true) ||
-      (stage3.opcodes_on_host &&
-       !runOpcodeList3(host, negative, stage3, image, timing)) ||
-      !setHostStage3Image(host, negative, stage3, image, timing)) {
+      !runOpcodeList3OnDevice(host, negative, stage3, timing) ||
+      !setHostStage3Image(host, negative, stage3, timing)) {
     return false;
   }
   if (timing) {
@@ -877,15 +858,16 @@ bool parseDngFile(ConcurrentDngHost &host,
 // Every DNG reaches Stage4 through the device runner. Routes, all complete:
 //   Bayer, OpcodeList3 empty or a sole WarpRectilinear: Stage3 on the device,
 //     Stage4 straight from that device buffer.
-//   Bayer, any other OpcodeList3: Stage3 on the device, then runOpcodeList3
-//     (WarpRectilinear on the device, other opcodes on a host image), then
-//     Stage4 from wherever the last opcode left Stage3.
-//   Non-Bayer, OpcodeList3 empty: Stage2 MapPolynomial result stays on the
-//     device and Stage4 reads it.
-//   Non-Bayer otherwise (or no device-resident Stage2): SDK Stage3 on the host,
-//     one upload, Stage4.
-// Test selectors: the env route switches (DNG_FUSED_DEMOSAIC_WARP, DNG_STAGE3_STAGE4_DEVICE_HANDOFF, DNG_STAGE2_STAGE4_DEVICE_HANDOFF) only force the host step for an input the device
-// route could serve. A failure on any route is a decode error.
+//   Bayer, any other OpcodeList3: Stage3 on the device, OpcodeList3 on the GPU
+//     opcode chain, Stage4 from the chain's last buffer.
+//   Non-Bayer: the Stage2 MapPolynomial device result (or one upload of the
+//     host Stage2) seeds the GPU opcode chain, OpcodeList3 runs on it, Stage4
+//     reads the chain's last buffer.
+// No route copies Stage3 to the host. Test selectors: the env route switches
+// (DNG_FUSED_DEMOSAIC_WARP, DNG_STAGE3_STAGE4_DEVICE_HANDOFF,
+// DNG_STAGE2_STAGE4_DEVICE_HANDOFF) only force the host-source Stage4 or the
+// host Stage2 upload for an input the device route could serve. A failure on
+// any route is a decode error.
 bool decodeStages(ConcurrentDngHost &host,
                   const PipelineConfig &config,
                   dng_negative &negative,
@@ -926,11 +908,9 @@ bool decodeStages(ConcurrentDngHost &host,
   }
 
   {
-    // Stage2 stays on the device only when Stage4 can read it directly, i.e.
-    // there is no OpcodeList3 to apply on the host image.
+    // Stage2 stays on the device: OpcodeList3 and Stage4 read it there.
     const bool enableStage2DeviceHandoff =
-        !isBayer && config.route.stage2_stage4_device_handoff &&
-        negative.OpcodeList3().Count() == 0;
+        !isBayer && config.route.stage2_stage4_device_handoff;
     ScopedStage2DeviceHandoff guard(host, enableStage2DeviceHandoff);
     // M-6: clear any stale dispatch-failure flag before entering BuildStage2.
     halide_stage2_ol2_clear_dispatch_failure(host);
@@ -972,15 +952,12 @@ bool decodeStages(ConcurrentDngHost &host,
       result.error_code = kDngErrStage3Failed;
       return false;
     }
-    // Empty while Stage3 is on the device.
-    AutoPtr<dng_image> hostStage3;
-    if (stage3.opcodes_on_host &&
-        !runOpcodeList3(host, negative, stage3, hostStage3, &stage3Timing)) {
+    if (!runOpcodeList3OnDevice(host, negative, stage3, &stage3Timing)) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }
-    if (hostStage3.Get() || !config.route.stage3_stage4_device_handoff) {
-      if (!setHostStage3Image(host, negative, stage3, hostStage3, &stage3Timing)) {
+    if (!config.route.stage3_stage4_device_handoff) {
+      if (!setHostStage3Image(host, negative, stage3, &stage3Timing)) {
         result.error_code = kDngErrStage3Failed;
         return false;
       }
@@ -993,28 +970,58 @@ bool decodeStages(ConcurrentDngHost &host,
       // in which a second decode writing it would corrupt this decode.
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
-          host, negative, renderer, dng_stage3_device_buffer(stage3.handle),
+          host, negative, renderer, stage3.chain->current().buf,
           1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer);
     }
   } else {
+    // The chain's seed: the OpcodeList2 device result, or one upload of the
+    // host Stage2 (no OpcodeList2 device result, or its selector is off).
+    DngDeviceOpcodeChain chain{DngDeviceImage{}};
     Stage2Opcode2DeviceHandoff handoff;
+    float srcScale = 0.0f;
     if (halide_stage2_ol2_get_device_handoff(host, handoff)) {
-      stage4Ok = handoff.planes >= 3 && handoff.pixel_range != 0 &&
-                 render_stage4_halide_from_device_buffer(
-                     host, negative, renderer, handoff.device_buffer,
-                     1.0f / static_cast<float>(handoff.pixel_range), config,
-                     result.rgba_ptr, result.rgba_size, result.width,
-                     result.height, exif_orientation, output_format,
-                     device_frame_consumer);
-      halide_stage2_ol2_clear_device_handoff(host);
+      // The opcode kernels use the SDK conversions of a 65535 pixel range.
+      const uint32_t neededRange = negative.OpcodeList3().Count() != 0 ? 0xFFFF : handoff.pixel_range;
+      if (handoff.planes < 3 || handoff.pixel_range == 0 || handoff.pixel_range != neededRange) {
+        std::cerr << "[Pipeline] Stage2 device result planes=" << handoff.planes
+                  << " pixel_range=" << handoff.pixel_range
+                  << " (expected >= 3 planes; range 65535 with OpcodeList3)\n";
+        halide_stage2_ol2_clear_device_handoff(host);
+        result.error_code = kDngErrStage3Failed;
+        return false;
+      }
+      chain.replace(DngDeviceImage{
+          handoff.device_buffer,
+          dng_rect(static_cast<int32>(handoff.height), static_cast<int32>(handoff.width)),
+          handoff.planes});
+      srcScale = 1.0f / static_cast<float>(handoff.pixel_range);
     } else {
-      runSdkStage3(host, negative, &stage3Timing);
-      stage4Ok = render_stage4_halide_from_stage3_image(
-          host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
-          result.width, result.height, exif_orientation, output_format,
-          device_frame_consumer);
+      const dng_image *stage2 = negative.Stage2Image();
+      const DngDeviceImage uploaded =
+          stage2 ? dng_opcode_gpu_upload(*stage2, chain) : DngDeviceImage{};
+      if (!uploaded.buf || stage2->PixelRange() == 0) {
+        result.error_code = kDngErrStage3Failed;
+        return false;
+      }
+      chain.replace(uploaded);
+      srcScale = 1.0f / static_cast<float>(stage2->PixelRange());
+    }
+    const auto ol3Start = Clock::now();
+    const bool ol3Ok =
+        dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), chain);
+    stage3Timing.apply_opcode3_ms =
+        std::chrono::duration<double, std::milli>(Clock::now() - ol3Start).count();
+    stage4Ok = ol3Ok && chain.current().planes >= 3 &&
+               render_stage4_halide_from_device_buffer(
+                   host, negative, renderer, chain.current().buf, srcScale, config,
+                   result.rgba_ptr, result.rgba_size, result.width, result.height,
+                   exif_orientation, output_format, device_frame_consumer);
+    halide_stage2_ol2_clear_device_handoff(host);
+    if (!ol3Ok) {
+      result.error_code = kDngErrStage3Failed;
+      return false;
     }
   }
 
@@ -1229,6 +1236,25 @@ bool dng_pipeline_run_stage3(dng_host &host,
                              DngPipelineStage3Timing *timing) {
   const PipelineConfig config = PipelineConfig::loadFromEnv();
   return runStage3WithConfig(host, negative, use_halide_bayer, config, timing);
+}
+
+// Harness (dng_opcode_gpu_harness.h): the image the decode's OpcodeList3 GPU
+// chain starts from. Bayer: the device demosaic, never fused with a warp.
+bool dng_opcode_gpu_capture_pre_opcode3(dng_host &host, dng_negative &negative,
+                                        AutoPtr<dng_image> &image) {
+  const dng_mosaic_info *mosaic = negative.GetMosaicInfo();
+  if (!mosaic || !mosaic->IsColorFilterArray()) {
+    const dng_image *stage2 = negative.Stage2Image();
+    if (!stage2) return false;
+    image.Reset(stage2->Clone());
+    return true;
+  }
+  PipelineConfig config = PipelineConfig::loadFromEnv();
+  config.route.fused_demosaic_warp = false;
+  BayerStage3OnDevice stage3;
+  return dispatchBayerStage3(host, negative, config, nullptr, stage3,
+                             /*host_step_follows=*/true) &&
+         copyStage3ToHostImage(host, stage3, image, nullptr);
 }
 
 // Metadata-only output-extent probe.

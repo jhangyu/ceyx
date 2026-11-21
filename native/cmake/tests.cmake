@@ -117,6 +117,14 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
+    src/pipeline/dng_warp_position_bound.cpp
+    src/pipeline/dng_warp_sdk_geometry.cpp
+    src/pipeline/dng_opcode_gpu.cpp
+    src/pipeline/dng_opcode_gpu_lut.cpp
+    src/pipeline/dng_opcode_gpu_rowcol.cpp
+    src/pipeline/dng_opcode_gpu_gainmap.cpp
+    src/pipeline/dng_opcode_gpu_vignette.cpp
+    src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/dng_render_halide.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
@@ -216,6 +224,14 @@ add_executable(test_sized_decode tests/test_sized_decode.cpp
     src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
+    src/pipeline/dng_warp_position_bound.cpp
+    src/pipeline/dng_warp_sdk_geometry.cpp
+    src/pipeline/dng_opcode_gpu.cpp
+    src/pipeline/dng_opcode_gpu_lut.cpp
+    src/pipeline/dng_opcode_gpu_rowcol.cpp
+    src/pipeline/dng_opcode_gpu_gainmap.cpp
+    src/pipeline/dng_opcode_gpu_vignette.cpp
+    src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp
@@ -230,21 +246,13 @@ target_include_directories(test_sized_decode PRIVATE
 target_link_libraries(test_sized_decode
     dng_sdk
     Halide::Halide
-    halide_runtime
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
+    # The shipping library's pipeline AOT list (halide_aot.cmake), so a new
+    # kernel family is linked here without editing this file.
+    ${DNG_PIPELINE_AOT_LIBS})
 if(DNG_USE_LIBJPEG)
     target_link_libraries(test_sized_decode ${JPEG_LIBRARIES})
 endif()
-add_dependencies(test_sized_decode halide_runtime_target)
-add_dependencies(test_sized_decode dng_demosaic_aot_target)
-add_dependencies(test_sized_decode dng_demosaic_warp_aot_target)
-add_dependencies(test_sized_decode dng_warp_aot_target)
-add_dependencies(test_sized_decode dng_opcode_polynomial_aot_target)
-add_dependencies(test_sized_decode dng_opcode_polynomial3_aot_target)
+add_dependencies(test_sized_decode ${DNG_PIPELINE_AOT_TARGETS})
 # See the test_device_handoff block above.
 target_link_libraries(test_sized_decode
     ${DNG_FUSED_BAYER_AOT_LIBS})

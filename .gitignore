@@ -173,6 +173,7 @@ native/third_party/libjxl-dist-*/
 # Session/tool scratch state (never tracked)
 .claude/tmp/
 .pi/
+/scratch/
 
 # Non-code project files (docs, logs, images, project management)
 /docs/*

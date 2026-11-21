@@ -15,8 +15,8 @@
     "lossless": {
       "thresholds": {"stage1": 999.0, "stage2": 999.0, "stage3": 100.0, "stage4": 75.0},
       "baselines": {
-        "stage3": {"value": 113.47, "source": "integer lens-warp matrix 2026-10-25 (user ruling C1-8a)"},
-        "stage4": {"value": 88.92, "source": "integer lens-warp matrix 2026-10-25 (user ruling C1-8a)"}
+        "stage3": {"value": 999.0, "source": "exact lens-warp matrix 2026-11-21: byte-identical to the SDK Stage 3"},
+        "stage4": {"value": 999.0, "source": "exact lens-warp matrix 2026-11-21: byte-identical to the SDK render"}
       }
     },
     "lossy": {
@@ -41,7 +41,7 @@
         "layout": "interleaved RGB",
         "opcodeScope": "post-OpcodeList3"
       },
-      "sha256": "b8017f2c317de22d40616dd29b33c78ab726ae9fdf40f9514b908b62d3571e5c"
+      "sha256": "cdd19f4eb422844e0512ab7ce606aa81aa3570ef2ef88b1675bcc509131ba211"
     },
     {
       "id": "lossless_halide_stage4",
@@ -60,7 +60,7 @@
         "layout": "interleaved RGB",
         "opcodeScope": "final post-Stage4 render"
       },
-      "sha256": "f924dd3835d5629e23f9b642aaedf61f3be3712d9ef4011cf74f05d1ebc56c82"
+      "sha256": "8e65a926bcd1bcefcacc4f08286271dd64d1beed743cff0740c02fe65ccd335c"
     },
     {
       "id": "lossy_halide_stage4",

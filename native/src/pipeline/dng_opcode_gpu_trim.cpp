@@ -1,0 +1,46 @@
+// TrimBounds on the GPU opcode chain (OL3_GPU_DESIGN.md 3.11; kernel
+// generators/DngOpcodeTrimCopyGenerator.cpp).
+#include <cstdio>
+
+#include <dng_exceptions.h>
+#include <dng_misc_opcodes.h>
+#include <dng_opcodes.h>
+
+#include "dng_opcode_gpu.h"
+#include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_trim_copy.h"
+#include "stage3_segment_request.h"
+
+bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
+                         DngDeviceOpcodeChain &chain) {
+  const dng_rect trim = static_cast<const dng_opcode_TrimBounds &>(opcode).TrimRect();
+  const DngDeviceImage source = chain.current();
+  // The SDK's check (dng_opcode_TrimBounds::Apply), same error.
+  if (trim.IsEmpty() || (trim & source.bounds) != trim) {
+    ThrowBadFormat();
+  }
+  const int width = static_cast<int>(trim.W());
+  const int height = static_cast<int>(trim.H());
+  const int32_t dx = trim.l - source.bounds.l;
+  const int32_t dy = trim.t - source.bounds.t;
+  halide_buffer_t *output = chain.allocate(width, height, static_cast<int>(source.planes));
+  if (output == nullptr) return false;
+
+  ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("dng_opcode_trim_copy", output);
+  request.segmented.push_back({source.buf, ceyx::GpuBindingRole::kInput,
+                               [dx, dy](const ceyx::GpuRect &tile) {
+                                 return ceyx::GpuRect{tile.x0 + dx, tile.y0 + dy, tile.x1 + dx,
+                                                      tile.y1 + dy};
+                               }});
+  const int rc = ceyx::gpu_run_segmented(
+      request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
+        return dng_opcode_trim_copy(crops[1], dx, dy, crops[0]);
+      });
+  if (rc != 0) {
+    std::fprintf(stderr, "[OpcodeGpu] TrimBounds copy kernel failed rc=%d\n", rc);
+    return false;
+  }
+  // dng_simple_image::Trim re-origins the image to (0, 0), so later opcodes see bounds (0, 0, H, W).
+  chain.replace({output, dng_rect(trim.H(), trim.W()), source.planes});
+  return true;
+}

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 import argparse
 from collections import deque
+import ctypes
 import os
-import select
+import queue
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -62,29 +65,273 @@ def print_known_issue_hints(lines: list[str], suspected_step: str) -> None:
         )
 
 
+BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM = 0.25
+MEMORY_SAMPLE_INTERVAL_SEC = 2.0
+MEMORY_LIMIT_EXIT_CODE = 125
+IDLE_TIMEOUT_EXIT_CODE = 124
+KILL_WAIT_SEC = 5
+OFFENDING_PROCESS_REPORT_COUNT = 5
+WINDOWS_PROCESS_LISTING_COMMAND = (
+    "Get-CimInstance Win32_Process | ForEach-Object "
+    '{ "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $($_.Name)" }'
+)
+NO_WINDOW_FLAG = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+IS_WINDOWS = os.name == "nt"
+
+# Set once by main() from --build-tree-memory-limit-gib before any build runs.
+# None means "default_build_tree_memory_limit_bytes()".
+build_tree_memory_limit_bytes: Optional[int] = None
+
+
+def physical_memory_bytes() -> int:
+    if IS_WINDOWS:
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [
+                ("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                ("total_physical", ctypes.c_ulonglong), ("avail_physical", ctypes.c_ulonglong),
+                ("total_page_file", ctypes.c_ulonglong), ("avail_page_file", ctypes.c_ulonglong),
+                ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                ("avail_extended_virtual", ctypes.c_ulonglong),
+            ]
+
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(MemoryStatus)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+            raise OSError("GlobalMemoryStatusEx failed: expected physical RAM size, got an error")
+        return status.total_physical
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+def default_build_tree_memory_limit_bytes() -> int:
+    return int(physical_memory_bytes() * BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM)
+
+
+def list_processes() -> list[tuple[int, int, int, str]]:
+    """Snapshot of (pid, parent pid, resident bytes, name) for every process."""
+    if IS_WINDOWS:
+        command = ["powershell", "-NoProfile", "-Command", WINDOWS_PROCESS_LISTING_COMMAND]
+        resident_scale = 1
+    else:
+        command = ["ps", "-axo", "pid=,ppid=,rss=,comm="]
+        resident_scale = 1024  # ps reports KiB
+    done = subprocess.run(command, capture_output=True, text=True, creationflags=NO_WINDOW_FLAG)
+    if done.returncode != 0:
+        raise RuntimeError(
+            f"process listing {command} failed: expected rc=0, got rc={done.returncode}, "
+            f"stderr={done.stderr.strip()!r}"
+        )
+    processes = []
+    for line in done.stdout.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4:
+            processes.append((int(fields[0]), int(fields[1]), int(fields[2]) * resident_scale, fields[3]))
+    return processes
+
+
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+JOB_OBJECT_PROCESS_ID_LIST_CLASS = 3
+JOB_PROCESS_ID_LIST_CAPACITY = 4096
+JOB_TERMINATE_EXIT_CODE = 1
+CREATE_SUSPENDED = 0x4
+PROCESS_TERMINATE = 0x1
+PROCESS_SET_QUOTA = 0x100
+PROCESS_SUSPEND_RESUME = 0x800
+
+
+class JobBasicLimits(ctypes.Structure):
+    _fields_ = [
+        ("per_process_user_time", ctypes.c_longlong), ("per_job_user_time", ctypes.c_longlong),
+        ("limit_flags", ctypes.c_ulong), ("minimum_working_set", ctypes.c_size_t),
+        ("maximum_working_set", ctypes.c_size_t), ("active_process_limit", ctypes.c_ulong),
+        ("affinity", ctypes.c_size_t), ("priority_class", ctypes.c_ulong), ("scheduling_class", ctypes.c_ulong),
+    ]
+
+
+class JobExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("basic", JobBasicLimits), ("io_counters", ctypes.c_ulonglong * 6),
+        ("process_memory_limit", ctypes.c_size_t), ("job_memory_limit", ctypes.c_size_t),
+        ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
+    ]
+
+
+class JobProcessIdList(ctypes.Structure):
+    _fields_ = [
+        ("assigned_count", ctypes.c_ulong), ("listed_count", ctypes.c_ulong),
+        ("process_ids", ctypes.c_size_t * JOB_PROCESS_ID_LIST_CAPACITY),
+    ]
+
+
+def windows_api():
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = ctypes.c_void_p
+    kernel32.CreateJobObjectW.restype = handle
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.SetInformationJobObject.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    kernel32.QueryInformationJobObject.argtypes = [
+        handle, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+    kernel32.OpenProcess.restype = handle
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.AssignProcessToJobObject.argtypes = [handle, handle]
+    kernel32.TerminateJobObject.argtypes = [handle, ctypes.c_uint]
+    kernel32.CloseHandle.argtypes = [handle]
+    ntdll = ctypes.WinDLL("ntdll")  # type: ignore[attr-defined]
+    ntdll.NtResumeProcess.argtypes = [handle]
+    return kernel32, ntdll
+
+
+def start_in_job_object(cmd: list[str], cwd: Path) -> "tuple[subprocess.Popen[str], Optional[int]]":
+    """Windows adapter of start_new_session: the build starts suspended, joins a kill-on-close job
+    object, then resumes, so every descendant is a job member whether or not its parent still lives."""
+    kernel32, ntdll = windows_api()
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError(f"CreateJobObjectW failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+    limits = JobExtendedLimits()
+    limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(
+            job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, ctypes.byref(limits), ctypes.sizeof(limits)):
+        raise OSError(f"SetInformationJobObject failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+    proc = subprocess.Popen(
+        cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        creationflags=NO_WINDOW_FLAG | CREATE_SUSPENDED,
+    )
+    try:
+        process_handle = kernel32.OpenProcess(
+            PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_SUSPEND_RESUME, False, proc.pid)
+        if not process_handle:
+            raise OSError(f"OpenProcess({proc.pid}) failed: winerror {ctypes.get_last_error()}")  # type: ignore[attr-defined]
+        try:
+            if not kernel32.AssignProcessToJobObject(job, process_handle):
+                raise OSError(
+                    f"AssignProcessToJobObject(pid {proc.pid}) failed: winerror {ctypes.get_last_error()}"  # type: ignore[attr-defined]
+                )
+            status = ntdll.NtResumeProcess(process_handle)
+            if status != 0:
+                raise OSError(f"NtResumeProcess(pid {proc.pid}) failed: NTSTATUS {status:#x}")
+        finally:
+            kernel32.CloseHandle(process_handle)
+    except BaseException:
+        proc.kill()
+        kernel32.TerminateJobObject(job, JOB_TERMINATE_EXIT_CODE)
+        kernel32.CloseHandle(job)
+        raise
+    return proc, job
+
+
+def job_process_ids(job: int) -> set[int]:
+    kernel32, _ = windows_api()
+    id_list = JobProcessIdList()
+    if not kernel32.QueryInformationJobObject(
+            job, JOB_OBJECT_PROCESS_ID_LIST_CLASS, ctypes.byref(id_list), ctypes.sizeof(id_list), None):
+        raise OSError(
+            f"QueryInformationJobObject failed: expected <= {JOB_PROCESS_ID_LIST_CAPACITY} job processes, "
+            f"winerror {ctypes.get_last_error()}"  # type: ignore[attr-defined]
+        )
+    return set(id_list.process_ids[:id_list.listed_count])
+
+
+def process_tree(root_pid: int, job: Optional[int]) -> list[tuple[int, int, int, str]]:
+    """Every live descendant of the build: job members on Windows, parent links on POSIX."""
+    snapshot = list_processes()
+    if job is not None:
+        members = job_process_ids(job)
+        return [entry for entry in snapshot if entry[0] in members]
+    children_of: dict[int, list[tuple[int, int, int, str]]] = {}
+    for entry in snapshot:
+        children_of.setdefault(entry[1], []).append(entry)
+    by_pid = {entry[0]: entry for entry in snapshot}
+    tree = [by_pid[root_pid]] if root_pid in by_pid else []
+    pending = [root_pid]
+    while pending:
+        for child in children_of.get(pending.pop(), []):
+            tree.append(child)
+            pending.append(child[0])
+    return tree
+
+
+def kill_process_tree(proc: "subprocess.Popen[str]", job: Optional[int]) -> None:
+    """Kill the build's whole process group (POSIX) or job object (Windows). Safe to call repeatedly."""
+    if job is not None:
+        windows_api()[0].TerminateJobObject(job, JOB_TERMINATE_EXIT_CODE)  # no-op once the job is empty
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # group already empty
+    try:
+        proc.wait(timeout=KILL_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"build process {proc.pid} still alive {KILL_WAIT_SEC}s after kill of its process tree"
+        )
+
+
 def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_dir: Path, build_dir: Path) -> int:
     print(f"[CMD] {' '.join(cmd)}")
     print(f"[CWD] {cwd}")
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    memory_limit_bytes = build_tree_memory_limit_bytes
+    if memory_limit_bytes is None:
+        memory_limit_bytes = default_build_tree_memory_limit_bytes()
+    print(f"[INFO] Build tree memory limit: {memory_limit_bytes} bytes")
 
+    # Own process group/session (POSIX) or job object (Windows): every exit path below kills all descendants.
+    job: Optional[int] = None
+    if IS_WINDOWS:
+        proc, job = start_in_job_object(cmd, cwd)
+    else:
+        proc = subprocess.Popen(
+            cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+            start_new_session=True,
+        )
+    try:
+        return watch_process(proc, job, idle_timeout_sec, native_dir, build_dir, memory_limit_bytes)
+    finally:
+        try:
+            kill_process_tree(proc, job)
+        finally:
+            if job is not None:
+                windows_api()[0].CloseHandle(job)  # KILL_ON_JOB_CLOSE is the backstop if the kill above raised
+
+
+OUTPUT_END = object()
+OUTPUT_WAIT_SEC = 1.0
+
+
+def pump_output_lines(stream, output_queue: "queue.Queue") -> None:
+    """Reader thread: forward every line, then OUTPUT_END when the pipe closes."""
+    try:
+        for line in stream:
+            output_queue.put(line)
+    finally:
+        output_queue.put(OUTPUT_END)
+
+
+def watch_process(proc: "subprocess.Popen[str]", job: Optional[int], idle_timeout_sec: int, native_dir: Path, build_dir: Path,
+                  memory_limit_bytes: int) -> int:
     assert proc.stdout is not None
     last_output_time = time.time()
+    last_memory_sample_time = time.monotonic()
     last_step = "(no output yet)"
     active_generator_step = ""
     recent_lines = deque(maxlen=200)
 
+    # One reader thread on every OS (select() does not work on Windows pipes).
+    output_queue: queue.Queue = queue.Queue()
+    threading.Thread(target=pump_output_lines, args=(proc.stdout, output_queue), daemon=True).start()
+
     while True:
         if proc.poll() is not None:
-            # Drain remaining lines after process exits.
-            for tail in proc.stdout:
+            # Build exited: kill stragglers still holding the pipe open, then drain to end-of-output.
+            kill_process_tree(proc, job)
+            while True:
+                tail = output_queue.get()
+                if tail is OUTPUT_END:
+                    break
                 line = tail.rstrip("\n")
                 if line:
                     print(line)
@@ -94,18 +341,39 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
                 print_known_issue_hints(list(recent_lines), last_step)
             return proc.returncode
 
-        ready, _, _ = select.select([proc.stdout], [], [], 1.0)
-        if ready:
-            line = proc.stdout.readline()
+        # Fail-fast resource bound (not readiness polling).
+        if time.monotonic() - last_memory_sample_time >= MEMORY_SAMPLE_INTERVAL_SEC:
+            last_memory_sample_time = time.monotonic()
+            tree = process_tree(proc.pid, job)
+            tree_bytes = sum(entry[2] for entry in tree)
+            if tree_bytes > memory_limit_bytes:
+                offenders = sorted(tree, key=lambda entry: entry[2], reverse=True)[:OFFENDING_PROCESS_REPORT_COUNT]
+                print(
+                    f"[ERROR] Build process tree of pid {proc.pid} exceeds its memory limit: "
+                    f"expected <= {memory_limit_bytes} bytes, actual {tree_bytes} bytes "
+                    f"({len(tree)} processes). Largest: "
+                    + ", ".join(f"{name}[{pid}]={resident}" for pid, _, resident, name in offenders),
+                    file=sys.stderr,
+                )
+                return MEMORY_LIMIT_EXIT_CODE
+
+        try:
+            raw_line = output_queue.get(timeout=OUTPUT_WAIT_SEC)
+        except queue.Empty:
+            raw_line = None
+        if raw_line is OUTPUT_END:
+            # Pipe closed: loop back so poll()/drain path reports the exit code.
+            output_queue.put(OUTPUT_END)
+            continue
+        if raw_line is not None:
+            line = raw_line.rstrip("\n")
             if line:
-                line = line.rstrip("\n")
-                if line:
-                    print(line)
-                    last_step = line
-                    recent_lines.append(line)
-                    if "Generating Halide AOT" in line:
-                        active_generator_step = line
-                last_output_time = time.time()
+                print(line)
+                last_step = line
+                recent_lines.append(line)
+                if "Generating Halide AOT" in line:
+                    active_generator_step = line
+            last_output_time = time.time()
             continue
 
         idle = time.time() - last_output_time
@@ -129,12 +397,7 @@ def run_with_watchdog(cmd: list[str], cwd: Path, idle_timeout_sec: int, native_d
                     print(f"  | {dump_line}", file=sys.stderr)
             print_dependency_hints(native_dir, build_dir, suspected_step)
             print_known_issue_hints(list(recent_lines), suspected_step)
-            proc.kill()
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-            return 124
+            return IDLE_TIMEOUT_EXIT_CODE
 
 
 def default_vcpkg_triplet() -> Optional[str]:
@@ -520,6 +783,15 @@ def main() -> int:
         help="Fail if no build output appears for this many seconds (default: 60)",
     )
     parser.add_argument(
+        "--build-tree-memory-limit-gib",
+        type=float,
+        default=None,
+        help=(
+            "Kill the build and all its descendants when their summed resident memory "
+            f"exceeds this many GiB (default: {BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM * 100:.0f}%% of physical RAM)"
+        ),
+    )
+    parser.add_argument(
         "--skip-configure",
         action="store_true",
         help="Skip cmake configure step",
@@ -624,6 +896,9 @@ def main() -> int:
         help="(Android only) Only run Stage 1 (host generators + AOT), skip NDK cross-compile.",
     )
     args = parser.parse_args()
+    if args.build_tree_memory_limit_gib is not None:
+        global build_tree_memory_limit_bytes
+        build_tree_memory_limit_bytes = int(args.build_tree_memory_limit_gib * 1024 ** 3)
 
     native_dir = Path(args.native_dir).resolve()
     if not native_dir.exists():

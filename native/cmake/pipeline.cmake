@@ -21,6 +21,9 @@ list(REMOVE_ITEM DNG_SOURCES "${DNG_SDK_DIR}/dng_xmp_sdk.cpp" "${DNG_SDK_DIR}/dn
 
 # Inject our XMP stubs into the base DNG SDK library so its internal references resolve
 list(APPEND DNG_SOURCES "${SRC_DIR}/pipeline/dng_xmp_stub.cpp")
+# Vendored fdlibm atan: the SDK's WarpFisheye calls it instead of the platform
+# libm atan, one function on every platform (third_party/fdlibm/README.md).
+list(APPEND DNG_SOURCES "${THIRD_PARTY_DIR}/fdlibm/s_atan.c")
 
 add_library(dng_sdk STATIC ${DNG_SOURCES})
 # Route A adoption (P16, 2026-06-12): pin the SDK render reference to IEEE stepwise.
@@ -63,7 +66,24 @@ if(MSVC AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
 else()
     target_compile_options(dng_sdk PRIVATE -ffp-contract=off)
 endif()
+# The GPU opcode module's host side repeats SDK float arithmetic (parameter
+# tables, warp source rects) and must round like the SDK: same flag, same
+# reason as above (OL3_GPU_DESIGN.md 1.4). Source property, so every target
+# that compiles these files (library and static test images) gets it.
+if(MSVC AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    set(DNG_SDK_FP_CONTRACT_OFF "/clang:-ffp-contract=off")
+else()
+    set(DNG_SDK_FP_CONTRACT_OFF "-ffp-contract=off")
+endif()
+file(GLOB DNG_OPCODE_GPU_HOST_SOURCES CONFIGURE_DEPENDS
+    "${SRC_DIR}/pipeline/dng_opcode_gpu*.cpp")
+set_source_files_properties(${DNG_OPCODE_GPU_HOST_SOURCES}
+    "${SRC_DIR}/pipeline/dng_warp_halide.cpp"
+    "${SRC_DIR}/pipeline/dng_warp_position_bound.cpp"
+    "${SRC_DIR}/pipeline/dng_warp_sdk_geometry.cpp"
+    PROPERTIES COMPILE_OPTIONS "${DNG_SDK_FP_CONTRACT_OFF}")
 target_include_directories(dng_sdk PUBLIC ${DNG_SDK_DIR} ${INC_DIR})
+target_include_directories(dng_sdk PRIVATE ${THIRD_PARTY_DIR}/fdlibm)
 if(DNG_USE_LIBJPEG)
     target_compile_definitions(dng_sdk PUBLIC qDNGThreadSafe=1 qDNGXMPDocOps=0 qDNGXMPFiles=0 qDNGUseLibJPEG=1)
 else()

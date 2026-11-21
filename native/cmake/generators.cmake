@@ -140,6 +140,31 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_opcode_polynomial_generator PRIVATE ${GEN_DIR})
     target_link_libraries(dng_opcode_polynomial_generator PRIVATE Halide::Generator ZLIB::ZLIB)
 
+    # GPU opcode families (src/pipeline/dng_opcode_gpu_kinds.h).
+    add_executable(dng_opcode_lut16_generator ${GEN_DIR}/DngOpcodeLut16Generator.cpp)
+    target_include_directories(dng_opcode_lut16_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_lut16_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
+    add_executable(dng_opcode_rowcol_generator ${GEN_DIR}/DngOpcodeRowColGenerator.cpp)
+    target_include_directories(dng_opcode_rowcol_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_rowcol_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
+    add_executable(dng_opcode_gainmap_generator ${GEN_DIR}/DngOpcodeGainMapGenerator.cpp)
+    target_include_directories(dng_opcode_gainmap_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_gainmap_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
+    add_executable(dng_opcode_vignette_generator ${GEN_DIR}/DngOpcodeVignetteGenerator.cpp)
+    target_include_directories(dng_opcode_vignette_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_vignette_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
+    add_executable(dng_opcode_trim_copy_generator ${GEN_DIR}/DngOpcodeTrimCopyGenerator.cpp)
+    target_include_directories(dng_opcode_trim_copy_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_opcode_trim_copy_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
+    add_executable(dng_warp_fisheye_generator ${GEN_DIR}/DngWarpFisheyeGenerator.cpp)
+    target_include_directories(dng_warp_fisheye_generator PRIVATE ${GEN_DIR})
+    target_link_libraries(dng_warp_fisheye_generator PRIVATE Halide::Generator ZLIB::ZLIB)
+
     add_executable(dng_opcode_polynomial3_generator
         ${GEN_DIR}/DngOpcodePolynomial3Generator.cpp)
     target_include_directories(dng_opcode_polynomial3_generator PRIVATE ${GEN_DIR})

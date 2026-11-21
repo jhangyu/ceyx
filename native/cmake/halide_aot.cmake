@@ -173,7 +173,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h
-    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS rectilinear_warp_generator
     COMMENT "Generating Halide AOT Rectilinear Warp..."
 )
@@ -352,7 +352,7 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normali
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp.h
-    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp -o ${HALIDE_OUTPUT_DIR} target=${AOT_TARGET}-no_runtime
+    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
     DEPENDS dng_demosaic_warp_generator
     COMMENT "Generating Halide AOT Stage3 Demosaic+Warp..."
 )
@@ -506,6 +506,66 @@ add_custom_target(dng_opcode_polynomial3_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16.h
+    COMMAND dng_opcode_lut16_generator -g dng_opcode_lut16 -f dng_opcode_lut16 -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_lut16_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_lut16..."
+)
+add_custom_target(dng_opcode_lut16_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol.h
+    COMMAND dng_opcode_rowcol_generator -g dng_opcode_rowcol -f dng_opcode_rowcol -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_rowcol_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_rowcol..."
+)
+add_custom_target(dng_opcode_rowcol_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap.h
+    COMMAND dng_opcode_gainmap_generator -g dng_opcode_gainmap -f dng_opcode_gainmap -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_gainmap_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_gainmap..."
+)
+add_custom_target(dng_opcode_gainmap_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette.h
+    COMMAND dng_opcode_vignette_generator -g dng_opcode_vignette -f dng_opcode_vignette -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_vignette_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_vignette..."
+)
+add_custom_target(dng_opcode_vignette_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy.h
+    COMMAND dng_opcode_trim_copy_generator -g dng_opcode_trim_copy -f dng_opcode_trim_copy -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_opcode_trim_copy_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_trim_copy..."
+)
+add_custom_target(dng_opcode_trim_copy_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT})
+
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
+    COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f dng_warp_fisheye -o ${HALIDE_OUTPUT_DIR}
+        target=${AOT_TARGET}-no_runtime
+    DEPENDS dng_warp_fisheye_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_warp_fisheye..."
+)
+add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
+
 # When building host generators only (Stage 1), pull AOT targets into ALL
 # so `cmake --build` actually runs the generators.
 if(DNG_HOST_GENERATORS_ONLY)
@@ -585,6 +645,12 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT}
@@ -602,6 +668,12 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_warp_aot_target
     dng_opcode_polynomial_aot_target
     dng_opcode_polynomial3_aot_target
+    dng_opcode_lut16_aot_target
+    dng_opcode_rowcol_aot_target
+    dng_opcode_gainmap_aot_target
+    dng_opcode_vignette_aot_target
+    dng_opcode_trim_copy_aot_target
+    dng_warp_fisheye_aot_target
     raw_bayer_demosaic_aot_target
     raw_bayer_fused_render_aot_target
     raw_bayer_fused_render_yuv420_aot_target

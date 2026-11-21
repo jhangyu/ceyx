@@ -37,6 +37,9 @@ class dng_opcode_TrimBounds: public dng_opcode
 	
 	public:
 
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_rect & TrimRect () const			{ return fBounds; }
+
 		/// Create opcode to trim image to the specified bounds.
 	
 		dng_opcode_TrimBounds (const dng_rect &bounds);
@@ -165,6 +168,10 @@ class dng_opcode_MapTable: public dng_inplace_opcode
 		
 	public:
 
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+		const uint16 * Table16 () const				{ return fTable->Buffer_uint16 (); }
+
 		/// Create a MapTable opcode with the specified area, table, and number of
 		/// table entries.
 	
@@ -275,6 +282,11 @@ class dng_opcode_DeltaPerRow: public dng_inplace_opcode
 
 	public:
 
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+		const real32 * Table32 () const				{ return fTable->Buffer_real32 (); }
+		real32 TableScale () const					{ return fScale; }
+
 		/// Create a DeltaPerRow opcode with the specified area and row deltas
 		/// (specified as a table of 32-bit floats).
 	
@@ -315,6 +327,11 @@ class dng_opcode_DeltaPerColumn: public dng_inplace_opcode
 		real32 fScale;
 
 	public:
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+		const real32 * Table32 () const				{ return fTable->Buffer_real32 (); }
+		real32 TableScale () const					{ return fScale; }
 	
 		/// Create a DeltaPerColumn opcode with the specified area and column
 		/// deltas (specified as a table of 32-bit floats).
@@ -354,6 +371,10 @@ class dng_opcode_ScalePerRow: public dng_inplace_opcode
 		AutoPtr<dng_memory_block> fTable;
 
 	public:
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+		const real32 * Table32 () const				{ return fTable->Buffer_real32 (); }
 	
 		/// Create a ScalePerRow opcode with the specified area and row scale
 		/// factors (specified as a table of 32-bit floats).
@@ -393,6 +414,10 @@ class dng_opcode_ScalePerColumn: public dng_inplace_opcode
 		AutoPtr<dng_memory_block> fTable;
 
 	public:
+
+		// ceyx GPU opcode bridge (src/pipeline/dng_opcode_gpu.h): read-only accessors.
+		const dng_area_spec & AreaSpec () const		{ return fAreaSpec; }
+		const real32 * Table32 () const				{ return fTable->Buffer_real32 (); }
 	
 		/// Create a ScalePerColumn opcode with the specified area and column
 		/// scale factors (specified as a table of 32-bit floats).
