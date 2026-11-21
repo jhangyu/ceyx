@@ -155,7 +155,7 @@ def _resolve_llvm_readelf(ndk_home: str) -> str | None:
     except AssertionFailed:
         report.error(
             f"llvm-readelf not found at {ndk_home}/toolchains/llvm/prebuilt/*/bin "
-            "— NDK layout may have changed (r27c expected)."
+            "— NDK layout may have changed (r30 expected)."
         )
         return None
 
