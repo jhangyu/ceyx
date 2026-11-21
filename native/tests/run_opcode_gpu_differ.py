@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 REQUIRED_SUMMARY_FIELDS = ("errors=0", "blind=0")
-OPCODE_IDS = {"WarpRectilinear": 1, "FixVignetteRadial": 3, "FixBadPixelsConstant": 4,
+OPCODE_IDS = {"WarpRectilinear": 1, "FixVignetteRadial": 3, "FixBadPixelsConstant": 4, "FixBadPixelsList": 5,
               "TrimBounds": 6, "MapTable": 7, "MapPolynomial": 8, "GainMap": 9, "DeltaPerRow": 10,
               "DeltaPerColumn": 11, "ScalePerRow": 12, "ScalePerColumn": 13}
 DNG_VERSION_1_3 = 0x01030000
@@ -60,6 +60,14 @@ def float32_exact(values):
 
 def fix_bad_pixels_constant(constant, bayer_phase):
     return opcode("FixBadPixelsConstant", struct.pack(">II", constant, bayer_phase))
+
+
+def fix_bad_pixels_list(bayer_phase, points, rectangles):
+    points, rectangles = sorted(points), sorted(rectangles)  # the SDK constructor sorts both
+    payload = struct.pack(">III", bayer_phase, len(points), len(rectangles))
+    payload += b"".join(struct.pack(">ii", *point) for point in points)
+    payload += b"".join(struct.pack(">iiii", *rectangle) for rectangle in rectangles)
+    return opcode("FixBadPixelsList", payload)
 
 
 def trim_bounds(top, left, bottom, right):
@@ -118,9 +126,12 @@ def build_rows():
     bayer, linear = BASES["bayer16"], BASES["linear"]
     height, width = bayer["height"], bayer["width"]
     shift_table = [index + 1 for index in range(4096)]
-    # (base, variant, opcodes, constant planted as defects or None, default crop)
+    list_points, list_rectangles = [(50, 50), (0, 75), (30, 30), (30, 31), (62, 83)], [(60, 75, 64, 81), (10, 90, 124, 91)]
+    # (base, variant, opcodes, defects planted as zeros (constant, or (points, rectangles)) or None, default crop)
     return [
         ("bayer16", "fix_bad_pixels_constant_phase1", [fix_bad_pixels_constant(0, 1)], 0, None),
+        ("bayer16", "fix_bad_pixels_list_mixed_phase2", [fix_bad_pixels_list(2, list_points, list_rectangles)],
+         (list_points, list_rectangles), None),
         ("bayer16", "trim_bounds_interior", [trim_bounds(10, 12, 120, 140)], None, (2, 2, 122, 102)),
         ("bayer16", "map_table_shift_plus_one", [map_table(full_area(bayer), shift_table)], None, None),
         ("bayer16", "map_table_pitch2_one_colour",
@@ -172,6 +183,17 @@ def plant_constant_defects(samples, base, constant):
     for row, column in ((0, 0), (height - 1, width - 1), (1, width // 3), (height // 2, width // 3),
                         (height // 2, width // 3 + 1), (63, 20), (64, 22), (127, 100), (128, 103)):
         samples[(row * width + column) * base["planes"]] = constant
+
+
+def plant_listed_defects(samples, base, points, rectangles):
+    """Zero the points and rectangles a FixBadPixelsList names."""
+    width = base["width"]
+    for row, column in points:
+        samples[row * width + column] = 0
+    for top, left, bottom, right in rectangles:
+        for row in range(top, bottom):
+            for column in range(left, right):
+                samples[row * width + column] = 0
 
 
 # ---------------------------------------------------------------- TIFF/DNG container
@@ -241,11 +263,13 @@ def build_dng(base, samples, opcode_blob, crop):
 def write_samples(directory):
     directory.mkdir(parents=True, exist_ok=True)
     manifest = []
-    for base_name, variant, opcodes, plant_constant, crop in build_rows():
+    for base_name, variant, opcodes, plant, crop in build_rows():
         base = BASES[base_name]
         samples = base_samples(base)
-        if plant_constant is not None:
-            plant_constant_defects(samples, base, plant_constant)
+        if isinstance(plant, int):
+            plant_constant_defects(samples, base, plant)
+        elif plant:
+            plant_listed_defects(samples, base, *plant)
         name = "%s__%s.dng" % (base_name, variant)
         (directory / name).write_bytes(build_dng(base, samples, opcode_list_bytes(opcodes), crop))
         manifest.append(dict(file=name, list=1, expected="ok"))
