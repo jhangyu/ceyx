@@ -395,12 +395,6 @@ int parseMode(const std::string &path) {
 
 // --------------------------------------------------------------------- run --
 
-// Thrown by the GPU input stage for a pixel type the GPU path cannot take.
-struct GpuInputError {
-  explicit GpuInputError(std::string text) : message(std::move(text)) {}
-  std::string message;
-};
-
 struct SideResult {
   bool ok = false;
   std::string error;  // empty when ok
@@ -451,31 +445,6 @@ SideResult runSdk(const std::string &path, uint32_t list_number, uint32_t thread
     result.error = errorText(error) + "@" + opcodeLabel(list, index);
   }
   return result;
-}
-
-// The GPU upload takes ttShort only; an 8-bit image is widened value-for-value.
-// Any other pixel type has no GPU input path: it is reported, never converted.
-void widenedCopy(dng_host &host, const dng_image &source, AutoPtr<dng_image> &widened) {
-  if (source.PixelType() == ttShort) {
-    widened.Reset(source.Clone());
-    return;
-  }
-  if (source.PixelType() != ttByte)
-    throw GpuInputError("gpu_input_pixel_type_" + std::to_string(source.PixelType()));
-  const Pixels pixels = readPixels(source);
-  widened.Reset(host.Make_dng_image(pixels.bounds, pixels.planes, ttShort));
-  std::vector<uint16_t> data(pixels.values.begin(), pixels.values.end());
-  dng_pixel_buffer buffer;
-  buffer.fArea = pixels.bounds;
-  buffer.fPlane = 0;
-  buffer.fPlanes = pixels.planes;
-  buffer.fPixelType = ttShort;
-  buffer.fPixelSize = sizeof(uint16_t);
-  buffer.fData = data.data();
-  buffer.fRowStep = static_cast<int32>(pixels.bounds.W() * pixels.planes);
-  buffer.fColStep = static_cast<int32>(pixels.planes);
-  buffer.fPlaneStep = 1;
-  widened->Put(buffer);
 }
 
 // True when the GPU run of `list` on the widened input fails (false return or exception).
@@ -537,14 +506,9 @@ SideResult runGpu(const std::string &path, uint32_t list_number, DngOpcodeGpuRun
   ConcurrentDngHost host;
   ParsedNegative parsed;  // a second parse: opcode objects keep state after Apply
   parseNegative(host, path, parsed);
-  AutoPtr<dng_image> input;
+  // The harness upload (dng_opcode_gpu_upload) widens 8-bit and refuses other pixel types.
+  AutoPtr<dng_image> input(inputImageFor(*parsed.negative, list_number).Clone());
   AutoPtr<dng_image> output;
-  try {
-    widenedCopy(host, inputImageFor(*parsed.negative, list_number), input);
-  } catch (const GpuInputError &error) {
-    result.error = error.message;
-    return result;
-  }
   try {
     if (!dng_opcode_gpu_run_list_on_image(host, *parsed.negative, listFor(*parsed.negative, list_number),
                                           *input, output, &stats)) {
