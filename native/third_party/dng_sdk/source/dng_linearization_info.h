@@ -31,6 +31,62 @@
 
 /*****************************************************************************/
 
+/// \brief Per-plane tables the SDK builds for its Linearize step.
+///
+/// Filled by dng_linearization_info::BuildLinearizeTables. Which tables are
+/// present (row/column count of zero means absent) and their element type
+/// (int32 when !fReal32, real32 otherwise) follow the SDK's own rules.
+
+struct dng_linearize_tables
+	{
+
+	/// True for long or float sources and for float destinations: the black
+	/// tables hold real32 and fScale applies; otherwise they hold int32.
+
+	bool fReal32;
+
+	/// real32 (real64 1 / (white - max black)) for this plane.
+
+	real32 fScale;
+
+	/// 0x10000 entries. Byte and short sources only (null for long and float).
+	/// uint16 output values when the SDK folded black into the table (single
+	/// LUT case and the constant-black collapse), else int32 (scaled by
+	/// 65535 * 256, or real32 when fReal32).
+
+	AutoPtr<dng_memory_block> fScale_buffer;
+
+	/// Two-dimensional black pattern, fBlack_2D_rows by fBlack_2D_cols.
+
+	uint32 fBlack_2D_rows;
+	uint32 fBlack_2D_cols;
+
+	AutoPtr<dng_memory_block> fBlack_2D_buffer;
+
+	/// One-dimensional (per row) black pattern.
+
+	uint32 fBlack_1D_rows;
+
+	AutoPtr<dng_memory_block> fBlack_1D_buffer;
+
+	dng_linearize_tables ()
+
+		:	fReal32 (false)
+		,	fScale (0.0f)
+		,	fScale_buffer ()
+		,	fBlack_2D_rows (0)
+		,	fBlack_2D_cols (0)
+		,	fBlack_2D_buffer ()
+		,	fBlack_1D_rows (0)
+		,	fBlack_1D_buffer ()
+
+		{
+		}
+
+	};
+
+/*****************************************************************************/
+
 /// \brief Class for managing data values related to DNG linearization.
 ///
 /// See LinearizationTable, BlackLevel, BlackLevelRepeatDim, BlackLevelDeltaH, 
@@ -116,6 +172,20 @@ class dng_linearization_info
 		/// black level, repeated black level patter, and row/column delta maps.
 
 		real64 MaxBlackLevel (uint32 plane) const;
+
+		/// Build the tables Linearize uses for one plane, with the SDK's own
+		/// arithmetic (Linearize calls this per plane).
+		/// \param host Used to allocate the tables.
+		/// \param srcPixelType Stage 1 pixel type (ttByte, ttShort, ttLong or ttFloat).
+		/// \param dstPixelType Stage 2 pixel type (ttShort or ttFloat).
+		/// \param plane Sample plane.
+		/// \param tables Receives the tables.
+
+		void BuildLinearizeTables (dng_host &host,
+								   uint32 srcPixelType,
+								   uint32 dstPixelType,
+								   uint32 plane,
+								   dng_linearize_tables &tables) const;
 		
 		/// Convert raw data from in-file format to a true linear image using linearization data from DNG.
 		/// \param host Used to allocate buffers, check for aborts, and post progress updates.

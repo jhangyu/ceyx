@@ -82,7 +82,48 @@ wrote) as the value that fills every input above the table end, so those
 outputs varied per process. Adobe DNG SDK 1.7.1 reads `table[fCount - 1]`
 (the real last entry); this backports that line.
 
+### 8. dng_linearization_info.h / .cpp — Stage 2 table accessor
+
+**Files**: `dng_linearization_info_h.patch`, `dng_linearization_info_cpp.patch`
+
+Moves the per-plane table build out of the `dng_linearize_plane` constructor
+into the public `dng_linearization_info::BuildLinearizeTables(host,
+srcPixelType, dstPixelType, plane, dng_linearize_tables &)`; the constructor
+now calls it, so the CPU Stage 2 is unchanged (it stays the oracle). The new
+`dng_linearize_tables` struct returns exactly what the SDK built: `fReal32`,
+`fScale`, the 65536-entry scale/LUT table, the 2D and 1D black tables (int32,
+or real32 for long/float sources). The GPU linearize kernel
+(`DngLinearizeGenerator`, design `kernel-design.md` 5) reads these tables and
+re-implements no real64 arithmetic.
+
+## Local Changes Without a Patch File
+
+Two Ceyx-local changes are compiled into the vendored tree but were never
+exported as patches (commit fb5da44c, "Leica Q3 60 MP"). The vendored files
+are the source of truth; no stock-SDK copy is kept to diff against.
+
+### 9. dng_negative.cpp — in-place Stage 2
+
+`DoBuildStage2` (~line 3760): a ttShort Stage 1 image whose bounds equal the
+active area is linearized in place (`Linearize(stage1, stage1)`) and becomes
+Stage 2, so no second full-size image is allocated. Pixel values are the same
+as the allocating path (pointwise, read-then-write at the same position).
+
+### 10. dng_linearization_info.cpp — constant-black collapse
+
+In `BuildLinearizeTables` (~lines 418-470, formerly the end of the
+`dng_linearize_plane` constructor): for byte/short sources with a short
+destination, no 1D black table and a 2D table whose int32 entries are all
+equal, the scale table is replaced by a uint16 table built with the integer
+case's own arithmetic (`(scale + 128 - black) >> 8`, `Pin_uint16`) and the
+2D table is dropped; Process then uses the simple LUT path. Same output
+values, one table read per pixel.
+
 ## Applying
+
+The build does not apply these files: `cmake/pipeline.cmake` compiles the
+vendored tree directly, which already contains every change (patch files 1-8
+are traceability only).
 
 From the `native/` directory:
 
@@ -93,6 +134,8 @@ From the `native/` directory:
     git apply sdk_patches/dng_lens_correction_h_opcode_gpu.patch
     git apply sdk_patches/dng_lens_correction_cpp_fdlibm_atan.patch
     git apply sdk_patches/dng_misc_opcodes_cpp_maptable_last_entry.patch
+    git apply sdk_patches/dng_linearization_info_h.patch
+    git apply sdk_patches/dng_linearization_info_cpp.patch
 
 ## Maintenance
 
