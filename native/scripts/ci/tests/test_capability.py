@@ -62,13 +62,19 @@ class DlopenFailureTests(unittest.TestCase):
     argv construction."""
 
     def test_missing_library_exits_nonzero_linux_real_subprocess(self):
-        rc, _out, err = _emit(
-            cap.capability_vector, "linux", "codec",
-            expect=["jpeg:encode=1"],
-        )
-        # targets.spec("linux")["artifact_path"] won't exist in this test
-        # environment either, so this exercises the same dlopen-failure path,
-        # for real, via the actual subprocess capability.py spawns.
+        # Pin the artifact path to a nonexistent file: the real
+        # targets.spec("linux") path exists on any machine that has built
+        # the Linux library, and then the probe would load it for real.
+        with mock.patch.object(
+            cap.targets, "spec",
+            return_value={"artifact_path": "/nonexistent/libdng_decoder_native.so"},
+        ):
+            rc, _out, err = _emit(
+                cap.capability_vector, "linux", "codec",
+                expect=["jpeg:encode=1"],
+            )
+        # Exercises the dlopen-failure path, for real, via the actual
+        # subprocess capability.py spawns.
         self.assertEqual(rc, 1)
         self.assertIn("dlopen failed", err)
 
