@@ -94,7 +94,8 @@ constexpr uint32_t kThreePlaneKernelPlanes = 3;
 // family that gains a 1-plane kernel changes only its own line.
 uint32_t kernelPlanes(uint32_t opcodeId) {
   switch (opcodeId) {
-    case dngOpcode_WarpRectilinear:
+    case dngOpcode_WarpRectilinear:  // 1- and 3-plane archives (dng_opcode_gpu_warp.cpp)
+      return 0;
     case dngOpcode_WarpFisheye:
     case dngOpcode_FixVignetteRadial:
     case dngOpcode_TrimBounds:
