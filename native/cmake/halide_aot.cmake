@@ -137,6 +137,18 @@ endif()
 # under strict_float.
 set(DNG_RENDER_STAGE4_AOT_TARGET "${AOT_TARGET}-strict_float-no_runtime")
 
+# Stage 2 linearize: one generator (native/generators/DngLinearizeGenerator.cpp),
+# six archives dng_linearize_<input>_<layout>. <short>=<input_type GeneratorParam>.
+set(DNG_LINEARIZE_AOT_INPUTS u16=uint16 u32=uint32 f32=float32)
+set(DNG_LINEARIZE_AOT_LAYOUTS mosaic interleaved)
+set(DNG_LINEARIZE_AOT_NAMES "")
+foreach(_dng_linearize_input IN LISTS DNG_LINEARIZE_AOT_INPUTS)
+    string(REGEX REPLACE "=.*" "" _dng_linearize_short "${_dng_linearize_input}")
+    foreach(_dng_linearize_layout IN LISTS DNG_LINEARIZE_AOT_LAYOUTS)
+        list(APPEND DNG_LINEARIZE_AOT_NAMES dng_linearize_${_dng_linearize_short}_${_dng_linearize_layout})
+    endforeach()
+endforeach()
+
 # =============================================================================
 # AOT custom commands (only when NOT cross-building — cross-build uses prebuilt)
 # =============================================================================
@@ -589,6 +601,30 @@ add_custom_command(
 add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
 
+# Stage 2 linearize, six archives from one generator. All six use the
+# strict_float target (DNG_RENDER_STAGE4_AOT_TARGET = AOT_TARGET + strict_float):
+# the uint32/float32 variants repeat the SDK's real32 order (memory.md Gotcha
+# 119; Vulkan NoContraction comes from the runtime fork); the uint16 variants
+# are integer-only, so the feature changes nothing there.
+foreach(_dng_linearize_input IN LISTS DNG_LINEARIZE_AOT_INPUTS)
+    string(REGEX REPLACE "=.*" "" _dng_linearize_short "${_dng_linearize_input}")
+    string(REGEX REPLACE ".*=" "" _dng_linearize_type "${_dng_linearize_input}")
+    foreach(_dng_linearize_layout IN LISTS DNG_LINEARIZE_AOT_LAYOUTS)
+        set(_dng_linearize_name dng_linearize_${_dng_linearize_short}_${_dng_linearize_layout})
+        add_custom_command(
+            OUTPUT ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}.h
+            COMMAND dng_linearize_generator -g dng_linearize -f ${_dng_linearize_name} -o ${HALIDE_OUTPUT_DIR}
+                target=${DNG_RENDER_STAGE4_AOT_TARGET}
+                input_type=${_dng_linearize_type} layout=${_dng_linearize_layout}
+            DEPENDS dng_linearize_generator
+            COMMENT "Generating Halide AOT Stage2 linearize ${_dng_linearize_name}..."
+        )
+        add_custom_target(${_dng_linearize_name}_aot_target
+            DEPENDS ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}${DNG_AOT_LIB_EXT})
+        list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}${DNG_AOT_LIB_EXT})
+    endforeach()
+endforeach()
+
 # When building host generators only (Stage 1), pull AOT targets into ALL
 # so `cmake --build` actually runs the generators.
 if(DNG_HOST_GENERATORS_ONLY)
@@ -711,6 +747,11 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_bayer_warp_fused_render_aot_target
     dng_bayer_warp_fused_render_yuv420_aot_target
     ceyx_device_zero_fill_aot_target)
+# Stage 2 linearize archives (appended: link order is list order).
+foreach(_dng_linearize_name IN LISTS DNG_LINEARIZE_AOT_NAMES)
+    list(APPEND DNG_PIPELINE_AOT_LIBS ${HALIDE_OUTPUT_DIR}/${_dng_linearize_name}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_PIPELINE_AOT_TARGETS ${_dng_linearize_name}_aot_target)
+endforeach()
 # Non-split Stage-4 family (macOS/Metal): the fused kernel, the pre-average
 # scaled kernel and their yuv420 siblings, always linked together.
 set(DNG_STAGE4_NONSPLIT_AOT_LIBS
