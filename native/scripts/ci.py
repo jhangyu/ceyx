@@ -47,7 +47,6 @@ docs/logs/2026-09-13/pyci-plan.md WI-1):
     python3 native/scripts/ci.py assert-vcpkg-artefacts --platform linux --triplet T --runner-temp T
     python3 native/scripts/ci.py assert-vcpkg-artefacts --platform macos --triplet T --runner-temp T --arch-tag A
     python3 native/scripts/ci.py verify-interpreter --forbid-hostedtoolcache
-    python3 native/scripts/ci.py ensure-cmake      --min 3.28
     python3 native/scripts/ci.py build-zlib        --version 1.3.1 --workspace W
     python3 native/scripts/ci.py verify-vulkan-lib [--vulkan-sdk PATH]
     python3 native/scripts/ci.py assert-vs-component --component ID
@@ -151,7 +150,6 @@ _PLATFORMLESS_COMMANDS = (
     "vcpkg-bootstrap",
     "vcpkg-install",
     "verify-interpreter",
-    "ensure-cmake",
     "build-zlib",
     "verify-vulkan-lib",
     "assert-vs-component",
@@ -695,9 +693,6 @@ def build_parser() -> argparse.ArgumentParser:
     vint = sub.add_parser("verify-interpreter", help="refuse a hostedtoolcache interpreter")
     vint.add_argument("--forbid-hostedtoolcache", action="store_true")
 
-    ec = sub.add_parser("ensure-cmake", help="assert a minimum CMake version")
-    ec.add_argument("--min", required=True)
-
     bz = sub.add_parser("build-zlib", help="build zlib from a pinned, checksummed tarball")
     bz.add_argument("--version", required=True)
     bz.add_argument("--workspace", required=True)
@@ -1153,10 +1148,6 @@ def dispatch(args: argparse.Namespace) -> int:
         import ci.provision as provision
 
         return provision.verify_interpreter(args.forbid_hostedtoolcache)
-    if args.command == "ensure-cmake":
-        import ci.provision as provision
-
-        return provision.ensure_cmake(args.min)
     if args.command == "dist-build":
         import ci.dist_build as dist_build
 

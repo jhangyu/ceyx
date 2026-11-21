@@ -207,17 +207,11 @@ def extract_tarball(tarball: Path, dest: Path) -> None:
     """Extract ``tarball`` under ``dest`` using stdlib :mod:`tarfile`.
 
     ``filter="data"`` (PEP 706) rejects absolute/parent-escaping member
-    paths and drops setuid bits. It exists on CI's Python 3.11 only from
-    3.11.4 onward, hence the ``TypeError`` fallback -- the fallback is not
-    a security downgrade we chose, it is the pre-PEP-706 behaviour of the
-    interpreter we were handed, and the archives are SHA-256-pinned
-    upstream releases rather than untrusted input.
+    paths and drops setuid bits. Every supported interpreter (>= 3.12)
+    has it.
     """
     with tarfile.open(tarball, "r:gz") as archive:
-        try:
-            archive.extractall(path=dest, filter="data")  # noqa: S202 - hash-pinned archives
-        except TypeError:
-            archive.extractall(path=dest)  # noqa: S202 - see docstring
+        archive.extractall(path=dest, filter="data")  # noqa: S202 - hash-pinned archives
 
 
 def configure_build_install(
