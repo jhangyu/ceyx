@@ -73,6 +73,15 @@ instead of the platform libm `atan`. macOS libm and Android bionic differ by
 reference identical on every platform, and the GPU WarpFisheye kernel
 reproduces it bit for bit (`generators/sdk_f64_exact.h`).
 
+### 7. dng_misc_opcodes.cpp — MapTable last-entry replication
+
+**File**: `dng_misc_opcodes_cpp_maptable_last_entry.patch`
+
+`dng_opcode_MapTable::ReplicateLastEntry` read `table[fCount]` (a slot nothing
+wrote) as the value that fills every input above the table end, so those
+outputs varied per process. Adobe DNG SDK 1.7.1 reads `table[fCount - 1]`
+(the real last entry); this backports that line.
+
 ## Applying
 
 From the `native/` directory:
@@ -83,6 +92,7 @@ From the `native/` directory:
     git apply sdk_patches/dng_misc_opcodes_h.patch
     git apply sdk_patches/dng_lens_correction_h_opcode_gpu.patch
     git apply sdk_patches/dng_lens_correction_cpp_fdlibm_atan.patch
+    git apply sdk_patches/dng_misc_opcodes_cpp_maptable_last_entry.patch
 
 ## Maintenance
 
