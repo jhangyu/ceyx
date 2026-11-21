@@ -18,17 +18,16 @@ constexpr int kMosaicPlanes = 1;
 
 // `pixel_range` GeneratorParam of the float-math families (RowCol, GainMap,
 // Vignette): the SDK store scale of a 16-bit (65535) or widened 8-bit (255) image.
-
 inline uint32_t checked_pixel_range(int pixel_range) {
-    user_assert(pixel_range == static_cast<int>(kSdkPixelRange8) ||
-                pixel_range == static_cast<int>(kSdkPixelRange16))
+    _halide_user_assert(pixel_range == static_cast<int>(kSdkPixelRange8) ||
+                        pixel_range == static_cast<int>(kSdkPixelRange16))
         << "opcode kernel pixel_range must be " << kSdkPixelRange8 << " or "
         << kSdkPixelRange16 << ", got " << pixel_range << "\n";
     return static_cast<uint32_t>(pixel_range);
 }
 
 inline int buffer_dimensions(int planes) {
-    user_assert(planes == kRgbPlanes || planes == kMosaicPlanes)
+    _halide_user_assert(planes == kRgbPlanes || planes == kMosaicPlanes)
         << "opcode kernel planes must be " << kMosaicPlanes << " or " << kRgbPlanes << ", got "
         << planes << "\n";
     return planes == kMosaicPlanes ? 2 : 3;
