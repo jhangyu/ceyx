@@ -27,8 +27,6 @@ using Halide::Runtime::Buffer;
 
 namespace {
 
-constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_vignette (3-D interleaved)
-constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_vignette_p1 (2-D)
 constexpr uint32_t kMaskTableInputBits = 16;  // the kernel's index arithmetic assumes it
 constexpr uint32_t kFloatExponentShift = 23;
 constexpr int kFloatExponentBias = 127;
@@ -80,18 +78,11 @@ bool axisFitsKernel(const char *axis, int64_t origin, int64_t step, int64_t leng
 bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
-  if (source.planes != kMosaicPlanes && source.planes != kRgbPlanes) {
-    std::fprintf(stderr, "[Vignette] FixVignetteRadial needs a %u- or %u-plane image, got %u planes\n",
-                 kMosaicPlanes, kRgbPlanes, static_cast<unsigned>(source.planes));
-    return false;
-  }
-  const bool mosaic = source.planes == kMosaicPlanes;
-  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32(source.pixel_range);
-  if (u16_to_f32_table == nullptr) {
-    std::fprintf(stderr, "[Vignette] FixVignetteRadial needs pixel range %u or %u, got %u\n",
-                 kOpcodePixelRange8, kOpcodePixelRange16, source.pixel_range);
-    return false;
-  }
+  if (!dng_opcode_gpu_planes_supported("FixVignetteRadial", source.planes)) return false;
+  const bool mosaic = source.planes == kOpcodeMosaicPlanes;
+  const uint32_t *const u16_to_f32_table =
+      dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
+  if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = source.pixel_range == kOpcodePixelRange8;
   auto &vignette = static_cast<dng_opcode_FixVignetteRadial &>(opcode);
   const int width = source.buf->dim[0].extent;

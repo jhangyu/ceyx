@@ -24,8 +24,7 @@ public:
         // Only the layout strides are pinned: the source rectangle is larger
         // than the destination, so the source plane bounds stay unconstrained
         // exactly as before.
-        src.dim(0).set_stride(planes == ceyx_planes::kRgbPlanes ? ceyx_planes::kRgbPlanes : 1);
-        if (planes == ceyx_planes::kRgbPlanes) src.dim(2).set_stride(1);
+        ceyx_planes::constrain_strides(src, planes);
         ceyx_planes::constrain_layout(dst, planes);
         ceyx_planes::define_pixel(dst, planes, x, y, c,
                                   ceyx_planes::pixel_at(src, planes, x, y, c, dx, dy));
@@ -35,8 +34,14 @@ public:
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
-            if (planes == ceyx_planes::kRgbPlanes) dst.reorder(c, x, y).unroll(c);
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            if (planes == ceyx_planes::kRgbPlanes) {
+                dst.reorder(c, x, y).unroll(c);
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            } else {
+                // The default ShiftInwards cannot shift a tile into an output
+                // narrower than 16 px: it would write before the allocation.
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+            }
         }
     }
 };

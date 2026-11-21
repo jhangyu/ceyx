@@ -18,6 +18,7 @@
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_lut16.h"
 #include "dng_opcode_lut16_p1.h"
 #include "gpu_segmented_dispatch.h"
@@ -29,8 +30,6 @@ namespace {
 
 constexpr int kLutEntries = 65536;
 constexpr int kRampSide = 256;  // kRampSide^2 == kLutEntries
-constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_lut16 (3-D interleaved)
-constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_lut16_p1 (2-D)
 
 // The SDK's MapPolynomial result for every 16-bit value: the SDK opcode (whole
 // image, same stage and coefficients) applied to a one-plane ramp image that
@@ -63,13 +62,8 @@ void buildPolynomialLut(dng_host &host, dng_negative &negative,
 bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                         DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
-  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), kMosaicPlanes, kRgbPlanes,
-                 static_cast<unsigned>(image.planes));
-    return false;
-  }
-  const bool mosaic = image.planes == kMosaicPlanes;
+  if (!dng_opcode_gpu_planes_supported(dng_opcode_gpu_name(opcode.OpcodeID()), image.planes)) return false;
+  const bool mosaic = image.planes == kOpcodeMosaicPlanes;
   const dng_area_spec *area = nullptr;
   auto table = std::make_shared<Buffer<uint16_t>>(kLutEntries);
   if (opcode.OpcodeID() == dngOpcode_MapTable) {

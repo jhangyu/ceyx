@@ -8,25 +8,17 @@
 
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_trim_copy.h"
 #include "dng_opcode_trim_copy_p1.h"
 #include "stage3_segment_request.h"
-
-namespace {
-constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_trim_copy (3-D interleaved)
-constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_trim_copy_p1 (2-D)
-}  // namespace
 
 bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
                          DngDeviceOpcodeChain &chain) {
   const dng_rect trim = static_cast<const dng_opcode_TrimBounds &>(opcode).TrimRect();
   const DngDeviceImage source = chain.current();
-  if (source.planes != kMosaicPlanes && source.planes != kRgbPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] TrimBounds needs a %u- or %u-plane image, got %u planes\n",
-                 kMosaicPlanes, kRgbPlanes, static_cast<unsigned>(source.planes));
-    return false;
-  }
-  const bool mosaic = source.planes == kMosaicPlanes;
+  if (!dng_opcode_gpu_planes_supported("TrimBounds", source.planes)) return false;
+  const bool mosaic = source.planes == kOpcodeMosaicPlanes;
   // The SDK's check (dng_opcode_TrimBounds::Apply), same error.
   if (trim.IsEmpty() || (trim & source.bounds) != trim) {
     ThrowBadFormat();

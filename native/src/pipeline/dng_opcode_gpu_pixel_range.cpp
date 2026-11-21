@@ -1,5 +1,6 @@
 #include "dng_opcode_gpu_pixel_range.h"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -27,4 +28,20 @@ const uint32_t *dng_opcode_gpu_u16_to_f32(uint32_t pixel_range) {
   if (pixel_range == kOpcodePixelRange16) return table16;
   if (pixel_range == kOpcodePixelRange8) return table8;
   return nullptr;
+}
+
+bool dng_opcode_gpu_planes_supported(const char *opcode_name, uint32_t planes) {
+  if (planes == kOpcodeMosaicPlanes || planes == kOpcodeRgbPlanes) return true;
+  std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n", opcode_name,
+               kOpcodeMosaicPlanes, kOpcodeRgbPlanes, planes);
+  return false;
+}
+
+const uint32_t *dng_opcode_gpu_u16_to_f32_checked(const char *opcode_name, uint32_t pixel_range) {
+  const uint32_t *const table = dng_opcode_gpu_u16_to_f32(pixel_range);
+  if (table == nullptr) {
+    std::fprintf(stderr, "[OpcodeGpu] %s needs pixel range %u or %u, got %u\n", opcode_name,
+                 kOpcodePixelRange8, kOpcodePixelRange16, pixel_range);
+  }
+  return table;
 }

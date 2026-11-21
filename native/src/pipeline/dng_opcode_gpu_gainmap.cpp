@@ -27,26 +27,13 @@
 
 using Halide::Runtime::Buffer;
 
-namespace {
-constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_gainmap (3-D interleaved)
-constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_gainmap_p1 (2-D)
-}  // namespace
-
 bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
-  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] GainMap needs a %u- or %u-plane image, got %u planes\n",
-                 kMosaicPlanes, kRgbPlanes, static_cast<unsigned>(image.planes));
-    return false;
-  }
-  const bool mosaic = image.planes == kMosaicPlanes;
-  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32(image.pixel_range);
-  if (u16_to_f32_table == nullptr) {
-    std::fprintf(stderr, "[OpcodeGpu] GainMap needs pixel range %u or %u, got %u\n",
-                 kOpcodePixelRange8, kOpcodePixelRange16, image.pixel_range);
-    return false;
-  }
+  if (!dng_opcode_gpu_planes_supported("GainMap", image.planes)) return false;
+  const bool mosaic = image.planes == kOpcodeMosaicPlanes;
+  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
+  if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kOpcodePixelRange8;
   const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
   DngAreaSpecArgs area;

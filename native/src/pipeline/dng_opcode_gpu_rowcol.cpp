@@ -25,8 +25,6 @@ using Halide::Runtime::Buffer;
 
 namespace {
 
-constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_rowcol (3-D interleaved)
-constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_rowcol_p1 (2-D)
 
 // What one family opcode contributes to the kernel: the SDK table, the scale
 // the SDK applies to it, and the axis.
@@ -89,13 +87,8 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   RowColSource source;
   if (!describe(opcode, source)) return dng_opcode_gpu_unimplemented(opcode);
   const DngDeviceImage image = chain.current();
-  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), kMosaicPlanes, kRgbPlanes,
-                 static_cast<unsigned>(image.planes));
-    return false;
-  }
-  const bool mosaic = image.planes == kMosaicPlanes;
+  if (!dng_opcode_gpu_planes_supported(dng_opcode_gpu_name(opcode.OpcodeID()), image.planes)) return false;
+  const bool mosaic = image.planes == kOpcodeMosaicPlanes;
   // The SDK table has ceil(area extent / pitch) entries and an empty area
   // yields none, so the SDK would read past it; refuse instead. (A parsed file
   // never carries one: dng_misc_opcodes.cpp:142-160 throws on an empty area.)
@@ -104,13 +97,9 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
                  dng_opcode_gpu_name(opcode.OpcodeID()));
     return false;
   }
-  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32(image.pixel_range);
-  if (u16_to_f32_table == nullptr) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs pixel range %u or %u, got %u\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), kOpcodePixelRange8, kOpcodePixelRange16,
-                 image.pixel_range);
-    return false;
-  }
+  const uint32_t *const u16_to_f32_table =
+      dng_opcode_gpu_u16_to_f32_checked(dng_opcode_gpu_name(opcode.OpcodeID()), image.pixel_range);
+  if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kOpcodePixelRange8;
   DngAreaSpecArgs args;
   if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel

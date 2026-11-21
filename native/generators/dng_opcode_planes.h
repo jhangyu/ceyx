@@ -21,16 +21,15 @@ constexpr int kMosaicPlanes = 1;
 constexpr int kEightBitPixelRange = 255;
 
 inline uint32_t checked_pixel_range(int pixel_range) {
-    _halide_assert_impl(pixel_range == kEightBitPixelRange ||
-                            pixel_range == static_cast<int>(ceyx_f32::kSdkPixelRange16),
-                        Halide::CompileError)
+    user_assert(pixel_range == kEightBitPixelRange ||
+                pixel_range == static_cast<int>(ceyx_f32::kSdkPixelRange16))
         << "opcode kernel pixel_range must be " << kEightBitPixelRange << " or "
         << ceyx_f32::kSdkPixelRange16 << ", got " << pixel_range << "\n";
     return static_cast<uint32_t>(pixel_range);
 }
 
 inline int buffer_dimensions(int planes) {
-    _halide_assert_impl(planes == kRgbPlanes || planes == kMosaicPlanes, Halide::CompileError)
+    user_assert(planes == kRgbPlanes || planes == kMosaicPlanes)
         << "opcode kernel planes must be " << kMosaicPlanes << " or " << kRgbPlanes << ", got "
         << planes << "\n";
     return planes == kMosaicPlanes ? 2 : 3;
@@ -43,15 +42,22 @@ void set_dimensions(int planes, Source &source, Destination &destination) {
     destination.set_dimensions(buffer_dimensions(planes));
 }
 
+// Only the strides: for a buffer whose extents are larger than the loop
+// (a trim's source rectangle).
 template<typename Buffer>
-void constrain_layout(Buffer &buffer, int planes) {
+void constrain_strides(Buffer &buffer, int planes) {
     if (planes == kRgbPlanes) {
         buffer.dim(0).set_stride(kRgbPlanes);
-        buffer.dim(2).set_bounds(0, kRgbPlanes);
         buffer.dim(2).set_stride(1);
     } else {
         buffer.dim(0).set_stride(1);
     }
+}
+
+template<typename Buffer>
+void constrain_layout(Buffer &buffer, int planes) {
+    constrain_strides(buffer, planes);
+    if (planes == kRgbPlanes) buffer.dim(2).set_bounds(0, kRgbPlanes);
 }
 
 // Plane coordinate used by area / gain expressions: the loop variable for 3
