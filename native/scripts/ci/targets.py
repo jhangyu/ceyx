@@ -269,7 +269,7 @@ TARGETS: dict = {
         "expected_companions": (),
         "declaration_platform": "android",
         "min_runtime_source": "declaration",
-        "ndk_version": "r27c",
+        "ndk_version": "r30",
     },
 }
 
