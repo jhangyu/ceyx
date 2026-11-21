@@ -185,6 +185,18 @@ void build_dng_render_stage4_rgb8_exprs(
     Halide::Expr& out_encoded_b) {
     using namespace Halide;
 
+    // Every host binds each packed colour table from element 0
+    // (dng_render_halide.cpp table_view). Stating that origin removes one
+    // kernel argument per table and its subtraction from every lookup:
+    // Halide 22 keeps all kernel arguments live for the whole kernel, and on
+    // Mali the extra registers spilled to the per-thread stack, which sets the
+    // size of the device-wide stack pool kept until device release.
+    for (PackedInput1D* table : {&exp_ramp, &tone_curve, &encode_gamma, &huesat_table,
+                                 &huesat_encode, &huesat_decode, &look_table, &look_encode,
+                                 &look_decode}) {
+        table->dim(0).set_min(0);
+    }
+
 // ---- BEGIN Stage-4 colour body (hand-maintained, see PROVENANCE above) -----
         // Fused EXIF orientation: permute the OUTPUT coordinate back to the
         // unoriented coordinate before any pixel math runs. Every arithmetic
