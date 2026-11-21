@@ -31,6 +31,7 @@ public:
     static constexpr int kRoundHalf = 32768;
 
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
     Input<Buffer<uint16_t, 1>> gain_table{"gain_table"};
@@ -77,7 +78,8 @@ public:
         Expr scale = f32_mul(f32_from_small_uint(mask), norm_bits);
         Expr pixel = ceyx_planes::pixel_at(src, planes, x, y, c);
         Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(pixel)), scale), u32(kOne));
-        ceyx_planes::define_pixel(dst, planes, x, y, c, f32_to_u16_sdk_store(value));
+        ceyx_planes::define_pixel(dst, planes, x, y, c, f32_to_u16_sdk_store_range(
+                                                           value, ceyx_planes::checked_pixel_range(pixel_range)));
     }
 
     void schedule() {

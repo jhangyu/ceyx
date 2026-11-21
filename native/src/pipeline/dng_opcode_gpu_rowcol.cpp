@@ -14,8 +14,11 @@
 #include "HalideBuffer.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_rowcol.h"
 #include "dng_opcode_rowcol_p1.h"
+#include "dng_opcode_rowcol_p1_r255.h"
+#include "dng_opcode_rowcol_r255.h"
 #include "stage3_segment_request.h"
 
 using Halide::Runtime::Buffer;
@@ -93,6 +96,14 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
     return false;
   }
   const bool mosaic = image.planes == kMosaicPlanes;
+  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32(image.pixel_range);
+  if (u16_to_f32_table == nullptr) {
+    std::fprintf(stderr, "[OpcodeGpu] %s needs pixel range %u or %u, got %u\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()), kOpcodePixelRange8, kOpcodePixelRange16,
+                 image.pixel_range);
+    return false;
+  }
+  const bool eight_bit = image.pixel_range == kOpcodePixelRange8;
   DngAreaSpecArgs args;
   if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel
 
@@ -141,10 +152,9 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
         floatBits(source.is_scale ? source.table[k] : source.table[k] * source.table_scale);
   }
 
-  const DngOpcodeGpuConversionTables &conversion = dng_opcode_gpu_conversion_tables();
   const int table_size = static_cast<int>(std::max(width, height));
   inputs->table = Buffer<uint32_t>(inputs->table_storage.data(), table_size);
-  inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(conversion.u16_to_f32), 65536);
+  inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(u16_to_f32_table), kOpcodeConversionEntries);
   inputs->table.set_host_dirty();
   inputs->u16_to_f32.set_host_dirty();
 
@@ -156,7 +166,8 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        const auto kernel = mosaic ? dng_opcode_rowcol_p1 : dng_opcode_rowcol;
+        const auto kernel = mosaic ? (eight_bit ? dng_opcode_rowcol_p1_r255 : dng_opcode_rowcol_p1)
+                                   : (eight_bit ? dng_opcode_rowcol_r255 : dng_opcode_rowcol);
         return kernel(crops[1], inputs->table.raw_buffer(), inputs->u16_to_f32.raw_buffer(),
                       args.top, args.left, args.bottom, args.right, args.plane_begin,
                       args.plane_end, args.row_pitch, args.col_pitch, source.is_scale ? 1 : 0,

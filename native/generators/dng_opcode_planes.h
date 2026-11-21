@@ -9,11 +9,25 @@
 // the archive (`<name>` or `<name>_p1`) from the chain image's plane count.
 
 #include "Halide.h"
+#include "sdk_f32_exact.h"
 
 namespace ceyx_planes {
 
 constexpr int kRgbPlanes = 3;
 constexpr int kMosaicPlanes = 1;
+
+// `pixel_range` GeneratorParam of the float-math families (RowCol, GainMap,
+// Vignette): the SDK store scale of a 16-bit (65535) or widened 8-bit (255) image.
+constexpr int kEightBitPixelRange = 255;
+
+inline uint32_t checked_pixel_range(int pixel_range) {
+    _halide_assert_impl(pixel_range == kEightBitPixelRange ||
+                            pixel_range == static_cast<int>(ceyx_f32::kSdkPixelRange16),
+                        Halide::CompileError)
+        << "opcode kernel pixel_range must be " << kEightBitPixelRange << " or "
+        << ceyx_f32::kSdkPixelRange16 << ", got " << pixel_range << "\n";
+    return static_cast<uint32_t>(pixel_range);
+}
 
 inline int buffer_dimensions(int planes) {
     _halide_assert_impl(planes == kRgbPlanes || planes == kMosaicPlanes, Halide::CompileError)

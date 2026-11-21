@@ -29,6 +29,7 @@ constexpr int kConversionTableSize = 65536;
 class DngOpcodeRowColGenerator : public Generator<DngOpcodeRowColGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> table{"table"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
@@ -64,7 +65,7 @@ public:
         Expr scale_result = ceyx_f32::f32_min_sdk(ceyx_f32::f32_mul(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr result = select(is_scale != 0, scale_result, delta_result);
-        Expr stored = ceyx_f32::f32_to_u16_sdk_store(result);
+        Expr stored = ceyx_f32::f32_to_u16_sdk_store_range(result, ceyx_planes::checked_pixel_range(pixel_range));
         ceyx_planes::define_pixel(
             dst, planes, x, y, c,
             select(ceyx_area::area_target(area, x, y, ceyx_planes::plane_coordinate(planes, c)),

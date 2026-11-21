@@ -23,6 +23,7 @@ using namespace Halide;
 class DngOpcodeGainMapGenerator : public Generator<DngOpcodeGainMapGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(ceyx_f32::kSdkPixelRange16)};
     Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};    // 65536 float bits
     Input<Buffer<int32_t, 2>> column_segment{"column_segment"};  // (x, 0) segment, (x, 1) x - start
@@ -61,7 +62,10 @@ public:
         Expr value = ceyx_planes::pixel_at(src, planes, x, y, c);
         Expr scaled = f32_min_sdk(f32_mul(u16_to_f32(value), gain), u32(kOne));
         ceyx_planes::define_pixel(dst, planes, x, y, c,
-                                  select(target, f32_to_u16_sdk_store(scaled), value));
+                                  select(target,
+                                         f32_to_u16_sdk_store_range(
+                                             scaled, ceyx_planes::checked_pixel_range(pixel_range)),
+                                         value));
     }
 
     void schedule() {
