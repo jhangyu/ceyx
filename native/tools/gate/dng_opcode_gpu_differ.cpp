@@ -21,6 +21,13 @@
 //                                  sdk_repeat_equal=yes|no (run-to-run randomness)
 //                                  and thread_equal=yes|no (1 thread vs N threads)
 //                                  per sample.
+//   stage2 <manifest.json|dng>...  per sample (any list; the list field is ignored, no poke):
+//                                  device Stage 2 (dng_stage2_device_build: seed upload,
+//                                  OpcodeList1, linearize on the GPU) against the SDK Stage 2
+//                                  (BuildStage2Image, OpcodeList2 cleared), bit for bit.
+//                                  The GPU side applies OpcodeList1 itself. One line per
+//                                  sample (bounds, hashes, differ, device-to-host copies and
+//                                  bytes, seed fields, error codes) and a final SUMMARY line.
 //   selftest                       built-in red/green checks of the comparison
 //                                  (float sign of zero and NaN payloads).
 //
@@ -805,6 +812,106 @@ int runMode(int argc, char **argv) {
   return totals.errors == 0 && totals.blind == 0 ? 0 : 1;
 }
 
+// ------------------------------------------------------------------ stage2 --
+
+// SDK Stage 2 before OpcodeList2: OpcodeList1, linearization, active-area crop.
+SideResult stage2Sdk(const std::string &path) {
+  SideResult result;
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  try {
+    parseNegative(host, path, parsed);
+    parsed.negative->OpcodeList2().Clear();
+    parsed.negative->BuildStage2Image(host);
+    result.pixels = readPixels(*parsed.negative->Stage2Image());
+    result.ok = true;
+  } catch (const dng_exception &error) {
+    result.error = errorText(error);
+  }
+  return result;
+}
+
+SideResult stage2Gpu(const std::string &path, DngStage2DeviceBuildInfo &info) {
+  SideResult result;
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  try {
+    parseNegative(host, path, parsed);
+    AutoPtr<dng_image> output;
+    if (!dng_stage2_device_build(host, *parsed.negative, output, &info)) {
+      result.error = "gpu_stage2_failed";
+      return result;
+    }
+    result.pixels = readPixels(*output);
+    result.ok = true;
+  } catch (const dng_exception &error) {
+    result.error = errorText(error);
+  }
+  return result;
+}
+
+void stage2Sample(const Sample &sample, Totals &totals) {
+  ++totals.samples;
+  const char *name = sample.file.c_str();
+  if (sample.expect == "skipped") {
+    std::printf("%s stage2 expect=skipped skipped\n", name);
+    ++totals.parsed;
+    return;
+  }
+  if (!sample.poke.empty()) {
+    std::printf("%s stage2 error=poke_unsupported\n", name);
+    ++totals.errors;
+    return;
+  }
+  ++totals.parsed;
+  DngStage2DeviceBuildInfo info;
+  const SideResult sdk = stage2Sdk(sample.file);
+  const SideResult gpu = stage2Gpu(sample.file, info);
+  const unsigned long long copies = info.transfers.device_to_host_copies;
+  totals.d2h_total += info.transfers.device_to_host_copies;
+  std::printf("%s stage2 expect=%s", name, sample.expect.c_str());
+  bool pass = false;
+  if (sdk.ok && gpu.ok) {
+    const Comparison comparison = compare(sdk.pixels, sdk, gpu);
+    const bool types_equal = sdk.pixels.pixel_type == gpu.pixels.pixel_type;
+    pass = sample.expect != "expected_error" && comparison.differ == 0 && types_equal &&
+           sdk.pixels.bounds == gpu.pixels.bounds;
+    std::printf(" planes=%u pixel_type_ref=%u pixel_type_gpu=%u bounds_ref=%s bounds_gpu=%s sdk=%s gpu=%s differ=%llu first=%s",
+                sdk.pixels.planes, sdk.pixels.pixel_type, gpu.pixels.pixel_type,
+                boundsText(sdk.pixels.bounds).c_str(), boundsText(gpu.pixels.bounds).c_str(),
+                hex16(hashPixels(sdk.pixels, sdk.pixels.pixel_type)).c_str(),
+                hex16(hashPixels(gpu.pixels, gpu.pixels.pixel_type)).c_str(),
+                static_cast<unsigned long long>(comparison.differ), comparison.first.c_str());
+  } else {
+    pass = sample.expect == "expected_error" && !sdk.ok && !gpu.ok && sdk.error == gpu.error;
+  }
+  std::printf(" d2h=%llu d2h_bytes=%llu seed_range=%u seed_source_type=%u seed_element_bytes=%u err_sdk=%s err_gpu=%s\n",
+              copies, static_cast<unsigned long long>(info.transfers.device_to_host_bytes),
+              info.seed_pixel_range, info.seed_source_pixel_type, info.seed_element_bytes,
+              errorOrNone(sdk).c_str(), errorOrNone(gpu).c_str());
+  if (pass)
+    ++totals.differ0;
+  else
+    ++totals.errors;
+}
+
+int stage2Mode(int argc, char **argv) {
+  const std::vector<Sample> samples = loadSamples(argc, argv, 2);
+  if (samples.empty()) {
+    std::fprintf(stderr, "stage2: no samples given\n");
+    return 2;
+  }
+  Totals totals;
+  for (const Sample &sample : samples) {
+    stage2Sample(sample, totals);
+    std::fflush(stdout);
+  }
+  std::printf("SUMMARY samples=%d parsed=%d errors=%d differ0=%d d2h_total=%llu\n", totals.samples,
+              totals.parsed, totals.errors, totals.differ0, static_cast<unsigned long long>(totals.d2h_total));
+  std::fflush(stdout);
+  return totals.errors == 0 ? 0 : 1;
+}
+
 // Red/green check of compare() on raw bit patterns: each pair must differ in exactly one sample.
 int selftestMode() {
   struct Case {
@@ -858,11 +965,13 @@ int main(int argc, char **argv) {
     return result;
   }
   if (argc >= 3 && std::strcmp(argv[1], "run") == 0) return runMode(argc, argv);
+  if (argc >= 3 && std::strcmp(argv[1], "stage2") == 0) return stage2Mode(argc, argv);
   std::fprintf(stderr,
                "usage: %s parse <dng> [list 1|2|3]\n"
                "       %s run [--thread-check] <manifest.json|dng>...\n"
+               "       %s stage2 <manifest.json|dng>...\n"
                "       %s selftest\n",
-               argv[0], argv[0], argv[0]);
+               argv[0], argv[0], argv[0], argv[0]);
   std::fflush(stderr);
   return 2;
 }
