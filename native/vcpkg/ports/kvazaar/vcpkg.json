@@ -1,6 +1,6 @@
 {
   "name": "kvazaar",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Kvazaar — an open-source HEVC/H.265 encoder (BSD-3-Clause).",
   "homepage": "https://github.com/ultravideo/kvazaar",
   "license": "BSD-3-Clause",

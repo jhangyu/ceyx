@@ -55,6 +55,7 @@ def parse_patch_hunks(patch_text):
     marker). Hunk bodies are consumed by the @@ line counts, so a removed
     line that itself starts with "-- " is never mistaken for a file header."""
     path = None
+    old_path = None
     hunk = None  # [pre, post, n_added, n_removed, old_left, new_left]
     for line in patch_text.splitlines():
         if hunk is not None and (hunk[4] > 0 or hunk[5] > 0):
@@ -77,9 +78,15 @@ def parse_patch_hunks(patch_text):
         if hunk is not None:
             yield path, hunk[0], hunk[1], hunk[2], hunk[3]
             hunk = None
-        if line.startswith("+++ "):
+        if line.startswith("--- "):
+            old_path = line[len("--- "):].split("\t")[0]
+            if old_path.startswith("a/"):
+                old_path = old_path[2:]
+        elif line.startswith("+++ "):
             path = line[len("+++ "):].split("\t")[0]
-            if path.startswith("b/"):
+            if path == "/dev/null":
+                path = old_path  # a deleted file's hunks are keyed by its old path
+            elif path.startswith("b/"):
                 path = path[2:]
         else:
             m = _HUNK_HEADER.match(line)
@@ -87,6 +94,18 @@ def parse_patch_hunks(patch_text):
                 hunk = [[], [], 0, 0, int(m.group(1) or 1), int(m.group(2) or 1)]
     if hunk is not None:
         yield path, hunk[0], hunk[1], hunk[2], hunk[3]
+
+
+def deleted_files(patch_text):
+    """Paths (rooted like the hunks) that the patch deletes: `+++ /dev/null`."""
+    deleted = set()
+    old_path = None
+    for line in patch_text.splitlines():
+        if line.startswith("--- "):
+            old_path = line[len("--- "):].split("\t")[0]
+        elif line.startswith("+++ /dev/null") and old_path and old_path.startswith("a/"):
+            deleted.add(old_path[2:])
+    return deleted
 
 
 def _contains_block(file_lines, block):
@@ -105,8 +124,12 @@ def _scratch_git_reverse_check(patch_path, root):
     the patch touches. Returns (status, detail); status is "applied",
     "rejected" (git examined the files and the reverse does not apply) or
     "unavailable" (git missing / a target file absent)."""
-    rels = sorted({rel for rel, _, _, _, _ in parse_patch_hunks(
-        patch_path.read_text(encoding="utf-8", errors="replace"))})
+    patch_text = patch_path.read_text(encoding="utf-8", errors="replace")
+    deleted = deleted_files(patch_text)
+    still_present = sorted(rel for rel in deleted if (root / rel).exists())
+    if still_present:
+        return "rejected", "deleted file still present: " + still_present[0]
+    rels = sorted({rel for rel, _, _, _, _ in parse_patch_hunks(patch_text)} - deleted)
     missing = [rel for rel in rels if not (root / rel).is_file()]
     if not rels or missing:
         return "unavailable", "target file missing: " + (missing[0] if missing else "none")
@@ -179,8 +202,13 @@ def check_patch_applied(patch_path, reverse, root=RAWSPEED, later_patches=()):
     for later in later_patches:
         later_text = later.read_text(encoding="utf-8", errors="replace")
         later_files.update(rel for rel, _, _, _, _ in parse_patch_hunks(later_text))
+    deleted = deleted_files(patch_text)
     for relpath, pre, post, n_added, n_removed in parse_patch_hunks(patch_text):
         target = root / relpath
+        if relpath in deleted:
+            if target.exists():
+                return False, "fallback-hunk-check: deleted file still present: " + relpath
+            continue
         if not target.is_file():
             return False, "fallback-hunk-check: target file missing: " + relpath
         if relpath not in cache:

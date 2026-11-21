@@ -1,6 +1,6 @@
 # libjxl distribution — provenance
 
-Built by `native/scripts/fetch_libjxl_dist.sh`. Nothing under this directory
+Built by `native/scripts/build_deps.py fetch libjxl`. Nothing under this directory
 is tracked except this file.
 
 ## Pin mechanism (commit-SHA based, not a tarball SHA-256)
@@ -8,7 +8,7 @@ is tracked except this file.
 Upstream libjxl has never published a release asset that is a source tarball
 including the `third_party/highway` and `third_party/brotli` git
 submodules the static build requires (checked via the GitHub Releases API
-across every tag from v0.6 through v0.12.0, 2026-08-30). Only prebuilt binary
+across every tag from v0.6 through v0.12.0, 2026-08-30; still true for v0.13.0, 2026-11-22). Only prebuilt binary
 archives and a submodule-free `archive/refs/tags` snapshot exist. So the pin
 here is `git clone` at a tagged commit plus selective `git submodule
 update --init` for only the submodules the static core library links
@@ -16,17 +16,16 @@ update --init` for only the submodules the static core library links
 equivalent verifiability to a tarball hash, and the only mechanism that
 preserves "bundled submodules, not system copies" for highway and brotli.
 
-- Tag: `v0.12.0` (latest stable per the GitHub Releases API as of
-  2026-08-30; deviates from the design spec's target `v0.11.1`, which the
-  spec gave no stated reason to prefer over latest).
-- Commit: `a7a9c787341cf703dede03c2009fa460cae5e5df`
+- Tag: `v0.13.0` (latest stable per the GitHub Releases API as of
+  2026-11-22).
+- Commit: `5a7da83447212fe4900fc29ce97430b881caa67e`
 - Arch: `arm64`
 
 ### Submodule pins (`git submodule status` for the submodules linked into
 the static core library: brotli, highway, skcms)
 
 ```
- 028fb5a23661f123017c060daa546b55cf4bde29 third_party/brotli (028fb5a)
+ db24a98aed38a16de78cc05ca15cdd8dc2a0d92d third_party/brotli (db24a98)
  457c891775a7397bdb0376bb1031e6e027af1c48 third_party/highway (457c891)
  96d9171c94b937a1b5f0293de7309ac16311b722 third_party/skcms (96d9171)
 ```

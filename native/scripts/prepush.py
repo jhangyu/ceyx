@@ -361,7 +361,7 @@ STEP_SCOPE: dict = {
         "Set up MSVC developer environment (x64, cross stage 1 generators)": ("provision:msvc-env", OWN, "arm64 row only"),
         "Build x64 Halide generators + arm64 AOT (cross stage 1)": ("derive", OWN, ""),
         "Restore MSVC developer environment (${{ matrix.msvc_arch }}) for cross stage 2": ("provision:msvc-env", OWN, "arm64 row only"),
-        "Build zlib 1.3.1 (static, /MT) for the Windows toolchain": ("derive", OWN, ""),
+        "Build zlib 1.4 (static, /MT) for the Windows toolchain": ("derive", OWN, ""),
         "Configure (Ninja + clang-cl, Vulkan AOT target)": ("impl:win-configure", OWN, "body has a CROSS_ARGS if-block (arm64 row); x86_64-row argv implemented"),
         "Assert JXL was statically linked, not silently degraded (G1)": ("impl:win-assert-jxl", OWN, "body is a pattern search inside an if-block; ported"),
         "Diagnose configure failure (on failure only)": (*CI, "on-failure diagnostics"),

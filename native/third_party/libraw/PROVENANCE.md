@@ -10,8 +10,8 @@ reads.
 
 | Component | Source | Revision | License |
 |---|---|---|---|
-| LibRaw | https://github.com/LibRaw/LibRaw.git | df226ea4178ccd74245f4f13c23adddfa01411c9 | LGPL-2.1 (elected; CDDL-1.0 also offered upstream) |
-| RawSpeed | https://github.com/darktable-org/rawspeed.git | c835b05aecfacb7343f7c424abd620aa12116c3f | LGPL-2.1 |
+| LibRaw | https://github.com/LibRaw/LibRaw.git | 2ab632347ea003c96593eff2dc3105c91f5328e2 | LGPL-2.1 (elected; CDDL-1.0 also offered upstream) |
+| RawSpeed | https://github.com/darktable-org/rawspeed.git | fbd0fe89c4fdc54debe32ff4f0894550a7968ae1 | LGPL-2.1 |
 | LibRaw-cmake | https://github.com/LibRaw/LibRaw-cmake.git | eb98e4325aef2ce85d2eb031c2ff18640ca616d3 | MIT |
 | pugixml | bundled by RawSpeed at the above revision | (as vendored) | MIT |
 | zlib | project third_party | (existing project vendoring) | zlib |
@@ -150,20 +150,19 @@ gate patch exists.
 |---|---|
 | 06.fuji-tryrawspeed3.patch | 4da0ea93cbbb46aef4d52830612eb67212ee549e9f4aedacc572b99d6afa041f |
 | 07.rawspeed3-capi-repin.patch | 5fdd081ed321538f3d4b2d14ab77c428bda0a02e114c4f37037b208988049a0a |
-| 08.x3f-parallel-lut.patch | fbd10c6d5a4a1eba519d9ed7ea9e398067989ef96b434828427adcc08213a5d9 |
-| 09.fuji-stdthread-parallel.patch | 204118881f11640dd35a82acd56fe87acdfb37d584091b905c08746a5320e8b7 |
+| 08.x3f-parallel-lut.patch | b8c78ffd1d5096f286562a0facff1a194e4fe9e03c2417fbe63c28989d08ef15 |
+| 09.fuji-stdthread-parallel.patch | e58e70ba6eab8181275abca771974df494a1a1d7789484fc1ad3bce1fe225afd |
 | 10.fuji-qtable-cache.patch | d2230b5810b1595482cd337ecf98809ab181c11ad5d8cd0044dd81aeaafac568 |
-| 12.normalize-model-orig-race.patch | 9197b31fc32b090ab73635d3c69a3554348ab1b458c0c2f04b5e60fd7a4962ff |
 | 13.neon-validation-sweep.patch | 2fb7f7f4875a574b32634ab24390dffae5ef35f01e8f8ae2d8d363f924c78d9f |
 | 14.nikon-he-decoder-import.patch | 9cf860eccd14deda168b6929a9a4f28f394a657f0706e4f522a0e588c2733f8b |
-| 15.nikon-he-dispatch.patch | dd47858529b05d5f64289733b8f1ca5dd8e7397eefcf431a596cf2015cb225dd |
+| 15.nikon-he-dispatch.patch | a7c3bddd6f53933c0b500ca60b2d47f8f537bcb3c955525080843854bcbf7dec |
 | 16.nikon-he-refactor.patch | 56a97c4e2935d38ab1779e67391a2dd54657c14139d3c13c20261172642d62c1 |
 | 17.nikon-he-cleanup.patch | 5d5bf826f01839b4564bab6dbe494bce31f3319be50e7948ec7d0812a21df458 |
-| 18.x3f-quattro-calloc.patch | e0268a791328ea5c40ca7a7c0e591c77af484d7af3eb1263184417f9278212fa |
+| 18.x3f-quattro-calloc.patch | b37b2873fa0dd430cd0bf23af6689c49fb53ce954a385ca8f210fecc6403bf88 |
 | 19.x3f-quattro-row-bands.patch | e93c2d3c463117123b41b84ed6daa72f1021491d2ab26d2e92e14b51bc734a79 |
 | 20.nikon-he-team-ceiling.patch | bffd209153a09a8b8c4dd8b9b3f89b5acb2103d13992f86a1b200a7bdf236379 |
 | 21.fuji-bytewise-bit-reader.patch | 5733d3e44af82de5f37759de76a04c037e405b3e103ad0a5a7ddd6fd26f0d2ab |
-| 22.x3f-true-speculative-parallel.patch | 9ce120b62bb46fab5c241d8e4cd00b79a115c0aaff959d32becc4fdc717b1047 |
+| 22.x3f-true-speculative-parallel.patch | b153e0db256f52783bf1db4a81dc83022f5ccaac1512ed6e84b76d7ee3407574 |
 
 Patches 20 and 21 cut decode CPU under load; neither changes a decoded
 pixel (raw-plane FNV-1a of every corpus file, including three X-T5 RAFs and
@@ -212,6 +211,25 @@ below) is a **different** bug in the same family: that fix does not touch
 this hand-written static, and this patch does not touch `LIBRAW_NOTHREADS`.
 Red→green multi-threaded evidence: see `docs/logs/2026-09-05/race2/T3-red.txt`
 and `T5-green.txt`.
+
+## LibRaw / RawSpeed re-pin (2026-11-22)
+
+LibRaw `df226ea4` -> `2ab63234` (master), RawSpeed `c835b05a` ->
+`fbd0fe89` (develop). Patch changes:
+- 12 dropped: upstream LibRaw commit `1a8fd32` makes `orig` in
+  `GetNormalizedModel()` a per-call local (`const char *orig = NULL;`), the same
+  fix. The alias-table convention check still guards that code.
+- 08, 09, 18, 22 re-ported on context only (upstream added the block end as a
+  third `set_bit_state()` argument, widened the X3F `datasize` to INT64, and
+  re-indented `fuji_compressed.cpp`). Patch 22 also sets
+  `bit_state.last_address` in its chunk cursor, because upstream `get_bit()`
+  now checks the stream position against it.
+- 15 now also removes upstream's own Nikon HE decoder (`src/decoders/nikonhe.cpp`)
+  and its `nikonhe_decode_loop*` declarations in `libraw/libraw.h` and
+  `internal/libraw_internal_funcs.h`: this project keeps the decoder of patch 14
+  (one `nikon_he_load_raw()` definition). Upstream already removed the throwing
+  stub and the camera-list suffixes, so those hunks are gone; the JPEG-XS marker
+  sniff now replaces upstream's seven-model allowlist.
 
 ## Project-authored LibRaw-cmake patches
 

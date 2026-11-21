@@ -1,6 +1,8 @@
+diff --git a/src/decoders/fuji_compressed.cpp b/src/decoders/fuji_compressed.cpp
+index 87343a92..c7f7aba4 100644
 --- a/src/decoders/fuji_compressed.cpp
 +++ b/src/decoders/fuji_compressed.cpp
-@@ -27,6 +27,44 @@
+@@ -28,6 +28,44 @@ it under the terms of the one of two licenses as you choose:
  #define _min(a, b) ((a) < (b) ? (a) : (b))
  #define _max(a, b) ((a) > (b) ? (a) : (b))
  
@@ -45,8 +47,8 @@
  struct int_pair
  {
    int value1;
-@@ -232,18 +270,16 @@
-     bool needthrow = false;
+@@ -233,18 +271,16 @@ static inline void fuji_fill_buffer(fuji_compressed_block *info)
+ 	bool needthrow = false;
      info->cur_pos = 0;
      info->cur_buf_offset += info->cur_buf_size;
 -#ifdef LIBRAW_USE_OPENMP
@@ -71,7 +73,7 @@
        if (info->cur_buf_size < 1) // nothing read
        {
          if (info->fillbytes > 0)
-@@ -280,7 +316,13 @@
+@@ -281,7 +317,13 @@ void LibRaw::init_fuji_block(fuji_compressed_block *info, const fuji_compressed_
  {
    info->linealloc = (ushort *)calloc(sizeof(ushort), _ltotal * (params->line_width + 2));
  
@@ -86,7 +88,7 @@
    info->max_read_size = _min(unsigned(fsize - raw_offset), dsize); // Data size may be incorrect?
    info->fillbytes = 1;
  
-@@ -854,7 +896,15 @@
+@@ -855,7 +897,15 @@ void LibRaw::xtrans_decode_block(fuji_compressed_block *info, const fuji_compres
    fuji_extend_blue(info->linebuf, line_width);
  
    if (errcnt)
@@ -102,7 +104,7 @@
  }
  
  void LibRaw::fuji_bayer_decode_block(fuji_compressed_block *info, const fuji_compressed_params *params, int /*cur_line*/)
-@@ -1008,7 +1058,15 @@
+@@ -1009,7 +1059,15 @@ void LibRaw::fuji_bayer_decode_block(fuji_compressed_block *info, const fuji_com
    fuji_extend_blue(info->linebuf, line_width);
  
    if (errcnt)
@@ -118,7 +120,7 @@
  }
  
  void LibRaw::fuji_decode_strip(fuji_compressed_params *params, int cur_block, INT64 raw_offset, unsigned dsize,
-@@ -1151,33 +1209,114 @@
+@@ -1152,33 +1210,114 @@ void LibRaw::fuji_compressed_load_raw()
  void LibRaw::fuji_decode_loop(fuji_compressed_params *common_info, int count, INT64 *raw_block_offsets,
                                unsigned *block_sizes, uchar *q_bases)
  {
@@ -129,21 +131,6 @@
 -#pragma omp parallel for private(cur_block) shared(errcnt)
 -#endif
 -  for (cur_block = 0; cur_block < count; cur_block++)
--  {
--    try
--    {
--      fuji_decode_strip(common_info, cur_block, raw_block_offsets[cur_block], block_sizes[cur_block],
--                        q_bases ? q_bases + cur_block * lineStep : 0);
--    }
--    catch (...)
--    {
--#ifdef LIBRAW_USE_OPENMP
--#pragma omp atomic
--		  errcnt++;
--#else
--		  throw;
--#endif
--	  }
 +  /* Ceyx project patch 09: std::thread replacement for upstream's OpenMP
 +     `parallel for` (round 2: on every platform, not just non-OpenMP builds --
 +     see the patch header comment for the measured rationale).
@@ -175,7 +162,21 @@
 +     machines. CEYX_FUJI_DECODE_THREADS (integer >= 1) overrides the default
 +     cap at runtime -- this is also the practical stand-in for the ignored
 +     OMP_NUM_THREADS noted in the round-2 contract parking-lot. */
-+  {
+   {
+-	  try
+-	  {
+-        fuji_decode_strip(common_info, cur_block, raw_block_offsets[cur_block], block_sizes[cur_block],
+-                          q_bases ? q_bases + cur_block * lineStep : 0);
+-	  }
+-	  catch (...)
+-	  {
+-#ifdef LIBRAW_USE_OPENMP
+-#pragma omp atomic
+-		  errcnt++;
+-#else
+-		  throw;
+-#endif
+-	  }
 +    int cap = 16; /* CEYX_FUJI_MAX_DECODE_THREADS default */
 +    const char *cap_env = getenv("CEYX_FUJI_DECODE_THREADS");
 +    if (cap_env)
