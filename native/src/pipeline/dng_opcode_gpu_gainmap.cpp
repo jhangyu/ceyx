@@ -30,12 +30,13 @@ using Halide::Runtime::Buffer;
 bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
+  const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
+  dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, false);
   if (!dng_opcode_gpu_planes_supported("GainMap", image.planes)) return false;
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;
   const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kSdkPixelRange8;
-  const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
   DngAreaSpecArgs area;
   if (!dng_opcode_gpu_area_args(gain_map.AreaSpec(), image, area)) return true;  // no pixel changes
 

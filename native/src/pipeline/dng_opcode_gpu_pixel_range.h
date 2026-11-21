@@ -24,6 +24,14 @@ constexpr uint32_t kOpcodeMosaicPlanes = 1;
 // refusal on stderr, naming the opcode, the expected and the actual value.
 bool dng_opcode_gpu_planes_supported(const char *opcode_name, uint32_t planes);
 
+// The SDK's refusals of a float-buffer opcode (dng_opcodes.cpp:440, :490), for an
+// image of SDK pixel type `source_pixel_type` the opcode would modify. The caller
+// invokes it only when the SDK would run the opcode (area overlap non-empty; no
+// plane selection involved). Throws, as the SDK does:
+//   ttByte with `byte_refused` (MapPolynomial stage 1, Delta*): dng_error_bad_format
+//   ttLong (long-to-float Get, dng_pixel_buffer.cpp:1183): dng_error_not_yet_implemented
+void dng_opcode_gpu_check_float_buffer_type(uint32_t source_pixel_type, bool byte_refused);
+
 // dng_opcode_gpu_u16_to_f32 for a wrapper: nullptr after the report.
 const uint32_t *dng_opcode_gpu_u16_to_f32_checked(const char *opcode_name, uint32_t pixel_range);
 
