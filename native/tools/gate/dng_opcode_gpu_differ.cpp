@@ -60,8 +60,8 @@
 
 namespace {
 
-constexpr uint64_t kFnvOffsetBasis = 1469598103934665603ull;
-constexpr uint64_t kFnvPrime = 1099511628211ull;
+constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;  // FNV-1a 64 standard offset basis
+constexpr uint64_t kFnvPrime = 0x100000001b3ull;
 constexpr size_t kMaxParameterBytesPrinted = 64;
 constexpr uint32_t kFirstSupportedList = 1;
 constexpr uint32_t kLastSupportedList = 1;
@@ -615,6 +615,8 @@ int runMode(int argc, char **argv) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  // Line-buffered rows: library diagnostics on stderr land between rows, never inside one.
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
   if (argc >= 3 && std::strcmp(argv[1], "parse") == 0) return parseMode(argv[2]);
   if (argc >= 3 && std::strcmp(argv[1], "run") == 0) return runMode(argc, argv);
   std::fprintf(stderr,
