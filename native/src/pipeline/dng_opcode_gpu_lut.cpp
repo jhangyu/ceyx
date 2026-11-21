@@ -19,6 +19,7 @@
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_lut16.h"
+#include "dng_opcode_lut16_p1.h"
 #include "gpu_segmented_dispatch.h"
 #include "stage3_segment_request.h"
 
@@ -28,7 +29,8 @@ namespace {
 
 constexpr int kLutEntries = 65536;
 constexpr int kRampSide = 256;  // kRampSide^2 == kLutEntries
-constexpr uint32_t kSupportedPlanes = 3;
+constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_lut16 (3-D interleaved)
+constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_lut16_p1 (2-D)
 
 // The SDK's MapPolynomial result for every 16-bit value: the SDK opcode (whole
 // image, same stage and coefficients) applied to a one-plane ramp image that
@@ -61,12 +63,13 @@ void buildPolynomialLut(dng_host &host, dng_negative &negative,
 bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                         DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
-  if (image.planes != kSupportedPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u-plane image, got %u planes\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), kSupportedPlanes,
+  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
+    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()), kMosaicPlanes, kRgbPlanes,
                  static_cast<unsigned>(image.planes));
     return false;
   }
+  const bool mosaic = image.planes == kMosaicPlanes;
   const dng_area_spec *area = nullptr;
   auto table = std::make_shared<Buffer<uint16_t>>(kLutEntries);
   if (opcode.OpcodeID() == dngOpcode_MapTable) {
@@ -94,9 +97,9 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
   halide_buffer_t *lut = table->raw_buffer();
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_lut16(crops[0], lut, args.top, args.left, args.bottom, args.right,
-                                args.plane_begin, args.plane_end, args.row_pitch, args.col_pitch,
-                                crops[0]);
+        const auto kernel = mosaic ? dng_opcode_lut16_p1 : dng_opcode_lut16;
+        return kernel(crops[0], lut, args.top, args.left, args.bottom, args.right,
+                      args.plane_begin, args.plane_end, args.row_pitch, args.col_pitch, crops[0]);
       });
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] %s kernel failed rc=%d\n",

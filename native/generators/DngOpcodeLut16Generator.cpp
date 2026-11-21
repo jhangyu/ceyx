@@ -9,16 +9,14 @@
 #include "Halide.h"
 #include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
+#include "dng_opcode_planes.h"
 
 using namespace Halide;
 
-namespace {
-constexpr int kPlanes = 3;
-}  // namespace
-
 class DngOpcodeLut16Generator : public Generator<DngOpcodeLut16Generator> {
 public:
-    Input<Buffer<uint16_t, 3>> src{"src"};   // x, y, c interleaved
+    GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint16_t, 1>> lut{"lut"};   // 65536 entries
     Input<int32_t> top{"top"};
     Input<int32_t> left{"left"};
@@ -28,40 +26,40 @@ public:
     Input<int32_t> plane_end{"plane_end"};
     Input<int32_t> row_pitch{"row_pitch"};
     Input<int32_t> col_pitch{"col_pitch"};
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    Output<Buffer<uint16_t>> dst{"dst"};
+
+    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
-        src.dim(0).set_stride(kPlanes);
-        src.dim(2).set_bounds(0, kPlanes);
-        src.dim(2).set_stride(1);
-        dst.dim(0).set_stride(kPlanes);
-        dst.dim(2).set_bounds(0, kPlanes);
-        dst.dim(2).set_stride(1);
+        ceyx_planes::constrain_layout(src, planes);
+        ceyx_planes::constrain_layout(dst, planes);
         lut.dim(0).set_bounds(0, 65536);
 
         ceyx_area::AreaSpecInputs area{top,         left,      bottom,    right,
                                        plane_begin, plane_end, row_pitch, col_pitch};
-        Expr in = src(x, y, c);
-        dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), lut(cast<int32_t>(in)), in);
+        Expr in = ceyx_planes::pixel_at(src, planes, x, y, c);
+        ceyx_planes::define_pixel(
+            dst, planes, x, y, c,
+            select(ceyx_area::area_target(area, x, y, ceyx_planes::plane_coordinate(planes, c)),
+                   lut(cast<int32_t>(in)), in));
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        const bool rgb = planes == ceyx_planes::kRgbPlanes;
         if (get_target().has_gpu_feature()) {
-            dst.bound(c, 0, kPlanes)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
-               .unroll(c);
+            if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+            if (rgb) dst.unroll(c);
         } else {
             Var yo2("yo2"), yi2("yi2");
-            dst.bound(c, 0, kPlanes)
-               .reorder(c, x, y)
-               .split(y, yo2, yi2, 64, TailStrategy::GuardWithIf)
+            if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
+            dst.split(y, yo2, yi2, 64, TailStrategy::GuardWithIf)
                .parallel(yo2)
-               .vectorize(x, 16, TailStrategy::GuardWithIf)
-               .unroll(c);
+               .vectorize(x, 16, TailStrategy::GuardWithIf);
+            if (rgb) dst.unroll(c);
         }
     }
 };

@@ -16,6 +16,7 @@
 // store (f32_to_u16_sdk_store).
 #include "Halide.h"
 #include "dng_halide_utils.h"
+#include "dng_opcode_planes.h"
 
 #include "sdk_f32_exact.h"
 
@@ -24,13 +25,13 @@ using namespace ceyx_f32;
 
 class DngOpcodeVignetteGenerator : public Generator<DngOpcodeVignetteGenerator> {
 public:
-    static constexpr int kPlanes = 3;
     static constexpr int kConversionEntries = 65536;
     static constexpr int kGainTableEntries = 65537;
     static constexpr int kMaskIndexMax = 65536;  // == kGainTableEntries - 1
     static constexpr int kRoundHalf = 32768;
 
-    Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
+    GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
     Input<Buffer<uint16_t, 1>> gain_table{"gain_table"};
     // Q32 origin and step, horizontal and vertical, as (high, low 16 bits).
@@ -43,17 +44,15 @@ public:
     Input<int32_t> step_v_hi{"step_v_hi"};
     Input<int32_t> step_v_lo{"step_v_lo"};
     Input<uint32_t> norm_bits{"norm_bits"};  // float bits of 2^-tableOutputBits
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    Output<Buffer<uint16_t>> dst{"dst"};
+
+    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
 
-        src.dim(0).set_stride(kPlanes);
-        src.dim(2).set_bounds(0, kPlanes);
-        src.dim(2).set_stride(1);
-        dst.dim(0).set_stride(kPlanes);
-        dst.dim(2).set_bounds(0, kPlanes);
-        dst.dim(2).set_stride(1);
+        ceyx_planes::constrain_layout(src, planes);
+        ceyx_planes::constrain_layout(dst, planes);
         u16_to_f32.dim(0).set_bounds(0, kConversionEntries);
         gain_table.dim(0).set_bounds(0, kGainTableEntries);
 
@@ -76,18 +75,19 @@ public:
 
         Expr mask = cast<uint32_t>(gain_table(index));
         Expr scale = f32_mul(f32_from_small_uint(mask), norm_bits);
-        Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(src(x, y, c))), scale), u32(kOne));
-        dst(x, y, c) = f32_to_u16_sdk_store(value);
+        Expr pixel = ceyx_planes::pixel_at(src, planes, x, y, c);
+        Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(pixel)), scale), u32(kOne));
+        ceyx_planes::define_pixel(dst, planes, x, y, c, f32_to_u16_sdk_store(value));
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
-            dst.bound(c, 0, kPlanes)
-               .reorder(c, x, y)
-               .unroll(c)
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);  // in place: no overlapped recompute
+            if (planes == ceyx_planes::kRgbPlanes) {
+                dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y).unroll(c);
+            }
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);  // in place: no overlapped recompute
         }
     }
 };

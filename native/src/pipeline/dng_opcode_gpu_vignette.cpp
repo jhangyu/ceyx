@@ -16,6 +16,7 @@
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_vignette.h"
+#include "dng_opcode_vignette_p1.h"
 #include "gpu_segmented_dispatch.h"
 #include "stage3_segment_request.h"
 
@@ -23,7 +24,8 @@ using Halide::Runtime::Buffer;
 
 namespace {
 
-constexpr int kVignettePlanes = 3;
+constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_vignette (3-D interleaved)
+constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_vignette_p1 (2-D)
 constexpr uint32_t kMaskTableInputBits = 16;  // the kernel's index arithmetic assumes it
 constexpr uint32_t kFloatExponentShift = 23;
 constexpr int kFloatExponentBias = 127;
@@ -75,11 +77,12 @@ bool axisFitsKernel(const char *axis, int64_t origin, int64_t step, int64_t leng
 bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
-  if (source.planes != kVignettePlanes) {
-    std::fprintf(stderr, "[Vignette] FixVignetteRadial needs a %d-plane image, got %u planes\n",
-                 kVignettePlanes, static_cast<unsigned>(source.planes));
+  if (source.planes != kMosaicPlanes && source.planes != kRgbPlanes) {
+    std::fprintf(stderr, "[Vignette] FixVignetteRadial needs a %u- or %u-plane image, got %u planes\n",
+                 kMosaicPlanes, kRgbPlanes, static_cast<unsigned>(source.planes));
     return false;
   }
+  const bool mosaic = source.planes == kMosaicPlanes;
   auto &vignette = static_cast<dng_opcode_FixVignetteRadial &>(opcode);
   const int width = source.buf->dim[0].extent;
   const int height = source.buf->dim[1].extent;
@@ -121,10 +124,10 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   request.fixed.push_back(inputs->gain_table.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_vignette(crops[1], inputs->u16_to_f32.raw_buffer(),
-                                   inputs->gain_table.raw_buffer(), h.origin_hi, h.origin_lo,
-                                   h.step_hi, h.step_lo, v.origin_hi, v.origin_lo, v.step_hi,
-                                   v.step_lo, norm_bits, crops[0]);
+        const auto kernel = mosaic ? dng_opcode_vignette_p1 : dng_opcode_vignette;
+        return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->gain_table.raw_buffer(),
+                      h.origin_hi, h.origin_lo, h.step_hi, h.step_lo, v.origin_hi, v.origin_lo,
+                      v.step_hi, v.step_lo, norm_bits, crops[0]);
       });
   if (rc != 0) {
     std::fprintf(stderr, "[Vignette] kernel dispatch failed rc=%d\n", rc);

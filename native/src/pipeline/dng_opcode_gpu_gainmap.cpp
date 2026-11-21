@@ -17,20 +17,27 @@
 #include "HalideBuffer.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gainmap.h"
+#include "dng_opcode_gainmap_p1.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
 #include "stage3_segment_request.h"
 
 using Halide::Runtime::Buffer;
 
+namespace {
+constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_gainmap (3-D interleaved)
+constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_gainmap_p1 (2-D)
+}  // namespace
+
 bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
-  if (image.planes != 3) {
-    std::fprintf(stderr, "[OpcodeGpu] GainMap needs a 3-plane image, got %u planes\n",
-                 static_cast<unsigned>(image.planes));
+  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
+    std::fprintf(stderr, "[OpcodeGpu] GainMap needs a %u- or %u-plane image, got %u planes\n",
+                 kMosaicPlanes, kRgbPlanes, static_cast<unsigned>(image.planes));
     return false;
   }
+  const bool mosaic = image.planes == kMosaicPlanes;
   const auto &gain_map = static_cast<const dng_opcode_GainMap &>(opcode);
   DngAreaSpecArgs area;
   if (!dng_opcode_gpu_area_args(gain_map.AreaSpec(), image, area)) return true;  // no pixel changes
@@ -100,11 +107,10 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed = {inputs->column_segment.raw_buffer(), inputs->u16_to_f32.raw_buffer()};
   const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect &,
                                                       halide_buffer_t *const *crops) {
-    return dng_opcode_gainmap(crops[1], inputs->u16_to_f32.raw_buffer(),
-                              inputs->column_segment.raw_buffer(),
-                              crops[2], segments, area.top, area.left, area.bottom, area.right,
-                              area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch,
-                              crops[0]);
+    const auto kernel = mosaic ? dng_opcode_gainmap_p1 : dng_opcode_gainmap;
+    return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->column_segment.raw_buffer(),
+                  crops[2], segments, area.top, area.left, area.bottom, area.right,
+                  area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch, crops[0]);
   });
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] GainMap kernel failed rc=%d\n", rc);

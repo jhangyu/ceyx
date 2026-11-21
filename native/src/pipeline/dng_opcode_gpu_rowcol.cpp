@@ -15,13 +15,15 @@
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_rowcol.h"
+#include "dng_opcode_rowcol_p1.h"
 #include "stage3_segment_request.h"
 
 using Halide::Runtime::Buffer;
 
 namespace {
 
-constexpr uint32_t kSupportedPlanes = 3;  // the kernel's compiled plane count
+constexpr uint32_t kRgbPlanes = 3;     // archive dng_opcode_rowcol (3-D interleaved)
+constexpr uint32_t kMosaicPlanes = 1;  // archive dng_opcode_rowcol_p1 (2-D)
 
 // What one family opcode contributes to the kernel: the SDK table, the scale
 // the SDK applies to it, and the axis.
@@ -84,12 +86,13 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   RowColSource source;
   if (!describe(opcode, source)) return dng_opcode_gpu_unimplemented(opcode);
   const DngDeviceImage image = chain.current();
-  if (image.planes != kSupportedPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u-plane image, got %u planes\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), kSupportedPlanes,
+  if (image.planes != kMosaicPlanes && image.planes != kRgbPlanes) {
+    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u- or %u-plane image, got %u planes\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()), kMosaicPlanes, kRgbPlanes,
                  static_cast<unsigned>(image.planes));
     return false;
   }
+  const bool mosaic = image.planes == kMosaicPlanes;
   // The SDK table has ceil(area extent / pitch) entries and an empty area
   // yields none, so the SDK would read past it; refuse instead.
   if (source.area->Area().IsEmpty()) {
@@ -133,11 +136,11 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_rowcol(crops[1], inputs->table.raw_buffer(),
-                                 inputs->u16_to_f32.raw_buffer(),
-                                 args.top, args.left, args.bottom, args.right, args.plane_begin,
-                                 args.plane_end, args.row_pitch, args.col_pitch,
-                                 source.is_scale ? 1 : 0, source.by_column ? 1 : 0, crops[0]);
+        const auto kernel = mosaic ? dng_opcode_rowcol_p1 : dng_opcode_rowcol;
+        return kernel(crops[1], inputs->table.raw_buffer(), inputs->u16_to_f32.raw_buffer(),
+                      args.top, args.left, args.bottom, args.right, args.plane_begin,
+                      args.plane_end, args.row_pitch, args.col_pitch, source.is_scale ? 1 : 0,
+                      source.by_column ? 1 : 0, crops[0]);
       });
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] %s kernel failed rc=%d\n",

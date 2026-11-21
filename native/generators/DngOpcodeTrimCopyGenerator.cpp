@@ -2,33 +2,41 @@
 // The SDK's Trim moves no pixel; the chain's image is a device buffer starting
 // at its bounds' top-left, so a trim is a copy of the trim rectangle into a new
 // origin-0 buffer: dst(x, y, c) = src(x + dx, y + dy, c). No arithmetic.
+// planes = 3: x, y, c interleaved; planes = 1: 2-D x, y (dng_opcode_planes.h).
 #include "Halide.h"
 #include "dng_halide_utils.h"
+#include "dng_opcode_planes.h"
 
 using namespace Halide;
 
 class DngOpcodeTrimCopyGenerator : public Generator<DngOpcodeTrimCopyGenerator> {
 public:
-    Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
+    GeneratorParam<int> planes{"planes", 3};
+    Input<Buffer<uint16_t>> src{"src"};
     Input<int32_t> dx{"dx"};                // trim.l - bounds.l
     Input<int32_t> dy{"dy"};                // trim.t - bounds.t
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    Output<Buffer<uint16_t>> dst{"dst"};
+
+    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
-        src.dim(0).set_stride(3);
-        src.dim(2).set_stride(1);
-        dst.dim(0).set_stride(3);
-        dst.dim(2).set_bounds(0, 3);
-        dst.dim(2).set_stride(1);
-        dst(x, y, c) = src(x + dx, y + dy, c);
+        // Only the layout strides are pinned: the source rectangle is larger
+        // than the destination, so the source plane bounds stay unconstrained
+        // exactly as before.
+        src.dim(0).set_stride(planes == ceyx_planes::kRgbPlanes ? ceyx_planes::kRgbPlanes : 1);
+        if (planes == ceyx_planes::kRgbPlanes) src.dim(2).set_stride(1);
+        ceyx_planes::constrain_layout(dst, planes);
+        ceyx_planes::define_pixel(dst, planes, x, y, c,
+                                  ceyx_planes::pixel_at(src, planes, x, y, c, dx, dy));
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
-            dst.reorder(c, x, y).unroll(c).gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            if (planes == ceyx_planes::kRgbPlanes) dst.reorder(c, x, y).unroll(c);
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         }
     }
 };
