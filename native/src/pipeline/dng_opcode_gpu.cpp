@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -23,13 +24,47 @@
 
 using Halide::Runtime::Buffer;
 
-halide_buffer_t *DngDeviceOpcodeChain::allocate(int width, int height, int planes) {
+size_t dng_opcode_gpu_storage_bytes(DngStorageType type) {
+  switch (type) {
+    case DngStorageType::kUint16:
+      return sizeof(uint16_t);
+    case DngStorageType::kUint32:
+      return sizeof(uint32_t);
+    case DngStorageType::kFloat32:
+      return sizeof(float);
+  }
+  std::fprintf(stderr, "[OpcodeGpu] unknown storage type %u\n", static_cast<unsigned>(type));
+  std::abort();
+}
+
+namespace {
+
+halide_type_t storageHalideType(DngStorageType type) {
+  switch (type) {
+    case DngStorageType::kUint16:
+      return halide_type_of<uint16_t>();
+    case DngStorageType::kUint32:
+      return halide_type_of<uint32_t>();
+    case DngStorageType::kFloat32:
+      return halide_type_of<float>();
+  }
+  std::fprintf(stderr, "[OpcodeGpu] unknown storage type %u\n", static_cast<unsigned>(type));
+  std::abort();
+}
+
+}  // namespace
+
+halide_buffer_t *DngDeviceOpcodeChain::allocate(int width, int height, int planes,
+                                                DngStorageType storage_type) {
   const halide_device_interface_t *device_interface = dng_halide_gpu_device_interface();
-  Buffer<uint16_t> &buffer =
-      owned_.emplace_back(Buffer<uint16_t>::make_interleaved(nullptr, width, height, planes));
+  const halide_type_t type = storageHalideType(storage_type);
+  Buffer<void> &buffer = owned_.emplace_back(
+      planes == 1 ? Buffer<void>(type, static_cast<void *>(nullptr), width, height)
+                  : Buffer<void>::make_interleaved(type, static_cast<void *>(nullptr), width,
+                                                   height, planes));
   if (device_interface == nullptr || buffer.device_malloc(device_interface) != 0) {
-    std::fprintf(stderr, "[OpcodeGpu] device allocation of %dx%dx%d uint16 failed\n", width,
-                 height, planes);
+    std::fprintf(stderr, "[OpcodeGpu] device allocation of %dx%dx%d (%zu-byte elements) failed\n",
+                 width, height, planes, dng_opcode_gpu_storage_bytes(storage_type));
     return nullptr;
   }
   return buffer.raw_buffer();
@@ -217,9 +252,13 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     image.Get(gather);
     pixels = gathered.data();
   }
-  Buffer<uint16_t> source = Buffer<uint16_t>::make_interleaved(
-      const_cast<uint16_t *>(pixels), static_cast<int>(width), static_cast<int>(height),
-      static_cast<int>(planes));
+  Buffer<uint16_t> source =
+      planes == 1 ? Buffer<uint16_t>(const_cast<uint16_t *>(pixels), static_cast<int>(width),
+                                     static_cast<int>(height))
+                  : Buffer<uint16_t>::make_interleaved(const_cast<uint16_t *>(pixels),
+                                                       static_cast<int>(width),
+                                                       static_cast<int>(height),
+                                                       static_cast<int>(planes));
   source.set_host_dirty();
   halide_buffer_t *device = owner.allocate(static_cast<int>(width), static_cast<int>(height),
                                            static_cast<int>(planes));
@@ -240,16 +279,27 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
 bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
                                  int32_t row_step_elements) {
   if (!image.buf || !dst_interleaved) return false;
+  if (image.storage_type != DngStorageType::kUint16) {
+    std::fprintf(stderr, "[OpcodeGpu] device-to-host copy needs uint16 storage (storage type %u)\n",
+                 static_cast<unsigned>(image.storage_type));
+    return false;
+  }
   const int width = image.buf->dim[0].extent;
   const int height = image.buf->dim[1].extent;
   const int planes = static_cast<int>(image.planes);
+  const int expected_dimensions = planes == 1 ? 2 : 3;
+  if (image.buf->dimensions != expected_dimensions) {
+    std::fprintf(stderr, "[OpcodeGpu] device-to-host copy: %d planes need a %d-D buffer, got %d-D\n",
+                 planes, expected_dimensions, image.buf->dimensions);
+    return false;
+  }
   if (row_step_elements < width * planes) return false;
   halide_dimension_t shape[3] = {
       {0, width, planes, 0},
       {0, height, row_step_elements, 0},
       {0, planes, 1, 0},
   };
-  Buffer<uint16_t> host_view(dst_interleaved, 3, shape);
+  Buffer<uint16_t> host_view(dst_interleaved, expected_dimensions, shape);
   if (halide_buffer_copy(nullptr, image.buf, nullptr, host_view.raw_buffer()) != 0) {
     std::fprintf(stderr, "[OpcodeGpu] device-to-host copy failed\n");
     return false;

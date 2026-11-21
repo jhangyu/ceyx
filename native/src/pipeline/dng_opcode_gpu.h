@@ -10,6 +10,7 @@
 #ifndef DNG_OPCODE_GPU_H_
 #define DNG_OPCODE_GPU_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <list>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "HalideBuffer.h"
 
 #include <dng_rect.h>
+#include <dng_tag_types.h>
 
 class dng_area_spec;
 class dng_host;
@@ -24,15 +26,27 @@ class dng_negative;
 class dng_opcode;
 class dng_opcode_list;
 
-// A device image as the SDK sees a dng_image: interleaved uint16 pixels
-// (dim 0 = x with stride `planes`, dim 1 = y, dim 2 = plane), plus the SDK
-// image bounds. TrimBounds moves bounds.t / bounds.l; the buffer always starts
-// at the bounds' top-left pixel (buffer coordinate = SDK coordinate - bounds
-// origin).
+// The element type of a device image's buffer.
+enum class DngStorageType : uint32_t { kUint16, kUint32, kFloat32 };
+
+// Bytes per element of `type`.
+size_t dng_opcode_gpu_storage_bytes(DngStorageType type);
+
+// A device image as the SDK sees a dng_image. One plane is a 2-D buffer
+// (dim 0 = x, dim 1 = y); other plane counts are interleaved 3-D (dim 0 = x
+// with stride `planes`, dim 1 = y, dim 2 = plane). `bounds` is the SDK image
+// bounds. Every chain buffer starts at the bounds' top-left pixel (buffer
+// coordinate = SDK coordinate - bounds origin; TrimBounds re-origins to 0,0).
+// `pixel_range` is 255 for a widened 8-bit seed and 65535 otherwise;
+// `source_pixel_type` is the SDK pixel type (ttByte | ttShort | ...) of the
+// Stage 1 image the buffer derives from.
 struct DngDeviceImage {
   halide_buffer_t *buf = nullptr;
   dng_rect bounds;
   uint32_t planes = 0;
+  DngStorageType storage_type = DngStorageType::kUint16;
+  uint32_t pixel_range = 65535;
+  uint32_t source_pixel_type = ttShort;
 };
 
 // The current device image of an opcode list run, and every buffer its steps
@@ -45,9 +59,11 @@ class DngDeviceOpcodeChain {
   DngDeviceOpcodeChain &operator=(const DngDeviceOpcodeChain &) = delete;
 
   const DngDeviceImage &current() const { return current_; }
-  // A new device-only interleaved buffer owned by the chain; nullptr (with a
-  // stderr message) when the device allocation fails.
-  halide_buffer_t *allocate(int width, int height, int planes);
+  // A new device-only buffer owned by the chain (2-D for one plane, else
+  // interleaved 3-D); nullptr (with a stderr message) when the device
+  // allocation fails.
+  halide_buffer_t *allocate(int width, int height, int planes,
+                            DngStorageType storage_type = DngStorageType::kUint16);
   // `next.buf` must be the seed, or a buffer from allocate().
   void replace(const DngDeviceImage &next) { current_ = next; }
   // Keeps a step's kernel inputs (parameter buffers and their host data)
@@ -57,7 +73,7 @@ class DngDeviceOpcodeChain {
 
  private:
   DngDeviceImage current_;
-  std::list<Halide::Runtime::Buffer<uint16_t>> owned_;
+  std::list<Halide::Runtime::Buffer<void>> owned_;
   std::list<std::shared_ptr<void>> held_;
 };
 
@@ -105,7 +121,8 @@ bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &i
 class dng_image;
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner);
 
-// One device-to-host copy of `image` into interleaved uint16 rows
+// One device-to-host copy of a uint16 `image` (any other storage type fails
+// with a stderr message) into rows
 // `row_step_elements` apart (counted as a device-to-host transfer). Harness and
 // the post-OpcodeList3 host Stage3 only, never inside an opcode list run.
 bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
