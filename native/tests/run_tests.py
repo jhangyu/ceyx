@@ -362,6 +362,14 @@ def retired_symbols(ctx):
     sys.path.insert(0, str(SCRIPTS))
     import assert_exports
     dumper, dump_platform = EXPORT_DUMPERS[HOST_SYSTEM]
+    if HOST_SYSTEM == "Windows" and shutil.which(dumper[0]) is None:
+        # dumpbin lives in the Visual Studio toolchain, which a plain shell (ssh, Explorer) does not put on PATH.
+        vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        rc, found = ctx.run([vswhere, "-latest", "-products", "*", "-find", r"VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe"])
+        paths = found.strip().splitlines() if rc == 0 else []
+        if not paths:
+            return 1, f"FAIL: dumpbin is not on PATH and {vswhere} rc={rc} found none: {found.strip()}"
+        dumper = [paths[-1].strip(), *dumper[1:]]
     rc, text = ctx.run([*dumper, ctx.library()])
     dump = ctx.artifact_dir / "library_exports.txt"
     dump.write_text(text, encoding="utf-8")
