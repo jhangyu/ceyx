@@ -234,7 +234,7 @@ private:
             // thread-local-storage pool by the largest stack rounded up to a
             // power of two and keeps it until the device is released, so the
             // unrolled form held 25 MB after idle (stack 160 B, Halide 22,
-            // Immortalis-G925 offline compiler); the loop is 80 B.
+            // Immortalis-G925 offline compiler).
             warped.compute_at(consumer, pixel_loop)
                   .bound(c, 0, 3)
                   .bound_extent(x, 1)
@@ -243,6 +243,13 @@ private:
             warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
         }
         frame.schedule_pixel_terms(target, consumer, pixel_loop);
+        if (target.has_gpu_feature()) {
+            // Each channel's first tap is computed in that channel's iteration,
+            // just before its resample, so no channel's tap stays live across
+            // the other two (plain / tangential / radial stack 32 / 80 / 192 B
+            // vs 160 / 304 / 496 B unrolled, Halide 22 on Immortalis-G925).
+            frame.shared_terms.tap.compute_at(warped, c);
+        }
     }
 };
 
