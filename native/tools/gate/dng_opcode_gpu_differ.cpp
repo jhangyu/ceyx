@@ -41,6 +41,7 @@
 // Run:   ./native/build/dng_opcode_gpu_differ run <manifest.json>
 //        exit 0 = SUMMARY errors=0 differ0=<ok rows> blind=0, else 1.
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -243,6 +244,21 @@ uint32_t bytesPerSample(uint32_t pixel_type) {
   }
 }
 
+// Densely interleaved descriptor over `data` (one buffer layout for Get and Put).
+dng_pixel_buffer interleavedBuffer(const dng_rect &bounds, uint32_t planes, uint32_t pixel_type, void *data) {
+  dng_pixel_buffer buffer;
+  buffer.fArea = bounds;
+  buffer.fPlane = 0;
+  buffer.fPlanes = planes;
+  buffer.fPixelType = pixel_type;
+  buffer.fPixelSize = bytesPerSample(pixel_type);
+  buffer.fData = data;
+  buffer.fRowStep = static_cast<int32>(bounds.W() * planes);
+  buffer.fColStep = static_cast<int32>(planes);
+  buffer.fPlaneStep = 1;
+  return buffer;
+}
+
 Pixels readPixels(const dng_image &image) {
   Pixels pixels;
   pixels.bounds = image.Bounds();
@@ -251,16 +267,7 @@ Pixels readPixels(const dng_image &image) {
   const uint32_t sample_bytes = bytesPerSample(pixels.pixel_type);
   const size_t count = static_cast<size_t>(pixels.bounds.W()) * pixels.bounds.H() * pixels.planes;
   std::vector<uint8_t> raw(count * sample_bytes);
-  dng_pixel_buffer buffer;
-  buffer.fArea = pixels.bounds;
-  buffer.fPlane = 0;
-  buffer.fPlanes = pixels.planes;
-  buffer.fPixelType = pixels.pixel_type;
-  buffer.fPixelSize = sample_bytes;
-  buffer.fData = raw.data();
-  buffer.fRowStep = static_cast<int32>(pixels.bounds.W() * pixels.planes);
-  buffer.fColStep = static_cast<int32>(pixels.planes);
-  buffer.fPlaneStep = 1;
+  dng_pixel_buffer buffer = interleavedBuffer(pixels.bounds, pixels.planes, pixels.pixel_type, raw.data());
   image.Get(buffer);
   pixels.values.resize(count);
   for (size_t i = 0; i < count; ++i) {
@@ -396,7 +403,14 @@ int parseMode(const std::string &path, uint32_t list_number) {
     return 1;
   }
   const dng_opcode_list &list = listFor(*parsed.negative, list_number);
-  const Pixels pre = preImagePixels(path, list_number);
+  Pixels pre;
+  try {
+    pre = preImagePixels(path, list_number);
+  } catch (const dng_exception &error) {
+    std::printf("parse %s list=%u pre_image_err=%s\nspool_equal=error\n", path.c_str(), list_number,
+                errorText(error).c_str());
+    return 1;
+  }
   std::printf("parse %s list=%u opcodes=%u %ux%u planes=%u pixel_type=%u pre=%s\n", path.c_str(), list_number,
               list.Count(), static_cast<unsigned>(pre.bounds.W()), static_cast<unsigned>(pre.bounds.H()),
               pre.planes, pre.pixel_type, hex16(hashPixels(pre, pre.pixel_type)).c_str());
@@ -446,6 +460,35 @@ Pixels preImagePixels(const std::string &path, uint32_t list_number) {
   return readPixels(*captured);
 }
 
+// Inclusive integer range a poke value may take for an integer pixel type (a value that
+// the image copy would truncate makes the sample "changed" without any opcode effect).
+void pokeValueRange(uint32_t pixel_type, int64_t &low, int64_t &high) {
+  switch (pixel_type) {
+    case ttByte: low = 0; high = 0xFF; return;
+    case ttSByte: low = -0x80; high = 0x7F; return;
+    case ttShort: low = 0; high = 0xFFFF; return;
+    case ttSShort: low = -0x8000; high = 0x7FFF; return;
+    case ttLong: low = 0; high = 0xFFFFFFFFll; return;
+    case ttSLong: low = -0x80000000ll; high = 0x7FFFFFFFll; return;
+    default:
+      std::fprintf(stderr, "poke: unsupported pixel type %u\n", pixel_type);
+      std::exit(2);
+  }
+}
+
+bool pokeValueFits(uint32_t pixel_type, int64_t value) {
+  int64_t low, high;
+  pokeValueRange(pixel_type, low, high);
+  return value >= low && value <= high;
+}
+
+std::string pokeRangeText(uint32_t pixel_type) {
+  if (pixel_type == ttFloat) return "a finite float";
+  int64_t low, high;
+  pokeValueRange(pixel_type, low, high);
+  return std::to_string(low) + ".." + std::to_string(high);
+}
+
 // Poke file: `x y plane value` per line (absolute image coordinates; the value
 // is a decimal float for a ttFloat pre-image).
 size_t applyPoke(const std::string &path, Pixels &pixels) {
@@ -473,6 +516,12 @@ size_t applyPoke(const std::string &path, Pixels &pixels) {
                    boundsText(pixels.bounds).c_str(), pixels.planes);
       std::exit(2);
     }
+    if (is_float ? !std::isfinite(float_value) : !pokeValueFits(pixels.pixel_type, value)) {
+      std::fprintf(stderr, "poke %s: '%s' value out of range for pixel_type=%u (expected %s, got %s)\n",
+                   path.c_str(), line.c_str(), pixels.pixel_type, pokeRangeText(pixels.pixel_type).c_str(),
+                   (is_float ? std::to_string(float_value) : std::to_string(value)).c_str());
+      std::exit(2);
+    }
     const size_t index =
         (static_cast<size_t>(y - pixels.bounds.t) * pixels.bounds.W() + (x - pixels.bounds.l)) * pixels.planes + plane;
     if (is_float)
@@ -491,16 +540,7 @@ void imageFrom(dng_host &host, const Pixels &pixels, uint32_t pixel_type, AutoPt
   std::vector<uint8_t> data(pixels.values.size() * sample_bytes);
   for (size_t i = 0; i < pixels.values.size(); ++i)
     std::memcpy(data.data() + i * sample_bytes, &pixels.values[i], sample_bytes);  // little-endian host
-  dng_pixel_buffer buffer;
-  buffer.fArea = pixels.bounds;
-  buffer.fPlane = 0;
-  buffer.fPlanes = pixels.planes;
-  buffer.fPixelType = pixel_type;
-  buffer.fPixelSize = sample_bytes;
-  buffer.fData = data.data();
-  buffer.fRowStep = static_cast<int32>(pixels.bounds.W() * pixels.planes);
-  buffer.fColStep = static_cast<int32>(pixels.planes);
-  buffer.fPlaneStep = 1;
+  dng_pixel_buffer buffer = interleavedBuffer(pixels.bounds, pixels.planes, pixel_type, data.data());
   image->Put(buffer);
 }
 
