@@ -227,12 +227,18 @@ private:
         Var x("x"), y("y"), c("c");
         frame.schedule_frame(target);
         if (target.has_gpu_feature()) {
-            // One point, three channels, in the thread's registers.
+            // One point, three channels, one channel per loop iteration. The
+            // channel loop is NOT unrolled: three interleaved bicubic resamples
+            // raise register pressure past the GPU register file, and the
+            // spills set the per-thread stack. Mali sizes its device-wide
+            // thread-local-storage pool by the largest stack rounded up to a
+            // power of two and keeps it until the device is released, so the
+            // unrolled form held 25 MB after idle (stack 160 B, Halide 22,
+            // Immortalis-G925 offline compiler); the loop is 80 B.
             warped.compute_at(consumer, pixel_loop)
                   .bound(c, 0, 3)
                   .bound_extent(x, 1)
-                  .bound_extent(y, 1)
-                  .unroll(c);
+                  .bound_extent(y, 1);
         } else {
             warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
         }
