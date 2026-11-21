@@ -15,6 +15,7 @@
 #include <dng_opcodes.h>
 #include <dng_pixel_buffer.h>
 
+#include "device_source_upload.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu_harness.h"
 #include "dng_opcode_gpu_kinds.h"
@@ -221,7 +222,8 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     gather.fColStep = static_cast<int32>(planes);
     gather.fPlaneStep = 1;
     image.Get(gather);
-    gathered.assign(bytes.begin(), bytes.end());
+    gathered.resize(count);
+    ceyx::widen_bytes_to_uint16(bytes.data(), count, count, 1, gathered.data());
     pixels = gathered.data();
   } else if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
       tile.fRowStep == static_cast<int32>(width * planes) &&
@@ -271,12 +273,18 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   return result;
 }
 
-bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
-                                 int32_t row_step_elements) {
+namespace {
+
+// The body of the dng_opcode_gpu_copy_to_host overloads: `dst_interleaved`
+// holds elements of `dst_type`, which must be the image's storage type.
+bool copyToHost(const DngDeviceImage &image, void *dst_interleaved, DngStorageType dst_type,
+                int32_t row_step_elements) {
   if (!image.buf || !dst_interleaved) return false;
-  if (image.storage_type != DngStorageType::kUint16) {
-    std::fprintf(stderr, "[OpcodeGpu] device-to-host copy needs uint16 storage (storage type %u)\n",
-                 static_cast<unsigned>(image.storage_type));
+  if (image.storage_type != dst_type) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] device-to-host copy: destination storage type %u, image storage "
+                 "type %u\n",
+                 static_cast<unsigned>(dst_type), static_cast<unsigned>(image.storage_type));
     return false;
   }
   const int width = image.buf->dim[0].extent;
@@ -294,13 +302,26 @@ bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_inte
       {0, height, row_step_elements, 0},
       {0, planes, 1, 0},
   };
-  Buffer<uint16_t> host_view(dst_interleaved, expected_dimensions, shape);
+  Buffer<void> host_view(storageHalideType(image.storage_type), dst_interleaved,
+                         expected_dimensions, shape);
   if (halide_buffer_copy(nullptr, image.buf, nullptr, host_view.raw_buffer()) != 0) {
     std::fprintf(stderr, "[OpcodeGpu] device-to-host copy failed\n");
     return false;
   }
   ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost, host_view.size_in_bytes());
   return true;
+}
+
+}  // namespace
+
+bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
+                                 int32_t row_step_elements) {
+  return copyToHost(image, dst_interleaved, DngStorageType::kUint16, row_step_elements);
+}
+
+bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, float *dst_interleaved,
+                                 int32_t row_step_elements) {
+  return copyToHost(image, dst_interleaved, DngStorageType::kFloat32, row_step_elements);
 }
 
 namespace {

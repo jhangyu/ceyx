@@ -20,6 +20,7 @@
 
 #include "dng_pipeline_config.h"
 #include "ceyx_ffi_export.h"
+#include "ceyx_negative.h"
 
 // Forward declaration only, so the include graph
 // stays acyclic — decode_context.h forward-declares dng_host in turn.
@@ -41,6 +42,10 @@ public:
           requestedThreads_(requestedThreads),
           cachedConfig_(PipelineConfig::loadFromEnv()) {}
     virtual ~ConcurrentDngHost() {}
+
+    // A CeyxNegative: the SDK negative plus BuildStage2OnDevice
+    // (ceyx_negative.h); every SDK path keeps the base behaviour.
+    virtual dng_negative *Make_dng_negative() override { return CeyxNegative::Make(*this); }
 
     virtual uint32 PerformAreaTaskThreads() override {
         // Priority: explicit constructor override > env var > hardware concurrency.

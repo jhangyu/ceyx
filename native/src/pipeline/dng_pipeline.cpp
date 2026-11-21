@@ -1385,6 +1385,54 @@ bool dng_opcode_gpu_capture_pre_opcode3(dng_host &host, dng_negative &negative,
          copyStage3ToHostImage(host, stage3, image, nullptr);
 }
 
+// Harness (dng_opcode_gpu_harness.h): the device Stage 2, downloaded once.
+bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng_image> &output,
+                             DngStage2DeviceBuildInfo *info) {
+  auto *ceyxNegative = dynamic_cast<CeyxNegative *>(&negative);
+  if (ceyxNegative == nullptr) {
+    std::cerr << "[Stage2Device] expected a negative from ConcurrentDngHost::Make_dng_negative, "
+                 "got a plain dng_negative\n";
+    return false;
+  }
+  const auto deviceToHost = [](uint64_t &bytes) {
+    uint64_t allBytes[4] = {}, allCounts[4] = {};
+    ceyx_debug_gpu_transfer_counters(allBytes, allCounts);
+    const int kind = static_cast<int>(ceyx::GpuTransferKind::kDeviceToHost);
+    bytes = allBytes[kind];
+    return allCounts[kind];
+  };
+  DeviceStage2 stage2;
+  uint64_t bytesBefore = 0, bytesAfter = 0;
+  const uint64_t copiesBefore = deviceToHost(bytesBefore);
+  const bool built = ceyxNegative->BuildStage2OnDevice(host, stage2);
+  const uint64_t copiesAfter = deviceToHost(bytesAfter);
+  if (info) {
+    info->seed_pixel_range = stage2.seed_image.pixel_range;
+    info->seed_source_pixel_type = stage2.seed_image.source_pixel_type;
+    info->seed_element_bytes =
+        static_cast<uint32_t>(dng_opcode_gpu_storage_bytes(stage2.seed_image.storage_type));
+    info->transfers.device_to_host_copies = copiesAfter - copiesBefore;
+    info->transfers.device_to_host_bytes = bytesAfter - bytesBefore;
+  }
+  if (!built) return false;
+  const DngDeviceImage &result = stage2.chain.current();
+  const bool isFloat = result.storage_type == DngStorageType::kFloat32;
+  const uint32_t pixelType = isFloat ? ttFloat : ttShort;
+  output.Reset(host.Make_dng_image(result.bounds, result.planes, pixelType));
+  dng_pixel_buffer pixels(result.bounds, 0, result.planes, pixelType, pcInterleaved, nullptr);
+  std::vector<uint8_t> data(static_cast<size_t>(pixels.fRowStep) * result.bounds.H() *
+                            pixels.fPixelSize);
+  pixels.fData = data.data();
+  const bool copied =
+      isFloat ? dng_opcode_gpu_copy_to_host(result, reinterpret_cast<float *>(data.data()),
+                                            pixels.fRowStep)
+              : dng_opcode_gpu_copy_to_host(result, reinterpret_cast<uint16_t *>(data.data()),
+                                            pixels.fRowStep);
+  if (!copied) return false;
+  output->Put(pixels);
+  return true;
+}
+
 // Metadata-only output-extent probe.
 //
 // This is a deliberate PARTIAL duplicate of parseDngFile: it runs
