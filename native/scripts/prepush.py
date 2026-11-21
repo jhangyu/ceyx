@@ -7,7 +7,7 @@ ONE command, run from a working tree, that:
      (uncommitted edits are invisible to it by construction -- the gate
      judges what a push would publish, not the working tree);
   2. seeds the clone with the gitignored inputs a fresh clone lacks (the
-     Halide v21 binary dist, the image_samples/ test fixtures, and on macOS
+     Halide v22.1.0 binary dist, the image_samples/ test fixtures, and on macOS
      hosts the shipped plugin dylib), COPIED from this working tree and
      verified file-by-file (count, bytes, sha256) -- never re-downloaded;
   3. hands off to the CLONE's own copy of this module (`--inner`), which runs
@@ -323,8 +323,8 @@ STEP_SCOPE: dict = {
         "ci.py selftest (dispatch + report + run primitives)": ("covered:python-tests", ANY, "run by test-python"),
         "Derive vcpkg baseline from vcpkg.json": ("impl:vcpkg-baseline", OWN, "inline python reads vcpkg.json builtin-baseline -- the same field `ci.py vcpkg-baseline` exports"),
         "Install build prerequisites (Homebrew)": ("provision:brew", OWN, "host provisioning is checked, never performed"),
-        "Cache vendored Halide v21 distribution": (*CI, "actions/cache"),
-        "Fetch vendored Halide v21 distribution": ("seed:halide", OWN, "bootstrap seed"),
+        "Cache vendored Halide v22.1.0 distribution": (*CI, "actions/cache"),
+        "Fetch vendored Halide v22.1.0 distribution": ("seed:halide", OWN, "bootstrap seed"),
         "Cache vendored LibRaw distribution": (*CI, "actions/cache"),
         "Fetch vendored LibRaw distribution": ("derive", ANY, ""),
         "Guard — vendored LibRaw/RawSpeed provenance + licences": ("derive", ANY, ""),
@@ -353,8 +353,8 @@ STEP_SCOPE: dict = {
         "Locate clang-cl": ("derive", OWN, ""),
         "Install Vulkan SDK (provides vulkan-1.lib)": ("provision:vulkan-sdk", OWN, "host Vulkan SDK; the next step verifies vulkan-1.lib"),
         "Verify vulkan-1.lib is present": ("derive", OWN, ""),
-        "Cache vendored Halide v21 distribution (Windows x86_64)": (*CI, "actions/cache"),
-        "Fetch vendored Halide v21 distribution": ("seed:halide", OWN, "bootstrap seed"),
+        "Cache vendored Halide v22.1.0 distribution (Windows x86_64)": (*CI, "actions/cache"),
+        "Fetch vendored Halide v22.1.0 distribution": ("seed:halide", OWN, "bootstrap seed"),
         "Cache vendored LibRaw + RawSpeed3 + LibRaw-cmake (pinned revisions)": (*CI, "actions/cache"),
         "Fetch vendored LibRaw + RawSpeed3 + LibRaw-cmake": ("derive", OWN, ""),
         "Diagnose LibRaw patch failure (on failure only)": (*CI, "on-failure diagnostics"),
@@ -388,8 +388,8 @@ STEP_SCOPE: dict = {
         "Set up Python": (*CI, "host interpreter"),
         "D6 layer 1 — argv equivalence (renderer vs golden vs legacy shell)": ("derive", ANY, "pure argv check"),
         "Install build prerequisites (Homebrew)": ("provision:brew", OWN, "host provisioning is checked, never performed"),
-        "Cache vendored Halide v21 distribution": (*CI, "actions/cache"),
-        "Fetch vendored Halide v21 distribution": ("seed:halide", OWN, "bootstrap seed"),
+        "Cache vendored Halide v22.1.0 distribution": (*CI, "actions/cache"),
+        "Fetch vendored Halide v22.1.0 distribution": ("seed:halide", OWN, "bootstrap seed"),
         "Cache vendored LibRaw distribution": (*CI, "actions/cache"),
         "Fetch vendored LibRaw distribution": ("derive", OWN, ""),
         "Cache vendored libjxl distribution": (*CI, "actions/cache"),

@@ -351,13 +351,13 @@ jobs:
           brew update
           brew install cmake ninja jpeg-turbo
 
-      - name: Cache vendored Halide v21 distribution
+      - name: Cache vendored Halide v22.1.0 distribution
         uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-arm64-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-arm64-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
-      - name: Fetch vendored Halide v21 distribution
+      - name: Fetch vendored Halide v22.1.0 distribution
         run: python3 native/scripts/build_deps.py fetch halide
 
       - name: Cache vendored LibRaw distribution

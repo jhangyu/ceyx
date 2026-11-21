@@ -18,7 +18,7 @@ jobs:
     #     Halide generators) only needs a C++ host toolchain plus the vendored
     #     Halide distribution, and Stage 2 (NDK cross-compile) runs the same
     #     way on any host OS.
-    #   - Stage 1 needs the HOST Halide v21 distribution matching the
+    #   - Stage 1 needs the HOST Halide v22.1.0 distribution matching the
     #     runner's OS/arch. native/scripts/deps/fetch_halide.py's host-OS
     #     mapping explicitly supports Linux hosts (both the arm64 and the x86_64
     #     Halide host distributions),
@@ -72,13 +72,13 @@ jobs:
           ndk-version: r30
           add-to-path: false
 
-      - name: Cache vendored Halide v21 distribution (host, Linux)
+      - name: Cache vendored Halide v22.1.0 distribution (host, Linux)
         uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
-      - name: Fetch vendored Halide v21 distribution (host)
+      - name: Fetch vendored Halide v22.1.0 distribution (host)
         working-directory: ${{ github.workspace }}
         run: python3 native/scripts/build_deps.py fetch halide
 

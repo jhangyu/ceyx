@@ -466,7 +466,7 @@ verified today. Concretely: `app/ios/` exists as a Flutter runner shell but ther
 
 Both GPU backends persist their compiled pipelines across app launches once the host sets
 a cache path (`setPipelineCachePath`, `plugin/lib/src/dng_decoder_service.dart:338`).
-Every Vulkan build (Windows, Linux, Android) links a fork of Halide v21's Vulkan runtime
+Every Vulkan build (Windows, Linux, Android) links a fork of Halide v22.1.0's Vulkan runtime
 (`native/halide_runtime_fork`) in place of the stock module. Among other changes it
 persists the driver's `VkPipelineCache`. On Metal, `native/src/pipeline/metal_pipeline_archive.cpp`
 persists an `MTLBinaryArchive`. When the cache loads from file on either backend, the
@@ -602,6 +602,8 @@ backend-independent.
 Apple's Metal compiler never auto-fuses multiply-add in this pipeline — Halide v21's Metal
 runtime hardcodes `setFastMathEnabled:NO`, confirmed by disassembly, and a replay kernel
 hit the stepwise `(a*b)+c` form on 4096 of 4096 evaluations with zero `fma` hits.
+Halide v22.1.0 keeps that runtime setting but adds `#pragma METAL fp math_mode(fast)` to
+the source of every kernel not built with `strict_float` (CodeGen_Metal_Dev.cpp:887).
 
 The Adobe DNG SDK reference, however, is compiled by Apple clang with its default
 `-ffp-contract=on`, which *does* fuse the camera→sRGB matrix expression
@@ -657,7 +659,7 @@ alignment is plan-only with no runtime code in the repository.
 
 ### One-time prerequisite
 
-The vendored Halide v21 binary distribution (~540 MB) is not tracked in git — it exceeds
+The vendored Halide v22.1.0 binary distribution (~540 MB) is not tracked in git — it exceeds
 GitHub's 100 MB single-file limit. Fetch it once after cloning; the native build cannot
 configure without it:
 

@@ -1,4 +1,4 @@
-// dng_metal_context.cpp — strong override of the weak Halide v21 Metal context
+// dng_metal_context.cpp — strong override of the weak Halide Metal context
 // hooks. See dng_metal_context.h for the why.
 //
 // MECHANISM: Halide declares halide_metal_acquire_context /

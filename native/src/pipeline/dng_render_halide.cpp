@@ -17,7 +17,7 @@
 #include <vector>
 
 // W7b: which Stage4 AOT kernel variant this host bridge talks to. The 3-channel
-// split kernel (dng_render_stage4_split) exists to dodge the Halide v21 SPIR-V
+// split kernel (dng_render_stage4_split) exists to dodge the Halide SPIR-V
 // Tuple R==G bug, so every Vulkan AOT target needs it. DNG_STAGE4_SPLIT_KERNEL
 // is defined in exactly one place -- cmake/halide_aot.cmake, from
 // AOT_TARGET MATCHES "vulkan" -- the same CMake variable that selects the
@@ -1308,8 +1308,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    : std::chrono::high_resolution_clock::time_point{};
     // Zero-copy device alias — bind the producer's Vulkan device
     // allocation directly as the kernel's flat-1D src: no host round trip.
-    // Halide v21's Vulkan runtime is synchronous per dispatch (vkQueueWaitIdle
-    // inside halide_vulkan_run), so the Stage3/Stage2 producer kernel has
+    // The Vulkan runtime fork is synchronous per dispatch (halide_vulkan_run
+    // waits on its lane fence, vk_submit_and_wait), so the Stage3/Stage2 producer kernel has
     // already finished — no extra sync needed.
     int sw = 0;
     int sh = 0;

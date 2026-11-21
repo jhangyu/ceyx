@@ -13,7 +13,7 @@
 #include "display_surface_backend.h"
 
 struct halide_vulkan_memory_allocator;
-// Halide v21 Vulkan runtime (HalideRuntimeVulkan.h). Declared here instead of
+// Halide Vulkan runtime (HalideRuntimeVulkan.h). Declared here instead of
 // including that header because it defines its own Vulkan handle types.
 extern "C" int halide_vulkan_acquire_context(void *user_context,
                                              halide_vulkan_memory_allocator **allocator,

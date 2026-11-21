@@ -1,4 +1,4 @@
-// dng_metal_context.h — ceyx strong override of the Halide v21 Metal context
+// dng_metal_context.h — ceyx strong override of the Halide Metal context
 // hooks.
 //
 // WHY: the stock Halide Metal runtime keeps ONE process-wide MTLCommandQueue

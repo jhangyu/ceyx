@@ -46,7 +46,7 @@ if(NOT DNG_CROSS_BUILD)
     # Source retained in src/ for reference; not compiled.
 
     if(WIN32)
-        # The prebuilt Halide v21 Windows distribution ships /MD (dynamic CRT)
+        # The prebuilt Halide v22.1.0 Windows distribution ships /MD (dynamic CRT)
         # libs, but the windows-vulkan preset forces /MT (static CRT, see the
         # CMP0091 comment at the top of this file) for the shipped artifact.
         # lld-link's /failifmismatch rejects linking MT objects against an MD
@@ -172,7 +172,7 @@ if(NOT DNG_CROSS_BUILD)
     if(WIN32)
         set(CMAKE_MSVC_RUNTIME_LIBRARY ${DNG_SAVED_MSVC_RUNTIME_LIBRARY})
 
-        # The Halide v21 Windows distribution ships shared-only CMake targets
+        # The Halide v22.1.0 Windows distribution ships shared-only CMake targets
         # (no Halide-static-targets.cmake), so Halide::Generator resolves to an
         # import lib and the generators need Halide.dll at *run* time. The AOT
         # custom commands below run them from the build tree, where the DLL is

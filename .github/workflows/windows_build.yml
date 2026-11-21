@@ -34,9 +34,9 @@ jobs:
     # avoided it: macOS keeps its generators host-native (arm64) because an
     # arm-64-osx Halide host dist exists, and it refused to depend on Rosetta
     # (macos_build.yml:54-61). Windows-on-ARM has no such choice: upstream
-    # Halide v21.0.0 publishes NO arm-64-windows host dist (release assets:
-    # x86-64-windows / x86-32-windows only), so stage 1 fetches the
-    # x86-64-windows Halide (build_deps.py fetch halide --arch x86_64),
+    # Halide v22.1.0 publishes NO Windows-arm64 host dist (halide-bin wheels on
+    # PyPI: win_amd64 only for Windows), so stage 1 fetches the
+    # x86-64 Windows Halide (build_deps.py fetch halide --arch x86_64),
     # compiles the generators for x86_64 (clang-cl --target via CFLAGS/
     # CXXFLAGS, x64 MSVC environment) and runs them under Windows 11's x64
     # emulation. R-9 chose this over building on an x64 runner so that EVERY
@@ -202,11 +202,11 @@ jobs:
         shell: bash
         run: python3 native/scripts/ci.py verify-vulkan-lib --vulkan-sdk "${VULKAN_SDK}"
 
-      - name: Cache vendored Halide v21 distribution (Windows x86_64)
+      - name: Cache vendored Halide v22.1.0 distribution (Windows x86_64)
         uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
       # Round 3 (2026-09-01 contract item 11 / ENTRY-POINT RULE): this was
       # the last remaining call site of the former Halide fetch shell script (linux/macos/
@@ -214,13 +214,13 @@ jobs:
       # DELETED (frozen-transcription tests in
       # native/scripts/deps/tests/test_fetch_halide.py guard the pins that used to
       # be diffed live against it). build_deps.py fetch halide's Windows
-      # branch resolves the same 64-bit-Intel zip asset upstream Halide
-      # publishes under native/scripts/deps/fetch_halide.py's own platform
-      # table, runs under the runner's native Python (not Git-Bash), and is
+      # branch resolves the pinned win_amd64 halide-bin wheel (PyPI) from
+      # native/scripts/deps/fetch_halide.py's own platform table, runs
+      # under the runner's native Python (not Git-Bash), and is
       # exercised on every other desktop/android leg already.
       # --arch names the Halide HOST dist explicitly (x86_64 on both rows:
       # there is no arm-64-windows host dist -- see the R-9 note at the top).
-      - name: Fetch vendored Halide v21 distribution
+      - name: Fetch vendored Halide v22.1.0 distribution
         shell: bash
         working-directory: ${{ github.workspace }}
         run: python3 native/scripts/build_deps.py fetch halide --arch x86_64

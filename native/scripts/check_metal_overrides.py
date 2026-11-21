@@ -1,7 +1,7 @@
 """Standing guard: fail the build if a ceyx strong override of a weak Halide
 Metal runtime symbol is not the definition the shipped image links.
 
-WHY: ceyx replaces weak Halide v21 Metal runtime functions with strong
+WHY: ceyx replaces weak Halide Metal runtime functions with strong
 definitions compiled into the dylib (dng_metal_context.cpp, dng_copy_lock.cpp,
 metal_command_buffer_status.cpp, raw_gpu_timing_probe.cpp). Two silent ways to
 lose one:

@@ -89,7 +89,7 @@ else()
 endif()
 
 # W7 (2026-08-21, Windows port, risk R2): the three-channel-split Stage4 kernel
-# (dng_render_stage4_split) exists to dodge the Halide v21 SPIR-V Tuple R==G
+# (dng_render_stage4_split) exists to dodge the Halide SPIR-V Tuple R==G
 # bug — a *Vulkan* codegen defect, not an Android platform trait. Select it by
 # the AOT target's backend instead of by platform, so Windows-Vulkan inherits
 # the same workaround. Android is unaffected: both its presets resolve
@@ -464,7 +464,7 @@ endif()
 
 # Vulkan three-channel-split Stage4 generator (was Android-only; see
 # the DNG_STAGE4_SPLIT_KERNEL note above).
-# Eliminates Tuple + dim(2) codegen that triggers Halide v21 SPIR-V R==G bug.
+# Eliminates Tuple + dim(2) codegen that triggers the Halide SPIR-V R==G bug (found on v21, not re-tested on v22.1.0).
 if(DNG_STAGE4_SPLIT_KERNEL)
     add_custom_command(
         OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split.h

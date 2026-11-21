@@ -1,7 +1,7 @@
 // metal_kernel_library_loader.cpp — loads Halide's Metal kernel modules from
 // metallibs precompiled at build time, instead of compiling Metal source.
 //
-// MECHANISM: Halide v21's Metal runtime (src/runtime/metal.cpp,
+// MECHANISM: Halide's Metal runtime (v21 and v22.1.0, src/runtime/metal.cpp,
 // halide_metal_initialize_kernels) builds each AOT pipeline's MTLLibrary by
 // calling Halide::Runtime::Internal::Metal::new_library_with_source, a WEAK
 // definition in the generated runtime object, which compiles the module's

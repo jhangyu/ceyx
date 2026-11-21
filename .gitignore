@@ -37,7 +37,7 @@ native/vcpkg-installed/
 preview_out.jpg
 native/compile_commands.json
 
-# Vendored Halide v21 binary distribution (~540MB)
+# Vendored Halide v22.1.0 binary distribution (~540MB)
 # Fetch after clone: python3 native/scripts/build_deps.py fetch halide
 native/third_party/halide/
 

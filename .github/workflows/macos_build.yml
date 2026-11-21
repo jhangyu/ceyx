@@ -226,14 +226,14 @@ jobs:
           brew update
           brew install cmake ninja jpeg-turbo nasm yasm
 
-      - name: Cache vendored Halide v21 distribution
+      - name: Cache vendored Halide v22.1.0 distribution
         id: cache-halide
         uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
-      - name: Fetch vendored Halide v21 distribution
+      - name: Fetch vendored Halide v22.1.0 distribution
         run: python3 native/scripts/build_deps.py fetch halide
 
       # Configure fails without this (LibRaw is always built in, so the fetch
