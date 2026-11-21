@@ -361,7 +361,10 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       ceyx::GpuSegmentRequest request;
       request.kernel = "dng_opcode_bad_pixels_list_rects";
       request.domain = {tile.x0, tile.y0, tile.x1, tile.y1};
-      request.granule_x = ceyx::kStage3Rgb16GranuleX;
+      // Both granules follow the output tile's byte strides, as in
+      // stage3_segment_request (whose domain starts at 0, this one at the tile).
+      request.granule_x = ceyx::gpu_segment_alignment_granule(
+          static_cast<int64_t>(tile_view.dim[0].stride) * tile_view.type.bytes(), limits);
       request.granule_y = ceyx::gpu_segment_alignment_granule(
           static_cast<int64_t>(tile_view.dim[1].stride) * tile_view.type.bytes(), limits);
       request.segmented.push_back(
