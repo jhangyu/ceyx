@@ -146,7 +146,7 @@ def test_licence_vendoring_is_red_when_a_source_tree_has_no_licence_file(tmp_pat
     stage = tmp_path / "stage"
     # Present but empty of licence files -> must fail rather than ship
     # an empty share/licenses/<name>/ directory.
-    (stage / "libheif-1.23.2").mkdir(parents=True)
+    (stage / f"libheif-{heif._component(REAL, 'libheif')['version']}").mkdir(parents=True)
     with pytest.raises(heif.HeifError) as exc:
         heif.vendor_licences(REAL, tmp_path / "dist", stage)
     assert "no licence file found for libheif" in str(exc.value)
