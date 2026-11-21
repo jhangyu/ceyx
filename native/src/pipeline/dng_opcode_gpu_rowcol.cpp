@@ -96,6 +96,14 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
     return false;
   }
   const bool mosaic = image.planes == kMosaicPlanes;
+  // The SDK table has ceil(area extent / pitch) entries and an empty area
+  // yields none, so the SDK would read past it; refuse instead. (A parsed file
+  // never carries one: dng_misc_opcodes.cpp:142-160 throws on an empty area.)
+  if (source.area->Area().IsEmpty()) {
+    std::fprintf(stderr, "[OpcodeGpu] %s has an empty area: its table has no entries\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()));
+    return false;
+  }
   const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32(image.pixel_range);
   if (u16_to_f32_table == nullptr) {
     std::fprintf(stderr, "[OpcodeGpu] %s needs pixel range %u or %u, got %u\n",
@@ -106,34 +114,6 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   const bool eight_bit = image.pixel_range == kOpcodePixelRange8;
   DngAreaSpecArgs args;
   if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel
-
-  // An empty spec area covers the whole image (dng_area_spec::Overlap,
-  // dng_misc_opcodes.cpp:225-228) but the SDK still indexes its table from the
-  // spec's own origin (:1011-1013, :1219-1221, :1399-1401) and the table has
-  // ceil(spec extent / pitch) entries (:872-875). The SDK result is defined only
-  // while every index is inside the table, and (:1022, :1223) only without pitch
-  // phase, because Overlap returns the tile and each SDK tile restarts the phase
-  // at its own origin. Anything else is an SDK out-of-bounds read or depends on
-  // the SDK tile grid: no reference exists, so it is refused.
-  const dng_rect spec_area = source.area->Area();
-  const bool whole_image = spec_area.IsEmpty();
-  int32_t index0 = source.by_column ? args.col_index0 : args.row_index0;
-  if (whole_image) {
-    const int32_t first = source.by_column ? image.bounds.l : image.bounds.t;
-    const int32_t last = source.by_column ? image.bounds.r : image.bounds.b;
-    const int32_t origin = source.by_column ? spec_area.l : spec_area.t;
-    const uint32_t entries = source.by_column ? spec_area.W() : spec_area.H();
-    if (source.area->RowPitch() != 1 || source.area->ColPitch() != 1 || first < origin ||
-        static_cast<int64_t>(last) - origin > entries) {
-      std::fprintf(stderr,
-                   "[OpcodeGpu] %s has an empty area spec: the SDK table (%u entries from %d) does "
-                   "not cover image rows/columns [%d, %d) with pitch %u x %u\n",
-                   dng_opcode_gpu_name(opcode.OpcodeID()), entries, origin, first, last,
-                   source.area->RowPitch(), source.area->ColPitch());
-      return false;
-    }
-    index0 = first - origin;
-  }
 
   const int width = image.buf->dim[0].extent;
   const int height = image.buf->dim[1].extent;
@@ -146,6 +126,7 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   const int32_t begin = source.by_column ? args.left : args.top;
   const int32_t end = source.by_column ? args.right : args.bottom;
   const int32_t pitch = source.by_column ? args.col_pitch : args.row_pitch;
+  const int32_t index0 = source.by_column ? args.col_index0 : args.row_index0;
   for (int32_t at = begin, k = index0; at < end; at += pitch, ++k) {
     // Delta: the SDK's `table[k] * fScale` (one real32 multiply).
     inputs->table_storage[at] =
