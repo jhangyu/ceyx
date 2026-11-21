@@ -188,4 +188,60 @@ halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle);
 // Frees the handle and whatever device allocation it still owns. Null is a no-op.
 void dng_stage3_device_release(DngStage3DeviceHandle* handle);
 
+// --- The exact warp evaluated inside the Stage-4 colour kernel --------------
+// (dng_bayer_warp_fused_render, RawBayerFusedRenderGenerator.cpp): the route
+// for a Bayer negative whose OpcodeList3 is a sole WarpRectilinear, rendered
+// unscaled from the device. No Stage-3 region exists; the colour kernel
+// demosaics the mosaic into a frame and evaluates the warp per output pixel.
+
+// Everything the exact warp kernels read besides the image (dng_warp_halide.cpp).
+struct ExactWarpInputs;
+namespace ceyx {
+struct GpuRect;
+struct GpuSegmentRequest;
+}
+
+// Uploads the mosaic and builds the warp inputs; dispatches nothing, and the
+// handle has no Stage-3 buffer (dng_stage3_device_buffer is an empty view
+// on it). `src_bayer` must stay
+// valid until the handle is released. Returns nullptr on failure.
+DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const uint16_t* src_bayer,
+                                                             int width,
+                                                             int height,
+                                                             const WarpRectilinearParams& warp,
+                                                             ceyx::RawPersistentDeviceArena* arena);
+
+// The uploaded width x height mosaic of the handle (2-D, device side current).
+halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle);
+
+// The warp inputs of a dng_stage3_device_prepare_warp_render handle.
+ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle);
+
+// Inclusive region of the demosaiced frame that the bicubic taps of the warp
+// output rect `region` (Stage-3 coordinates) read: the whole frame when
+// `region` is the whole frame, otherwise the clip-window union (the tap_*
+// inputs of both exact warp kernels that read a demosaiced frame).
+struct ExactWarpTapRegion {
+    int32_t x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+};
+ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region);
+
+// The demosaiced frame a kernel materializes for `taps` (its align_bounds),
+// and that frame's device bytes (6 B/px).
+ceyx::GpuRect exactWarpDemosaicFrame(const ExactWarpTapRegion& taps);
+uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps);
+
+// The warp arguments of every exact warp kernel, in their argument order.
+struct ExactWarpKernelArguments {
+    halide_buffer_t* params = nullptr;
+    int32_t mode = 0;
+    halide_buffer_t* row_terms = nullptr;
+    halide_buffer_t* column_terms = nullptr;
+    halide_buffer_t* tile_bounds = nullptr;
+};
+ExactWarpKernelArguments exactWarpKernelArguments(ExactWarpInputs& inputs);
+
+// The fixed (unsegmented) bindings of every exact warp kernel.
+void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& inputs);
+
 #endif  // DNG_WARP_HALIDE_H_

@@ -20,6 +20,22 @@
 // two-stage kernel uses.
 // The only thing this file contributes is the SEAM and the SCHEDULE.
 //
+// TWO SOURCES, ONE FAMILY
+// -----------------------
+// The same two classes (RGBA8, yuv420) serve two routes, selected by their
+// source template argument -- the part in front of the seam:
+//   NormalizedMosaicSource       generic RAW: the camera mosaic, normalized
+//                                and demosaiced inline per output pixel.
+//   ExactWarpDemosaicFrameSource DNG: the Stage-2 mosaic demosaiced into a
+//                                frame, then the exact WarpRectilinear of
+//                                OpcodeList3 evaluated per output pixel, so
+//                                the Stage-3 RGB16 region of the two-stage
+//                                route (dng_demosaic_warp + Stage 4) is never
+//                                allocated.
+// Everything behind the seam -- colour body, plane write, output schedule --
+// is one body for both. A source's Inputs sit where its member sits in the
+// class, so the RAW archives keep their argument list.
+//
 // BACKEND PARITY -- there is deliberately no platform guard in here
 // -----------------------------------------------------------------
 // The campaign's rule forbids sending one platform down a different path.
@@ -71,79 +87,16 @@
 
 using namespace Halide;
 
-class RawBayerFusedRender : public Halide::Generator<RawBayerFusedRender> {
-public:
-    // Sub-tile tail safety, same default and same reason as DngRenderStage4:
-    // with -no_asserts-no_bounds_query the default tail strategy writes a full
-    // tile into a smaller buffer.
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
+// =============================================================================
+// THE SOURCES. Each owns its Inputs and defines sample(x, y, channel): the
+// camera-space uint16 at an absolute (uncropped) Stage-3 coordinate, which is
+// what the seam reads. Each also schedules what it stages.
+// =============================================================================
 
-    // --- demosaic side, matching RawBayerDemosaicGenerator's inputs ---
-    Input<Buffer<uint16_t>> src{"src", 2};      // x, y CFA mosaic
-    Input<int32_t> red_x{"red_x"};
-    Input<int32_t> red_y{"red_y"};
-    Input<Buffer<float>> black{"black", 2};     // black repeat tile
-    Input<float> inv_range{"inv_range"};        // 65535 / (white - black_max)
-
-    // CROP SEAM -- load-bearing for byte-identity, see the note below.
-    // The two-stage path demosaics the FULL mosaic plane and only then crops
-    // the Stage-3 result. Cropping the mosaic instead would change the CFA
-    // phase and, more subtly, change map_repeat_coord's boundary wrap at the
-    // crop edge: raw_sample.arw is a 6048-wide plane cropped to 6024, so the
-    // two-stage kernel reads REAL pixels at x=6024..6047 when demosaicing
-    // x=6023, whereas a cropped mosaic would wrap there. So the mosaic is
-    // passed whole and the render's read is offset by these instead.
-    Input<int32_t> crop_x{"crop_x"};
-    Input<int32_t> crop_y{"crop_y"};
-    // The CROPPED extents. These drive the render's clamp, so it matches the
-    // two-stage clamp against the cropped Stage-3 view exactly, while the
-    // demosaic's own boundary logic keeps using the full plane extents.
-    Input<int32_t> src_w{"src_w"};
-    Input<int32_t> src_h{"src_h"};
-
-    // --- render side, sliced verbatim from DngRenderGenerator.cpp ---
-    Input<float> src_scale{"src_scale"};            // usually 1 / 65535
-    // Fused EXIF orientation (affine form).
-    // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
-    // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
-    // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
-    // into the c terms, so the kernel never sees an orientation value.
-    Input<int32_t> orient_a_x{"orient_a_x"};
-    Input<int32_t> orient_b_x{"orient_b_x"};
-    Input<int32_t> orient_c_x{"orient_c_x"};
-    Input<int32_t> orient_a_y{"orient_a_y"};
-    Input<int32_t> orient_b_y{"orient_b_y"};
-    Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<float, 1>> exp_ramp{"exp_ramp"}; // packed curve, 4098 words
-    Input<Buffer<float, 1>> tone_curve{"tone_curve"}; // packed curve, 4098 words
-    Input<Buffer<float, 1>> encode_gamma{"encode_gamma"}; // packed curve, 4098 words
-    Input<Buffer<float>> camera_white{"camera_white", 1}; // 3
-    Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2}; // [col, row] 3x3
-    Input<Buffer<float>> rgb_to_final{"rgb_to_final", 2};   // [col, row] 3x3
-    Input<Buffer<float, 1>> huesat_table{"huesat_table"}; // packed map, 2 words per node
-    Input<Buffer<float, 1>> huesat_encode{"huesat_encode"}; // packed curve, 4098 words
-    Input<Buffer<float, 1>> huesat_decode{"huesat_decode"}; // packed curve, 4098 words
-    Input<int32_t> huesat_hue_div{"huesat_hue_div"};
-    Input<int32_t> huesat_sat_div{"huesat_sat_div"};
-    Input<int32_t> huesat_val_div{"huesat_val_div"};
-    Input<int32_t> huesat_has_table{"huesat_has_table"};
-    Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float, 1>> look_table{"look_table"}; // packed map, 2 words per node
-    Input<Buffer<float, 1>> look_encode{"look_encode"}; // packed curve, 4098 words
-    Input<Buffer<float, 1>> look_decode{"look_decode"}; // packed curve, 4098 words
-    Input<int32_t> look_hue_div{"look_hue_div"};
-    Input<int32_t> look_sat_div{"look_sat_div"};
-    Input<int32_t> look_val_div{"look_val_div"};
-    Input<int32_t> look_has_table{"look_has_table"};
-    Input<int32_t> look_has_encoding{"look_has_encoding"};
-    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
-    Input<int32_t> output_blue_first{"output_blue_first"};
-    // FULL mosaic extents: the CFA boundary wrap (map_repeat_coord) runs
-    // against the whole plane even when the host binds only the rows a
-    // segment reads (the bound buffer's extents are then the crop's).
-    Input<int32_t> mosaic_width{"mosaic_width"};
-    Input<int32_t> mosaic_height{"mosaic_height"};
-    Output<Buffer<uint8_t>> dst{"dst", 3};      // x, y, c (RGBA8 interleaved)
+// Generic RAW: the camera mosaic, normalized and demosaiced inline.
+struct NormalizedMosaicSource {
+    GeneratorInput<Buffer<float>> black{"black", 2};     // black repeat tile
+    GeneratorInput<float> inv_range{"inv_range"};        // 65535 / (white - black_max)
 
     // Staged 32-bit on purpose -- see the header comment. uint16_t is the
     // natural type and is miscompiled in Workgroup storage on Adreno.
@@ -154,6 +107,220 @@ public:
     // over `normalized`, which is the shape the two-stage kernel already ships
     // and which has passed the Adreno device gate.
     Func demosaiced{"demosaiced"};
+
+    template <typename MosaicInput>
+    void define(MosaicInput& src, Var x, Var y, Var c, Expr red_x, Expr red_y,
+                Expr mosaic_width, Expr mosaic_height) {
+        Expr bw = max(black.dim(0).extent(), 1);
+        Expr bh = max(black.dim(1).extent(), 1);
+        {
+            Expr mx = map_repeat_coord(x, mosaic_width);
+            Expr my = map_repeat_coord(y, mosaic_height);
+            Expr level = black(mx % bw, my % bh);
+            Expr norm = (cast<float>(src(mx, my)) - level) * inv_range;
+            normalized(x, y) = cast<uint32_t>(clamp(norm, 0.0f, 65535.0f));
+        }
+        auto sample_normalized = [&](Expr sx, Expr sy) {
+            return cast<uint16_t>(normalized(sx, sy));
+        };
+        demosaiced(x, y, c) =
+            build_demosaic_expr(x, y, c, sample_normalized, red_x, red_y);
+    }
+
+    Expr sample(Expr x, Expr y, int channel) { return demosaiced(x, y, channel); }
+
+    void schedule_rgba8(const Target& target, Func dst) {
+        // On GPU targets normalized is deliberately NOT staged. See the header
+        // note "WHY NOTHING IS STAGED": the render gathers through a RUNTIME
+        // orientation affine, so a staged producer's extent is not known at
+        // compile time, and Vulkan refuses a dynamic workgroup size.
+        if (!target.has_gpu_feature()) {
+            Var x("x"), yo("yo");
+            normalized.compute_at(dst, yo)
+                      .vectorize(x, 8);
+        }
+    }
+
+    // NOTHING beyond the shared plane schedule. `normalized` stays INLINE
+    // inside the shared colour pixel on every target (unlike the rgba8
+    // output, which stages it at the CPU dst's row-block), so the three
+    // planes keep one body and one schedule.
+    void schedule_yuv420(const Target&, const ceyx::Yuv420ColourBlock&,
+                         std::initializer_list<Func>) {}
+};
+
+// DNG: the Stage-2 mosaic (already linear uint16, no normalization) demosaiced
+// into a frame, then the exact WarpRectilinear evaluated per output pixel.
+// The frame and the warp are dng_demosaic_warp's (ExactWarpDemosaicFrame,
+// dng_halide_utils.h), built for the same AOT target
+// (DNG_RENDER_STAGE4_AOT_TARGET): the same demosaic, the same frame schedule,
+// the same warp expression, so
+// each channel is the uint16 dng_demosaic_warp stores into the Stage-3 RGB16
+// region. Here it stays in the thread's registers and that region never
+// exists.
+//
+// Bounds: the frame's extent comes from the tap_* clamps in rgb_clamped, never
+// from the consumer, so the data-dependent orientation affine in front of it
+// does not reach it (the same reason it works in dng_demosaic_warp, where the
+// warp's taps are data-dependent too).
+struct ExactWarpDemosaicFrameSource {
+    // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
+    GeneratorInput<Buffer<uint32_t>> params{"params", 1};
+    GeneratorInput<int32_t> warp_mode{"warp_mode"};
+    GeneratorInput<Buffer<uint32_t>> row_terms{"row_terms", 2};        // word, buffer row
+    GeneratorInput<Buffer<uint32_t>> column_terms{"column_terms", 2};  // word, buffer column
+    GeneratorInput<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};     // bound(4), tile_x, tile_y
+    // Inclusive bounds of the region of the demosaiced frame the bicubic taps
+    // of this dispatch read (dng_warp_halide.h exactWarpTapRegion).
+    GeneratorInput<int32_t> tap_x_min{"tap_x_min"};
+    GeneratorInput<int32_t> tap_x_max{"tap_x_max"};
+    GeneratorInput<int32_t> tap_y_min{"tap_y_min"};
+    GeneratorInput<int32_t> tap_y_max{"tap_y_max"};
+
+    // dng_demosaic_warp's frame and warp: one builder (dng_halide_utils.h).
+    ExactWarpDemosaicFrame frame;
+    Func exact_warp{"exact_warp"};
+    // The warp result per output pixel, staged per GPU thread so each channel
+    // is evaluated once however often the colour body reads it. int32, not
+    // uint16: the value is in [0, 65535] (bit-exact both ways) and a staged
+    // Func stays >= 32 bits wide (header note on the Adreno miscompile).
+    Func warped{"warped"};
+
+    template <typename MosaicInput>
+    void define(MosaicInput& src, Var x, Var y, Var c, Expr red_x, Expr red_y,
+                Expr mosaic_width, Expr mosaic_height) {
+        tile_bounds.dim(0).set_bounds(0, 4);
+        // The demosaiced image the SDK warps has bounds (0, 0, height, width):
+        // origin (0, 0).
+        frame.define(exact_warp, x, y, c, src, red_x, red_y, mosaic_width, mosaic_height,
+                     {tap_x_min, tap_x_max, tap_y_min, tap_y_max},
+                     bind_exact_warp_inputs(params, row_terms, column_terms, tile_bounds,
+                                            warp_mode, 0, 0));
+        warped(x, y, c) = cast<int32_t>(exact_warp(x, y, c));
+    }
+
+    Expr sample(Expr x, Expr y, int channel) { return cast<uint16_t>(warped(x, y, channel)); }
+
+    void schedule_rgba8(const Target& target, Func dst) {
+        schedule_source(target, dst, Var(target.has_gpu_feature() ? "xi" : "yi"));
+        ExactWarpDemosaicFrame::schedule_warp_mode_kernels(dst, warp_mode);
+    }
+
+    void schedule_yuv420(const Target& target, const ceyx::Yuv420ColourBlock& colour_block,
+                         std::initializer_list<Func> planes) {
+        // The colour pixel is the one evaluation per output pixel on this
+        // format (ceyx_yuv420_write.h COST note).
+        schedule_source(target, colour_block.colour_pixel,
+                        Var(target.has_gpu_feature() ? ceyx::kColourPixelThreadLoop : "y"));
+        // Halide refuses specializations on the compute_with children (Cb, Cr);
+        // the luma parent carries the fused group.
+        for (Func plane : planes) {
+            plane.never_partition_all();
+        }
+        ExactWarpDemosaicFrame::schedule_warp_mode_kernels(*planes.begin(), warp_mode);
+    }
+
+private:
+    // The frame once per dispatch (dng_demosaic_warp's schedule), the warp
+    // once per output pixel at `pixel_loop` of `consumer`.
+    void schedule_source(const Target& target, Func consumer, Var pixel_loop) {
+        Var x("x"), y("y"), c("c");
+        frame.schedule_frame(target);
+        if (target.has_gpu_feature()) {
+            // One point, three channels, in the thread's registers.
+            warped.compute_at(consumer, pixel_loop)
+                  .bound(c, 0, 3)
+                  .bound_extent(x, 1)
+                  .bound_extent(y, 1)
+                  .unroll(c);
+        } else {
+            warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
+        }
+        frame.schedule_pixel_terms(target, consumer, pixel_loop);
+    }
+};
+
+// =============================================================================
+// The RGBA8 output of the family.
+// =============================================================================
+template <typename BayerSource>
+class BayerFusedRender : public Halide::Generator<BayerFusedRender<BayerSource>> {
+public:
+    // Members of the dependent base, named so the body reads as a plain generator.
+    using Halide::Generator<BayerFusedRender<BayerSource>>::get_pipeline;
+    using Halide::Generator<BayerFusedRender<BayerSource>>::get_target;
+    // Sub-tile tail safety, same default and same reason as DngRenderStage4:
+    // with -no_asserts-no_bounds_query the default tail strategy writes a full
+    // tile into a smaller buffer.
+    GeneratorParam<bool> guard_tail{"guard_tail", true};
+
+    // --- demosaic side, matching RawBayerDemosaicGenerator's inputs ---
+    GeneratorInput<Buffer<uint16_t>> src{"src", 2};      // x, y CFA mosaic
+    GeneratorInput<int32_t> red_x{"red_x"};
+    GeneratorInput<int32_t> red_y{"red_y"};
+    // The source's own Inputs, in this position of the argument list.
+    BayerSource source;
+
+    // CROP SEAM -- load-bearing for byte-identity, see the note below.
+    // The two-stage path demosaics the FULL mosaic plane and only then crops
+    // the Stage-3 result. Cropping the mosaic instead would change the CFA
+    // phase and, more subtly, change map_repeat_coord's boundary wrap at the
+    // crop edge: raw_sample.arw is a 6048-wide plane cropped to 6024, so the
+    // two-stage kernel reads REAL pixels at x=6024..6047 when demosaicing
+    // x=6023, whereas a cropped mosaic would wrap there. So the mosaic is
+    // passed whole and the render's read is offset by these instead.
+    GeneratorInput<int32_t> crop_x{"crop_x"};
+    GeneratorInput<int32_t> crop_y{"crop_y"};
+    // The CROPPED extents. These drive the render's clamp, so it matches the
+    // two-stage clamp against the cropped Stage-3 view exactly, while the
+    // demosaic's own boundary logic keeps using the full plane extents.
+    GeneratorInput<int32_t> src_w{"src_w"};
+    GeneratorInput<int32_t> src_h{"src_h"};
+
+    // --- render side, sliced verbatim from DngRenderGenerator.cpp ---
+    GeneratorInput<float> src_scale{"src_scale"};            // usually 1 / 65535
+    // Fused EXIF orientation (affine form).
+    // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
+    // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
+    // six with ceyx_orient_affine_coeffs(); the unoriented extents are folded
+    // into the c terms, so the kernel never sees an orientation value.
+    GeneratorInput<int32_t> orient_a_x{"orient_a_x"};
+    GeneratorInput<int32_t> orient_b_x{"orient_b_x"};
+    GeneratorInput<int32_t> orient_c_x{"orient_c_x"};
+    GeneratorInput<int32_t> orient_a_y{"orient_a_y"};
+    GeneratorInput<int32_t> orient_b_y{"orient_b_y"};
+    GeneratorInput<int32_t> orient_c_y{"orient_c_y"};
+    GeneratorInput<Buffer<float, 1>> exp_ramp{"exp_ramp"}; // packed curve, 4098 words
+    GeneratorInput<Buffer<float, 1>> tone_curve{"tone_curve"}; // packed curve, 4098 words
+    GeneratorInput<Buffer<float, 1>> encode_gamma{"encode_gamma"}; // packed curve, 4098 words
+    GeneratorInput<Buffer<float>> camera_white{"camera_white", 1}; // 3
+    GeneratorInput<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2}; // [col, row] 3x3
+    GeneratorInput<Buffer<float>> rgb_to_final{"rgb_to_final", 2};   // [col, row] 3x3
+    GeneratorInput<Buffer<float, 1>> huesat_table{"huesat_table"}; // packed map, 2 words per node
+    GeneratorInput<Buffer<float, 1>> huesat_encode{"huesat_encode"}; // packed curve, 4098 words
+    GeneratorInput<Buffer<float, 1>> huesat_decode{"huesat_decode"}; // packed curve, 4098 words
+    GeneratorInput<int32_t> huesat_hue_div{"huesat_hue_div"};
+    GeneratorInput<int32_t> huesat_sat_div{"huesat_sat_div"};
+    GeneratorInput<int32_t> huesat_val_div{"huesat_val_div"};
+    GeneratorInput<int32_t> huesat_has_table{"huesat_has_table"};
+    GeneratorInput<int32_t> huesat_has_encoding{"huesat_has_encoding"};
+    GeneratorInput<Buffer<float, 1>> look_table{"look_table"}; // packed map, 2 words per node
+    GeneratorInput<Buffer<float, 1>> look_encode{"look_encode"}; // packed curve, 4098 words
+    GeneratorInput<Buffer<float, 1>> look_decode{"look_decode"}; // packed curve, 4098 words
+    GeneratorInput<int32_t> look_hue_div{"look_hue_div"};
+    GeneratorInput<int32_t> look_sat_div{"look_sat_div"};
+    GeneratorInput<int32_t> look_val_div{"look_val_div"};
+    GeneratorInput<int32_t> look_has_table{"look_has_table"};
+    GeneratorInput<int32_t> look_has_encoding{"look_has_encoding"};
+    // Pixel order of dst: 0 = RGBA, non-zero = BGRA (stage4_rgba8_channel).
+    GeneratorInput<int32_t> output_blue_first{"output_blue_first"};
+    // FULL mosaic extents: the CFA boundary wrap (map_repeat_coord) runs
+    // against the whole plane even when the host binds only the rows a
+    // segment reads (the bound buffer's extents are then the crop's).
+    GeneratorInput<int32_t> mosaic_width{"mosaic_width"};
+    GeneratorInput<int32_t> mosaic_height{"mosaic_height"};
+    GeneratorOutput<Buffer<uint8_t>> dst{"dst", 3};      // x, y, c (RGBA8 interleaved)
+
     Func rendered_rgb{"rendered_rgb"};
 
     void generate() {
@@ -167,33 +334,16 @@ public:
         dst.dim(2).set_bounds(0, 4);
         dst.dim(2).set_stride(1);
 
-        Expr width = mosaic_width;
-        Expr height = mosaic_height;
-        Expr bw = max(black.dim(0).extent(), 1);
-        Expr bh = max(black.dim(1).extent(), 1);
-
-        {
-            Expr mx = map_repeat_coord(x, width);
-            Expr my = map_repeat_coord(y, height);
-            Expr level = black(mx % bw, my % bh);
-            Expr norm = (cast<float>(src(mx, my)) - level) * inv_range;
-            normalized(x, y) = cast<uint32_t>(clamp(norm, 0.0f, 65535.0f));
-        }
-
-        auto sample_normalized = [&](Expr sx, Expr sy) {
-            return cast<uint16_t>(normalized(sx, sy));
-        };
-        demosaiced(x, y, c) =
-            build_demosaic_expr(x, y, c, sample_normalized, red_x, red_y);
+        source.define(src, x, y, c, red_x, red_y, mosaic_width, mosaic_height);
 
         // THE SEAM. In the two-stage pipeline this read came from a
-        // materialised Stage-3 buffer; here it is the demosaic itself, so the
+        // materialised Stage-3 buffer; here it is the source itself, so the
         // intermediate never exists. The arithmetic on the far side is
         // byte-for-byte the same code the two-stage kernel runs.
         ceyx::build_dng_render_stage4_rgb(
             x, y,
             [&](Expr sample_x, Expr sample_y, int channel) {
-                return demosaiced(sample_x + crop_x, sample_y + crop_y, channel);
+                return source.sample(sample_x + crop_x, sample_y + crop_y, channel);
             },
             src_w, src_h, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
@@ -220,15 +370,7 @@ public:
         // and occupancy limits on smaller Apple GPUs, so changing it is a
         // separate, measured decision.
         schedule_rgba8_output(get_target(), guard_tail, dst);
-        // On GPU targets normalized is deliberately NOT staged. See the header
-        // note "WHY NOTHING IS STAGED": the render gathers through a RUNTIME
-        // orientation affine, so a staged producer's extent is not known at
-        // compile time, and Vulkan refuses a dynamic workgroup size.
-        if (!get_target().has_gpu_feature()) {
-            Var x("x"), yo("yo");
-            normalized.compute_at(dst, yo)
-                      .vectorize(x, 8);
-        }
+        source.schedule_rgba8(get_target(), dst);
     }
 };
 
@@ -282,77 +424,77 @@ public:
 //       thread level (a per-thread array), see schedule_yuv420_planes;
 //       `normalized` stays inline inside the colour pixel.
 // =============================================================================
-class RawBayerFusedRenderYuv420
-    : public Halide::Generator<RawBayerFusedRenderYuv420> {
+template <typename BayerSource>
+class BayerFusedRenderYuv420
+    : public Halide::Generator<BayerFusedRenderYuv420<BayerSource>> {
 public:
+    using Halide::Generator<BayerFusedRenderYuv420<BayerSource>>::get_pipeline;
+    using Halide::Generator<BayerFusedRenderYuv420<BayerSource>>::get_target;
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    // Input list is RawBayerFusedRender's verbatim -- same order, same names,
+    // Input list is BayerFusedRender's verbatim -- same order, same names,
     // same shapes -- so the host's argument list differs between the two
     // entries only in the destination tail.
-    Input<Buffer<uint16_t>> src{"src", 2};
-    Input<int32_t> red_x{"red_x"};
-    Input<int32_t> red_y{"red_y"};
-    Input<Buffer<float>> black{"black", 2};
-    Input<float> inv_range{"inv_range"};
-    Input<int32_t> crop_x{"crop_x"};
-    Input<int32_t> crop_y{"crop_y"};
-    Input<int32_t> src_w{"src_w"};
-    Input<int32_t> src_h{"src_h"};
-    Input<float> src_scale{"src_scale"};
-    Input<int32_t> orient_a_x{"orient_a_x"};
-    Input<int32_t> orient_b_x{"orient_b_x"};
-    Input<int32_t> orient_c_x{"orient_c_x"};
-    Input<int32_t> orient_a_y{"orient_a_y"};
-    Input<int32_t> orient_b_y{"orient_b_y"};
-    Input<int32_t> orient_c_y{"orient_c_y"};
-    Input<Buffer<float, 1>> exp_ramp{"exp_ramp"};
-    Input<Buffer<float, 1>> tone_curve{"tone_curve"};
-    Input<Buffer<float, 1>> encode_gamma{"encode_gamma"};
-    Input<Buffer<float>> camera_white{"camera_white", 1};
-    Input<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2};
-    Input<Buffer<float>> rgb_to_final{"rgb_to_final", 2};
-    Input<Buffer<float, 1>> huesat_table{"huesat_table"};
-    Input<Buffer<float, 1>> huesat_encode{"huesat_encode"};
-    Input<Buffer<float, 1>> huesat_decode{"huesat_decode"};
-    Input<int32_t> huesat_hue_div{"huesat_hue_div"};
-    Input<int32_t> huesat_sat_div{"huesat_sat_div"};
-    Input<int32_t> huesat_val_div{"huesat_val_div"};
-    Input<int32_t> huesat_has_table{"huesat_has_table"};
-    Input<int32_t> huesat_has_encoding{"huesat_has_encoding"};
-    Input<Buffer<float, 1>> look_table{"look_table"};
-    Input<Buffer<float, 1>> look_encode{"look_encode"};
-    Input<Buffer<float, 1>> look_decode{"look_decode"};
-    Input<int32_t> look_hue_div{"look_hue_div"};
-    Input<int32_t> look_sat_div{"look_sat_div"};
-    Input<int32_t> look_val_div{"look_val_div"};
-    Input<int32_t> look_has_table{"look_has_table"};
-    Input<int32_t> look_has_encoding{"look_has_encoding"};
+    GeneratorInput<Buffer<uint16_t>> src{"src", 2};
+    GeneratorInput<int32_t> red_x{"red_x"};
+    GeneratorInput<int32_t> red_y{"red_y"};
+    BayerSource source;
+    GeneratorInput<int32_t> crop_x{"crop_x"};
+    GeneratorInput<int32_t> crop_y{"crop_y"};
+    GeneratorInput<int32_t> src_w{"src_w"};
+    GeneratorInput<int32_t> src_h{"src_h"};
+    GeneratorInput<float> src_scale{"src_scale"};
+    GeneratorInput<int32_t> orient_a_x{"orient_a_x"};
+    GeneratorInput<int32_t> orient_b_x{"orient_b_x"};
+    GeneratorInput<int32_t> orient_c_x{"orient_c_x"};
+    GeneratorInput<int32_t> orient_a_y{"orient_a_y"};
+    GeneratorInput<int32_t> orient_b_y{"orient_b_y"};
+    GeneratorInput<int32_t> orient_c_y{"orient_c_y"};
+    GeneratorInput<Buffer<float, 1>> exp_ramp{"exp_ramp"};
+    GeneratorInput<Buffer<float, 1>> tone_curve{"tone_curve"};
+    GeneratorInput<Buffer<float, 1>> encode_gamma{"encode_gamma"};
+    GeneratorInput<Buffer<float>> camera_white{"camera_white", 1};
+    GeneratorInput<Buffer<float>> camera_to_rgb{"camera_to_rgb", 2};
+    GeneratorInput<Buffer<float>> rgb_to_final{"rgb_to_final", 2};
+    GeneratorInput<Buffer<float, 1>> huesat_table{"huesat_table"};
+    GeneratorInput<Buffer<float, 1>> huesat_encode{"huesat_encode"};
+    GeneratorInput<Buffer<float, 1>> huesat_decode{"huesat_decode"};
+    GeneratorInput<int32_t> huesat_hue_div{"huesat_hue_div"};
+    GeneratorInput<int32_t> huesat_sat_div{"huesat_sat_div"};
+    GeneratorInput<int32_t> huesat_val_div{"huesat_val_div"};
+    GeneratorInput<int32_t> huesat_has_table{"huesat_has_table"};
+    GeneratorInput<int32_t> huesat_has_encoding{"huesat_has_encoding"};
+    GeneratorInput<Buffer<float, 1>> look_table{"look_table"};
+    GeneratorInput<Buffer<float, 1>> look_encode{"look_encode"};
+    GeneratorInput<Buffer<float, 1>> look_decode{"look_decode"};
+    GeneratorInput<int32_t> look_hue_div{"look_hue_div"};
+    GeneratorInput<int32_t> look_sat_div{"look_sat_div"};
+    GeneratorInput<int32_t> look_val_div{"look_val_div"};
+    GeneratorInput<int32_t> look_has_table{"look_has_table"};
+    GeneratorInput<int32_t> look_has_encoding{"look_has_encoding"};
     // FULL mosaic extents: the CFA boundary wrap (map_repeat_coord) runs
     // against the whole plane even when the host binds only the rows a
     // segment reads (the bound buffer's extents are then the crop's).
-    Input<int32_t> mosaic_width{"mosaic_width"};
-    Input<int32_t> mosaic_height{"mosaic_height"};
+    GeneratorInput<int32_t> mosaic_width{"mosaic_width"};
+    GeneratorInput<int32_t> mosaic_height{"mosaic_height"};
     // FULL oriented output extents: the yuv420 odd-edge clamp runs against
     // the whole frame even when the host writes one segment of the planes.
-    Input<int32_t> luma_width{"luma_width"};
-    Input<int32_t> luma_height{"luma_height"};
+    GeneratorInput<int32_t> luma_width{"luma_width"};
+    GeneratorInput<int32_t> luma_height{"luma_height"};
     // Absolute luma origin of the planes written (even; 0, 0 = whole frame).
-    Input<int32_t> tile_x0{"tile_x0"};
-    Input<int32_t> tile_y0{"tile_y0"};
+    GeneratorInput<int32_t> tile_x0{"tile_x0"};
+    GeneratorInput<int32_t> tile_y0{"tile_y0"};
 
     // Y, Cb, Cr. Extents are the caller's: w x h and ceil(w/2) x ceil(h/2).
     // The HOST computes the three plane offsets into one contiguous
     // destination, exactly as on arm B -- the kernel decides no layout.
-    Output<Buffer<uint8_t>> y_plane{"y_plane", 2};
-    Output<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
-    Output<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
+    GeneratorOutput<Buffer<uint8_t>> y_plane{"y_plane", 2};
+    GeneratorOutput<Buffer<uint8_t>> cb_plane{"cb_plane", 2};
+    GeneratorOutput<Buffer<uint8_t>> cr_plane{"cr_plane", 2};
 
     // The colour block every plane reads (ceyx_yuv420_write.h).
     ceyx::Yuv420ColourBlock colour_block;
 
-    Func normalized{"normalized"};
-    Func demosaiced{"demosaiced"};
     // NOTE: deliberately NO `rendered_rgb` Func member here, unlike the rgba8
     // sibling. This class must never form a Tuple Func -- see the fix note in
     // generate(). Its absence is the structural guarantee; a future edit that
@@ -368,27 +510,9 @@ public:
         cb_plane.dim(0).set_stride(1);
         cr_plane.dim(0).set_stride(1);
 
-        Expr width = mosaic_width;
-        Expr height = mosaic_height;
-        Expr bw = max(black.dim(0).extent(), 1);
-        Expr bh = max(black.dim(1).extent(), 1);
+        source.define(src, x, y, c, red_x, red_y, mosaic_width, mosaic_height);
 
-        {
-            Expr mx = map_repeat_coord(x, width);
-            Expr my = map_repeat_coord(y, height);
-            Expr level = black(mx % bw, my % bh);
-            Expr norm = (cast<float>(src(mx, my)) - level) * inv_range;
-            // 32-bit by rule (b), identical to the rgba8 sibling.
-            normalized(x, y) = cast<uint32_t>(clamp(norm, 0.0f, 65535.0f));
-        }
-
-        auto sample_normalized = [&](Expr sx, Expr sy) {
-            return cast<uint16_t>(normalized(sx, sy));
-        };
-        demosaiced(x, y, c) =
-            build_demosaic_expr(x, y, c, sample_normalized, red_x, red_y);
-
-        // THE SEAM, identical to the sibling's: the render reads the demosaic
+        // THE SEAM, identical to the sibling's: the render reads the source
         // directly, so no Stage-3 intermediate exists on this route either.
         //
         // This calls the EXPR form of the colour body, NOT the
@@ -407,7 +531,7 @@ public:
         ceyx::build_dng_render_stage4_rgb8_exprs(
             x, y,
             [&](Expr sample_x, Expr sample_y, int channel) {
-                return demosaiced(sample_x + crop_x, sample_y + crop_y, channel);
+                return source.sample(sample_x + crop_x, sample_y + crop_y, channel);
             },
             src_w, src_h, src_scale,
             orient_a_x, orient_b_x, orient_c_x,
@@ -463,15 +587,20 @@ public:
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        // NOTHING beyond the shared plane schedule. `normalized` stays INLINE
-        // inside the shared colour pixel on every target (unlike the rgba8
-        // sibling, which stages it at the CPU dst's row-block), so the three
-        // planes keep one body and one schedule.
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
+        source.schedule_yuv420(get_target(), colour_block, {y_plane, cb_plane, cr_plane});
     }
 };
+
+using RawBayerFusedRender = BayerFusedRender<NormalizedMosaicSource>;
+using RawBayerFusedRenderYuv420 = BayerFusedRenderYuv420<NormalizedMosaicSource>;
+using DngBayerWarpFusedRender = BayerFusedRender<ExactWarpDemosaicFrameSource>;
+using DngBayerWarpFusedRenderYuv420 = BayerFusedRenderYuv420<ExactWarpDemosaicFrameSource>;
 
 HALIDE_REGISTER_GENERATOR(RawBayerFusedRender, raw_bayer_fused_render)
 HALIDE_REGISTER_GENERATOR(RawBayerFusedRenderYuv420,
                           raw_bayer_fused_render_yuv420)
+HALIDE_REGISTER_GENERATOR(DngBayerWarpFusedRender, dng_bayer_warp_fused_render)
+HALIDE_REGISTER_GENERATOR(DngBayerWarpFusedRenderYuv420,
+                          dng_bayer_warp_fused_render_yuv420)
