@@ -57,7 +57,7 @@ PLATFORM = "windows"
 # MUST equal the former libjxl fetch shell script's JXL_TAG (the former Windows libjxl shell script, lines 46
 # grep-checks this at shell-script authoring time; here it is asserted by
 # test_win_jxl_dist.py reading both files' source text directly).
-JXL_TAG = "v0.12.0"
+JXL_TAG = "v0.13.0"
 JXL_REPO_URL = "https://github.com/libjxl/libjxl.git"
 
 # Only the submodules the static core library actually links need to be

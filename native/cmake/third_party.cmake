@@ -41,8 +41,8 @@ if(WIN32 AND NOT ZLIB_FOUND)
         include(FetchContent)
         set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(dng_zlib
-            URL      https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
-            URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
+            URL      https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+            URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)
         FetchContent_MakeAvailable(dng_zlib)
         # zlib's own CMake exports `zlibstatic` (and `zlib` for the shared
         # build) but no namespaced target, and its build-tree include dirs are
@@ -54,7 +54,7 @@ if(WIN32 AND NOT ZLIB_FOUND)
             add_library(ZLIB::ZLIB ALIAS zlibstatic)
         endif()
         set(ZLIB_FOUND TRUE)
-        message(STATUS "Building vendored zlib 1.3.1 from source (Windows)")
+        message(STATUS "Building vendored zlib 1.4 from source (Windows)")
     endif()
 endif()
 

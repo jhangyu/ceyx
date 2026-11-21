@@ -48,7 +48,7 @@ docs/logs/2026-09-13/pyci-plan.md WI-1):
     python3 native/scripts/ci.py assert-vcpkg-artefacts --platform macos --triplet T --runner-temp T --arch-tag A
     python3 native/scripts/ci.py verify-interpreter --forbid-hostedtoolcache
     python3 native/scripts/ci.py ensure-cmake      --min 3.28
-    python3 native/scripts/ci.py build-zlib        --version 1.3.1 --workspace W
+    python3 native/scripts/ci.py build-zlib        --version 1.4 --workspace W
     python3 native/scripts/ci.py verify-vulkan-lib [--vulkan-sdk PATH]
     python3 native/scripts/ci.py assert-vs-component --component ID
     python3 native/scripts/ci.py cross-stage1-windows --build-dir D --aot-target T

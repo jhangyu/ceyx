@@ -60,10 +60,10 @@ except ImportError:  # pragma: no cover - fallback for direct script execution
 
 PLATFORM = "windows"
 
-LLVM_VERSION = "22.1.8"
+LLVM_VERSION = "23.1.6"
 LLVM_TAG = f"llvmorg-{LLVM_VERSION}"
 LLVM_URL = f"https://github.com/llvm/llvm-project/releases/download/{LLVM_TAG}/llvm-project-{LLVM_VERSION}.src.tar.xz"
-LLVM_SHA256 = "922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888"
+LLVM_SHA256 = "d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da"
 
 # Only these top-level entries of the monolithic tarball are extracted:
 # openmp/ is the project, cmake/ is LLVM_COMMON_CMAKE_UTILS

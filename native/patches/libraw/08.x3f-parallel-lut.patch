@@ -1,21 +1,22 @@
+diff --git a/src/x3f/x3f_utils_patched.cpp b/src/x3f/x3f_utils_patched.cpp
+index f185aed8..aa618acb 100644
 --- a/src/x3f/x3f_utils_patched.cpp
 +++ b/src/x3f/x3f_utils_patched.cpp
-@@ -42,6 +42,10 @@
- #endif
+@@ -43,6 +43,10 @@ BSD-style License
  
  #include "../../internal/x3f_tools.h"
-+
+ 
 +/* CEYX X2: 3-plane parallel TRUE decode (see true_decode below). */
 +#include <exception>
 +#include <thread>
- 
++
  /* extern */ int legacy_offset = 0;
  /* extern */ bool_t auto_legacy_offset = 1;
-@@ -907,7 +911,132 @@
  
+@@ -912,6 +916,131 @@ static uint8_t get_bit(bit_state_t *BS)
    return BS->bits[BS->bit_offset++];
  }
-+
+ 
 +/* ---- CEYX X3: 256-entry Huffman LUT for the TRUE engine ---------------
 +   The TRUE coding tree is built with new_huffman_tree(&TRU->tree, 8), so no
 +   code is longer than 8 bits and a single 256-entry table resolves every
@@ -54,7 +55,7 @@
 +     `diff -= (1 << bits) - 1`). */
 +  uint32_t mask;
 +} ceyx_true_lut_entry_t;
- 
++
 +typedef struct ceyx_true_lut_s
 +{
 +  ceyx_true_lut_entry_t e[CEYX_TRUE_LUT_SIZE];
@@ -144,7 +145,7 @@
  /* Decode use the TRUE algorithm */
  
  static int32_t get_true_diff(bit_state_t *BS, x3f_hufftree_t *HTP)
-@@ -950,6 +1079,98 @@
+@@ -954,6 +1083,98 @@ static int32_t get_true_diff(bit_state_t *BS, x3f_hufftree_t *HTP)
    return diff;
  }
  
@@ -243,7 +244,7 @@
  /* This code (that decodes one of the X3F color planes, really is a
     decoding of a compression algorithm suited for Bayer CFA data. In
     Bayer CFA the data is divided into 2x2 squares that represents
-@@ -961,7 +1182,8 @@
+@@ -965,7 +1186,8 @@ static int32_t get_true_diff(bit_state_t *BS, x3f_hufftree_t *HTP)
  
  /* TODO: write more about the compression */
  
@@ -253,9 +254,9 @@
  {
    x3f_true_t *TRU = ID->tru;
    x3f_quattro_t *Q = ID->quattro;
-@@ -979,6 +1201,16 @@
+@@ -983,6 +1205,16 @@ static void true_decode_one_color(x3f_image_data_t *ID, int color)
  
-   set_bit_state(&BS, TRU->plane_address[color]);
+   set_bit_state(&BS, TRU->plane_address[color],(uint8_t*)ID->data+ID->data_size);
  
 +  /* CEYX X3: one past the last readable byte of the compressed block, used to
 +     bound the LUT fast path's lookahead (see ceyx_get_true_diff_win). */
@@ -270,7 +271,7 @@
    row_start_acc[0][0] = seed;
    row_start_acc[0][1] = seed;
    row_start_acc[1][0] = seed;
-@@ -1014,7 +1246,8 @@
+@@ -1018,7 +1250,8 @@ static void true_decode_one_color(x3f_image_data_t *ID, int color)
      for (col = 0; col < (int)cols; col++)
      {
        bool_t odd_col = col & 1;
@@ -280,11 +281,10 @@
        int32_t prev = col < 2 ? row_start_acc[odd_row][odd_col] : acc[odd_col];
        int32_t value = prev + diff;
  
-@@ -1031,17 +1264,51 @@
-     }
+@@ -1036,16 +1269,50 @@ static void true_decode_one_color(x3f_image_data_t *ID, int color)
    }
  }
-+
+ 
 +/* CEYX X2: the three TRUE colour planes are decoded in parallel.
 +   Each plane owns every piece of mutable state it touches: its own
 +   bit_state_t, its own row_start_acc/acc, its own bitstream
@@ -292,7 +292,7 @@
 +   output slots (interleaved `color` lane of TRU->x3rgb16, or Q->top16 for the
 +   binned Quattro plane 2). The only shared state is read-only: the Huffman
 +   tree, the LUT built from it, and the image dimensions.
- 
++
 +   true_decode_one_color() can throw LIBRAW_EXCEPTION_IO_CORRUPT, and an
 +   exception escaping a std::thread would call std::terminate, so each worker
 +   captures its exception and the joiner rethrows the first one - preserving

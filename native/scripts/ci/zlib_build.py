@@ -1,6 +1,6 @@
 """Windows zlib toolchain build (WI-24, pyci python-ization campaign).
 
-Replaces windows_build.yml's "Build zlib 1.3.1 (static, /MT) for the
+Replaces windows_build.yml's "Build zlib 1.4 (static, /MT) for the
 Windows toolchain" step (ae56dc82:311-346). RawSpeed3's CheckZLIB
 (cmake/Modules/CheckZLIB.cmake:57-66) LINK-tests uncompress()/zError() at
 CMake configure time, which a find-module shim cannot satisfy against
@@ -38,9 +38,9 @@ from . import report, run
 # Same version and same sha256 as third_party.cmake:44-45 and the
 # pre-migration shell (windows_build.yml:316-317) -- do not fork this pin.
 _PINS = {
-    "1.3.1": {
-        "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
-        "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+    "1.4": {
+        "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+        "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
     },
 }
 

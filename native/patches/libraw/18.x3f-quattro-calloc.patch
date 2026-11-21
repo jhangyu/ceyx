@@ -1,8 +1,10 @@
+diff --git a/src/x3f/x3f_parse_process.cpp b/src/x3f/x3f_parse_process.cpp
+index cd98e91b..281f8218 100644
 --- a/src/x3f/x3f_parse_process.cpp
 +++ b/src/x3f/x3f_parse_process.cpp
-@@ -620,7 +620,11 @@
-
-     size_t datasize = S.raw_height * S.raw_width * 3 * sizeof(unsigned short);
+@@ -624,7 +624,11 @@ void LibRaw::x3f_load_raw()
+       throw LIBRAW_EXCEPTION_TOOBIG;
+ 
      S.raw_pitch = S.raw_width * 3 * sizeof(unsigned short);
 -    if (!(imgdata.rawdata.raw_alloc = malloc(datasize)))
 +    // calloc, not malloc: the TRU/Quattro writers below leave the border-band
@@ -11,5 +13,5 @@
 +    // on recycled heap contents (decode-order-dependent output, 2026-10-02).
 +    if (!(imgdata.rawdata.raw_alloc = calloc(1, datasize)))
        throw LIBRAW_EXCEPTION_ALLOC;
-
+ 
      imgdata.rawdata.color3_image = (ushort(*)[3])imgdata.rawdata.raw_alloc;

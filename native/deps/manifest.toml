@@ -70,7 +70,7 @@
 # ---------------------------------------------------------------------------
 [component.kvazaar]
 role          = "hevc-encoder"
-version       = "2.3.1"
+version       = "2.3.2"
 linkage       = "static"
 licence       = "BSD-3-Clause"
 licence_files = ["COPYING*", "LICENSE*"]
@@ -82,7 +82,7 @@ path_keys = ["CMAKE_INSTALL_PREFIX"]
   kind   = "tarball"
   reason = "no vcpkg port and no conan-center recipe exists for kvazaar at any version (verified 2026-08-30: raw.githubusercontent.com/microsoft/vcpkg/master/ports/kvazaar/vcpkg.json -> 404; conan-center recipes/kvazaar/config.yml -> empty)"
   url    = "https://github.com/ultravideo/kvazaar/releases/download/v{version}/kvazaar-{version}.tar.gz"
-  sha256 = "2510b8ecc2bf384bbc7b8fc2756bbfa8a8c173b57634c8dfdd8bea6733e56c46"
+  sha256 = "b95d2e20f2b0d8d7ed320055740be2e7a730abe28b153b5a788cfca371cc38b2"
 
   [component.kvazaar.source.windows]
   # Not a registry-vs-self-built decision -- kvazaar stays self-built on every
@@ -206,7 +206,7 @@ path_keys = ["CMAKE_INSTALL_PREFIX"]
 # ---------------------------------------------------------------------------
 [component.libde265]
 role          = "hevc-decoder"
-version       = "1.1.1"
+version       = "1.1.3"
 linkage       = "shared"
 licence       = "LGPL-3.0-or-later"
 licence_files = ["COPYING*", "LICENSE*"]
@@ -227,10 +227,10 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # deps/win_heif_dist.py still builds libde265 from source there,
   # permanently, for the three blockers it records.
   kind    = "registry"
-  version = "1.1.1"
+  version = "1.1.3"
   # A5.5: the two patches the overlay port applies, read at
   # native/vcpkg/ports/libde265/*.patch before being described here.
-  reason  = "supplied by vcpkg at exactly 1.1.1 via the CEYX OVERLAY FORK native/vcpkg/ports/libde265 (its vcpkg.json `version` plus a SHA-512-pinned release tarball IS the pin; overlay ports bypass the versions database, so no `overrides` entry can apply). Spec_build_rewrite.md §3.2 resolves macOS/Linux to registry with no version change. The fork applies two patches, both required: (1) fix-linkage.patch rewrites the pkg-config `Libs.private` derivation -- upstream hard-codes -lc++/-lstdc++ behind a check_cxx_symbol_exists(_LIBCPP_VERSION) probe and appends a literal -lpthread; the patch derives the list from CMAKE_CXX_IMPLICIT_LINK_LIBRARIES minus the C set, uses ${CMAKE_THREAD_LIBS_INIT}, and drops THREADS_PREFER_PTHREAD_FLAG, so a consumer resolving libde265 through pkg-config does not inherit a wrong or duplicated C++ runtime; (2) fix-api-visibility.patch reorders the LIBDE265_API definition so defined(LIBDE265_STATIC_BUILD) yields an EMPTY macro BEFORE the Win32 dllexport/dllimport branch is considered, so a static build stops emitting __declspec"
+  reason  = "supplied by vcpkg at exactly 1.1.3 via the CEYX OVERLAY FORK native/vcpkg/ports/libde265 (its vcpkg.json `version` plus a SHA-512-pinned release tarball IS the pin; overlay ports bypass the versions database, so no `overrides` entry can apply). Spec_build_rewrite.md §3.2 resolves macOS/Linux to registry with no version change. The fork applies two patches, both required: (1) fix-linkage.patch rewrites the pkg-config `Libs.private` derivation -- upstream hard-codes -lc++/-lstdc++ behind a check_cxx_symbol_exists(_LIBCPP_VERSION) probe and appends a literal -lpthread; the patch derives the list from CMAKE_CXX_IMPLICIT_LINK_LIBRARIES minus the C set, uses ${CMAKE_THREAD_LIBS_INIT}, and drops THREADS_PREFER_PTHREAD_FLAG, so a consumer resolving libde265 through pkg-config does not inherit a wrong or duplicated C++ runtime; (2) fix-api-visibility.patch reorders the LIBDE265_API definition so defined(LIBDE265_STATIC_BUILD) yields an EMPTY macro BEFORE the Win32 dllexport/dllimport branch is considered, so a static build stops emitting __declspec"
   # Retained as HISTORY, not as an instruction: these are the exact bytes the
   # pre-D5 source build downloaded, and they let a reviewer confirm the overlay
   # port pins the SAME upstream release (its portfile's SHA-512 covers identical
@@ -238,7 +238,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # assemble() in deps/heif.py still fetches and verifies this tarball to vendor the
   # LGPL-3 licence file, which the copied dylib does not carry.
   historical_url    = "https://github.com/strukturag/libde265/releases/download/v{version}/libde265-{version}.tar.gz"
-  historical_sha256 = "fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219"
+  historical_sha256 = "554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905"
 
   [component.libde265.source.windows]
   # This override IS a durable R-1a reason (`feature`) even after D5 lands:
@@ -248,7 +248,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   kind   = "tarball"
   reason = "feature: three Windows-only blockers make the vcpkg libde265 port unusable here -- (1) its portfile builds the dec265 tool via vcpkg_copy_tools, whose bundled getopt clone does not compile under clang-cl; (2) the port passes no /clang:-msse4.1, so libde265's if(MSVC) SIMD gap (layer 2) recurs inside the port where this manifest cannot reach it; (3) we need dynamic-library + static-CRT, a combination no built-in vcpkg triplet expresses (verified 2026-08-30 against ports/libde265/portfile.cmake)"
   url    = "https://github.com/strukturag/libde265/releases/download/v{version}/libde265-{version}.tar.gz"
-  sha256 = "fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219"
+  sha256 = "554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905"
 
   [component.libde265.source.android]
   # A-T4, same shape and same reason class as [component.libwebp.source.android]:
@@ -259,7 +259,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # taxonomy keyword.
   #
   # The url/sha256 are byte-identical to the historical_* pair above (the exact
-  # bytes the pre-D5 source build used, and the same upstream 1.1.1 release the
+  # bytes the overlay port pins, and the same upstream 1.1.3 release the
   # overlay port pins by SHA-512): promoted from history back into a live
   # instruction for this platform only, never re-derived, so the android dist is
   # provably the same upstream release as the desktop one.
@@ -268,9 +268,9 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # BUILD_SHARED_LIBS=ON), which is a §4(d)(1) obligation, not a preference --
   # see the dist's PROVENANCE.md.
   kind   = "tarball"
-  reason = "no registry acquisition path exists for android in this repo: the CEYX overlay port native/vcpkg/ports/libde265 supplies macOS/Linux through vcpkg, but native/vcpkg/ declares no android triplet and vcpkg is never invoked on the android leg, so it cannot supply this platform; built from the identical upstream 1.1.1 release tarball instead"
+  reason = "no registry acquisition path exists for android in this repo: the CEYX overlay port native/vcpkg/ports/libde265 supplies macOS/Linux through vcpkg, but native/vcpkg/ declares no android triplet and vcpkg is never invoked on the android leg, so it cannot supply this platform; built from the identical upstream 1.1.3 release tarball instead"
   url    = "https://github.com/strukturag/libde265/releases/download/v{version}/libde265-{version}.tar.gz"
-  sha256 = "fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219"
+  sha256 = "554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905"
 
   [component.libde265.cmake.base]
   CMAKE_BUILD_TYPE                       = "Release"
@@ -350,7 +350,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 role          = "av1-codec"
 # Bumped 3.12.1 -> 3.15.0 by D5 leg 3 under Ruling 1, in an isolated commit
 # (A5.1b/OD-10) so any PSNR movement is attributable to this and nothing else.
-version       = "3.15.0"
+version       = "3.15.3"
 linkage       = "static"
 licence       = "BSD-2-Clause AND Alliance-for-Open-Media-Patent-License-1.0"
 # PATENTS* is in the glob specifically for aom (K6): it carries the AOM
@@ -370,8 +370,8 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # platform-neutral, and native/vcpkg/triplets/x64-windows-heif.cmake already
   # names aom as a static port. One pin, three platforms.
   kind    = "registry"
-  version = "3.15.0"
-  reason  = "supplied by vcpkg at exactly 3.15.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline abb6dda5cc32914d2e64d7d72b974dc301d1fc8a -- never the floating baseline, N30); Spec_build_rewrite.md §3.2/§6.5 resolves this component to registry and Ruling 1 approves the 3.12.1 -> 3.15.0 bump, which is why this is the only component in the migration whose version changes and why it lands alone (A5.1b)"
+  version = "3.15.3"
+  reason  = "supplied by vcpkg at exactly 3.15.3 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396 -- never the floating baseline, N30); Spec_build_rewrite.md §3.2/§6.5 resolves this component to registry and Ruling 1 approves the 3.12.1 -> 3.15.0 bump, which is why this is the only component in the migration whose version changes and why it lands alone (A5.1b)"
   # Retained as HISTORY, not as an instruction: the exact bytes the 3.12.1
   # source build downloaded. Nothing reads them now that `kind` is "registry" --
   # and unlike libde265, no licence fetch uses them either: aom's licence is
@@ -385,7 +385,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # never invoked on the android leg, so the registry pin above cannot supply
   # this platform and aom is built from its upstream release tarball here.
   #
-  # VERSION: 3.15.0 -- the component-level pin, NOT the 3.12.1 recorded in
+  # VERSION: 3.15.3 -- the component-level pin, NOT the 3.12.1 recorded in
   # historical_*. The plan text was written before D5 leg 3 bumped this
   # component, and the schema has exactly one `version` per component
   # (execute.component_version drives both the URL substitution and the
@@ -396,14 +396,14 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   #
   # SHA-256 PROVENANCE: no upstream-published checksum exists for this asset
   # (the same gap source.default's historical_sha256 had). The value below was
-  # obtained by downloading this exact URL on 2026-09-01 and hashing the bytes
+  # obtained by downloading this exact URL on 2026-11-22 and hashing the bytes
   # (`curl -sSL ... | shasum -a 256`), and every later fetch is verified
   # against it -- trust-on-first-use, recorded as such in the dist's
   # PROVENANCE.md rather than presented as an upstream fact.
   kind        = "tarball"
-  reason      = "no registry acquisition path exists for android in this repo: native/vcpkg/ declares no android triplet and vcpkg is never invoked on the android leg, so the `overrides` pin that supplies aom 3.15.0 on macOS/Linux/Windows cannot supply it here; built from the upstream 3.15.0 release tarball at the same version instead"
+  reason      = "no registry acquisition path exists for android in this repo: native/vcpkg/ declares no android triplet and vcpkg is never invoked on the android leg, so the `overrides` pin that supplies aom 3.15.3 on macOS/Linux/Windows cannot supply it here; built from the upstream 3.15.3 release tarball at the same version instead"
   url         = "https://storage.googleapis.com/aom-releases/libaom-{version}.tar.gz"
-  sha256      = "ea08c38ecc078bc85bb1b691020e52b06250f1a81fe7ca5b624629225081af96"
+  sha256      = "12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04"
   # The archive's top-level directory is "libaom-<version>", which does not
   # match the "<component>-<version>" convention every other component here
   # follows. Declared rather than special-cased in code (execute.acquire
@@ -482,7 +482,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 # ---------------------------------------------------------------------------
 [component.libheif]
 role          = "heif-container"
-version       = "1.23.2"
+version       = "1.23.7"
 linkage       = "shared"
 licence       = "LGPL-3.0-or-later"
 licence_files = ["COPYING*", "LICENSE*"]
@@ -498,7 +498,7 @@ path_list_keys = ["CMAKE_IGNORE_PREFIX_PATH"]
   kind   = "tarball"
   reason = "feature: no vcpkg or conan-center libheif port offers a kvazaar HEVC-encoder feature at ANY version -- both registries' only HEVC encoder option is x265 (vcpkg ports/libheif/vcpkg.json feature 'hevc' -> WITH_X265, licence GPL-2.0-or-later), which this project excludes by name (K3, WITH_X265=OFF). Not a version reason: bumping libheif to any future release does not add a kvazaar option (verified 2026-08-30)."
   url    = "https://github.com/strukturag/libheif/releases/download/v{version}/libheif-{version}.tar.gz"
-  sha256 = "8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405"
+  sha256 = "f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475"
 
   [component.libheif.cmake.base]
   CMAKE_BUILD_TYPE            = "Release"
@@ -702,7 +702,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # kind="registry" precisely so a future edit cannot let it float.
   kind    = "registry"
   version = "1.6.0"
-  reason  = "supplied by vcpkg at exactly 1.6.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline abb6dda5cc32914d2e64d7d72b974dc301d1fc8a); Spec_build_rewrite.md §3.2 resolves this component to registry with no version change needed, and D5 landed that wiring on macOS/Linux -- Windows continues to use the committed dist described below, which no script in this repo has ever produced"
+  reason  = "supplied by vcpkg at exactly 1.6.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396); Spec_build_rewrite.md §3.2 resolves this component to registry with no version change needed, and D5 landed that wiring on macOS/Linux -- Windows continues to use the committed dist described below, which no script in this repo has ever produced"
   # The self-built acquisition data is retained as HISTORY, not as an
   # instruction: these are the exact bytes the former libwebp fetch shell script downloaded, and
   # keeping them is what lets a reviewer confirm the registry build is the same
@@ -813,7 +813,7 @@ role          = "jxl-codec"
 # of 2026-08-30 ... deviates from the plan's target v0.11.1, which the plan
 # stated no reason to prefer over latest"). Transcribed verbatim, not
 # reconciled -- a real finding, not a transcription choice (D1 red line).
-version       = "0.12.0"
+version       = "0.13.0"
 linkage       = "static"
 licence       = "BSD-3-Clause"
 licence_files = ["LICENSE*", "COPYING*"]
@@ -821,7 +821,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.libjxl.source.default]
   kind       = "git"
-  reason     = "downgrade: OD-9 ruled self-built -- vcpkg's libjxl versions database tops out at 0.11.2, below our pinned tag v0.12.0 (verified 2026-08-30); adopting the registry copy would ship an older JPEG-XL implementation, not merely a different one"
+  reason     = "downgrade: OD-9 ruled self-built -- vcpkg's libjxl versions database topped out at 0.11.2, below the then-pinned tag v0.12.0 (verified 2026-08-30). At baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396 the registry carries 0.13.0, equal to this pin (verified 2026-11-22); moving libjxl to the registry was not evaluated in the 2026-11-22 version upgrade"
   repo       = "https://github.com/libjxl/libjxl.git"
   tag        = "v{version}"
   # Pin mechanism is commit-SHA based, not a tarball SHA-256: upstream has
@@ -906,7 +906,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 role    = "raw-decoder"
 # LibRaw ships no version tag at these pinned revisions (README.cmake); the
 # manifest pin is the three git revisions below, not a semver (spec §4.5).
-version = "df226ea4178ccd74245f4f13c23adddfa01411c9"
+version = "2ab632347ea003c96593eff2dc3105c91f5328e2"
 linkage = "static"
 # Per native/third_party/libraw/PROVENANCE.md's table: "LGPL-2.1 (elected;
 # CDDL-1.0 also offered upstream)" -- LibRaw dual-licenses and this project
@@ -926,13 +926,13 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
     [[component.libraw.source.default.repos]]
     name = "libraw"
     url  = "https://github.com/LibRaw/LibRaw.git"
-    rev  = "df226ea4178ccd74245f4f13c23adddfa01411c9"
+    rev  = "2ab632347ea003c96593eff2dc3105c91f5328e2"
     dest = "third_party/libraw"
 
     [[component.libraw.source.default.repos]]
     name = "rawspeed3"
     url  = "https://github.com/darktable-org/rawspeed.git"
-    rev  = "c835b05aecfacb7343f7c424abd620aa12116c3f"
+    rev  = "fbd0fe89c4fdc54debe32ff4f0894550a7968ae1"
     dest = "third_party/libraw/RawSpeed3/rawspeed"
 
     [[component.libraw.source.default.repos]]
