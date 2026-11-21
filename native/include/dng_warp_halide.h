@@ -158,20 +158,20 @@ struct halide_buffer_t;
 // output equals the DNG SDK's WarpRectilinear Apply on the demosaiced image
 // (SDK bounds origin 0). The output
 // is an interleaved RGB16 buffer that exists only on the device
-// (host == nullptr), owned by the handle. `src_bayer` must stay valid until
-// the handle is released. `red_x` / `red_y` are the CFA phase (see
-// dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
-// `arena` (the calling lane's, may be nullptr) holds the upload of the mosaic
-// and, when `stage3_stays_on_device` (Stage4 reads the output on the device,
-// no host step), the output itself; without it Halide allocates both.
+// (host == nullptr), owned by the handle. `mosaic` is the 2-D uint16 Stage2
+// mosaic, current on the device (ceyx::DeviceSourceUpload); its extents give
+// the width and height, and it must stay valid until the kernel has run (the
+// caller keeps it for the handle's life). `red_x` / `red_y` are the CFA phase
+// (see dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
+// `arena` (the calling lane's, may be nullptr) holds the output when
+// `stage3_stays_on_device` (Stage4 reads the output on the device, no host
+// step); otherwise Halide allocates it.
 // Returns nullptr when the dispatch fails.
 struct DngStage3DeviceHandle;
 namespace ceyx {
 class RawPersistentDeviceArena;
 }
-DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
-                                                  int width,
-                                                  int height,
+DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   const WarpRectilinearParams* warp,
                                                   int red_x,
                                                   int red_y,
@@ -201,18 +201,12 @@ struct GpuRect;
 struct GpuSegmentRequest;
 }
 
-// Uploads the mosaic and builds the warp inputs; dispatches nothing, and the
+// Builds the warp inputs for the 2-D uint16 device `mosaic` (the frame the
+// colour kernel then reads; the caller keeps it); dispatches nothing, and the
 // handle has no Stage-3 buffer (dng_stage3_device_buffer is an empty view
-// on it). `src_bayer` must stay
-// valid until the handle is released. Returns nullptr on failure.
-DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const uint16_t* src_bayer,
-                                                             int width,
-                                                             int height,
-                                                             const WarpRectilinearParams& warp,
-                                                             ceyx::RawPersistentDeviceArena* arena);
-
-// The uploaded width x height mosaic of the handle (2-D, device side current).
-halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle);
+// on it). Returns nullptr on failure.
+DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const halide_buffer_t* mosaic,
+                                                             const WarpRectilinearParams& warp);
 
 // The warp inputs of a dng_stage3_device_prepare_warp_render handle.
 ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle);
