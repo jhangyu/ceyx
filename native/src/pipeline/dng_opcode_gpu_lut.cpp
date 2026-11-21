@@ -116,6 +116,7 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
   // In place: the one segmented binding is both kernel input and output.
   ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("dng_opcode_lut16", image.buf);
   halide_buffer_t *lut = table->raw_buffer();
+  request.fixed.push_back(lut);  // whole-table binding the planner must count
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
         const auto kernel = mosaic ? dng_opcode_lut16_p1 : dng_opcode_lut16;
