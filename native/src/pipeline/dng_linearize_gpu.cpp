@@ -191,14 +191,6 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
   const dng_rect active = info.fActiveArea;
-  if (active.IsEmpty() || (active & source.bounds) != active) {
-    std::fprintf(stderr, "[Linearize] expected the active area inside the image after OpcodeList1: ");
-    printRect("active area", active);
-    std::fprintf(stderr, ", ");
-    printRect("image bounds", source.bounds);
-    std::fprintf(stderr, "\n");
-    return false;
-  }
   const uint32_t src_type = source.source_pixel_type;
   DngStorageType expected_storage;
   if (!seedStorage(src_type, expected_storage) || source.storage_type != expected_storage) {
@@ -220,6 +212,9 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
   const bool float_output = src_type == ttLong || src_type == ttFloat;
   const uint32_t dst_type = float_output ? ttFloat : ttShort;
 
+  // The SDK builds every plane's tables before it reads a pixel (dng_linearize_image
+  // constructor), so its table errors (bad white level, int32 overflow of an 8-bit
+  // source's scale table) come before the active-area check below, as in the SDK.
   dng_linearize_tables tables[kInterleavedPlanes];
   uint32_t rows_1d[kInterleavedPlanes] = {}, rows_2d[kInterleavedPlanes] = {},
            cols_2d[kInterleavedPlanes] = {};
@@ -228,6 +223,14 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
     rows_1d[plane] = tables[plane].fBlack_1D_rows;
     rows_2d[plane] = tables[plane].fBlack_2D_rows;
     cols_2d[plane] = tables[plane].fBlack_2D_cols;
+  }
+  if (active.IsEmpty() || (active & source.bounds) != active) {
+    std::fprintf(stderr, "[Linearize] expected the active area inside the image after OpcodeList1: ");
+    printRect("active area", active);
+    std::fprintf(stderr, ", ");
+    printRect("image bounds", source.bounds);
+    std::fprintf(stderr, "\n");
+    return false;
   }
   uint32_t black_rows = 0, pattern_rows = 0, pattern_cols = 0;
   if (!commonRows(rows_1d, planes, black_rows) || !commonRows(rows_2d, planes, pattern_rows) ||
