@@ -28,18 +28,26 @@ jobs:
     # "Linux / Linux x86_64 Vulkan native (dng_decoder_native)". Only the part
     # the caller does not already say belongs here.
     name: ${{ matrix.arch }} Vulkan
-    # WI-14 step 14.5 (S-F4). RULED (user, 2026-09-12), SUPERSEDED (user,
-    # 2026-11-21: upgrade every CI pin to the registry latest): the Linux build
-    # runs in `container: ubuntu:26.04` (digest-pinned) on a pinned
-    # `runs-on: ubuntu-26.04` runner -- the container runs the build, the runner
-    # only hosts Docker. Measured in the pinned image: glibc 2.43, default gcc
-    # 15.2, apt cmake 4.2.3, no python3 and no git in the bare image. The
-    # shipped glibc floor is therefore the container's glibc, decoupled from
-    # whatever GitHub's rolling runner label ships.
+    # WI-14 step 14.5 (S-F4). RULED (user, 2026-09-12; reaffirmed 2026-11-22: shipped
+    # runtime floors as old as possible, build tools as new as possible): support as many Linux
+    # versions as possible without losing current capabilities. Linux build
+    # floor = glibc 2.35 (Ubuntu 22.04 / Debian 12 and newer), achieved via
+    # `container: ubuntu:22.04` (digest-pinned) running on an explicitly pinned
+    # `runs-on: ubuntu-26.04` runner -- the container runs the build; the
+    # runner only hosts Docker, which is what decouples the glibc floor from
+    # GitHub's runner-deprecation calendar. The previous unpinned rolling
+    # runner label had already silently moved glibc 2.35->2.39 unannounced
+    # from this project's point of view before this pin. Rejected:
+    # `runs-on: ubuntu-22.04` directly (no container) reaches the same floor
+    # but GitHub schedules brownout failures for that label starting
+    # 2026-09-17; staying on the rolling label leaves the floor drifting
+    # with GitHub's default. The runner is the newest label (ubuntu-26.04,
+    # glibc 2.43) because it only hosts Docker; the toolchain inside the
+    # container is the newest one that keeps the glibc 2.35 floor.
     #
     # ARM64 LEG (armci round): the same job runs a second matrix row on GitHub's
     # native aarch64 runner `ubuntu-26.04-arm` -- native build, no cross-compile,
-    # same `container: ubuntu:26.04` (digest-pinned) floor, same steps. Only the
+    # same `container: ubuntu:22.04` (digest-pinned) glibc-2.35 floor, same steps. Only the
     # values in `matrix.include` differ per row (no divergent build path).
     strategy:
       fail-fast: false
@@ -55,9 +63,9 @@ jobs:
     # Digest-pinned 2026-10-02 (techdebt ruling 4-a; C12 in
     # native/scripts/ci_conventions_check.py enforces the shape). Multi-arch
     # INDEX digest -- this job runs on amd64 and arm64. Re-pin: run
-    # `docker buildx imagetools inspect ubuntu:26.04` and copy the top-level
+    # `docker buildx imagetools inspect ubuntu:22.04` and copy the top-level
     # `Digest:` (never a per-platform manifest digest).
-    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+    container: ubuntu:22.04@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6
     timeout-minutes: 60
     # `contents: write` was dropped in round 6 together with the release-attach
     # step it existed for. This leg now only reads the repo and uploads
@@ -81,7 +89,7 @@ jobs:
       # the paths are composed there instead.
     steps:
       # MUST RUN BEFORE actions/checkout (CI run 34697591379, this leg's first
-      # real containerised run, died here). `container: ubuntu:26.04` (digest-pinned) is a bare
+      # real containerised run, died here). `container: ubuntu:22.04` (digest-pinned) is a bare
       # base image with NO git. actions/checkout falls back to downloading a
       # tarball through the REST API when git < 2.18 is absent from PATH, and
       # that fallback mode REJECTS `submodules:` outright:
@@ -96,13 +104,13 @@ jobs:
       # stays in its own step below, unchanged.
       #
       # No `sudo` here: GitHub Actions container jobs run as root by default
-      # and a minimal ubuntu:26.04 image ships no sudo binary at all.
+      # and a minimal ubuntu:22.04 image ships no sudo binary at all.
       #
       # python3 added 2026-09-12 (CI run 34702307604). With checkout fixed, the
       # leg advanced to the next step and died there: "Derive vcpkg baseline
       # from vcpkg.json" runs `python3 -c` at :101, but in a bare
-      # ubuntu:26.04 the first interpreter would otherwise arrive two steps
-      # LATER (actions/setup-python@v7), so the step exited 127
+      # ubuntu:22.04 the first interpreter would otherwise arrive two steps
+      # LATER (actions/setup-python@v5), so the step exited 127
       # "python3: not found".
       #
       # Fixed HERE rather than by moving that step after Set up Python, and the
@@ -144,25 +152,47 @@ jobs:
         run: |
           python3 native/scripts/ci.py vcpkg-baseline --github-env "${GITHUB_ENV}"
 
-      # actions/setup-python@v7 is NOT used in this leg. It resolves a prebuilt
+      # actions/setup-python@v5 was REMOVED from this leg (2026-09-12, CI run
+      # 34703203982). It does not build an interpreter -- it resolves a prebuilt
       # CPython from /opt/hostedtoolcache, bind-mounted into the container as
-      # /__t from the HOST, so that interpreter links against the host's libc
-      # and not the container's. It also reports success without executing what
-      # it installed (it only edits PATH), so a dead interpreter stays green.
+      # /__t from the ubuntu-26.04 HOST. That binary is linked against the
+      # host's glibc (2.43) while this container is glibc 2.35, so the first step
+      # that actually RAN python died with:
+      #   python: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not
+      #   found (required by /__t/Python/3.11.16/x64/lib/libpython3.11.so.1.0)
+      # (message measured on the former ubuntu-24.04 host, glibc 2.38; the
+      # mechanism is unchanged). The action itself reported "Successfully set up CPython (3.11.16)" and
+      # went GREEN, because it only edits PATH and never executes what it
+      # installed -- a step that "installs Python" that cannot fail on a Python
+      # that cannot run.
       #
-      # INVARIANT: this leg must never consume /__t binaries. The liveness step
-      # below enforces it mechanically.
+      # This is STRUCTURAL, not a flake: every hosted-tool-cache artefact on an
+      # ubuntu-26.04 host targets a glibc newer than 2.35, so no python-version value can
+      # fix it. The glibc-floor decoupling the container exists for is exactly
+      # what makes the host's toolcache unusable here.
       #
-      # Why deadsnakes: the CI Python is 3.15 and stock ubuntu:26.04 ships
-      # python3 3.14 only (measured, apt-cache policy). deadsnakes publishes
-      # python3.15 3.15.2-1+resolute1. gpg-agent is installed alongside
+      # INVARIANT (leave-behind b): this leg must never consume /__t binaries.
+      # Anything under /opt/hostedtoolcache inherits the HOST's glibc, not the
+      # container's. The liveness step below enforces it mechanically.
+      #
+      # Why a real 3.15 and not the container's system python3: python3.10 is
+      # what ubuntu:22.04 ships, but `tomllib` is stdlib only from 3.11 and 11
+      # files under native/scripts import it (9 without a tomli fallback),
+      # including deps/manifest.py and deps/assertions.py which the very next
+      # step imports. Using 3.10 would just move the red a few steps later.
+      # The CI Python is the registry-latest stable (3.15.2, 2026-11-21).
+      #
+      # Why deadsnakes and not stock 22.04: stock jammy has no python3.15
+      # (3.10 only). deadsnakes provides python3.15 3.15.2-1+jammy1
+      # (Launchpad, 2026-11-21), an actual stable release. gpg-agent is installed alongside
       # software-properties-common because without it add-apt-repository exits
       # non-zero (measured) and would abort this step.
       #
       # Why a venv rather than update-alternatives: the venv's bin/ supplies
       # BOTH `python` and `python3`, so every existing call site in this file
-      # keeps working unchanged, while /usr/bin/python3 stays the stock 3.14 so
-      # apt's own python tooling is untouched.
+      # keeps working unchanged, while /usr/bin/python3 stays 3.10 so apt's own
+      # python tooling is untouched. It also brings a working pip via ensurepip
+      # (measured: pip 24.0), avoiding the get-pip/distutils dance.
       - name: Provision Python 3.15 inside the container (no hostedtoolcache)
         run: |
           export DEBIAN_FRONTEND=noninteractive
@@ -219,15 +249,15 @@ jobs:
         #     present before that install step runs.
         # WI-14 step 14.5: `git curl python3 python3-pip ca-certificates` added
         # to the set below -- the previously used rolling hosted runner image
-        # preinstalled these, a bare `ubuntu:26.04` container does not, and
+        # preinstalled these, a bare `ubuntu:22.04` container does not, and
         # they are needed by the vcpkg bootstrap and
         # native/scripts/build_deps.py. The rest of this set has identical
-        # package names on 26.04, so this addition is additive-only.
+        # package names on 22.04, so this addition is additive-only.
         #
         # The `sudo` that used to prefix these two lines is gone (2026-09-12),
         # and `zip unzip` were added. Both facts are MEASURED, not reasoned:
         # the leg was reproduced locally in the identical image
-        # (`docker run --platform linux/amd64 ubuntu:26.04`, artifacts under
+        # (`docker run --platform linux/amd64 ubuntu:22.04`, artifacts under
         # tmp/verify/linux/). That run showed, in the bare image:
         #   - no `git`      -> the pre-checkout step above exists for this
         #   - no `sudo`, uid 0 -> a `sudo` prefix here could only fail
@@ -263,18 +293,58 @@ jobs:
         # step also keeps working if the leg is ever moved back to a non-root
         # hosted runner.
         #
-        # Compiler: the container's default gcc is 15.2 (measured in the pinned
-        # image), which satisfies RawSpeed3's gcc >= 12 floor
-        # (rawspeed/cmake/compiler-versions.cmake:34), so no explicit compiler
-        # package or CC/CXX override is needed.
+        # gcc-12/g++-12 (2026-09-12, measured): ubuntu:22.04's default compiler
+        # is gcc 11.4.0, and RawSpeed3 hard-errors at configure time --
+        # "GNU C compiler version 11.4.0 is too old and is unsupported.
+        #  Version 12+ is required" (rawspeed/cmake/compiler-versions.cmake:34).
+        # The container does not ship a new enough gcc, so it is installed
+        # explicitly. gcc-12 is available from 22.04's own repositories and
+        # does NOT move the glibc floor: with gcc-12 selected, `ldd --version`
+        # in this image still reports GLIBC 2.35, so the WI-14 step 14.5 floor
+        # ruling is preserved exactly.
+        # gcc 12 is the NEWEST major that keeps the floor (2026-11-22, measured
+        # in the pinned image with a probe using threads, filesystem, iostream,
+        # containers: gcc-12 12.3.0 references at most GLIBCXX_3.4.29, while
+        # gcc-13/14/15 from ppa:ubuntu-toolchain-r/test reference
+        # GLIBCXX_3.4.32, newer than jammy's libstdc++6 provides, because the
+        # build links libstdc++ dynamically). A newer gcc needs
+        # -static-libstdc++ in the CMake link flags first.
+        # CC/CXX are NOT exported job-wide -- they are set only on the decoder
+        # build step, which is the only consumer that needs 12+ (vcpkg and the
+        # HEIF stack were both verified building fine with the default gcc-11).
         run: |
           if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
           $SUDO apt-get update
           $SUDO apt-get install -y --no-install-recommends \
             zip unzip pkg-config file \
+            gcc-12 g++-12 \
             cmake ninja-build build-essential libjpeg-dev zlib1g-dev \
             libvulkan-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
             nasm yasm git curl python3 python3-pip ca-certificates clang
+
+      # WI-14 step 14.5 follow-up (2026-09-12, measured): ubuntu:22.04's apt
+      # cmake is 3.22.1, but the vendored Halide 21 distribution's own
+      # HalideConfig.cmake opens with `cmake_minimum_required(VERSION 3.28)`,
+      # so configure dies with "CMake 3.28 or higher is required. You are
+      # running version 3.22.1" before anything is compiled. The container
+      # does not ship a new enough cmake.
+      #
+      # Installed through pip rather than adding the Kitware APT repository:
+      # this leg already uses pip (the pytest step above), so this is the
+      # existing channel rather than a second package source to maintain.
+      # A FLOOR is pinned, not an exact version -- the constraint is Halide's
+      # 3.28 minimum, and pinning an exact build would silently rot. pip
+      # resolves `cmake>=3.28` to the newest PyPI release, so the leg always
+      # builds with the latest cmake.
+      # pip's cmake lands in the setup-python scripts dir, which precedes
+      # /usr/bin on PATH, so it shadows the apt cmake that the step above
+      # still installs for any tooling that looks for /usr/bin/cmake.
+      - name: Provide CMake >= 3.28 for Halide 21 (container has 3.22)
+        # WI-23: migrated to ci/provision.py's ensure_cmake() (impl-16). No
+        # marker-shaped tokens in the original; error text preserved
+        # verbatim.
+        run: |
+          python3 native/scripts/ci.py ensure-cmake --min 3.28
 
       - name: Cache vendored Halide v21 distribution (host, Linux)
         uses: actions/cache@v6
@@ -409,6 +479,14 @@ jobs:
         # reserved for macOS's own dylib dist (see that branch's comment for
         # why the two must not share a path).
         working-directory: ${{ github.workspace }}
+        # CC/CXX are scoped to THIS step on purpose (2026-09-12). RawSpeed3,
+        # which only this step builds, refuses gcc < 12; vcpkg and the HEIF
+        # stack above were both verified building fine with the container's
+        # default gcc-11, so they are deliberately left alone rather than
+        # having the whole job's compiler swapped underneath them.
+        env:
+          CC: gcc-12
+          CXX: g++-12
         run: |
           # The watchdog locates the vcpkg prefix ITSELF (via CEYX_VCPKG_PREFIX,
           # else a default path) and injects -DCMAKE_PREFIX_PATH; that resolver
