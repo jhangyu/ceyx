@@ -93,7 +93,7 @@ inline Halide::Expr exact_division_residual(const Halide::Expr &numerator,
 // Exhaustive check with the reciprocal up to 3 ulp off: every numerator
 // significand against 44 denominators, 0 mismatches
 // (docs/logs/2026-11-21/stage4-exact/stage4-exact-opus.md).
-// REQUIRES the strict_float target (DNG_RENDER_STAGE4_AOT_TARGET,
+// REQUIRES the strict_float target (GPU_STRICT_FLOAT_AOT_TARGET,
 // native/cmake/halide_aot.cmake): without it Halide's simplifier deletes the
 // Dekker terms (c - (c - x) -> x) and the result is no longer exact.
 // The denominator's sign is moved to the numerator (exact), so the residual
