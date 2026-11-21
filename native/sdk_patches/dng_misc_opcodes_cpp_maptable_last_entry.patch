@@ -1,0 +1,13 @@
+diff --git a/third_party/dng_sdk/source/dng_misc_opcodes.cpp b/third_party/dng_sdk/source/dng_misc_opcodes.cpp
+index 3f94739e..306a59ee 100644
+--- a/third_party/dng_sdk/source/dng_misc_opcodes.cpp
++++ b/third_party/dng_sdk/source/dng_misc_opcodes.cpp
+@@ -355,7 +355,7 @@ void dng_opcode_MapTable::ReplicateLastEntry ()
+ 	
+ 	uint16 *table = fTable->Buffer_uint16 ();
+ 		
+-	uint16 lastEntry = table [fCount];
++	uint16 lastEntry = table [fCount - 1];
+ 	
+ 	for (uint32 index = fCount; index < 0x10000; index++)
+ 		{

@@ -355,7 +355,7 @@ void dng_opcode_MapTable::ReplicateLastEntry ()
 	
 	uint16 *table = fTable->Buffer_uint16 ();
 		
-	uint16 lastEntry = table [fCount];
+	uint16 lastEntry = table [fCount - 1];
 	
 	for (uint32 index = fCount; index < 0x10000; index++)
 		{
