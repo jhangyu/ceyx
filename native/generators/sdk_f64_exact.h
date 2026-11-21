@@ -6,10 +6,11 @@
 // words (F64::hi = sign, exponent and top 20 fraction bits; F64::lo = low 32
 // fraction bits).
 //
-// Why integers: same reason as sdk_f32_exact.h (SDK built with
-// -ffp-contract=off, Vulkan drops strict_float). GPU backends have no
-// reliable binary64 at all, and Halide's Metal backend has no 64-bit
-// integers, so only 32-bit integer operations are used. Every variable shift
+// Why integers: the SDK is built with -ffp-contract=off, so each real64
+// operation is one IEEE binary64 operation. Metal has no double, Mali and
+// Adreno report shaderFloat64=false, and Halide's Metal backend rejects 64-bit
+// integers, so two uint32 words and only 32-bit integer operations are used.
+// Every variable shift
 // amount stays in [0, 31] (larger shifts are undefined on Metal and Vulkan).
 //
 // Semantics (round to nearest, ties to even; subnormals kept, never flushed;

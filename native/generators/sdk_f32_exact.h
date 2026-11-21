@@ -4,13 +4,14 @@
 // The DNG SDK's 32-bit float arithmetic, bit for bit, in 32-bit integer Halide
 // expressions on IEEE binary32 bit patterns (Expr of type uint32).
 //
-// Why integers: the SDK is built with -ffp-contract=off (cmake/pipeline.cmake),
-// so each of its float operations is one IEEE operation rounded to nearest
-// even. GPU float cannot promise that on every backend: Halide drops
-// strict_float on Vulkan (cmake/halide_aot.cmake), and Vulkan output then
-// differs from Metal by 1 level (INVARIANTS.md). Integer arithmetic has one
-// result on Metal, Vulkan and CPU. Only 32-bit integers are used: Halide's
-// Metal backend has no 64-bit integers.
+// The SDK is built with -ffp-contract=off (cmake/pipeline.cmake), so each of
+// its float operations is one IEEE operation rounded to nearest even.
+// Every helper below except f32_to_u16_sdk_store computes that operation with
+// 32-bit integer arithmetic on the bit pattern, which has one result on Metal,
+// Vulkan and CPU. f32_to_u16_sdk_store is not integer-emulated: it is native
+// f32 under Halide::strict_float (on Vulkan the runtime fork adds
+// NoContraction, ceyx_spirv_strict_float.h). Only 32-bit integers are used:
+// Halide's Metal backend has no 64-bit integers.
 //
 // Semantics (all round to nearest, ties to even; subnormals kept, never
 // flushed; infinities and NaN as IEEE; every NaN result is 0x7FC00000 -- the
