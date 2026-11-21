@@ -838,6 +838,10 @@ def context(args, **overrides) -> GroupContext:
 
 
 def main(argv=None) -> int:
+    # Child output holds any character; a console code page (Windows cp950) must not abort the lane printing it.
+    # The exact text goes to run_tests.log (UTF-8).
+    sys.stdout.reconfigure(errors="replace")
+    sys.stderr.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     add_arguments(ap)
     args = ap.parse_args(argv)
