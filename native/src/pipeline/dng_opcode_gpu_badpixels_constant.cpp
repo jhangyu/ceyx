@@ -14,26 +14,16 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "stage3_segment_request.h"
 
-namespace {
-
-// The kernel's 2-D view (x, y) of a single-plane chain buffer: same device
-// allocation, same dim 0 / dim 1.
-// ponytail: identity once the chain allocates single-plane images as 2-D
-// buffers (LIN seam section 3); delete at that rebase.
-halide_buffer_t planeView(const halide_buffer_t *buffer) {
-  halide_buffer_t view = *buffer;
-  view.dimensions = 2;
-  return view;
-}
-
-}  // namespace
-
 bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_opcode &opcode,
                                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
-  // The SDK's check (dng_opcode_FixBadPixelsConstant::Apply), same error; the
-  // chain stores 16-bit pixels.
-  if (source.planes != 1) {
+  // The SDK's check (dng_opcode_FixBadPixelsConstant::Apply: 1 plane and
+  // ttShort), same error. The SDK image is ttShort exactly when the chain
+  // stores 16-bit pixels of range 65535 (a widened 8-bit seed is ttByte, range
+  // 255; 32-bit and float storage are ttLong / ttFloat). An 8-bit file after
+  // linearization is ttShort, so the Stage 1 source type is not part of it.
+  if (source.planes != 1 || source.storage_type != DngStorageType::kUint16 ||
+      source.pixel_range != 65535) {
     ThrowBadFormat();
   }
   if (source.bounds.IsEmpty()) return true;
@@ -63,13 +53,11 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_
 
   halide_buffer_t *output = chain.allocate(width, height, 1);
   if (output == nullptr) return false;
-  halide_buffer_t source_view = planeView(source.buf);
-  halide_buffer_t output_view = planeView(output);
 
   ceyx::GpuSegmentRequest request =
-      ceyx::stage3_segment_request("dng_opcode_bad_pixels_constant", &output_view);
+      ceyx::stage3_segment_request("dng_opcode_bad_pixels_constant", output);
   // 5x5 neighbourhood, edge 2x2 phase repeat.
-  request.segmented.push_back(ceyx::stage3_cfa_input(&source_view, 2, 2));
+  request.segmented.push_back(ceyx::stage3_cfa_input(source.buf, 2, 2));
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
         return dng_opcode_bad_pixels_constant(crops[1], static_cast<uint16_t>(constant),
@@ -79,7 +67,6 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_
     std::fprintf(stderr, "[OpcodeGpu] FixBadPixelsConstant kernel failed rc=%d\n", rc);
     return false;
   }
-  output->flags = output_view.flags;  // the kernel marks the view device-dirty
   DngDeviceImage next = source;
   next.buf = output;
   chain.replace(next);
