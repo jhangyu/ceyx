@@ -28,6 +28,7 @@
 #include "dng_image.h"
 #include "dng_lens_correction.h"
 #include "dng_negative.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_sdk_limits.h"
 #include "dng_tag_values.h"
 
@@ -345,7 +346,7 @@ dng_warp_params_rectilinear::~dng_warp_params_rectilinear ()
 bool dng_warp_params_rectilinear::IsRadNOP (uint32 plane) const
 	{
 	
-	DNG_ASSERT (plane < fPlanes, "plane out of range.");
+	DNG_REQUIRE (plane < fPlanes, "plane out of range.");
 
 	const dng_vector &r = fRadParams [plane];
 
@@ -361,7 +362,7 @@ bool dng_warp_params_rectilinear::IsRadNOP (uint32 plane) const
 bool dng_warp_params_rectilinear::IsTanNOP (uint32 plane) const
 	{
 	
-	DNG_ASSERT (plane < fPlanes, "plane out of range.");
+	DNG_REQUIRE (plane < fPlanes, "plane out of range.");
 
 	const dng_vector &t = fTanParams [plane];
 
@@ -1203,13 +1204,13 @@ dng_rect dng_filter_warp::SrcArea (const dng_rect &dstArea)
 
 	const int32 pad = (int32) fWeights.Radius ();
 
-	xMin -= pad;
-	yMin -= pad;
-	xMax += pad;
-	yMax += pad;
+	xMin = SafeInt32Sub (xMin, pad);
+	yMin = SafeInt32Sub (yMin, pad);
+	xMax = SafeInt32Add (xMax, pad);
+	yMax = SafeInt32Add (yMax, pad);
 
-	xMax += 1;
-	yMax += 1;
+	xMax = SafeInt32Add (xMax, 1);
+	yMax = SafeInt32Add (yMax, 1);
 
 	const dng_rect srcArea (yMin,
 							xMin,
@@ -1284,6 +1285,9 @@ dng_point dng_filter_warp::SrcTileSize (const dng_point &dstTileSize)
 
 	srcTileSize.v += (int32) ceil (srcTanGap.v * fNormRadius);
 	srcTileSize.h += (int32) ceil (srcTanGap.h * fNormRadius);
+
+	DNG_REQUIRE (srcTileSize.v > 0, "Bad srcTileSize.v in dng_filter_warp::SrcTileSize");
+	DNG_REQUIRE (srcTileSize.h > 0, "Bad srcTileSize.h in dng_filter_warp::SrcTileSize");
 	
 	return srcTileSize;
 
@@ -1313,10 +1317,18 @@ void dng_filter_warp::ProcessArea (uint32 /* threadIndex */,
 	const int32 srcRowStep = (int32) srcBuffer.RowStep ();
 
 	const int32 hMin = srcArea.l;
-	const int32 hMax = srcArea.r - wCount - 1;
+	const int32 hMax = SafeInt32Sub (SafeInt32Sub (srcArea.r, wCount), 1);
 
 	const int32 vMin = srcArea.t;
-	const int32 vMax = srcArea.b - wCount - 1;
+	const int32 vMax = SafeInt32Sub (SafeInt32Sub (srcArea.b, wCount), 1);
+
+	if (hMax < hMin || 
+		vMax < vMin)
+		{
+		
+		ThrowBadFormat ("Empty source area in dng_filter_warp.");
+		
+		}
 
 	// Warp each plane.
 
@@ -2288,12 +2300,11 @@ void dng_opcode_FixVignetteRadial::Prepare (dng_negative &negative,
 		{
 
 		const uint32 pixelType = ttShort;
-		const uint32 pixelSize = TagTypeSize (pixelType);
-								   
-		const uint32 bufferSize = tileSize.v *
-								  RoundUpForPixelSize (tileSize.h, pixelSize) *
-								  pixelSize *
-								  imagePlanes;
+
+		const uint32 bufferSize = ComputeBufferSize (pixelType, 
+													 tileSize,
+													 imagePlanes, 
+													 padSIMDBytes);
 								   
 		for (uint32 threadIndex = 0; threadIndex < threadCount; threadIndex++)
 			{
@@ -2317,22 +2328,12 @@ void dng_opcode_FixVignetteRadial::ProcessArea (dng_negative & /* negative */,
 
 	// Setup mask pixel buffer.
 			
-	dng_pixel_buffer maskPixelBuffer;
-			
-	maskPixelBuffer.fArea = dstArea;
-			
-	maskPixelBuffer.fPlane	= 0;
-	maskPixelBuffer.fPlanes = fImagePlanes;
-			
-	maskPixelBuffer.fPixelType = ttShort;
-	maskPixelBuffer.fPixelSize = TagTypeSize (maskPixelBuffer.fPixelType);
-			
-	maskPixelBuffer.fPlaneStep = RoundUpForPixelSize (dstArea.W (),
-													  maskPixelBuffer.fPixelSize);
-			
-	maskPixelBuffer.fRowStep = maskPixelBuffer.fPlaneStep * maskPixelBuffer.fPlanes;
-					
-	maskPixelBuffer.fData = fMaskBuffers [threadIndex]->Buffer ();
+	dng_pixel_buffer maskPixelBuffer (dstArea, 
+									  0, 
+									  fImagePlanes, 
+									  ttShort,
+									  pcRowInterleavedAlignSIMD,
+									  fMaskBuffers [threadIndex]->Buffer ());
 
 	// Compute mask.
 

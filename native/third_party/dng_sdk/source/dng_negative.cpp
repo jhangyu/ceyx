@@ -36,6 +36,7 @@
 #include "dng_mosaic_info.h"
 #include "dng_preview.h"
 #include "dng_resample.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_simple_image.h"
 #include "dng_tag_codes.h"
 #include "dng_tag_values.h"
@@ -3507,7 +3508,7 @@ const dng_image & dng_negative::RawImage () const
 		return *fUnflattenedStage3Image.Get ();
 		}
 		
-	DNG_ASSERT (fStage3Image.Get (),
+	DNG_REQUIRE (fStage3Image.Get (),
 				"dng_negative::RawImage with no raw image");
 		    
 	return *fStage3Image.Get ();

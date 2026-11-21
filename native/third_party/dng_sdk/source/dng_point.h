@@ -18,6 +18,7 @@
 
 /*****************************************************************************/
 
+#include "dng_safe_arithmetic.h"
 #include "dng_types.h"
 #include "dng_utils.h"
 
@@ -115,8 +116,8 @@ inline dng_point operator+ (const dng_point &a,
 				  
 	{
 	
-	return dng_point (a.v + b.v,
-					  a.h + b.h);
+	return dng_point (SafeInt32Add (a.v, b.v),
+					  SafeInt32Add (a.h, b.h));
 					  
 	}
 
@@ -141,8 +142,8 @@ inline dng_point operator- (const dng_point &a,
 				  
 	{
 	
-	return dng_point (a.v - b.v,
-					  a.h - b.h);
+	return dng_point (SafeInt32Sub (a.v, b.v),
+					  SafeInt32Sub (a.h, b.h));
 					  
 	}
 

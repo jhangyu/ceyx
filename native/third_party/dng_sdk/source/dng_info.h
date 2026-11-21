@@ -68,6 +68,8 @@ class dng_info
 	protected:
 	
 		uint32 fMakerNoteNextIFD;
+
+		uint32 fParseDepth = 0;
 		
 	public:
 	
@@ -153,6 +155,30 @@ class dng_info
 		dng_info (const dng_info &info);
 		
 		dng_info & operator= (const dng_info &info);
+
+		// Counts MakerNote IFD nesting for the scope of one parse call.
+
+		class RecursionProtector
+			{
+
+			private:
+
+				uint32 &fDepth;
+
+			public:
+
+				RecursionProtector (uint32 &depth)
+					:	fDepth (depth)
+					{
+					fDepth++;
+					}
+
+				~RecursionProtector ()
+					{
+					fDepth--;
+					}
+
+			};
 		
 	};
 	

@@ -63,6 +63,15 @@ const uint32 kMaxMaskedAreas = 4;
 
 const uint32 kMaxImageSide = 65000;
 
+/// The maximum number of tone curve points supported.
+
+const uint32 kMaxToneCurvePoints = 8192;
+
+/// The maximum nesting depth of MakerNote IFDs parsed (guards against an
+/// IFD that points to itself).
+
+const uint32 kMaxParseDepth = 10;
+
 /// Maximum number of MP threads for dng_area_task operations.
 
 #if qDNG64Bit

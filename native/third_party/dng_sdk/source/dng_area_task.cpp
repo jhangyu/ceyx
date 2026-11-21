@@ -131,6 +131,11 @@ dng_point dng_area_task::FindTileSize (const dng_rect &area) const
 	tileSize.v = Min_int32 (repeatV, maxTileSize.v);
 	tileSize.h = Min_int32 (repeatH, maxTileSize.h);
 	
+	// Make Xcode happy (div by zero).
+
+	tileSize.v = Max_int32 (tileSize.v, 1);
+	tileSize.h = Max_int32 (tileSize.h, 1);
+
 	// What this is doing is, if the smallest repeating image tile is larger than the 
 	// maximum tile size, adjusting the tile size down so that the tiles are as small
 	// as possible while still having the same number of tiles covering the
@@ -143,6 +148,11 @@ dng_point dng_area_task::FindTileSize (const dng_rect &area) const
 
 	uint32 countV = (repeatV + tileSize.v - 1) / tileSize.v;
 	uint32 countH = (repeatH + tileSize.h - 1) / tileSize.h;
+
+	// Make Xcode happy (div by zero).
+
+	countV = Max_uint32 (countV, 1);
+	countH = Max_uint32 (countH, 1);
 	
 	tileSize.v = (repeatV + countV - 1) / countV;
 	tileSize.h = (repeatH + countH - 1) / countH;

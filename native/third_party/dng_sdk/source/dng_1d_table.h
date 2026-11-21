@@ -25,6 +25,7 @@
 #include "dng_assertions.h"
 #include "dng_auto_ptr.h"
 #include "dng_classes.h"
+#include "dng_exceptions.h"
 #include "dng_types.h"
 
 /*****************************************************************************/
@@ -77,8 +78,10 @@ class dng_1d_table
 			
 			int32 index = (int32) y;
 			
-			DNG_ASSERT (index >= 0 && index <= kTableSize,
-						"dng_1d_table::Interpolate parameter out of range");
+			if (index < 0 || index > (int32) kTableSize)
+				{
+				ThrowBadFormat ("Index out of range.");
+				}
 					
 			real32 z = (real32) index;
 						

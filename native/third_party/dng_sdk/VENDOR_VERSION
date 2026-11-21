@@ -1,3 +1,5 @@
 adobe_dng_sdk: vendored fork
-upstream: Adobe DNG SDK 1.7.1
+upstream: Adobe DNG SDK 1.4 (2012 edition; source headers $DateTime 2012/06/14, dngVersion_Current = 1.4.0.0)
+local_changes: Ceyx fork changes (native/sdk_patches/, git history of native/third_party/dng_sdk)
+security_backport: security and robustness fixes backported from Adobe DNG SDK 1.4 (2015 revision, dng_sdk_1_4.zip sha256 4c850e576ba6acdcb63085c806476bc092adfcc126bb6bbc172ad6e4499331fa) and Adobe DNG SDK 1.7.1 (dng_sdk_1_7_1.zip sha256 5366d9abd0e623858573bfaf0291b5e352d704f51b322753a22f82af3ae6e0c2), limited to code paths Ceyx executes
 fork_rationale: see docs/architecture/ADR_002_CustomDngSdkFork.md

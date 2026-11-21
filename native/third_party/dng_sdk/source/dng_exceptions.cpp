@@ -173,6 +173,12 @@ void Throw_dng_error (dng_error_code err,
 					break;
 					}
 					
+				case dng_error_overflow:
+					{
+					message = "Arithmetic overflow/underflow";
+					break;
+					}
+					
 				default:
 					{
 					message = "Unknown error";

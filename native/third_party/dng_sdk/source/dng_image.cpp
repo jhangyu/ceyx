@@ -19,6 +19,7 @@
 #include "dng_exceptions.h"
 #include "dng_orientation.h"
 #include "dng_pixel_buffer.h"
+#include "dng_sdk_limits.h"
 #include "dng_tag_types.h"
 #include "dng_tile_iterator.h"
 #include "dng_utils.h"
@@ -108,6 +109,17 @@ dng_image::dng_image (const dng_rect &bounds,
 		
 		ThrowBadFormat ();
 		
+		}
+
+	// Allow up to 2 * kMaxImageSide to deal with intermediate image objects
+	// (e.g., rotated and padded). Security fix from DNG SDK 1.7.1.
+
+	static const uint32 kLimit = 2 * kMaxImageSide;
+
+	if (bounds.W () > kLimit ||
+		bounds.H () > kLimit)
+		{
+		ThrowBadFormat ("dng_image bounds too large");
 		}
 		
 	}

@@ -18,12 +18,13 @@
 #include "dng_camera_profile.h"
 #include "dng_exceptions.h"
 #include "dng_globals.h"
+#include "dng_memory.h"
 #include "dng_parse_utils.h"
 #include "dng_tag_codes.h"
 #include "dng_tag_types.h"
 #include "dng_tag_values.h"
 #include "dng_utils.h"
-							 		 
+									 
 /*****************************************************************************/
 
 dng_camera_profile_info::dng_camera_profile_info ()
@@ -581,25 +582,36 @@ bool dng_camera_profile_info::ParseTag (dng_stream &stream,
 
 			if (!CheckTagType (parentCode, tagCode, tagType, ttFloat))
 				return false;
+
+			if (fProfileSats == 0)
+				return false;
+
+			dng_safe_uint32 hueCount (fProfileHues);
+			dng_safe_uint32 valCount (fProfileVals);
 				
-			bool skipSat0 = (tagCount == fProfileHues *
-										(fProfileSats - 1) * 
-										 fProfileVals * 3);
+			bool skipSat0 = (tagCount == (hueCount * 
+										  (fProfileSats - 1) *
+										  (valCount * 3u)).Get ());
 			
 			if (!skipSat0)
 				{
+
+				dng_safe_uint32 expected = hueCount * valCount * fProfileSats * 3u;
 			
-				if (!CheckTagCount (parentCode, tagCode, tagCount, fProfileHues *
-																   fProfileSats * 
-																   fProfileVals * 3))
+				if (!CheckTagCount (parentCode, 
+									tagCode, 
+									tagCount, 
+									expected.Get ()))
+					{
 					return false;
+					}
 					
 				}
 				
 			fBigEndian = stream.BigEndian ();
 				
 			fHueSatDeltas1Offset = tagOffset;
-			fHueSatDeltas1Count  = tagCount;
+			fHueSatDeltas1Count	 = tagCount;
 			
 			#if qDNGValidate
 
@@ -628,24 +640,35 @@ bool dng_camera_profile_info::ParseTag (dng_stream &stream,
 			if (!CheckTagType (parentCode, tagCode, tagType, ttFloat))
 				return false;
 			
-			bool skipSat0 = (tagCount == fProfileHues *
-										(fProfileSats - 1) * 
-										 fProfileVals * 3);
+			if (fProfileSats == 0)
+				return false;
+
+			dng_safe_uint32 hueCount (fProfileHues);
+			dng_safe_uint32 valCount (fProfileVals);
+				
+			bool skipSat0 = (tagCount == (hueCount * 
+										  (fProfileSats - 1) *
+										  (valCount * 3u)).Get ());
 			
 			if (!skipSat0)
 				{
 			
-				if (!CheckTagCount (parentCode, tagCode, tagCount, fProfileHues *
-																   fProfileSats * 
-																   fProfileVals * 3))
+				dng_safe_uint32 expected = hueCount * valCount * fProfileSats * 3u;
+			
+				if (!CheckTagCount (parentCode, 
+									tagCode, 
+									tagCount, 
+									expected.Get ()))
+					{
 					return false;
+					}
 					
 				}
 			
 			fBigEndian = stream.BigEndian ();
 				
 			fHueSatDeltas2Offset = tagOffset;
-			fHueSatDeltas2Count  = tagCount;
+			fHueSatDeltas2Count	 = tagCount;
 			
 			#if qDNGValidate
 
@@ -749,24 +772,35 @@ bool dng_camera_profile_info::ParseTag (dng_stream &stream,
 			if (!CheckTagType (parentCode, tagCode, tagType, ttFloat))
 				return false;
 			
-			bool skipSat0 = (tagCount == fLookTableHues *
-										(fLookTableSats - 1) * 
-										 fLookTableVals * 3);
+			if (fLookTableSats == 0)
+				return false;
+
+			dng_safe_uint32 hueCount (fLookTableHues);
+			dng_safe_uint32 valCount (fLookTableVals);
+				
+			bool skipSat0 = (tagCount == (hueCount *
+										  (fLookTableSats - 1) * 
+										  valCount * 3u).Get ());
 			
 			if (!skipSat0)
 				{
 			
-				if (!CheckTagCount (parentCode, tagCode, tagCount, fLookTableHues *
-																   fLookTableSats * 
-																   fLookTableVals * 3))
+				dng_safe_uint32 expected = hueCount * valCount * fLookTableSats * 3u;
+			
+				if (!CheckTagCount (parentCode, 
+									tagCode, 
+									tagCount, 
+									expected.Get ()))
+					{
 					return false;
+					}
 					
 				}
 			
 			fBigEndian = stream.BigEndian ();
 				
 			fLookTableOffset = tagOffset;
-			fLookTableCount  = tagCount;
+			fLookTableCount	 = tagCount;
 			
 			#if qDNGValidate
 
@@ -1058,7 +1092,7 @@ bool dng_camera_profile_info::ParseExtended (dng_stream &stream)
 
 		uint32 offset = stream.Get_uint32 ();
 
-		stream.Skip (offset - 8);
+		stream.Skip (SafeUint32Sub (offset, 8u));
 
 		// Start on IFD entries.
 
@@ -1080,7 +1114,7 @@ bool dng_camera_profile_info::ParseExtended (dng_stream &stream)
 			
 			uint64 tagOffset = stream.Position ();
 
-			if (TagTypeSize (tagType) * tagCount > 4)
+			if (SafeUint32Mult (TagTypeSize (tagType), tagCount) > 4)
 				{
 
 				tagOffset = startPosition + stream.Get_uint32 ();
@@ -1342,7 +1376,7 @@ bool dng_shared::Parse_ifd0 (dng_stream &stream,
 			
 			CheckTagType (parentCode, tagCode, tagType, ttLong, ttAscii, ttUndefined);
 			
-			fIPTC_NAA_Count  = tagCount * TagTypeSize (tagType);
+			fIPTC_NAA_Count = (dng_safe_uint32 (tagCount) * TagTypeSize (tagType)).Get ();
 			fIPTC_NAA_Offset = fIPTC_NAA_Count ? tagOffset : 0;
 			
 			#if qDNGValidate

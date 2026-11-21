@@ -122,11 +122,13 @@ void dng_hue_sat_map::SetDivisions (uint32 hueDivisions,
 	fHueStep = satDivisions;
 	fValStep = hueDivisions * fHueStep;
 
-	uint32 size = DeltasCount () * (uint32) sizeof (HSBModify);
+	dng_safe_uint32 size (DeltasCount ());
+
+	size *= (uint32) sizeof (HSBModify);
 	
-	fDeltas.Allocate (size);
+	fDeltas.Allocate (size.Get ());
 	
-	DoZeroBytes (fDeltas.Buffer (), size);
+	DoZeroBytes (fDeltas.Buffer (), size.Get ());
 
 	}
 

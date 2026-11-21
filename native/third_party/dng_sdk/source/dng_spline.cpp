@@ -70,7 +70,7 @@ void dng_spline_solver::Solve ()
 	
 	int32 count = (int32) X.size ();
 	
-	DNG_ASSERT (count >= 2, "Too few points");
+	DNG_REQUIRE (count >= 2, "Too few points");
 	
 	int32 start = 0;
 	int32 end   = count;

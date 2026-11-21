@@ -21,6 +21,8 @@
 #include "dng_host.h"
 #include "dng_tag_codes.h"
 #include "dng_parse_utils.h"
+#include "dng_safe_arithmetic.h"
+#include "dng_sdk_limits.h"
 #include "dng_tag_types.h"
 #include "dng_tag_values.h"
 #include "dng_utils.h"
@@ -383,7 +385,7 @@ bool dng_info::ValidateIFD (dng_stream &stream,
 			return false;
 			}
 			
-		uint32 tag_data_size = tagCount * tag_type_size;
+		uint64 tag_data_size = tagCount * (uint64) tag_type_size;
 						
 		if (tag_data_size > 4)
 			{
@@ -548,7 +550,7 @@ void dng_info::ParseIFD (dng_host &host,
 			
 		uint64 tagOffset = ifdOffset + 2 + tag_index * 12 + 8;
 		
-		if (tagCount * tag_type_size > 4)
+		if (tagCount * (uint64) tag_type_size > 4)
 			{
 			
 			tagOffset = stream.Get_uint32 ();
@@ -661,6 +663,15 @@ bool dng_info::ParseMakerNoteIFD (dng_host &host,
 								  uint64 maxOffset,
 						 		  uint32 parentCode)
 	{
+
+	// Avoid recursion issues where a MakerNote IFD points to itself.
+
+	if (fParseDepth > kMaxParseDepth)
+		{
+		return false;
+		}
+
+	RecursionProtector depthProtect (fParseDepth);
 	
 	uint32 tagIndex;
 	uint32 tagCode;
@@ -745,7 +756,7 @@ bool dng_info::ParseMakerNoteIFD (dng_host &host,
 			continue;
 			}
 		
-		uint32 tagSize = tagCount * TagTypeSize (tagType);
+		uint64 tagSize = tagCount * (uint64) TagTypeSize (tagType);
 		
 		uint64 tagOffset = ifdOffset + 2 + tagIndex * 12 + 8;
 		
@@ -1500,7 +1511,7 @@ void dng_info::ParseDNGPrivateData (dng_host &host,
 	
 	uint32 section_offset = 6;
 	
-	while (section_offset + 8 < fShared->fDNGPrivateDataCount)
+	while (SafeUint32Add (section_offset, 8) < fShared->fDNGPrivateDataCount)
 		{
 		
 		stream.SetReadPosition (fShared->fDNGPrivateDataOffset + section_offset);
@@ -1840,7 +1851,7 @@ void dng_info::ParseDNGPrivateData (dng_host &host,
 					
 					uint32 tagCount = stream.Get_uint32 ();
 					
-					uint32 tagSize = tagCount * TagTypeSize (tagType);
+					uint32 tagSize = SafeUint32Mult (tagCount, TagTypeSize (tagType));
 					
 					uint64 tagOffset = stream.Position ();
 					
@@ -1866,11 +1877,12 @@ void dng_info::ParseDNGPrivateData (dng_host &host,
 			
 			}
 		
-		section_offset += 8 + section_count;
+		section_offset = SafeUint32Add (section_offset, 8);
+		section_offset = SafeUint32Add (section_offset, section_count);
 		
 		if (section_offset & 1)
 			{
-			section_offset++;
+			section_offset = SafeUint32Add (section_offset, 1);
 			}
 		
 		}

@@ -22,6 +22,7 @@
 #include "dng_types.h"
 #include "dng_parse_utils.h"
 #include "dng_read_image.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_stream.h"
 #include "dng_tag_codes.h"
 #include "dng_tag_types.h"
@@ -369,9 +370,18 @@ bool dng_ifd::ParseTag (dng_stream &stream,
 				
 				uint32 x = stream.TagValue_uint32 (tagType);
 				
+				const uint32 maxBitsPerSample = 32;
+				
 				if (j < kMaxSamplesPerPixel)
 					{
+
+					if (x > maxBitsPerSample)
+						{
+						ThrowBadFormat ("BitsPerSample > 32");
+						}
+						
 					fBitsPerSample [j] = x;
+
 					}
 					
 				else if (x != fBitsPerSample [kMaxSamplesPerPixel - 1])
@@ -1318,8 +1328,11 @@ bool dng_ifd::ParseTag (dng_stream &stream,
 				return false;
 				}
 			
-			if (!CheckTagCount (parentCode, tagCode, tagCount, fCFARepeatPatternRows *
-															   fCFARepeatPatternCols))
+			if (!CheckTagCount (parentCode,
+								tagCode,
+								tagCount,
+								SafeUint32Mult (fCFARepeatPatternRows,
+												fCFARepeatPatternCols)))
 				{
 				return false;
 				}
@@ -1528,9 +1541,12 @@ bool dng_ifd::ParseTag (dng_stream &stream,
 
 			CheckTagType (parentCode, tagCode, tagType, ttShort, ttLong, ttRational);
 
-			if (!CheckTagCount (parentCode, tagCode, tagCount, fBlackLevelRepeatRows *
-															   fBlackLevelRepeatCols *
-															   fSamplesPerPixel))
+			if (!CheckTagCount (parentCode,
+								tagCode,
+								tagCount,
+								SafeUint32Mult (fBlackLevelRepeatRows,
+												fBlackLevelRepeatCols,
+												fSamplesPerPixel)))
 				{
 				return false;
 				}
@@ -3428,10 +3444,10 @@ bool dng_ifd::IsValidDNG (dng_shared &shared,
 		
 	// Check tile info.
 		
-	uint32 tilesWide = (fImageWidth  + fTileWidth  - 1) / fTileWidth;
-	uint32 tilesHigh = (fImageLength + fTileLength - 1) / fTileLength;
+	uint32 tilesWide = SafeUint32DivideUp (fImageWidth,  fTileWidth);
+	uint32 tilesHigh = SafeUint32DivideUp (fImageLength, fTileLength);
 	
-	uint32 tileCount = tilesWide * tilesHigh;
+	uint32 tileCount = SafeUint32Mult (tilesWide, tilesHigh);
 	
 	if (fTileOffsetsCount != tileCount)
 		{
@@ -3971,7 +3987,9 @@ uint32 dng_ifd::TilesAcross () const
 	if (fTileWidth)
 		{
 
-		return (fImageWidth + fTileWidth - 1) / fTileWidth;
+		uint64 width64 = (uint64) fTileWidth;
+
+		return (uint32) (((fImageWidth + width64) - 1) / width64);
 		
 		}
 		
@@ -3987,7 +4005,13 @@ uint32 dng_ifd::TilesDown () const
 	if (fTileLength)
 		{
 
-		return (fImageLength + fTileLength - 1) / fTileLength;
+		// Use 64-bit math to prevent overflow. RowsPerStrip (assigned to
+		// fImageLength during parsing) may be 2^32 - 1, indicating a single
+		// strip.
+
+		uint64 length64 = (uint64) fTileLength;
+
+		return (uint32) (((fImageLength + length64) - 1) / length64);
 		
 		}
 		
@@ -4049,26 +4073,28 @@ uint32 dng_ifd::TileByteCount (const dng_rect &tile) const
 	if (fCompression == ccUncompressed)
 		{
 		
-		uint32 bitsPerRow = tile.W () *
-							fBitsPerSample [0];
+		uint32 bitsPerRow = SafeUint32Mult (tile.W (),
+											fBitsPerSample [0]);
 							
 		if (fPlanarConfiguration == pcInterleaved)
 			{
 			
-			bitsPerRow *= fSamplesPerPixel;
+			bitsPerRow = SafeUint32Mult (bitsPerRow,
+										 fSamplesPerPixel);
 			
 			}
 							
-		uint32 bytesPerRow = (bitsPerRow + 7) >> 3;
+		uint32 bytesPerRow = SafeUint32DivideUp (bitsPerRow, 8);
 		
 		if (fPlanarConfiguration == pcRowInterleaved)
 			{
 			
-			bytesPerRow *= fSamplesPerPixel;
+			bytesPerRow = SafeUint32Mult (bytesPerRow,
+										  fSamplesPerPixel);
 			
 			}
 		
-		return bytesPerRow * tile.H ();
+		return SafeUint32Mult (bytesPerRow, tile.H ());
 		
 		}
 

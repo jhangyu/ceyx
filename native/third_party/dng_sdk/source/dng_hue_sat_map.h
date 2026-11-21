@@ -24,6 +24,7 @@
 
 #include "dng_classes.h"
 #include "dng_ref_counted_block.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_types.h"
 
 /*****************************************************************************/
@@ -183,9 +184,9 @@ class dng_hue_sat_map
 
 		uint32 DeltasCount () const
 			{
-			return fValDivisions *
-				   fHueDivisions *
-				   fSatDivisions;
+			return (dng_safe_uint32 (fValDivisions) *
+					dng_safe_uint32 (fHueDivisions) *
+					dng_safe_uint32 (fSatDivisions)).Get ();
 			}
 		
 		/// Direct read/write access to table entries. The entries are stored in

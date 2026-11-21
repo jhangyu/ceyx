@@ -21,6 +21,7 @@
 #include "dng_image_writer.h"
 #include "dng_info.h"
 #include "dng_parse_utils.h"
+#include "dng_safe_arithmetic.h"
 #include "dng_tag_codes.h"
 #include "dng_tag_types.h"
 #include "dng_temperature.h"
@@ -966,9 +967,10 @@ void dng_camera_profile::Parse (dng_stream &stream,
 
 		stream.SetReadPosition (profileInfo.fHueSatDeltas1Offset);
 		
-		bool skipSat0 = (profileInfo.fHueSatDeltas1Count == profileInfo.fProfileHues *
-														   (profileInfo.fProfileSats - 1) *
-														    profileInfo.fProfileVals * 3);
+		bool skipSat0 = (profileInfo.fHueSatDeltas1Count ==
+						 SafeUint32Mult (profileInfo.fProfileHues,
+										 SafeUint32Sub (profileInfo.fProfileSats, 1),
+										 profileInfo.fProfileVals, 3));
 
 		ReadHueSatMap (stream,
 					   fHueSatDeltas1,
@@ -987,9 +989,10 @@ void dng_camera_profile::Parse (dng_stream &stream,
 
 		stream.SetReadPosition (profileInfo.fHueSatDeltas2Offset);
 
-		bool skipSat0 = (profileInfo.fHueSatDeltas2Count == profileInfo.fProfileHues *
-														   (profileInfo.fProfileSats - 1) *
-														    profileInfo.fProfileVals * 3);
+		bool skipSat0 = (profileInfo.fHueSatDeltas2Count ==
+						 SafeUint32Mult (profileInfo.fProfileHues,
+										 SafeUint32Sub (profileInfo.fProfileSats, 1),
+										 profileInfo.fProfileVals, 3));
 
 		ReadHueSatMap (stream,
 					   fHueSatDeltas2,
@@ -1008,9 +1011,10 @@ void dng_camera_profile::Parse (dng_stream &stream,
 
 		stream.SetReadPosition (profileInfo.fLookTableOffset);
 
-		bool skipSat0 = (profileInfo.fLookTableCount == profileInfo.fLookTableHues *
-													   (profileInfo.fLookTableSats - 1) *
-														profileInfo.fLookTableVals * 3);
+		bool skipSat0 = (profileInfo.fLookTableCount ==
+						 SafeUint32Mult (profileInfo.fLookTableHues,
+										 SafeUint32Sub (profileInfo.fLookTableSats, 1),
+										 profileInfo.fLookTableVals, 3));
 
 		ReadHueSatMap (stream,
 					   fLookTable,
@@ -1029,6 +1033,11 @@ void dng_camera_profile::Parse (dng_stream &stream,
 		stream.SetReadPosition (profileInfo.fToneCurveOffset);
 
 		uint32 points = profileInfo.fToneCurveCount / 2;
+
+		if (points > kMaxToneCurvePoints)
+			{
+			ThrowProgramError ("Too many tone curve points");
+			}
 
 		fToneCurve.fCoord.resize (points);
 

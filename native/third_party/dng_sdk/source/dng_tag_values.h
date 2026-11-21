@@ -82,7 +82,11 @@ enum
 	pcInterleaved				= 1,
 	pcPlanar					= 2,
 	
-	pcRowInterleaved			= 100000		// Internal use only
+	pcRowInterleaved			= 100000,		// Internal use only
+
+	// Row interleaved with each plane's row padded by RoundUpForPixelSize
+	// (16-byte multiple). Internal use only, for dng_pixel_buffer setup.
+	pcRowInterleavedAlignSIMD	= 100001		// Internal use only
 	
 	};
 

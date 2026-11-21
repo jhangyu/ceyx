@@ -159,6 +159,57 @@ void dng_show_message_f (const char *fmt, ... )
 
 /*****************************************************************************/
 
+uint32 ComputeBufferSize (uint32 pixelType, 
+						  const dng_point &tileSize,
+						  uint32 numPlanes, 
+						  PaddingType paddingType)
+	{
+
+	// Convert tile size to uint32.
+
+	if (tileSize.h < 0 || tileSize.v < 0)
+		{
+		ThrowMemoryFull ("Negative tile size");
+		}
+
+	const uint32 tileSizeH = static_cast<uint32> (tileSize.h);
+	const uint32 tileSizeV = static_cast<uint32> (tileSize.v);
+	
+	const uint32 pixelSize = TagTypeSize (pixelType);
+	
+	// Add padding to width if necessary.
+
+	uint32 paddedWidth = tileSizeH;
+
+	if (paddingType == padSIMDBytes)
+		{
+
+		if (!RoundUpForPixelSize (paddedWidth, 
+								  pixelSize, 
+								  &paddedWidth))
+			{
+			ThrowOverflow ("Arithmetic overflow computing buffer size");
+			}
+
+		}
+	
+	// Compute buffer size.
+
+	uint32 bufferSize;
+
+	if (!SafeUint32Mult (paddedWidth, tileSizeV, &bufferSize) ||
+		!SafeUint32Mult (bufferSize,  pixelSize, &bufferSize) ||
+		!SafeUint32Mult (bufferSize,  numPlanes, &bufferSize))
+		{
+		ThrowOverflow ("Arithmetic overflow computing buffer size");
+		}
+	
+	return bufferSize;
+
+	}
+
+/*****************************************************************************/
+
 real64 TickTimeInSeconds ()
 	{
 	
