@@ -232,6 +232,25 @@ add_custom_target(raw_bayer_fused_render_yuv420_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT})
 
+# The DNG members of the same family (RawBayerFusedRenderGenerator.cpp,
+# ExactWarpDemosaicFrameSource): demosaic frame + the exact WarpRectilinear
+# evaluated inside the colour kernel, rgba8 and yuv420, so the Bayer unscaled
+# DNG route allocates no Stage-3 RGB16 region. Same generator binary, same
+# DNG_RENDER_STAGE4_AOT_TARGET as dng_demosaic_warp and the colour kernels,
+# unconditional on every backend.
+foreach(dng_bayer_warp_fused_entry dng_bayer_warp_fused_render dng_bayer_warp_fused_render_yuv420)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}.h
+        COMMAND raw_bayer_fused_render_generator -g ${dng_bayer_warp_fused_entry} -f ${dng_bayer_warp_fused_entry}
+                -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
+        DEPENDS raw_bayer_fused_render_generator
+        COMMENT "Generating Halide AOT ${dng_bayer_warp_fused_entry} (demosaic frame + exact warp + render)..."
+    )
+    add_custom_target(${dng_bayer_warp_fused_entry}_aot_target
+        DEPENDS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}${DNG_AOT_LIB_EXT})
+endforeach()
+
 # X-Trans fusion (2026-10-02): fused X-Trans demosaic + Stage-4 render, rgba8
 # and yuv420 entries from ONE generator binary. DNG_RENDER_STAGE4_AOT_TARGET
 # (not AOT_TARGET) for the same reason as the Bayer pair above: it emits the
@@ -316,6 +335,8 @@ set(DNG_FUSED_BAYER_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_bayer_fused_render_aot_target
@@ -324,6 +345,8 @@ set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_xtrans_fused_render_yuv420_aot_target
     raw_linear_rgb_fused_render_aot_target
     raw_linear_rgb_fused_render_yuv420_aot_target
+    dng_bayer_warp_fused_render_aot_target
+    dng_bayer_warp_fused_render_yuv420_aot_target
     ceyx_device_zero_fill_aot_target)
 
 # Generic-RAW fused normalize + X-Trans demosaic AOT kernel.
@@ -660,6 +683,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_PIPELINE_AOT_TARGETS
     halide_runtime_target
@@ -683,6 +708,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     raw_linear_rgb_normalize_aot_target
     raw_linear_rgb_fused_render_aot_target
     raw_linear_rgb_fused_render_yuv420_aot_target
+    dng_bayer_warp_fused_render_aot_target
+    dng_bayer_warp_fused_render_yuv420_aot_target
     ceyx_device_zero_fill_aot_target)
 # Non-split Stage-4 family (macOS/Metal): the fused kernel, the pre-average
 # scaled kernel and their yuv420 siblings, always linked together.

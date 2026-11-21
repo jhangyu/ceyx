@@ -306,10 +306,14 @@ void verifyBicubicWeightFormula() {
     (void)verified;
 }
 
+}  // namespace
+
 // Everything the exact warp kernels read besides the image. Kernels run
 // asynchronously, so its owner keeps it alive until the GPU is done.
 struct ExactWarpInputs {
     TileClippingGrid grid;
+    int width = 0;   // the warped image's extent (SDK bounds W x H)
+    int height = 0;
     uint32_t param_words[ew::kParamWords] = {};
     int32_t mode = ew::kModeBoth;
     std::vector<uint32_t> row_words;
@@ -319,6 +323,8 @@ struct ExactWarpInputs {
     Buffer<uint32_t> row_buf;
     Buffer<uint32_t> col_buf;
 };
+
+namespace {
 
 // Index of the SDK clip tile holding output coordinate `coord` (clamped, so a
 // coordinate past the last tile uses it).
@@ -418,6 +424,8 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
 
     const int width = bounds.W();
     const int height = bounds.H();
+    in->width = width;
+    in->height = height;
     in->row_words.resize(static_cast<size_t>(height) * ew::kRowWords);
     for (int y = 0; y < height; ++y) {
         const SdkWarpAxisTerms t = sdkWarpRowTerms(g, static_cast<real64>(bounds.t + y));
@@ -455,15 +463,6 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     }
     in->tile_bounds_buf.set_host_dirty();
     return in;
-}
-
-// The fixed (unsegmented) bindings of both exact warp kernels.
-void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& in) {
-    for (halide_buffer_t* b : {in.tile_bounds_buf.raw_buffer(), in.param_buf.raw_buffer(),
-                               in.row_buf.raw_buffer(),
-                               in.col_buf.raw_buffer()}) {
-        request.fixed.push_back(b);
-    }
 }
 
 // Inclusive source rect the bicubic taps of output tile `tile` read: the union,
@@ -506,8 +505,9 @@ bool isWholeFrame(const ceyx::GpuRect& tile, int64_t width, int64_t height) {
     return tile.x0 == 0 && tile.y0 == 0 && tile.x1 == width && tile.y1 == height;
 }
 
-// The fused kernel materializes the demosaiced tap region with
-// align_bounds(x/y, 8, 0) (DngDemosaicWarpGenerator.cpp schedule).
+// The kernels reading a demosaiced frame materialize the tap region with
+// align_bounds(x/y, 8, 0) (DngDemosaicWarpGenerator.cpp and
+// RawBayerFusedRenderGenerator.cpp ExactWarpDemosaicFrameSource schedules).
 constexpr int64_t kDemosaicWarpFrameAlign = 8;
 constexpr int64_t kStage3BytesPerPixel = 6;
 
@@ -516,6 +516,40 @@ int64_t roundUpToFrameAlign(int64_t n) {
 }
 
 }  // namespace
+
+void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs& inputs) {
+    for (halide_buffer_t* b : {inputs.tile_bounds_buf.raw_buffer(), inputs.param_buf.raw_buffer(),
+                               inputs.row_buf.raw_buffer(),
+                               inputs.col_buf.raw_buffer()}) {
+        request.fixed.push_back(b);
+    }
+}
+
+ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region) {
+    // The whole frame for an unsegmented whole-frame dispatch, so it is the
+    // kernel call the two-stage route has always made.
+    const WarpTapRect t = isWholeFrame(region, inputs.width, inputs.height)
+                              ? WarpTapRect{0, inputs.width - 1, 0, inputs.height - 1}
+                              : warpTapRect(inputs.grid, region, inputs.width, inputs.height);
+    return {static_cast<int32_t>(t.x_min), static_cast<int32_t>(t.x_max),
+            static_cast<int32_t>(t.y_min), static_cast<int32_t>(t.y_max)};
+}
+
+ceyx::GpuRect exactWarpDemosaicFrame(const ExactWarpTapRegion& taps) {
+    return ceyx::GpuRect{taps.x_min, taps.y_min,
+                         taps.x_min + roundUpToFrameAlign(int64_t{taps.x_max} - taps.x_min + 1),
+                         taps.y_min + roundUpToFrameAlign(int64_t{taps.y_max} - taps.y_min + 1)};
+}
+
+uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps) {
+    const ceyx::GpuRect frame = exactWarpDemosaicFrame(taps);
+    return static_cast<uint64_t>((frame.x1 - frame.x0) * (frame.y1 - frame.y0) * kStage3BytesPerPixel);
+}
+
+ExactWarpKernelArguments exactWarpKernelArguments(ExactWarpInputs& inputs) {
+    return {inputs.param_buf.raw_buffer(), inputs.mode, inputs.row_buf.raw_buffer(),
+            inputs.col_buf.raw_buffer(), inputs.tile_bounds_buf.raw_buffer()};
+}
 
 // The Stage3 output lives only on the device: host == nullptr, bound to the
 // lane arena region or allocated here, detached or freed when the handle is
@@ -528,6 +562,25 @@ struct DngStage3DeviceHandle {
     Buffer<uint16_t> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
 };
+
+namespace {
+
+// A handle holding the dense mosaic, staged and uploaded the same way as the
+// RAW route; nullptr when the upload fails.
+std::unique_ptr<DngStage3DeviceHandle> uploadMosaic(const uint16_t* src_bayer, int width, int height,
+                                                    ceyx::RawPersistentDeviceArena* arena) {
+    auto handle = std::make_unique<DngStage3DeviceHandle>();
+    const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
+    const halide_dimension_t source_shape[2] = {{0, width, 1, 0}, {0, height, width, 0}};
+    handle->source.stage(arena, src_bayer, row_bytes, static_cast<uint32_t>(height), 2,
+                         source_shape, row_bytes * static_cast<size_t>(height));
+    if (handle->source.upload() != 0) {
+        return nullptr;
+    }
+    return handle;
+}
+
+}  // namespace
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   double pixelAspectRatio,
@@ -583,13 +636,8 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         return nullptr;
     }
 
-    auto handle = std::make_unique<DngStage3DeviceHandle>();
-    // The dense mosaic, staged and uploaded the same way as the RAW route.
-    const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
-    const halide_dimension_t source_shape[2] = {{0, width, 1, 0}, {0, height, width, 0}};
-    handle->source.stage(arena, src_bayer, row_bytes, static_cast<uint32_t>(height), 2,
-                         source_shape, row_bytes * static_cast<size_t>(height));
-    if (handle->source.upload() != 0) {
+    std::unique_ptr<DngStage3DeviceHandle> handle = uploadMosaic(src_bayer, width, height, arena);
+    if (handle == nullptr) {
         return nullptr;
     }
     // Interleaved RGB16 with no host allocation. A pipeline output with
@@ -628,37 +676,22 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
             return nullptr;
         }
         ExactWarpInputs& in = *handle->warp_inputs;
-        const TileClippingGrid& grid = in.grid;
-        // The whole frame for an unsegmented dispatch, so it is today's kernel
-        // call; a tile's own bicubic tap region otherwise.
-        const auto taps = [&](const ceyx::GpuRect& tile) {
-            return isWholeFrame(tile, width, height)
-                       ? WarpTapRect{0, width - 1, 0, height - 1}
-                       : warpTapRect(grid, tile, width, height);
-        };
-        // The demosaiced frame the kernel materializes for those taps.
-        const auto frame = [&](const ceyx::GpuRect& tile) {
-            const WarpTapRect t = taps(tile);
-            return ceyx::GpuRect{t.x_min, t.y_min,
-                                 t.x_min + roundUpToFrameAlign(t.x_max - t.x_min + 1),
-                                 t.y_min + roundUpToFrameAlign(t.y_max - t.y_min + 1)};
-        };
         ceyx::GpuSegmentRequest request =
             ceyx::stage3_segment_request("dng_demosaic_warp", handle->dst_buf.raw_buffer());
         request.segmented.push_back(
             {const_cast<halide_buffer_t*>(source), ceyx::GpuBindingRole::kInput,
              [&](const ceyx::GpuRect& tile) {
                  // 3x3 bilinear taps of the frame, CFA repeat 2.
-                 return ceyx::gpu_region_expand_cfa(frame(tile), 1, 2, width, height);
+                 return ceyx::gpu_region_expand_cfa(exactWarpDemosaicFrame(exactWarpTapRegion(in, tile)),
+                                                    1, 2, width, height);
              }});
         addExactWarpFixedBindings(request, in);
         request.internal_bytes = [&](const ceyx::GpuRect& tile) {
-            const ceyx::GpuRect f = frame(tile);
-            return static_cast<uint64_t>((f.x1 - f.x0) * (f.y1 - f.y0) * kStage3BytesPerPixel);
+            return exactWarpDemosaicFrameBytes(exactWarpTapRegion(in, tile));
         };
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect& tile,
                                                       halide_buffer_t* const* crops) {
-            const WarpTapRect t = taps(tile);
+            const ExactWarpTapRegion t = exactWarpTapRegion(in, tile);
             return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
                                      /*origin_x=*/0, /*origin_y=*/0,
                                      in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
@@ -666,8 +699,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
                                      normalizeCfaPhase(red_x),
                                      normalizeCfaPhase(red_y),
                                      width, height,
-                                     static_cast<int32_t>(t.x_min), static_cast<int32_t>(t.x_max),
-                                     static_cast<int32_t>(t.y_min), static_cast<int32_t>(t.y_max),
+                                     t.x_min, t.x_max, t.y_min, t.y_max,
                                      crops[0]);
         });
     }
@@ -681,11 +713,40 @@ halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
     return handle ? handle->dst_buf.raw_buffer() : nullptr;
 }
 
+DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const uint16_t* src_bayer,
+                                                             int width,
+                                                             int height,
+                                                             const WarpRectilinearParams& warp,
+                                                             ceyx::RawPersistentDeviceArena* arena) {
+    if (!src_bayer || width <= 0 || height <= 0 || dng_halide_gpu_device_interface() == nullptr) {
+        return nullptr;
+    }
+    std::unique_ptr<DngStage3DeviceHandle> handle = uploadMosaic(src_bayer, width, height, arena);
+    if (handle == nullptr) {
+        return nullptr;
+    }
+    // The demosaiced image the SDK would warp has bounds (0, 0, height, width).
+    handle->warp_inputs = buildExactWarpInputs(dng_rect(height, width), warp);
+    if (handle->warp_inputs == nullptr) {
+        return nullptr;
+    }
+    return handle.release();
+}
+
+halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle) {
+    return handle ? handle->source.kernel_source().raw_buffer() : nullptr;
+}
+
+ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle) {
+    return handle ? handle->warp_inputs.get() : nullptr;
+}
+
 // One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
 // reads the chain's current RGB16 image and writes a new chain-owned buffer
 // with the same SDK bounds. A sole WarpRectilinear in OpcodeList3 never gets
-// here: it is fused into dng_stage3_device_dispatch. Both kernels share one
-// expression (dng_halide_utils.h exact warp).
+// here: it is fused into dng_stage3_device_dispatch or, unscaled, into the
+// Stage-4 colour kernel. Every exact warp kernel shares one expression
+// (dng_halide_utils.h exact warp).
 bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
                                      DngDeviceOpcodeChain& chain) {
     const DngDeviceImage source = chain.current();

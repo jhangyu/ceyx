@@ -25,6 +25,7 @@
 
 struct halide_buffer_t;
 namespace ceyx { class RawPersistentDeviceArena; }
+struct ExactWarpInputs;  // dng_warp_halide.h
 
 // Transcribed unchanged from dng_render_halide.cpp:369-407.
 struct RenderParams {
@@ -161,6 +162,11 @@ struct FusedMosaicSource {
     int black_width = 1;
     int black_height = 1;
     float inv_range = 1.0f;     // 65535 / (white - black_max)
+    // DNG: non-null selects the Bayer kernel whose source is the demosaic frame
+    // plus the exact WarpRectilinear (dng_bayer_warp_fused_render): the mosaic
+    // is the Stage-2 image, already linear, so black_values/inv_range are unused.
+    // dng_warp_halide.h (dng_stage3_device_warp_inputs).
+    ExactWarpInputs* exact_warp = nullptr;
 };
 
 // Foveon fusion (2026-10-02): non-null selects the FUSED linear-RGB (X3F)

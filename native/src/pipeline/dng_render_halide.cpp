@@ -59,6 +59,11 @@
 #include "raw_xtrans_fused_render_yuv420.h"
 #include "raw_linear_rgb_fused_render.h"
 #include "raw_linear_rgb_fused_render_yuv420.h"
+// The DNG members of the Bayer fused family: demosaic frame + exact warp +
+// render (FusedMosaicSource::exact_warp), every backend.
+#include "dng_bayer_warp_fused_render.h"
+#include "dng_bayer_warp_fused_render_yuv420.h"
+#include "dng_warp_halide.h"
 // Zeroes the yuv420 plane gaps on the device (Stage4Destination).
 #include "ceyx_device_zero_fill.h"
 // The yuv420 OUTPUT VARIANT of each Stage-4 family. Each sits
@@ -1167,6 +1172,10 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         (fused_mosaic_source != nullptr) || (fused_linear_rgb_source != nullptr);
     const bool fused_xtrans =
         (fused_mosaic_source != nullptr && fused_mosaic_source->xtrans_cfa != nullptr);
+    // DNG Bayer: the source is the demosaic frame plus the exact warp; tested
+    // before every other fused arm (the descriptor refuses X-Trans with it).
+    const bool fused_exact_warp =
+        (fused_mosaic_source != nullptr && fused_mosaic_source->exact_warp != nullptr);
     // On the fused route this buffer is a 2D CFA mosaic, not a 3D RGB16
     // frame, so the dimension floor differs. Everything else is validated
     // identically. Foveon fusion: the linear-RGB source is a flat 1-D frame.
@@ -1181,8 +1190,11 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         (dst == nullptr) == (device_frame_consumer == nullptr) || dst_w <= 0 || dst_h <= 0 || src_w <= 0 || src_h <= 0) {
         return false;
     }
-    if (fused_mosaic_source && !fused_mosaic_source->black_values) {
+    if (fused_mosaic_source && !fused_exact_warp && !fused_mosaic_source->black_values) {
         return false;
+    }
+    if (fused_exact_warp && fused_xtrans) {
+        return false;   // the exact warp source is Bayer only
     }
     if (fused_linear_rgb_source &&
         (!fused_linear_rgb_source->black_values ||
@@ -1560,12 +1572,26 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // mosaic), a flat 1-D interleaved RGB frame with `flat_row_elements`
     // elements per row (fused linear RGB; split Stage 3), or the 3-D Stage-3
     // frame. All read at absolute coordinates offset by crop_l/crop_t.
+    // The absolute (uncropped) Stage-3 rect a tile's pixels read.
+    const auto stage3_region = [&](const ceyx::GpuRect& tile) {
+        const ceyx::GpuRect s = stage4_source_rect(tile);
+        return ceyx::GpuRect{s.x0 + crop_l, s.y0 + crop_t, s.x1 + crop_l, s.y1 + crop_t};
+    };
+    // The exact warp source: the demosaic frame region a tile's warp taps read
+    // (the kernel's tap_* inputs), from the same planner as dng_demosaic_warp.
+    const auto exact_warp_taps = [&](const ceyx::GpuRect& tile) {
+        return exactWarpTapRegion(*fused_mosaic_source->exact_warp, stage3_region(tile));
+    };
     const auto run_stage4_segmented = [&](const char* kernel, halide_buffer_t* source,
                                           int64_t flat_row_elements,
                                           const auto& stage4_kernel) -> int {
         const auto source_region = [&, source, flat_row_elements](const ceyx::GpuRect& tile) {
-            const ceyx::GpuRect s = stage4_source_rect(tile);
-            const ceyx::GpuRect a{s.x0 + crop_l, s.y0 + crop_t, s.x1 + crop_l, s.y1 + crop_t};
+            const ceyx::GpuRect a = stage3_region(tile);
+            if (fused_exact_warp) {
+                // 3x3 bilinear taps of the demosaic frame, CFA repeat 2.
+                return ceyx::gpu_region_expand_cfa(exactWarpDemosaicFrame(exact_warp_taps(tile)), 1, 2,
+                                                   mosaic_width, mosaic_height);
+            }
             if (fused_mosaic_source != nullptr) {
                 // 3x3 Bayer taps (repeat 2), 5x5 X-Trans window (repeat 6).
                 return fused_xtrans ? ceyx::gpu_region_expand_cfa(a, 2, 6, mosaic_width, mosaic_height)
@@ -1615,10 +1641,18 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               look_decode_buf.raw_buffer()}) {
             request.fixed.push_back(table);
         }
+        if (fused_exact_warp) {
+            addExactWarpFixedBindings(request, *fused_mosaic_source->exact_warp);
+            // The demosaic frame the kernel allocates (compute_root) per tile.
+            request.internal_bytes = [&](const ceyx::GpuRect& tile) {
+                return exactWarpDemosaicFrameBytes(exact_warp_taps(tile));
+            };
+        }
         return ceyx::gpu_run_segmented(
             request, [&](const ceyx::GpuRect& tile, halide_buffer_t* const* crops) -> int {
+                const ExactWarpTapRegion taps = fused_exact_warp ? exact_warp_taps(tile) : ExactWarpTapRegion{};
                 if (!yuv420_output) {
-                    return stage4_kernel(crops[0], crops[1], nullptr, nullptr, nullptr, 0, 0);
+                    return stage4_kernel(crops[0], crops[1], nullptr, nullptr, nullptr, 0, 0, taps);
                 }
                 // The yuv420 kernels index every plane from 0 and take the
                 // tile origin as scalars (ceyx_yuv420_write.h): the crop
@@ -1629,8 +1663,59 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                     crops[plane]->dim[1].min = 0;
                 }
                 return stage4_kernel(crops[0], nullptr, crops[1], crops[2], crops[3],
-                                     static_cast<int>(tile.x0), static_cast<int>(tile.y0));
+                                     static_cast<int>(tile.x0), static_cast<int>(tile.y0), taps);
             });
+    };
+
+    // The DNG Bayer warp fused entries, the same call in both kernel families
+    // below: dng_bayer_warp_fused_render's argument list is
+    // raw_bayer_fused_render's with the source's warp inputs in place of the
+    // black tile and range.
+    const auto bayer_warp_fused_render = [&](halide_buffer_t* const stage4_src,
+                                             halide_buffer_t* const stage4_rgba,
+                                             halide_buffer_t* const stage4_y_plane,
+                                             halide_buffer_t* const stage4_cb_plane,
+                                             halide_buffer_t* const stage4_cr_plane,
+                                             const int stage4_tile_x0,
+                                             const int stage4_tile_y0,
+                                             const ExactWarpTapRegion& taps) -> int {
+        const ExactWarpKernelArguments warp = exactWarpKernelArguments(*fused_mosaic_source->exact_warp);
+        if (yuv420_output) {
+            return dng_bayer_warp_fused_render_yuv420(
+                stage4_src, fused_mosaic_source->red_x, fused_mosaic_source->red_y,
+                warp.params, warp.mode, warp.row_terms, warp.column_terms, warp.tile_bounds,
+                taps.x_min, taps.x_max, taps.y_min, taps.y_max,
+                crop_l, crop_t, src_w, src_h, src_scale,
+                orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
+                orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
+                exp_buf.raw_buffer(), tone_buf.raw_buffer(), gamma_buf.raw_buffer(),
+                cw_buf.raw_buffer(), c2r_buf.raw_buffer(), r2f_buf.raw_buffer(),
+                hs_table_buf.raw_buffer(), hs_encode_buf.raw_buffer(), hs_decode_buf.raw_buffer(),
+                params.huesat_hue_div, params.huesat_sat_div, params.huesat_val_div,
+                params.huesat_has_table, params.huesat_has_encoding,
+                look_table_buf.raw_buffer(), look_encode_buf.raw_buffer(), look_decode_buf.raw_buffer(),
+                params.look_hue_div, params.look_sat_div, params.look_val_div,
+                params.look_has_table, params.look_has_encoding,
+                mosaic_width, mosaic_height, out_w_oriented, out_h_oriented,
+                stage4_tile_x0, stage4_tile_y0,
+                stage4_y_plane, stage4_cb_plane, stage4_cr_plane);
+        }
+        return dng_bayer_warp_fused_render(
+            stage4_src, fused_mosaic_source->red_x, fused_mosaic_source->red_y,
+            warp.params, warp.mode, warp.row_terms, warp.column_terms, warp.tile_bounds,
+            taps.x_min, taps.x_max, taps.y_min, taps.y_max,
+            crop_l, crop_t, src_w, src_h, src_scale,
+            orient_coeffs[0], orient_coeffs[1], orient_coeffs[2],
+            orient_coeffs[3], orient_coeffs[4], orient_coeffs[5],
+            exp_buf.raw_buffer(), tone_buf.raw_buffer(), gamma_buf.raw_buffer(),
+            cw_buf.raw_buffer(), c2r_buf.raw_buffer(), r2f_buf.raw_buffer(),
+            hs_table_buf.raw_buffer(), hs_encode_buf.raw_buffer(), hs_decode_buf.raw_buffer(),
+            params.huesat_hue_div, params.huesat_sat_div, params.huesat_val_div,
+            params.huesat_has_table, params.huesat_has_encoding,
+            look_table_buf.raw_buffer(), look_encode_buf.raw_buffer(), look_decode_buf.raw_buffer(),
+            params.look_hue_div, params.look_sat_div, params.look_val_div,
+            params.look_has_table, params.look_has_encoding,
+            output_blue_first, mosaic_width, mosaic_height, stage4_rgba);
     };
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
@@ -1693,9 +1778,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    halide_buffer_t* const stage4_cb_plane,
                                    halide_buffer_t* const stage4_cr_plane,
                                    const int stage4_tile_x0,
-                                   const int stage4_tile_y0) -> int {
+                                   const int stage4_tile_y0,
+                                   const ExactWarpTapRegion& stage4_taps) -> int {
         return
-        (yuv420_output && fused_xtrans)
+        fused_exact_warp
+        ? bayer_warp_fused_render(stage4_src, stage4_rgba, stage4_y_plane, stage4_cb_plane,
+                                  stage4_cr_plane, stage4_tile_x0, stage4_tile_y0, stage4_taps)
+        : (yuv420_output && fused_xtrans)
         ? raw_xtrans_fused_render_yuv420(
               stage4_src,
               fused_cfa_buf.raw_buffer(),
@@ -2067,7 +2156,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     };
     // The kernel the chain above selects, for the segmentation log only.
     const char* const stage4_kernel_name =
-        (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
+        (yuv420_output && fused_exact_warp) ? "dng_bayer_warp_fused_render_yuv420"
+        : fused_exact_warp ? "dng_bayer_warp_fused_render"
+        : (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
         : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
         : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
         : (yuv420_output && scaled) ? "dng_render_stage4_split_scaled_yuv420"
@@ -2141,9 +2232,13 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    halide_buffer_t* const stage4_cb_plane,
                                    halide_buffer_t* const stage4_cr_plane,
                                    const int stage4_tile_x0,
-                                   const int stage4_tile_y0) -> int {
+                                   const int stage4_tile_y0,
+                                   const ExactWarpTapRegion& stage4_taps) -> int {
         return
-        (yuv420_output && fused_xtrans)
+        fused_exact_warp
+        ? bayer_warp_fused_render(stage4_src, stage4_rgba, stage4_y_plane, stage4_cb_plane,
+                                  stage4_cr_plane, stage4_tile_x0, stage4_tile_y0, stage4_taps)
+        : (yuv420_output && fused_xtrans)
         ? raw_xtrans_fused_render_yuv420(stage4_src,
                                          fused_cfa_buf.raw_buffer(),
                                          fused_black_buf.raw_buffer(),
@@ -2502,7 +2597,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     };
     // The kernel the chain above selects, for the segmentation log only.
     const char* const stage4_kernel_name =
-        (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
+        (yuv420_output && fused_exact_warp) ? "dng_bayer_warp_fused_render_yuv420"
+        : fused_exact_warp ? "dng_bayer_warp_fused_render"
+        : (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
         : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
         : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
         : (yuv420_output && scaled) ? "dng_render_stage4_scaled_preavg_yuv420"
@@ -2615,11 +2712,12 @@ void dng_render_stage4_output_size(const dng_negative& negative,
 // Stage4 prewarm at one size: one identity-parameter dispatch of the same
 // from-device runner production uses, so the GPU pipeline state for that size
 // is built before the first real decode. Same body on every backend.
-void dng_render_stage4_prewarm_for_size(halide_buffer_t* stage3_device_buf,
+void dng_render_stage4_prewarm_for_size(halide_buffer_t* source_device_buf,
+                                        const FusedMosaicSource* fused_mosaic_source,
                                         int width, int height,
                                         uint8_t* dst_rgba_ptr,
                                         size_t dst_rgba_size) {
-    if (stage3_device_buf == nullptr || width <= 0 || height <= 0 ||
+    if (source_device_buf == nullptr || width <= 0 || height <= 0 ||
         dst_rgba_ptr == nullptr ||
         dst_rgba_size < static_cast<size_t>(width) * static_cast<size_t>(height) * 4u) {
         return;
@@ -2650,10 +2748,13 @@ void dng_render_stage4_prewarm_for_size(halide_buffer_t* stage3_device_buf,
     ensureSafeHueSatMap(params.look_table, params.look_hue_div,
                         params.look_sat_div, params.look_val_div,
                         params.look_has_table);
-    (void)runRenderStage4HalideAotFromDevice(stage3_device_buf, 1.0f / 65535.0f,
+    (void)runRenderStage4HalideAotFromDevice(source_device_buf, 1.0f / 65535.0f,
                                              /*crop_l=*/0, /*crop_t=*/0,
                                              width, height, width, height,
-                                             params, dst_rgba_ptr);
+                                             params, dst_rgba_ptr, /*ctx=*/nullptr,
+                                             /*exif_orientation=*/1,
+                                             /*persistent_device_arena=*/nullptr,
+                                             fused_mosaic_source);
 }
 
 bool render_stage4_halide_from_device_buffer(dng_host& host,
@@ -2668,7 +2769,8 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               uint32_t& out_h,
                                               int32_t exif_orientation,
                                               int32_t output_format,
-                                              const Stage4DeviceFrameConsumer* device_frame_consumer) {
+                                              const Stage4DeviceFrameConsumer* device_frame_consumer,
+                                              const FusedMosaicSource* fused_mosaic_source) {
     if (!stage3_device_buf) {
         return false;
     }
@@ -2708,10 +2810,9 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
         static_cast<int>(out_w), static_cast<int>(out_h),
         params, out_rgb_ptr,
         dng_decode_context_for(host), exif_orientation,
-        // The lane arena serves the destination region on a discrete device;
-        // no fused source on the DNG route.
+        // The lane arena serves the destination region on a discrete device.
         ceyx::raw_persistent_device_arena_for_current_lane(),
-        /*fused_mosaic_source=*/nullptr, output_format,
+        fused_mosaic_source, output_format,
         /*fused_linear_rgb_source=*/nullptr, device_frame_consumer);
     if (ok && ceyx_orientation_transposes_inline(exif_orientation)) {
         // Plan section 1.3: report the ORIENTED extent back to the caller.

@@ -42,6 +42,7 @@
 #include "dng_opcode_gpu_harness.h"
 #include "dng_opcodelist2_halide.h"
 #include "dng_render_halide.h"
+#include "dng_render_params.h"
 #include "dng_warp_halide.h"
 #include "dng_halide_device.h"
 #include "gpu_host_memory.h"
@@ -625,14 +626,19 @@ bool extractStage2Bayer16(dng_image *stage2,
 }
 
 // Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
-// OpcodeList3 is fused into the demosaic kernel; any other OpcodeList3 runs on
-// the GPU opcode chain seeded with the demosaic output. Owns the device
-// allocation and the Stage2 copy the kernel reads.
+// OpcodeList3 is fused into the demosaic kernel, or, when Stage 4 renders
+// unscaled from the device, into the Stage-4 colour kernel (no Stage 3 is
+// dispatched at all); any other OpcodeList3 runs on the GPU opcode chain
+// seeded with the demosaic output. Owns the device allocation and the Stage2
+// copy the kernel reads.
 struct BayerStage3OnDevice {
   DngStage3DeviceHandle *handle = nullptr;
   std::vector<uint16_t> stage2_copy;
   // True when OpcodeList3 still has opcodes to apply (not fused).
   bool opcodes_pending = false;
+  // Non-null exact_warp: the warp is fused into Stage 4, which renders the
+  // handle's mosaic (dng_stage3_device_mosaic) with this source; no chain.
+  FusedMosaicSource stage4_source;
   // Registered for the handle's whole life; released BEFORE the handle so a
   // later decode can never see a stale entry for a freed allocation.
   std::unique_ptr<ScopedStage3Workspace> exclusivity_scope;
@@ -654,7 +660,8 @@ bool dispatchBayerStage3(dng_host &host,
                          const PipelineConfig &config,
                          DngPipelineStage3Timing *timing,
                          BayerStage3OnDevice &stage3,
-                         bool host_step_follows) {
+                         bool host_step_follows,
+                         bool stage4_renders_unscaled) {
   if (!requireGpuBackend("Stage3")) {
     return false;
   }
@@ -690,14 +697,37 @@ bool dispatchBayerStage3(dng_host &host,
     }
   }
   stage3.opcodes_pending = !fuseWarp && opcodeList3.Count() != 0;
+  const bool stage3_stays_on_device =
+      !host_step_follows && config.route.stage3_stage4_device_handoff;
 
   const auto dispatchStart = Clock::now();
+  if (fuseWarp && stage3_stays_on_device && stage4_renders_unscaled) {
+    // The warp is evaluated inside the Stage-4 colour kernel: upload the
+    // mosaic and the warp inputs, dispatch nothing here.
+    stage3.handle = dng_stage3_device_prepare_warp_render(
+        stage2Ptr, static_cast<int>(width), static_cast<int>(height), warpParams,
+        ceyx::raw_persistent_device_arena_for_current_lane());
+    if (timing) {
+      timing->fused_demosaic_warp_ms =
+          std::chrono::duration<double, std::milli>(Clock::now() - dispatchStart)
+              .count();
+    }
+    if (!stage3.handle) {
+      std::cerr << "[Pipeline] Stage3 mosaic upload for the fused warp render failed\n";
+      return false;
+    }
+    stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
+        stage3.handle, stage3WorkspaceOwner(host));
+    stage3.stage4_source.red_x = cfaRedX;
+    stage3.stage4_source.red_y = cfaRedY;
+    stage3.stage4_source.exact_warp = dng_stage3_device_warp_inputs(stage3.handle);
+    return true;
+  }
   stage3.handle = dng_stage3_device_dispatch(
       stage2Ptr, static_cast<int>(width), static_cast<int>(height),
       fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
       ceyx::raw_persistent_device_arena_for_current_lane(),
-      /*stage3_stays_on_device=*/!host_step_follows &&
-          config.route.stage3_stage4_device_handoff);
+      stage3_stays_on_device);
   if (timing) {
     const double ms = std::chrono::duration<double, std::milli>(
                           Clock::now() - dispatchStart)
@@ -811,7 +841,8 @@ bool runStage3WithConfig(dng_host &host,
   const auto start = Clock::now();
   BayerStage3OnDevice stage3;
   if (!dispatchBayerStage3(host, negative, config, timing, stage3,
-                           /*host_step_follows=*/true) ||
+                           /*host_step_follows=*/true,
+                           /*stage4_renders_unscaled=*/false) ||
       !runOpcodeList3OnDevice(host, negative, stage3, timing) ||
       !setHostStage3Image(host, negative, stage3, timing)) {
     return false;
@@ -858,8 +889,11 @@ bool parseDngFile(ConcurrentDngHost &host,
 }
 
 // Every DNG reaches Stage4 through the device runner. Routes, all complete:
-//   Bayer, OpcodeList3 empty or a sole WarpRectilinear: Stage3 on the device,
-//     Stage4 straight from that device buffer.
+//   Bayer, OpcodeList3 a sole WarpRectilinear, unscaled: no Stage3; the
+//     Stage4 colour kernel demosaics the mosaic and evaluates the warp
+//     (dng_bayer_warp_fused_render).
+//   Bayer, OpcodeList3 empty, or a sole WarpRectilinear scaled: Stage3 on the
+//     device, Stage4 straight from that device buffer.
 //   Bayer, any other OpcodeList3: Stage3 on the device, OpcodeList3 on the GPU
 //     opcode chain, Stage4 from the chain's last buffer.
 //   Non-Bayer: the Stage2 MapPolynomial device result (or one upload of the
@@ -949,8 +983,14 @@ bool decodeStages(ConcurrentDngHost &host,
   bool stage4Ok = false;
   if (isBayer) {
     BayerStage3OnDevice stage3;
+    // Stage 4 renders the crop 1:1 (the unscaled kernels; no fused scaled
+    // kernel exists).
+    const dng_rect cropArea = negative.DefaultCropArea();
+    const bool stage4RendersUnscaled =
+        plannedW == static_cast<uint32_t>(cropArea.W()) &&
+        plannedH == static_cast<uint32_t>(cropArea.H());
     if (!dispatchBayerStage3(host, negative, config, &stage3Timing, stage3,
-                             /*host_step_follows=*/false)) {
+                             /*host_step_follows=*/false, stage4RendersUnscaled)) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }
@@ -967,6 +1007,14 @@ bool decodeStages(ConcurrentDngHost &host,
           host, negative, renderer, config, result.rgba_ptr, result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer);
+    } else if (stage3.stage4_source.exact_warp != nullptr) {
+      // The mosaic upload is complete from here on (same race window).
+      dngRaceDelay();
+      stage4Ok = render_stage4_halide_from_device_buffer(
+          host, negative, renderer, dng_stage3_device_mosaic(stage3.handle),
+          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          result.width, result.height, exif_orientation, output_format,
+          device_frame_consumer, &stage3.stage4_source);
     } else {
       // The Stage3 device buffer is complete from here on; this is the window
       // in which a second decode writing it would corrupt this decode.
@@ -1109,12 +1157,14 @@ static int preparePersistentPipelineCache() {
 #error "dng_pipeline.cpp needs a GPU backend (CEYX_HALIDE_VULKAN_BACKEND or CEYX_HALIDE_METAL_BACKEND)"
 #endif
 
-// One Stage3 + Stage4 prewarm dispatch pair at (width, height): the fused
-// Stage3 kernel with an identity warp on a zero mosaic, then the Stage4 kernel
-// from that device buffer into a scratch destination whose pages the readback
-// also warms. Per-size cached; the result is discarded. Caller holds the
-// exclusive warmup lock.
-static void prewarmStage3And4ForSize(int32_t width, int32_t height) {
+// The decode kernels prewarmed at (width, height), each with an identity warp
+// on a zero mosaic into a scratch destination whose pages the readback also
+// warms: the two-stage pair (the fused Stage3 kernel, then the Stage4 kernel
+// from its device buffer; sized decodes and Bayer files without a sole warp),
+// and the Stage-4 kernel with the warp fused in (unscaled Bayer decodes with a
+// sole WarpRectilinear). Per-size cached; results are discarded. Caller holds
+// the exclusive warmup lock.
+static void prewarmDecodeKernelsForSize(int32_t width, int32_t height) {
   if (width <= 0 || height <= 0) return;
   // Leaked on purpose: see pool_lock() in dng_metal_context.cpp (teardown-reachable).
   static std::mutex &cacheMutex = *new std::mutex();
@@ -1135,9 +1185,19 @@ static void prewarmStage3And4ForSize(int32_t width, int32_t height) {
       mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0,
       /*arena=*/nullptr, /*stage3_stays_on_device=*/true);
   if (stage3 != nullptr) {
-    dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3), width, height,
+    dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3),
+                                       /*fused_mosaic_source=*/nullptr, width, height,
                                        static_cast<uint8_t *>(scratch.host), pixels * 4);
     dng_stage3_device_release(stage3);
+  }
+  DngStage3DeviceHandle *warp_render = dng_stage3_device_prepare_warp_render(
+      mosaic.get(), width, height, identity, /*arena=*/nullptr);
+  if (warp_render != nullptr) {
+    FusedMosaicSource source;
+    source.exact_warp = dng_stage3_device_warp_inputs(warp_render);
+    dng_render_stage4_prewarm_for_size(dng_stage3_device_mosaic(warp_render), &source, width,
+                                       height, static_cast<uint8_t *>(scratch.host), pixels * 4);
+    dng_stage3_device_release(warp_render);
   }
   ceyx::gpu_host_memory_free(scratch.host);
 }
@@ -1201,9 +1261,10 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   }
 
   // Step 3: Stage3 (fused demosaic + WarpRectilinear) and Stage4 GPU pipeline
-  // prewarm at the actual size, so the first decode of that resolution skips
-  // the pipeline-creation and first-large-dispatch cold tax (measured on
-  // Vulkan: Stage3 ~291 -> ~167 ms, Stage4 ~440 -> ~192 ms). Same body on every
+  // prewarm, plus the Stage4 kernel with the warp fused in, at the actual size,
+  // so the first decode of that resolution skips the pipeline-creation and
+  // first-large-dispatch cold tax (measured on Vulkan for the two-stage pair:
+  // Stage3 ~291 -> ~167 ms, Stage4 ~440 -> ~192 ms). Same body on every
   // backend.
   // Do NOT prewarm polynomial3 here. polynomial3 is the Stage2
   // lossy MapPolynomial pipeline; the lossless Bayer main path never
@@ -1212,7 +1273,7 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // guard, per-size cached).
   {
     std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
-    prewarmStage3And4ForSize(width, height);
+    prewarmDecodeKernelsForSize(width, height);
   }
 
   if (pendingDecodeCount().load(std::memory_order_acquire) > 0) return true;
@@ -1225,7 +1286,7 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // (crop_w + 48, crop_h + 24) covers the most common sensor margin pattern.
   {
     std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
-    prewarmStage3And4ForSize(width + 48, height + 24);
+    prewarmDecodeKernelsForSize(width + 48, height + 24);
   }
 
   return true;
@@ -1257,7 +1318,8 @@ bool dng_opcode_gpu_capture_pre_opcode3(dng_host &host, dng_negative &negative,
   config.route.fused_demosaic_warp = false;
   BayerStage3OnDevice stage3;
   return dispatchBayerStage3(host, negative, config, nullptr, stage3,
-                             /*host_step_follows=*/true) &&
+                             /*host_step_follows=*/true,
+                             /*stage4_renders_unscaled=*/false) &&
          copyStage3ToHostImage(host, stage3, image, nullptr);
 }
 
