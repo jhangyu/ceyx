@@ -2,7 +2,7 @@
 #define CEYX_SPIRV_STRICT_FLOAT_H
 
 // [CEYX-FORK] Load-time SPIR-V rewrite for IEEE-per-op float (experiment
-// exp/vkstrict). Halide v21 CodeGen_Vulkan_Dev unstrictifies strict_float ops
+// exp/vkstrict). Halide v22.1.0 CodeGen_Vulkan_Dev unstrictifies strict_float ops
 // and emits no NoContraction and no float-controls execution modes, so the
 // driver may fuse a*b+c or pick either rounding neighbour. Before
 // vkCreateShaderModule this rewrite

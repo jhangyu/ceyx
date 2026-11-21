@@ -33,11 +33,13 @@ if(NOT DNG_CROSS_BUILD)
             ZLIB_FOUND FIND_PACKAGE_MESSAGE_DETAILS_ZLIB)
         unset(${_dng_zlib_cache_var} CACHE)
     endforeach()
-    # COMPONENTS Halide (not the bare form): HalideConfig.cmake defaults to
+    # COMPONENTS shared (not the bare form): HalideConfig.cmake defaults to
     # requiring the optional PNG/JPEG components when none are named, which
     # hard-fails configure on machines without system libpng/libjpeg even
     # though nothing in this project uses Halide's PNG/JPEG image-IO helpers.
-    find_package(Halide REQUIRED COMPONENTS Halide)
+    # `shared` because the vendored halide-bin wheel ships only the shared
+    # libHalide (Halide 22 known components: JIT Python PNG JPEG static shared).
+    find_package(Halide REQUIRED COMPONENTS shared)
 
     # W6 M-4: DngHalideGenerator.cpp (legacy dng_pipeline all-in-one kernel) archived.
     # The standalone libhalide_runtime.a below replaces its runtime-anchor role.
@@ -182,8 +184,8 @@ if(NOT DNG_CROSS_BUILD)
         add_custom_command(
             OUTPUT ${DNG_STAGED_HALIDE_DLL}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${HALIDE_DIR}/bin/Release/Halide.dll ${DNG_STAGED_HALIDE_DLL}
-            DEPENDS ${HALIDE_DIR}/bin/Release/Halide.dll
+                    $<TARGET_FILE:Halide::Halide> ${DNG_STAGED_HALIDE_DLL}
+            DEPENDS $<TARGET_FILE:Halide::Halide>
             COMMENT "Staging Halide.dll next to the Halide generators..."
         )
         add_custom_target(dng_stage_halide_dll DEPENDS ${DNG_STAGED_HALIDE_DLL})

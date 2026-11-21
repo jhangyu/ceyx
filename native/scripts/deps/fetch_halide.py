@@ -1,50 +1,67 @@
-"""Fetch the vendored Halide v21.0.0 binary distribution -- Python port of
-The former Halide fetch shell script.
+"""Fetch the vendored Halide v22.1.0 binary distribution. Exposed as
+``build_deps.py fetch halide``.
 
 Migration ruling (2026-09-01, contract item 11 / ENTRY-POINT RULE,
 ``docs/logs/2026-09-01/contract-windows-codec-round.md``): every CI fetch
-script MIGRATES into a ``build_deps.py`` subcommand. Exposed as
-``build_deps.py fetch halide``.
+script MIGRATES into a ``build_deps.py`` subcommand.
 
-All pins (version, release commit, asset naming) are TRANSCRIBED VERBATIM
-from the former Halide fetch shell script -- a divergence found here is a real bug,
-not a style choice, and must be reported rather than silently reconciled.
+Source: from Halide 22 on, upstream publishes no binary assets on its GitHub
+release page (https://github.com/halide/Halide/releases/tag/v22.1.0 has zero
+assets). The C++ compiler distribution -- headers, ``libHalide`` (shared),
+``libHalide_GenGen.a`` and the ``Halide``/``HalideHelpers`` CMake package --
+ships as the ``halide-bin`` wheel on PyPI (https://pypi.org/project/halide-bin/22.1.0/),
+one per host platform. A wheel is a zip; its ``halide/`` directory is the
+install prefix. Every wheel is pinned by its PyPI SHA-256 and verified before
+extraction.
 
 No external ``curl``/``tar``/``unzip`` process: downloads go through
-:func:`deps.fetch.download` (``urllib.request``) and archives are read with
-stdlib :mod:`tarfile`/:mod:`zipfile`, so there is no argv for a shell to
+:func:`deps.fetch.fetch_tarball` (``urllib.request`` + SHA-256) and the wheel
+is read with stdlib :mod:`zipfile`, so there is no argv for a shell to
 mis-parse.
 """
 from __future__ import annotations
 
 import platform as platform_module
 import shutil
-import tarfile
 import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Optional, Tuple
 
 try:  # pragma: no cover - import style depends on how the caller invokes us
-    from .fetch import FetchError, download, reuse_worktree_dist
+    from .fetch import FetchError, fetch_tarball, reuse_worktree_dist
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from fetch import FetchError, download, reuse_worktree_dist  # type: ignore[no-redef]
+    from fetch import FetchError, fetch_tarball, reuse_worktree_dist  # type: ignore[no-redef]
 
-HALIDE_VERSION = "21.0.0"
-# Every asset name below shares this build commit (verified against the live
-# release listing 2026-08-21, per the former Halide fetch shell script's own comment) --
-# the ABI matches the pinned version in native/third_party/halide/VERSION.
-HALIDE_COMMIT = "b629c80de18f1534ec71fddd8b567aa7027a0876"
-HALIDE_RELEASE_BASE = f"https://github.com/halide/Halide/releases/download/v{HALIDE_VERSION}"
+HALIDE_VERSION = "22.1.0"
+# Files and SHA-256 digests transcribed from https://pypi.org/pypi/halide-bin/22.1.0/json
+# (read 2026-11-22).
+HALIDE_WHEEL_BASE = "https://files.pythonhosted.org/packages/py3/h/halide-bin"
+# Wheel prefix holding the install tree (bin/, include/, lib/, share/).
+_WHEEL_PREFIX = "halide/"
 
-# (uname -s equivalent, normalised arch) -> (Halide's own platform tag, archive ext)
+# (uname -s equivalent, normalised arch) -> (wheel platform tag, wheel SHA-256)
 _PLATFORM_TABLE = {
-    ("Darwin", "arm64"): ("arm-64-osx", "tar.gz"),
-    ("Darwin", "x86_64"): ("x86-64-osx", "tar.gz"),
-    ("Linux", "arm64"): ("arm-64-linux", "tar.gz"),
-    ("Linux", "x86_64"): ("x86-64-linux", "tar.gz"),
-    ("Windows", "x86_64"): ("x86-64-windows", "zip"),
-    ("Windows", "x86_32"): ("x86-32-windows", "zip"),
+    ("Darwin", "arm64"): (
+        "macosx_11_0_arm64",
+        "abc21aa916ff97464652a07a93d20e1cfc1d27a28c70b3039e9827b7df55ad06",
+    ),
+    ("Darwin", "x86_64"): (
+        "macosx_11_0_x86_64",
+        "4d2a2f6be115d26e128eb66aa89d50072fcaad1915916eb06510d8b91c5c512f",
+    ),
+    ("Linux", "arm64"): (
+        "manylinux_2_27_aarch64.manylinux_2_28_aarch64",
+        "3e74032d939ec7467e986d8104a304546e977f148f649f91b8c004953b24f667",
+    ),
+    ("Linux", "x86_64"): (
+        "manylinux_2_27_x86_64.manylinux_2_28_x86_64",
+        "fa445243347cf5e8fc4704718f5295f63184f4abd9d920d8a4ef80e2ce94d8d7",
+    ),
+    ("Windows", "x86_64"): (
+        "win_amd64",
+        "246e645193293b1b33ffc8659b2049a97299e5c36e1a2db9384791158105f31d",
+    ),
 }
 
 
@@ -63,9 +80,8 @@ def _log(message: str) -> None:
 
 def normalise_arch(system: str, machine: str) -> str:
     """Map a raw (``platform.system()``, ``platform.machine()``) pair to the
-    two-way arch vocabulary this table uses, mirroring the shell script's
-    per-OS ``case`` blocks (MSYS/Git-Bash reports x86_64 on 64-bit Windows,
-    same as the shell original notes)."""
+    two-way arch vocabulary this table uses (MSYS/Git-Bash reports x86_64 on
+    64-bit Windows)."""
     machine = machine.lower()
     if system == "Darwin":
         if machine in ("arm64", "aarch64"):
@@ -80,81 +96,71 @@ def normalise_arch(system: str, machine: str) -> str:
     elif system == "Windows":
         if machine in ("x86_64", "amd64"):
             return "x86_64"
-        if machine in ("i686", "i386"):
-            return "x86_32"
     raise _fail(f"unsupported host arch: {system}/{machine}")
 
 
 def resolve_asset(system: str, machine: str) -> Tuple[str, str, str]:
-    """Return ``(platform_tag, archive_ext, asset_filename)`` for a raw
+    """Return ``(wheel_platform_tag, sha256, wheel_filename)`` for a raw
     ``(platform.system(), platform.machine())`` pair."""
     arch = normalise_arch(system, machine)
     key = (system, arch)
     if key not in _PLATFORM_TABLE:
         raise _fail(f"unsupported host OS: {system}")
-    platform_tag, ext = _PLATFORM_TABLE[key]
-    asset = f"Halide-{HALIDE_VERSION}-{platform_tag}-{HALIDE_COMMIT}.{ext}"
-    return platform_tag, ext, asset
+    platform_tag, sha256 = _PLATFORM_TABLE[key]
+    asset = f"halide_bin-{HALIDE_VERSION}-py3-none-{platform_tag}.whl"
+    return platform_tag, sha256, asset
 
 
 def already_present(dest: Path) -> bool:
-    """Windows ships an import library (Halide.lib), POSIX hosts a static
-    archive -- mirrors the shell original's dual check. The upstream
-    x86-64-windows zip extracts it to lib/Release/Halide.lib; without that
-    location every Windows run re-downloaded a dist it already had."""
+    """A dist is present when its VERSION file names the pinned version and
+    the CMake package that ``find_package(Halide)`` loads exists -- an older
+    dist left in place is re-fetched, not reused."""
     dest = Path(dest)
-    return any((dest / "lib" / rel).is_file() for rel in ("libHalide.a", "Halide.lib", "Release/Halide.lib"))
+    version_file = dest / "VERSION"
+    if not version_file.is_file() or not (dest / "lib" / "cmake" / "Halide" / "HalideConfig.cmake").is_file():
+        return False
+    first_line = version_file.read_text(encoding="utf-8").splitlines()[:1]
+    return first_line == [f"halide/Halide@v{HALIDE_VERSION}"]
 
 
-def extract_zip_stripping_top(archive_path: Path, dest: Path) -> None:
-    """No ``tar --strip-components`` equivalent for zip: extract to a
-    staging dir and hoist the single top-level directory's contents into
-    ``dest`` (mirrors the shell original's ``TOP=... && tar -cf - . | tar
-    -xf -`` dotfile-safe hoist)."""
-    with TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        with zipfile.ZipFile(archive_path) as zf:
-            zf.extractall(tmp_path)  # noqa: S202 - asset URL is fixed, not user input
-        entries = [p for p in tmp_path.iterdir() if p.is_dir()]
-        if len(entries) != 1:
-            raise _fail(f"unexpected archive layout in {archive_path.name}: top-level entries {entries}")
-        top = entries[0]
-        dest.mkdir(parents=True, exist_ok=True)
-        for item in top.iterdir():
-            target = dest / item.name
-            if target.exists():
-                if target.is_dir():
-                    shutil.rmtree(target)
-                else:
-                    target.unlink()
-            shutil.move(str(item), str(target))
-
-
-def extract_tar_stripping_top(archive_path: Path, dest: Path) -> None:
-    """Equivalent of ``tar -xzf ... --strip-components=1``."""
+def extract_wheel_prefix(archive_path: Path, dest: Path) -> None:
+    """Extract the wheel's ``halide/`` tree into ``dest`` (prefix stripped),
+    keeping each member's POSIX mode bits so tools under bin/ stay
+    executable. Members outside the prefix (``*.dist-info``, ``*.data``) are
+    wheel metadata and are skipped."""
+    dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive_path, "r:gz") as tf:
-        for member in tf.getmembers():
-            parts = member.name.split("/", 1)
-            if len(parts) != 2 or not parts[1]:
+    root = dest.resolve()
+    extracted = 0
+    with zipfile.ZipFile(archive_path) as zf:
+        for info in zf.infolist():
+            if not info.filename.startswith(_WHEEL_PREFIX) or info.is_dir():
                 continue
-            member.name = parts[1]
-            try:
-                tf.extract(member, dest, filter="data")  # noqa: S202 - asset URL is fixed
-            except TypeError:
-                tf.extract(member, dest)  # noqa: S202 - pre-PEP-706 interpreter
+            relative = info.filename[len(_WHEEL_PREFIX):]
+            target = (dest / relative).resolve()
+            if root not in target.parents:
+                raise _fail(f"wheel member escapes the destination: {info.filename!r} -> {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, target.open("wb") as out:
+                shutil.copyfileobj(src, out)
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                target.chmod(mode)
+            extracted += 1
+    if extracted == 0:
+        raise _fail(f"no '{_WHEEL_PREFIX}' members in {Path(archive_path).name}")
 
 
 def fetch(dest: Optional[Path] = None, *, force: bool = False, host_arch: Optional[str] = None) -> Path:
-    """Fetch (or reuse) the Halide v21 dist into ``dest`` (default
+    """Fetch (or reuse) the Halide v22 dist into ``dest`` (default
     ``native/third_party/halide``).
 
-    ``host_arch`` (canonical "x86_64"/"arm64"/"x86_32") selects the Halide
-    HOST dist explicitly instead of detecting it from ``platform.machine()``.
-    It exists for the windows-arm64 leg (contract R-9): upstream publishes no
-    arm-64-windows host dist, so that leg fetches the x86-64-windows one and
-    runs its generators under Windows-on-ARM x64 emulation. Never inferred --
-    an unsupported detected host still fails loudly."""
+    ``host_arch`` (canonical "x86_64"/"arm64") selects the Halide HOST dist
+    explicitly instead of detecting it from ``platform.machine()``. It exists
+    for the windows-arm64 leg (contract R-9): upstream publishes no
+    Windows-arm64 wheel, so that leg fetches the x86-64 one and runs its
+    generators under Windows-on-ARM x64 emulation. Never inferred -- an
+    unsupported detected host still fails loudly."""
     native_dir = Path(__file__).resolve().parents[2]
     dest = Path(dest) if dest is not None else native_dir / "third_party" / "halide"
     if not force and already_present(dest):
@@ -162,32 +168,34 @@ def fetch(dest: Optional[Path] = None, *, force: bool = False, host_arch: Option
         return dest
 
     # 2026-09-20 parking-lot fix (item 2): a fresh `git worktree add` has no
-    # copy of this ~540MB gitignored dist -- if the main tree already fetched
-    # it, symlink to that instead of re-downloading. No-ops (returns False)
-    # outside a linked worktree, or if the main tree has no valid dist of its
-    # own yet, in which case the normal download below still runs.
+    # copy of this gitignored dist -- if the main tree already fetched the
+    # pinned one, symlink to that instead of re-downloading. No-ops (returns
+    # False) outside a linked worktree, or if the main tree has no valid dist
+    # of its own yet, in which case the normal download below still runs.
     if not force and reuse_worktree_dist(dest, is_valid=already_present):
         _log(f"third_party/halide symlinked from the main tree's dist ({dest} -> {dest.resolve()}) -- nothing to fetch.")
         return dest
 
     system = platform_module.system()
     machine = host_arch if host_arch is not None else platform_module.machine()
-    _, ext, asset = resolve_asset(system, machine)
-    url = f"{HALIDE_RELEASE_BASE}/{asset}"
+    _, sha256, asset = resolve_asset(system, machine)
+    url = f"{HALIDE_WHEEL_BASE}/{asset}"
 
+    if dest.is_symlink():
+        raise _fail(f"{dest} is a symlink (to {dest.resolve()}); remove it before fetching so the fetch cannot write into the tree it points to")
+    if dest.exists():
+        shutil.rmtree(dest)
     with TemporaryDirectory() as tmp:
         archive_path = Path(tmp) / asset
         _log(f"downloading {asset} (host: {system}/{machine}) ...")
-        download(url, archive_path)
-        if ext == "zip":
-            extract_zip_stripping_top(archive_path, dest)
-        else:
-            extract_tar_stripping_top(archive_path, dest)
+        fetch_tarball(url, sha256, archive_path)
+        extract_wheel_prefix(archive_path, dest)
 
     version_text = (
         f"halide/Halide@v{HALIDE_VERSION}\n"
-        f"binary_provenance: vendored from https://github.com/halide/Halide/releases/tag/v{HALIDE_VERSION}\n"
+        f"binary_provenance: halide-bin wheel from https://pypi.org/project/halide-bin/{HALIDE_VERSION}/\n"
         f"asset: {asset}\n"
+        f"sha256: {sha256}\n"
         "abi_notes: schedule changes break AOT artifacts; bump requires full regen.\n"
     )
     (dest / "VERSION").write_text(version_text, encoding="utf-8")

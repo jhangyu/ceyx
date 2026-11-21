@@ -614,7 +614,8 @@ inline Halide::Expr load_dense_lanes(const Halide::Expr& scalar_load, int lanes)
     // the buffer (min 0, stride 1 are declared by the generators).
     return Internal::Load::make(image_call->type.with_lanes(lanes), image_call->name,
                                 Internal::Ramp::make(image_index, 1, lanes), image_call->image, image_call->param,
-                                Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0));
+                                Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0),
+                                /*is_streaming=*/false);
 }
 
 // The bicubic factors of one resample phase, computed in the kernel from the

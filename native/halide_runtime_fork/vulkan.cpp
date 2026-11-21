@@ -1,6 +1,6 @@
 // =============================================================================
-// [CEYX-FORK] Forked copy of Halide v21.0.0 src/runtime/vulkan.cpp
-// Upstream: https://github.com/halide/Halide/blob/v21.0.0/src/runtime/vulkan.cpp
+// [CEYX-FORK] Forked copy of Halide v22.1.0 src/runtime/vulkan.cpp
+// Upstream: https://github.com/halide/Halide/blob/v22.1.0/src/runtime/vulkan.cpp
 // Pristine copy: ./upstream/vulkan.cpp (diff against it for the delta).
 //
 // This TU IS the Halide Vulkan runtime module of every Vulkan build (Windows,
@@ -13,7 +13,8 @@
 //      vulkan_resources.h are the patched sibling copies (decode lanes,
 //      allocator lock, refcounted block mapping, per-lane kernel state,
 //      pipeline-cache usage). Each header lists its own changes.
-//   2. Concurrency: halide_vulkan_acquire_context no longer holds a lock
+//   2. Concurrency: halide_default_vulkan_acquire_context (the default behind
+//      upstream's halide_set_vulkan_acquire_context hook) no longer holds a lock
 //      until release; thread_lock guards context creation / destruction only.
 //      Every submit goes through vk_submit_and_wait (lane queue + lane fence).
 //      No vkQueueWaitIdle remains; halide_vulkan_device_sync is a no-op
@@ -134,15 +135,15 @@ WEAK bool halide_vulkan_release_at_exit_registered = false;
 // the context once under thread_lock. Concurrent callers are made safe by
 // decode lanes (vulkan_context.h), the allocator mutex (vulkan_memory.h) and
 // per-lane kernel state (vulkan_resources.h).
-WEAK int halide_vulkan_acquire_context(void *user_context,
-                                       halide_vulkan_memory_allocator **allocator,
-                                       VkInstance *instance,
-                                       VkDevice *device,
-                                       VkPhysicalDevice *physical_device,
-                                       VkQueue *queue,
-                                       uint32_t *queue_family_index,
-                                       VkDebugUtilsMessengerEXT *messenger,
-                                       bool create) {
+WEAK int halide_default_vulkan_acquire_context(void *user_context,
+                                               halide_vulkan_memory_allocator **allocator,
+                                               VkInstance *instance,
+                                               VkDevice *device,
+                                               VkPhysicalDevice *physical_device,
+                                               VkQueue *queue,
+                                               uint32_t *queue_family_index,
+                                               VkDebugUtilsMessengerEXT *messenger,
+                                               bool create) {
 #ifdef DEBUG_RUNTIME
     halide_start_clock(user_context);
 #endif
@@ -194,9 +195,55 @@ WEAK int halide_vulkan_acquire_context(void *user_context,
     return halide_error_code_success;
 }
 
-WEAK int halide_vulkan_release_context(void *user_context, VkInstance instance, VkDevice device, VkQueue queue, VkDebugUtilsMessengerEXT messenger) {
+WEAK int halide_default_vulkan_release_context(void *user_context, VkInstance instance, VkDevice device, VkQueue queue, VkDebugUtilsMessengerEXT messenger) {
     // [CEYX-FORK] Nothing to release: acquire holds no lock past its return.
     return halide_error_code_success;
+}
+
+}  // extern "C"
+
+namespace Halide {
+namespace Runtime {
+namespace Internal {
+namespace Vulkan {
+
+WEAK halide_vulkan_acquire_context_t acquire_context = halide_default_vulkan_acquire_context;
+WEAK halide_vulkan_release_context_t release_context = halide_default_vulkan_release_context;
+
+}  // namespace Vulkan
+}  // namespace Internal
+}  // namespace Runtime
+}  // namespace Halide
+
+extern "C" {
+
+WEAK int halide_vulkan_acquire_context(void *user_context,
+                                       halide_vulkan_memory_allocator **allocator,
+                                       VkInstance *instance,
+                                       VkDevice *device,
+                                       VkPhysicalDevice *physical_device,
+                                       VkQueue *queue,
+                                       uint32_t *queue_family_index,
+                                       VkDebugUtilsMessengerEXT *messenger,
+                                       bool create) {
+    return Vulkan::acquire_context(user_context, allocator, instance, device,
+                                   physical_device, queue, queue_family_index, messenger, create);
+}
+
+WEAK halide_vulkan_acquire_context_t halide_set_vulkan_acquire_context(halide_vulkan_acquire_context_t handler) {
+    halide_vulkan_acquire_context_t result = Vulkan::acquire_context;
+    Vulkan::acquire_context = handler;
+    return result;
+}
+
+WEAK int halide_vulkan_release_context(void *user_context, VkInstance instance, VkDevice device, VkQueue queue, VkDebugUtilsMessengerEXT messenger) {
+    return Vulkan::release_context(user_context, instance, device, queue, messenger);
+}
+
+WEAK halide_vulkan_release_context_t halide_set_vulkan_release_context(halide_vulkan_release_context_t handler) {
+    halide_vulkan_release_context_t result = Vulkan::release_context;
+    Vulkan::release_context = handler;
+    return result;
 }
 
 WEAK bool halide_vulkan_is_initialized() {
@@ -270,7 +317,7 @@ WEAK int halide_vulkan_device_free(void *user_context, halide_buffer_t *halide_b
     debug(user_context) << "Vulkan: Released memory for device region ("
                         << "user_context: " << user_context << ", "
                         << "buffer: " << halide_buffer << ", "
-                        << "size_in_bytes: " << (uint64_t)device_region->size << ")\n";
+                        << "size_in_bytes: " << (uint64_t)device_region->allocation.size << ")\n";
 
     uint64_t t_after = halide_current_time_ns(user_context);
     debug(user_context) << "    Time: " << (t_after - t_before) / 1.0e6 << " ms\n";
@@ -405,7 +452,7 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
     size_t size = buf->size_in_bytes();
     if (buf->device) {
         MemoryRegion *device_region = (MemoryRegion *)(buf->device);
-        if (device_region->size >= size) {
+        if (device_region->allocation.size >= size) {
             debug(user_context) << "Vulkan: Requested allocation for existing device memory ... using existing buffer!\n";
             return halide_error_code_success;
         } else if (vk_external_region_of(device_region) != nullptr) {
@@ -618,10 +665,12 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
     // define the src and dst config
     bool from_host = true;
     bool to_host = false;
+
+    uint64_t src_offset = copy_helper.src_begin;
+    uint64_t dst_offset = copy_helper.dst_begin + (device_region->indexing.offset * halide_buffer->type.bytes());
+
     copy_helper.src = (uint64_t)(staging_buffer);
     copy_helper.dst = (uint64_t)(device_buffer);
-    uint64_t src_offset = copy_helper.src_begin;
-    uint64_t dst_offset = copy_helper.dst_begin + device_region->range.head_offset;
 
     // enqueue the copy operation, using the allocated buffers
     error_code = vk_do_multidimensional_copy(user_context, cmds.command_buffer, copy_helper,
@@ -766,10 +815,11 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
     bool from_host = false;
     bool to_host = true;
     uint64_t copy_dst = copy_helper.dst;
+    uint64_t src_offset = copy_helper.src_begin + (device_region->indexing.offset * halide_buffer->type.bytes());
+    uint64_t dst_offset = copy_helper.dst_begin;
+
     copy_helper.src = (uint64_t)(device_buffer);
     copy_helper.dst = (uint64_t)(staging_buffer);
-    uint64_t src_offset = copy_helper.src_begin + device_region->range.head_offset;
-    uint64_t dst_offset = copy_helper.dst_begin;
 
     // enqueue the copy operation, using the allocated buffers
     int error_code = vk_do_multidimensional_copy(user_context, cmds.command_buffer, copy_helper,
@@ -1024,13 +1074,14 @@ WEAK int halide_vulkan_buffer_copy(void *user_context, struct halide_buffer_t *s
 
         // define the src and dst config
         uint64_t copy_dst = copy_helper.dst;
+        uint64_t src_offset = copy_helper.src_begin + (src_buffer_region->indexing.offset * src->type.bytes());
+        uint64_t dst_offset = copy_helper.dst_begin + (dst_buffer_region->indexing.offset * dst->type.bytes());
+
         copy_helper.src = (uint64_t)(src_device_buffer);
         copy_helper.dst = (uint64_t)(dst_device_buffer);
-        uint64_t src_offset = copy_helper.src_begin + src_buffer_region->range.head_offset;
-        uint64_t dst_offset = copy_helper.dst_begin + dst_buffer_region->range.head_offset;
 
-        debug(user_context) << " src region=" << (void *)src_memory_region << " buffer=" << (void *)src_device_buffer << " crop_offset=" << (uint64_t)src_buffer_region->range.head_offset << " copy_offset=" << src_offset << "\n";
-        debug(user_context) << " dst region=" << (void *)dst_memory_region << " buffer=" << (void *)dst_device_buffer << " crop_offset=" << (uint64_t)dst_buffer_region->range.head_offset << " copy_offset=" << dst_offset << "\n";
+        debug(user_context) << " src region=" << (void *)src_memory_region << " buffer=" << (void *)src_device_buffer << " copy_offset=" << src_offset << "\n";
+        debug(user_context) << " dst region=" << (void *)dst_memory_region << " buffer=" << (void *)dst_device_buffer << " copy_offset=" << dst_offset << "\n";
 
         // enqueue the copy operation, using the allocated buffers
         error_code = vk_do_multidimensional_copy(user_context, cmds.command_buffer, copy_helper,
@@ -1446,8 +1497,8 @@ WEAK int halide_vulkan_wrap_vk_buffer(void *user_context, struct halide_buffer_t
     external->buffer = (VkBuffer)vk_buffer;
     MemoryRegion *region = &(external->block_region.memory);
     region->handle = (void *)&(external->buffer);
-    region->offset = 0;
-    region->size = buf->size_in_bytes();
+    region->allocation.offset = 0;
+    region->allocation.size = buf->size_in_bytes();
     region->is_owner = true;
     region->dedicated = true;
     external->block_region.block_ptr = nullptr;  // marks the region as external

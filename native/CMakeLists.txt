@@ -31,7 +31,7 @@ endif()
 # W7-2 (TD-4): Halide vendor version pin.
 # See third_party/halide/VERSION for full provenance and ABI notes.
 # Changing Halide version requires full AOT artifact regen (schedule ABI is not stable).
-message(STATUS "Halide vendored: 21.0.0 (see third_party/halide/VERSION)")
+message(STATUS "Halide vendored: 22.1.0 (see third_party/halide/VERSION)")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

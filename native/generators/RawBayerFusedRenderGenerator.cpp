@@ -153,7 +153,7 @@ struct NormalizedMosaicSource {
 // into a frame, then the exact WarpRectilinear evaluated per output pixel.
 // The frame and the warp are dng_demosaic_warp's (ExactWarpDemosaicFrame,
 // dng_halide_utils.h), built for the same AOT target
-// (DNG_RENDER_STAGE4_AOT_TARGET): the same demosaic, the same frame schedule,
+// (GPU_STRICT_FLOAT_AOT_TARGET): the same demosaic, the same frame schedule,
 // the same warp expression, so
 // each channel is the uint16 dng_demosaic_warp stores into the Stage-3 RGB16
 // region. Here it stays in the thread's registers and that region never
