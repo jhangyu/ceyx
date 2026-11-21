@@ -2,8 +2,10 @@
 #define DNG_WARP_HALIDE_H_
 
 #include <cstdint>
+#include <memory>
 
 class dng_opcode_WarpRectilinear;
+class dng_rect;
 
 struct WarpRectilinearParams {
     uint32_t planes = 0;
@@ -181,7 +183,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
 // The dispatch output: the device-resident Stage3 before OpcodeList3 (or
 // after it, when the sole WarpRectilinear was fused). It seeds the GPU opcode
 // chain (dng_opcode_gpu.h), whose warp step is dng_opcode_gpu_warp_rectilinear
-// (dng_opcode_gpu_kinds.h, defined in dng_warp_halide.cpp). Valid until
+// (dng_opcode_gpu_kinds.h, defined in dng_opcode_gpu_warp.cpp). Valid until
 // dng_stage3_device_release.
 halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle);
 
@@ -225,6 +227,15 @@ struct ExactWarpTapRegion {
     int32_t x_min = 0, x_max = 0, y_min = 0, y_max = 0;
 };
 ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region);
+
+// The same union for any output tile, the whole frame included (no
+// whole-frame shortcut): the source rows a standalone warp kernel binds.
+ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& tile);
+
+// The kernel inputs for a warp of an image with SDK bounds `bounds`;
+// nullptr when a bound or clip window is outside the packed tap range.
+std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
+                                                      const WarpRectilinearParams& params);
 
 // The demosaiced frame a kernel materializes for `taps` (its align_bounds),
 // and that frame's device bytes (6 B/px).

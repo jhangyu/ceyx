@@ -126,6 +126,7 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_opcode_gpu_vignette.cpp
     src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/dng_opcode_gpu_badpixels_constant.cpp
+    src/pipeline/dng_opcode_gpu_warp.cpp
     src/pipeline/dng_render_halide.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
@@ -234,6 +235,7 @@ add_executable(test_sized_decode tests/test_sized_decode.cpp
     src/pipeline/dng_opcode_gpu_vignette.cpp
     src/pipeline/dng_opcode_gpu_trim.cpp
     src/pipeline/dng_opcode_gpu_badpixels_constant.cpp
+    src/pipeline/dng_opcode_gpu_warp.cpp
     src/pipeline/render_parameter_upload_cache.cpp
     src/pipeline/raw_persistent_device_arena.cpp
     src/pipeline/dng_metal_context.cpp

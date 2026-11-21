@@ -183,14 +183,30 @@ add_custom_command(
 add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h
-    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET}
-    DEPENDS rectilinear_warp_generator
-    COMMENT "Generating Halide AOT Rectilinear Warp..."
-)
-add_custom_target(dng_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT})
+# One archive per plane count (3 interleaved, 1 = the 2-D CFA mosaic of a warp
+# in OpcodeList1/2) and pixel range (65535, 255 = a widened 8-bit image):
+# name|generator params.
+set(DNG_RECTILINEAR_WARP_INSTANCES
+    "rectilinear_warp|planes=3 pixel_range=65535"
+    "rectilinear_warp_p1|planes=1 pixel_range=65535"
+    "rectilinear_warp_r255|planes=3 pixel_range=255"
+    "rectilinear_warp_p1_r255|planes=1 pixel_range=255")
+set(DNG_RECTILINEAR_WARP_ARCHIVES)
+foreach(warp_instance IN LISTS DNG_RECTILINEAR_WARP_INSTANCES)
+    string(REPLACE "|" ";" warp_instance_fields "${warp_instance}")
+    list(GET warp_instance_fields 0 warp_name)
+    list(GET warp_instance_fields 1 warp_params)
+    separate_arguments(warp_params UNIX_COMMAND "${warp_params}")
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${warp_name}.h
+        COMMAND rectilinear_warp_generator -g rectilinear_warp -f ${warp_name} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} ${warp_params}
+        DEPENDS rectilinear_warp_generator
+        COMMENT "Generating Halide AOT ${warp_name}..."
+    )
+    list(APPEND DNG_RECTILINEAR_WARP_ARCHIVES ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT})
+endforeach()
+add_custom_target(dng_warp_aot_target DEPENDS ${DNG_RECTILINEAR_WARP_ARCHIVES})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_RECTILINEAR_WARP_ARCHIVES})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
@@ -712,6 +728,9 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT}

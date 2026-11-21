@@ -17,13 +17,10 @@
 #include "dng_demosaic_warp.h"
 #include "device_source_upload.h"
 #include "dng_halide_device.h"
-#include "dng_opcode_gpu.h"
-#include "dng_opcode_gpu_kinds.h"
 #include "dng_warp_position_bound.h"
 #include "dng_warp_sdk_geometry.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
-#include "rectilinear_warp.h"
 #include "stage3_segment_request.h"
 
 #include <dng_host.h>
@@ -337,6 +334,8 @@ int clipTileIndex(int64_t coord, int tile_extent, int tile_count) {
     return static_cast<int>(std::clamp<int64_t>(coord / std::max(tile_extent, 1), 0, tile_count - 1));
 }
 
+}  // namespace
+
 // The kernel inputs for a warp of an image with SDK bounds `bounds`. The
 // per-row and per-column terms of GetSrcPixelPosition are computed here, by
 // the SDK's operations, so the kernel does only the per-pixel ones.
@@ -470,6 +469,8 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     return in;
 }
 
+namespace {
+
 // Inclusive source rect the bicubic taps of output tile `tile` read: the union,
 // over the SDK clipping tiles the output tile meets, of
 // [min_base, max_base + 3] per axis (taps base..base+3 of a base clamped to
@@ -533,9 +534,14 @@ void addExactWarpFixedBindings(ceyx::GpuSegmentRequest& request, ExactWarpInputs
 ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region) {
     // The whole frame for an unsegmented whole-frame dispatch, so it is the
     // kernel call the two-stage route has always made.
-    const WarpTapRect tap_rect = isWholeFrame(region, inputs.width, inputs.height)
-                                     ? WarpTapRect{0, inputs.width - 1, 0, inputs.height - 1}
-                                     : warpTapRect(inputs.grid, region, inputs.width, inputs.height);
+    if (isWholeFrame(region, inputs.width, inputs.height)) {
+        return {0, static_cast<int32_t>(inputs.width - 1), 0, static_cast<int32_t>(inputs.height - 1)};
+    }
+    return exactWarpTileTapRegion(inputs, region);
+}
+
+ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& tile) {
+    const WarpTapRect tap_rect = warpTapRect(inputs.grid, tile, inputs.width, inputs.height);
     return {static_cast<int32_t>(tap_rect.x_min), static_cast<int32_t>(tap_rect.x_max),
             static_cast<int32_t>(tap_rect.y_min), static_cast<int32_t>(tap_rect.y_max)};
 }
@@ -745,75 +751,6 @@ halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle) {
 
 ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle) {
     return handle ? handle->warp_inputs.get() : nullptr;
-}
-
-// One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
-// reads the chain's current RGB16 image and writes a new chain-owned buffer
-// with the same SDK bounds. A sole WarpRectilinear in OpcodeList3 never gets
-// here: it is fused into dng_stage3_device_dispatch or, unscaled, into the
-// Stage-4 colour kernel. Every exact warp kernel shares one expression
-// (dng_halide_utils.h exact warp).
-bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
-                                     DngDeviceOpcodeChain& chain) {
-    const DngDeviceImage source = chain.current();
-    if (source.planes != ew::kChannels) {
-        std::fprintf(stderr, "[Warp] WarpRectilinear needs a 3-plane image, got %u planes\n",
-                     static_cast<unsigned>(source.planes));
-        return false;
-    }
-    WarpRectilinearParams params;
-    if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
-                                      negative.PixelAspectRatio(), params)) {
-        // AboutToApply already rejected invalid and no-op parameters.
-        std::fprintf(stderr, "[Warp] WarpRectilinear parameters rejected after AboutToApply\n");
-        return false;
-    }
-    const int width = source.buf->dim[0].extent;
-    const int height = source.buf->dim[1].extent;
-    if (width != source.bounds.W() || height != source.bounds.H()) {
-        std::fprintf(stderr, "[Warp] device image %dx%d does not match its bounds %dx%d\n",
-                     width, height, source.bounds.W(), source.bounds.H());
-        return false;
-    }
-
-    std::shared_ptr<ExactWarpInputs> inputs = buildExactWarpInputs(source.bounds, params);
-    if (inputs == nullptr) {
-        return false;
-    }
-    chain.hold(inputs);
-    ExactWarpInputs& in = *inputs;
-    const TileClippingGrid& grid = in.grid;
-    halide_buffer_t* output = chain.allocate(width, height, ew::kChannels);
-    if (output == nullptr) {
-        return false;
-    }
-
-    ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("rectilinear_warp", output);
-    request.segmented.push_back(
-        {source.buf, ceyx::GpuBindingRole::kInput, [&](const ceyx::GpuRect& tile) {
-             // Full rows: the kernel clamps columns to the source buffer's bounds.
-             const WarpTapRect t = warpTapRect(grid, tile, width, height);
-             return ceyx::GpuRect{0, t.y_min, width, t.y_max + 1};
-         }});
-    addExactWarpFixedBindings(request, in);
-    const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
-                                                        halide_buffer_t* const* crops) {
-        return rectilinear_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
-                                source.bounds.l, source.bounds.t,
-                                in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                in.tile_bounds_buf.raw_buffer(),
-                                crops[0]);
-    });
-    if (rc != 0) {
-        return false;
-    }
-    chain.replace({output, source.bounds, ew::kChannels});
-    return true;
-}
-
-bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative&, dng_opcode& opcode,
-                                 DngDeviceOpcodeChain&) {
-    return dng_opcode_gpu_unimplemented(opcode);
 }
 
 void dng_stage3_device_release(DngStage3DeviceHandle* handle) {
