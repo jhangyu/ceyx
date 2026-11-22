@@ -26,7 +26,9 @@ enum DngErrorCode {
   kDngErrStage2HandoffRestoreFailed  =   -5,  // Stage2 device-handoff restore failed
   kDngErrGpuUnavailable              =   -6,  // Metal/Vulkan not available
   kDngErrRgbaAllocFailed             =   -7,  // FFI layer: RGBA pool acquire failed
-  kDngErrOl2DispatchFailed           =   -8,  // OpcodeList2 Halide GPU dispatch failed
+  // Malformed or SDK-rejected opcode, or an opcode-list GPU dispatch failure.
+  // Never returned for a valid opcode kind.
+  kDngErrOpcodeListGpuFailed         =   -8,  // opcode-list GPU path failed
   // Caller-owned destination buffer is null, zero-capacity, or smaller
   // than width*height*4. Returned BEFORE any pixel work, with width/height
   // filled in from the metadata probe so the caller can re-acquire exactly.
@@ -45,5 +47,5 @@ enum DngErrorCode {
 // halide_stage2_ol2_dispatch_failed() status-return flag
 // (dng_opcodelist2_halide.h).  The SDK opcode loop (dng_opcode_list.cpp)
 // checks the flag after each dispatch call and breaks; dng_pipeline.cpp
-// checks it after BuildStage2Image() and maps to kDngErrOl2DispatchFailed.
+// checks it after BuildStage2Image() and maps to kDngErrOpcodeListGpuFailed.
 // ---------------------------------------------------------------------------
