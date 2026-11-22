@@ -81,6 +81,11 @@ jobs:
       # from native/vcpkg/vcpkg.json's builtin-baseline (the single source),
       # rather than a hardcoded literal that could drift from it silently.
       VCPKG_TRIPLET: ${{ matrix.triplet }}
+      # The whole Linux leg (vcpkg ports, HEIF stack, decoder) builds with gcc 15
+      # (user ruling 2026-11-22); the shipped libraries link libstdc++/libgcc
+      # statically (native/cmake/linux_static_cxx_runtime.cmake).
+      CC: gcc-15
+      CXX: g++-15
       # The vcpkg paths deliberately do NOT live here. The `runner` context is
       # not available in a job-level `env:` block — using it there is a workflow
       # STARTUP failure (the run reports its name as the file path and executes
@@ -302,9 +307,6 @@ jobs:
         # GLIBCXX_3.4.32, newer than jammy's libstdc++6, so the shipped .so links
         # libstdc++/libgcc statically (native/cmake/ffi.cmake) and the glibc 2.35
         # floor stays. gcc-12 is no longer installed.
-        # CC/CXX are NOT exported job-wide -- they are set only on the decoder
-        # build step, which is the only consumer that needs 12+ (vcpkg and the
-        # HEIF stack were both verified building fine with the default gcc-11).
         run: |
           if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
           $SUDO apt-get update
@@ -475,14 +477,6 @@ jobs:
         # reserved for macOS's own dylib dist (see that branch's comment for
         # why the two must not share a path).
         working-directory: ${{ github.workspace }}
-        # CC/CXX are scoped to THIS step on purpose (2026-09-12). RawSpeed3,
-        # which only this step builds, refuses gcc < 12 (this step uses gcc 15); vcpkg and the HEIF
-        # stack above were both verified building fine with the container's
-        # default gcc-11, so they are deliberately left alone rather than
-        # having the whole job's compiler swapped underneath them.
-        env:
-          CC: gcc-15
-          CXX: g++-15
         run: |
           # The watchdog locates the vcpkg prefix ITSELF (via CEYX_VCPKG_PREFIX,
           # else a default path) and injects -DCMAKE_PREFIX_PATH; that resolver

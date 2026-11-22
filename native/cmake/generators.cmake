@@ -12,6 +12,16 @@ if(NOT DNG_CROSS_BUILD)
     # generators still #include "dng_halide_utils.h" from the same directory.
     set(GEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/generators)
     list(APPEND CMAKE_PREFIX_PATH ${HALIDE_DIR})
+    # The wheel's library dir is lib/ or lib64/ (aarch64 manylinux): locate the
+    # package config instead of relying on CMake's lib64 search heuristics
+    # (scripts/deps/fetch_halide.py halide_config_path does the same).
+    file(GLOB _halide_config_files "${HALIDE_DIR}/lib*/cmake/Halide/HalideConfig.cmake")
+    list(LENGTH _halide_config_files _halide_config_count)
+    if(NOT _halide_config_count EQUAL 1)
+        message(FATAL_ERROR "expected exactly one ${HALIDE_DIR}/lib*/cmake/Halide/HalideConfig.cmake, found ${_halide_config_count}: '${_halide_config_files}'")
+    endif()
+    list(GET _halide_config_files 0 _halide_config_file)
+    get_filename_component(Halide_DIR "${_halide_config_file}" DIRECTORY)
     # find_package(ZLIB), called
     # from inside the RawSpeed3 subdirectory further below (deliberately
     # placed after this find_package(Halide) call within THIS configure),

@@ -565,6 +565,11 @@ path_list_keys = ["CMAKE_IGNORE_PREFIX_PATH"]
   # system copy (v0.1.30 shipped libheif.so.1 with no RUNPATH on both arches).
   # libde265.so.0 itself comes from the vcpkg port, which already records $ORIGIN.
   CMAKE_INSTALL_RPATH    = "$ORIGIN"
+  # Static C++ runtime for the shipped libheif.so.1 (one definition shared with
+  # the decoder and libde265). The dist sits at native/third_party/heif-dist-linux
+  # (deps/heif.py default_dist), so native/cmake is two levels up; CMake fails
+  # loudly when the include does not exist.
+  CMAKE_PROJECT_INCLUDE  = "{dist}/../../cmake/linux_static_cxx_runtime_project_include.cmake"
   LIBDE265_LIBRARY = "{dist}/lib/libde265.so"
   KVAZAAR_LIBRARY  = "{dist}/lib/libkvazaar.a"
   AOM_LIBRARY      = "{dist}/lib/libaom.a"
