@@ -70,7 +70,7 @@ public:
             // The channel loop is NOT unrolled (schedule_pixel_terms).
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
+               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
             frame.schedule_pixel_terms(get_target(), dst, xi, dst);
         } else {
             Var yo("yo"), yi("yi");

@@ -166,12 +166,6 @@ public:
         } else if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             if (rgb) {
-                // The 3-plane uint16 archive predates the tail-strategy rule
-                // and keeps its schedule (ShiftInwards: an image smaller than
-                // one tile would be written out of bounds; open defect in the
-                // OL2 parking lot, kept so the archive's statement stays
-                // unchanged); the float archive guards its tail.
-                const TailStrategy tail = pixel == UInt(16) ? TailStrategy::Auto : TailStrategy::GuardWithIf;
                 // The channel loop is NOT unrolled (the fused kernels'
                 // rule, RawBayerFusedRenderGenerator.cpp schedule_source):
                 // three unrolled copies of the exact-warp body made this the
@@ -181,7 +175,7 @@ public:
                 // VkPipelineCache, 2026-11-22). Same bytes either way.
                 dst.bound(c, 0, 3)
                    .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, tail);
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
             } else {
                 // GuardWithIf: a one-plane image may be smaller than one tile
                 // (the SDK accepts any size; it then runs as a single tile),

@@ -113,8 +113,9 @@ public:
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-               .vectorize(c);  // one store for R, G, B: the taps are read once per pixel
+               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
+               .vectorize(c)  // one store for R, G, B: the taps are read once per pixel
+               .never_partition_all();
             normalized.compute_at(dst, xo)
                       .gpu_threads(x, y);
         } else {

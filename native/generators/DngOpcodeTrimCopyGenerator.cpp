@@ -37,12 +37,10 @@ public:
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
             // The default ShiftInwards cannot shift a tile into an output
-            // narrower than 16 px: it would write before the allocation. The
-            // 3-plane uint16 archive predates that rule and keeps its schedule.
-            const bool rgb16 = planes == ceyx_planes::kRgbPlanes && pixel == UInt(16);
+            // narrower than 16 px: it would write before the allocation.
             if (planes == ceyx_planes::kRgbPlanes) dst.reorder(c, x, y).unroll(c);
             dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         rgb16 ? TailStrategy::Auto : TailStrategy::GuardWithIf);
+                         TailStrategy::GuardWithIf);
         }
     }
 };
