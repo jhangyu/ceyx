@@ -115,7 +115,7 @@ public:
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-               .unroll(c);
+               .vectorize(c);  // one store for R, G, B: the taps are read once per pixel
             normalized.compute_at(dst, xo)
                       .gpu_threads(x, y);
         } else {

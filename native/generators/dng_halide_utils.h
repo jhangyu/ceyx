@@ -997,6 +997,9 @@ struct ExactWarpDemosaicFrame {
             // TailStrategy otherwise emits a non-trivial min (max(min(src.ext,8),1)+-8
             // form) that Vulkan/Adreno mishandles as a buffer-head device base offset,
             // corrupting the first rows of the R plane.
+            // vectorize(c): one stored value for the three channels, so the CFA
+            // parity, edge wrap and 9 mosaic loads are computed once per pixel
+            // (unroll(c) gave three stores, each re-deriving them: 23 loads).
             Halide::Var frame_x_outer("dxo"), frame_y_outer("dyo"), frame_x_inner("dxi"),
                 frame_y_inner("dyi");
             demosaic_local.compute_root()
@@ -1005,7 +1008,7 @@ struct ExactWarpDemosaicFrame {
                     .align_bounds(x, 8, 0)
                     .align_bounds(y, 8, 0)
                     .gpu_tile(x, y, frame_x_outer, frame_y_outer, frame_x_inner, frame_y_inner, 8, 8)
-                    .unroll(c);
+                    .vectorize(c);
         } else {
             demosaic.compute_root()
                     .bound(c, 0, 3)
