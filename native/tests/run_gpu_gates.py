@@ -164,57 +164,78 @@ def load_library(path):
     return lib
 
 
+def probe_rgba8(lib, path):
+    """(rc, width, height) of the rgba8 output; a non-positive size reads as rc -1."""
+    width, height = ctypes.c_int32(), ctypes.c_int32()
+    rc = lib.ceyx_probe_output_size(path.encode(), 0, ctypes.byref(width), ctypes.byref(height))
+    if rc != 0 or width.value <= 0 or height.value <= 0:
+        return rc or -1, 0, 0
+    return 0, width.value, height.value
+
+
+def decode_rgba8(lib, path, slot, size):
+    """rgba8 decode into the pool slot `slot` of `size` bytes. Returns the decode rc."""
+    result = lib.ceyx_decode_into_buffer(path.encode(), 0, slot, size)
+    rc = result.contents.error_code if result else -1
+    lib.dng_free_result(result)
+    return rc
+
+
 def decode_file(lib, path, with_digest):
     """Decodes into a pool slot (the production destination).
     Returns (rc, sha256 hex of the slot when with_digest and rc 0 else None, width, height).
     Hashing a 24MP frame costs more than decoding it, so only callers whose
     digest is compared ask for one."""
-    width, height = ctypes.c_int32(), ctypes.c_int32()
-    rc = lib.ceyx_probe_output_size(path.encode(), 0, ctypes.byref(width), ctypes.byref(height))
-    if rc != 0 or width.value <= 0 or height.value <= 0:
-        return rc or -1, None, 0, 0
-    size = width.value * height.value * 4
+    rc, width, height = probe_rgba8(lib, path)
+    if rc != 0:
+        return rc, None, 0, 0
+    size = width * height * 4
     slot = lib.ceyx_pool_aligned_alloc(size)
     if not slot:
-        return -1, None, width.value, height.value
+        return -1, None, width, height
     try:
-        result = lib.ceyx_decode_into_buffer(path.encode(), 0, slot, size)
-        rc = result.contents.error_code if result else -1
-        lib.dng_free_result(result)
+        rc = decode_rgba8(lib, path, slot, size)
         digest = (hashlib.sha256((ctypes.c_char * size).from_address(slot)).hexdigest()
                   if with_digest and rc == 0 else None)
     finally:
         lib.ceyx_pool_aligned_free(slot)
-    return rc, digest, width.value, height.value
+    return rc, digest, width, height
 
 
-def decode_file_yuv420(lib, path):
-    """yuv420 decode into a pool slot. Returns (rc, px, yuv420 byte count)."""
+def probe_yuv420(lib, path):
+    """(rc, px, yuv420 byte count); a non-positive byte count reads as rc -1."""
     width, height, byte_count = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int64()
     rc = lib.ceyx_probe_output_size_format(path.encode(), 0, YUV420, ctypes.byref(width), ctypes.byref(height),
                                            ctypes.byref(byte_count))
     if rc != 0 or byte_count.value <= 0:
         return rc or -1, 0, 0
-    slot = lib.ceyx_pool_aligned_alloc(byte_count.value)
+    return 0, width.value * height.value, byte_count.value
+
+
+def decode_yuv420(lib, path, slot, size):
+    """yuv420 decode into the pool slot `slot` of `size` bytes. Returns the decode rc."""
+    result = lib.ceyx_decode_into_buffer_format(path.encode(), 0, slot, size, YUV420, None)
+    rc = result.contents.error_code if result else -1
+    lib.dng_free_result(result)
+    return rc
+
+
+def counted_transfer(lib, size, decode):
+    """One pool slot of `size` bytes for both decodes of a check: a warm-up decode
+    (not counted), counter reset, the counted decode. decode(slot) returns the rc.
+    Returns (counted rc, byte counters); rc -1 when the slot cannot be allocated."""
+    slot = lib.ceyx_pool_aligned_alloc(size)
     if not slot:
-        return -1, 0, 0
+        return -1, [0, 0, 0, 0]
     try:
-        result = lib.ceyx_decode_into_buffer_format(path.encode(), 0, slot, byte_count.value, YUV420, None)
-        rc = result.contents.error_code if result else -1
-        lib.dng_free_result(result)
+        decode(slot)
+        lib.ceyx_debug_gpu_transfer_counters_reset()
+        rc = decode(slot)
+        bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
+        lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
     finally:
         lib.ceyx_pool_aligned_free(slot)
-    return rc, width.value * height.value, byte_count.value
-
-
-def counted_transfer(lib, decode):
-    """A warm-up decode (not counted), counter reset, the counted decode: (decode result, byte counters)."""
-    decode()
-    lib.ceyx_debug_gpu_transfer_counters_reset()
-    result = decode()
-    bytes_out, counts_out = (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 4)()
-    lib.ceyx_debug_gpu_transfer_counters(bytes_out, counts_out)
-    return result, list(bytes_out)
+    return rc, list(bytes_out)
 
 
 def device_allocated_bytes(lib):
@@ -231,14 +252,23 @@ def unit_name(mode, check):
 
 
 def transfer_decodes(lib, files, mode):
-    """Per file, rgba8 then yuv420: a warm-up decode (not counted), counter reset, the counted decode."""
+    """Per file, rgba8 then yuv420: one probe and one pool slot, a warm-up decode (not counted),
+    counter reset, the counted decode."""
     out = {}
     for f in files:
         name = os.path.basename(f)
         with timed("GpuGates", unit_name(mode, f"transfer {name} rgba8")):
-            (rc, _digest, width, height), counters = counted_transfer(lib, lambda: decode_file(lib, f, False))
+            rc, width, height = probe_rgba8(lib, f)
+            counters = [0, 0, 0, 0]
+            if rc == 0:
+                size = width * height * 4
+                rc, counters = counted_transfer(lib, size, lambda slot: decode_rgba8(lib, f, slot, size))
         with timed("GpuGates", unit_name(mode, f"transfer {name} yuv420")):
-            (yuv_rc, yuv_px, yuv_bytes), yuv_counters = counted_transfer(lib, lambda: decode_file_yuv420(lib, f))
+            yuv_rc, yuv_px, yuv_bytes = probe_yuv420(lib, f)
+            yuv_counters = [0, 0, 0, 0]
+            if yuv_rc == 0:
+                yuv_rc, yuv_counters = counted_transfer(lib, yuv_bytes,
+                                                        lambda slot: decode_yuv420(lib, f, slot, yuv_bytes))
         out[f] = {"rc": rc, "px": width * height, "bytes": counters,
                   "yuv420": {"rc": yuv_rc, "px": yuv_px, "yuv_bytes": yuv_bytes, "bytes": yuv_counters}}
     return out

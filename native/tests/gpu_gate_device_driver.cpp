@@ -18,8 +18,9 @@
 //       after_idle_bytes, after_idle_reading (which rule ended the wait),
 //       files; or {"unavailable": reason}.
 //   gpu_gate_device_driver transfer <file>...
-//       Per file, rgba8 then yuv420: one warm-up decode (not counted),
-//       counter reset, one counted decode, then ceyx_debug_gpu_transfer_counters.
+//       Per file, rgba8 then yuv420: one probe and one pool slot, one warm-up
+//       decode (not counted), counter reset, one counted decode, then
+//       ceyx_debug_gpu_transfer_counters.
 //       JSON: {"files": {path: {"rc": rc, "px": width*height,
 //       "bytes": [host_to_device, device_to_host, device_to_device, cpu_copy],
 //       "yuv420": {"rc", "px", "yuv_bytes", "bytes"}}}}
@@ -69,23 +70,37 @@ std::string json_string(const std::string &text) {
   return quoted + "\"";
 }
 
-// Decodes into a pool slot (the production destination, as the host worker of
-// run_gpu_gates.py does). Returns the decode rc; `pixels` = width * height of
-// the output.
-int32_t decode_file(const char *path, uint64_t *pixels = nullptr) {
+// rc of the rgba8 output size probe (a non-positive size reads as -1);
+// `pixels` = width * height of the output.
+int32_t probe_rgba8(const char *path, uint64_t *pixels) {
   int32_t width = 0;
   int32_t height = 0;
-  int32_t rc = ceyx_probe_output_size(path, 0, &width, &height);
+  const int32_t rc = ceyx_probe_output_size(path, 0, &width, &height);
   if (rc != 0 || width <= 0 || height <= 0) return rc != 0 ? rc : -1;
-  if (pixels != nullptr) *pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-  const size_t size = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
+  *pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+  return 0;
+}
+
+// rgba8 decode into the pool slot `slot` of `size` bytes. Returns the decode rc.
+int32_t decode_rgba8(const char *path, uint8_t *slot, size_t size) {
+  DngResult *result = ceyx_decode_into_buffer(path, 0, slot, size);
+  const int32_t rc = result != nullptr ? result->error_code : -1;
+  dng_free_result(result);
+  return rc;
+}
+
+// Decodes into a pool slot (the production destination, as the host worker of
+// run_gpu_gates.py does). Returns the decode rc.
+int32_t decode_file(const char *path) {
+  uint64_t pixels = 0;
+  const int32_t rc = probe_rgba8(path, &pixels);
+  if (rc != 0) return rc;
+  const size_t size = static_cast<size_t>(pixels) * 4;
   uint8_t *slot = static_cast<uint8_t *>(ceyx_pool_aligned_alloc(size));
   if (slot == nullptr) return -1;
-  DngResult *result = ceyx_decode_into_buffer(path, 0, slot, size);
-  rc = result != nullptr ? result->error_code : -1;
-  dng_free_result(result);
+  const int32_t decode_rc = decode_rgba8(path, slot, size);
   ceyx_pool_aligned_free(slot);
-  return rc;
+  return decode_rc;
 }
 
 // Android GPU memory accounting: the kernel's per-process GPU memory total
@@ -151,21 +166,39 @@ uint64_t idle_reading(const DeviceMemoryInUse &query, uint64_t within_bytes, con
   return current;
 }
 
-// yuv420 decode into a pool slot. Returns the decode rc; `pixels` = width *
-// height of the output, `byte_count` = the yuv420 destination size.
-int32_t decode_file_yuv420(const char *path, uint64_t *pixels, int64_t *byte_count) {
+// rc of the yuv420 output size probe (a non-positive byte count reads as -1);
+// `pixels` = width * height of the output, `byte_count` = the yuv420
+// destination size.
+int32_t probe_yuv420(const char *path, uint64_t *pixels, int64_t *byte_count) {
   int32_t width = 0;
   int32_t height = 0;
-  int32_t rc = ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatYuv420, &width, &height, byte_count);
+  const int32_t rc = ceyx_probe_output_size_format(path, 0, kCeyxOutputFormatYuv420, &width, &height, byte_count);
   if (rc != 0 || *byte_count <= 0) return rc != 0 ? rc : -1;
   *pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-  const size_t size = static_cast<size_t>(*byte_count);
-  void *slot = ceyx_pool_aligned_alloc(size);
-  if (slot == nullptr) return -1;
-  DngResult *result = ceyx_decode_into_buffer_format(path, 0, static_cast<uint8_t *>(slot), size,
-                                                     kCeyxOutputFormatYuv420, nullptr);
-  rc = result != nullptr ? result->error_code : -1;
+  return 0;
+}
+
+// yuv420 decode into the pool slot `slot` of `size` bytes. Returns the decode rc.
+int32_t decode_yuv420(const char *path, uint8_t *slot, size_t size) {
+  DngResult *result = ceyx_decode_into_buffer_format(path, 0, slot, size, kCeyxOutputFormatYuv420, nullptr);
+  const int32_t rc = result != nullptr ? result->error_code : -1;
   dng_free_result(result);
+  return rc;
+}
+
+// One pool slot of `size` bytes for both decodes of a check: a warm-up decode
+// (not counted), counter reset, the counted decode (decode(slot) returns the
+// rc), then the byte counters into `bytes`. Returns the counted rc; -1 when
+// the slot cannot be allocated.
+template <typename Decode>
+int32_t counted_transfer(size_t size, Decode decode, uint64_t (&bytes)[4]) {
+  uint8_t *slot = static_cast<uint8_t *>(ceyx_pool_aligned_alloc(size));
+  if (slot == nullptr) return -1;
+  decode(slot);
+  ceyx_debug_gpu_transfer_counters_reset();
+  const int32_t rc = decode(slot);
+  uint64_t counts[4] = {};
+  ceyx_debug_gpu_transfer_counters(bytes, counts);
   ceyx_pool_aligned_free(slot);
   return rc;
 }
@@ -175,8 +208,8 @@ std::string counters_json(const uint64_t (&bytes)[4]) {
          ", " + std::to_string(bytes[3]) + "]";
 }
 
-// Per file, rgba8 then yuv420: one warm-up decode (not counted), counter
-// reset, the counted decode.
+// Per file, rgba8 then yuv420: one probe and one pool slot, a warm-up decode
+// (not counted), counter reset, the counted decode.
 int run_transfer(int file_count, char **files) {
   // GPU device creation is its own step, not part of the first file's decodes.
   uint64_t device_bytes = 0;
@@ -184,22 +217,24 @@ int run_transfer(int file_count, char **files) {
   step_done("transfer", "gpu init");
   std::string json = "{\"files\": {";
   for (int index = 0; index < file_count; ++index) {
-    decode_file(files[index]);
-    ceyx_debug_gpu_transfer_counters_reset();
+    const char *path = files[index];
     uint64_t pixels = 0;
-    const int32_t rc = decode_file(files[index], &pixels);
+    int32_t rc = probe_rgba8(path, &pixels);
     uint64_t bytes[4] = {};
-    uint64_t counts[4] = {};
-    ceyx_debug_gpu_transfer_counters(bytes, counts);
-    step_done("transfer", "transfer " + base_name(files[index]) + " rgba8");
+    if (rc == 0) {
+      const size_t size = static_cast<size_t>(pixels) * 4;
+      rc = counted_transfer(size, [&](uint8_t *slot) { return decode_rgba8(path, slot, size); }, bytes);
+    }
+    step_done("transfer", "transfer " + base_name(path) + " rgba8");
     uint64_t yuv_pixels = 0;
     int64_t yuv_bytes = 0;
-    decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
-    ceyx_debug_gpu_transfer_counters_reset();
-    const int32_t yuv_rc = decode_file_yuv420(files[index], &yuv_pixels, &yuv_bytes);
+    int32_t yuv_rc = probe_yuv420(path, &yuv_pixels, &yuv_bytes);
     uint64_t yuv_counters[4] = {};
-    ceyx_debug_gpu_transfer_counters(yuv_counters, counts);
-    step_done("transfer", "transfer " + base_name(files[index]) + " yuv420");
+    if (yuv_rc == 0) {
+      const size_t size = static_cast<size_t>(yuv_bytes);
+      yuv_rc = counted_transfer(size, [&](uint8_t *slot) { return decode_yuv420(path, slot, size); }, yuv_counters);
+    }
+    step_done("transfer", "transfer " + base_name(path) + " yuv420");
     json += (index ? ", " : "") + json_string(files[index]) + ": {\"rc\": " + std::to_string(rc) +
             ", \"px\": " + std::to_string(pixels) + ", \"bytes\": " + counters_json(bytes) +
             ", \"yuv420\": {\"rc\": " + std::to_string(yuv_rc) + ", \"px\": " + std::to_string(yuv_pixels) +
