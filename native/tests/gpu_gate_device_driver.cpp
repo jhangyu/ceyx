@@ -70,9 +70,9 @@ std::string json_string(const std::string &text) {
 }
 
 // Decodes into a pool slot (the production destination, as the host worker of
-// run_gpu_gates.py does), then copies the slot into `output` on success.
-// Returns the decode rc; `pixels` = width * height of the output.
-int32_t decode_file(const char *path, std::vector<uint8_t> &output, uint64_t *pixels = nullptr) {
+// run_gpu_gates.py does). Returns the decode rc; `pixels` = width * height of
+// the output.
+int32_t decode_file(const char *path, uint64_t *pixels = nullptr) {
   int32_t width = 0;
   int32_t height = 0;
   int32_t rc = ceyx_probe_output_size(path, 0, &width, &height);
@@ -84,7 +84,6 @@ int32_t decode_file(const char *path, std::vector<uint8_t> &output, uint64_t *pi
   DngResult *result = ceyx_decode_into_buffer(path, 0, slot, size);
   rc = result != nullptr ? result->error_code : -1;
   dng_free_result(result);
-  if (rc == 0) output.assign(slot, slot + size);
   ceyx_pool_aligned_free(slot);
   return rc;
 }
@@ -184,12 +183,11 @@ int run_transfer(int file_count, char **files) {
   (void)ceyx_debug_gpu_device_allocated_bytes(&device_bytes);
   step_done("transfer", "gpu init");
   std::string json = "{\"files\": {";
-  std::vector<uint8_t> output;
   for (int index = 0; index < file_count; ++index) {
-    decode_file(files[index], output);
+    decode_file(files[index]);
     ceyx_debug_gpu_transfer_counters_reset();
     uint64_t pixels = 0;
-    const int32_t rc = decode_file(files[index], output, &pixels);
+    const int32_t rc = decode_file(files[index], &pixels);
     uint64_t bytes[4] = {};
     uint64_t counts[4] = {};
     ceyx_debug_gpu_transfer_counters(bytes, counts);
@@ -227,14 +225,12 @@ int run_memory(int repeats, double tolerance_mib, int file_count, char **files) 
   const uint64_t floor_bytes = query.bytes();
   step_done("memory", "gpu init");
   std::vector<int32_t> rcs(static_cast<size_t>(file_count), 0);
-  std::vector<uint8_t> output;
   for (int pass = 0; pass < repeats; ++pass) {
     for (int index = 0; index < file_count; ++index) {
-      rcs[static_cast<size_t>(index)] = decode_file(files[index], output);
+      rcs[static_cast<size_t>(index)] = decode_file(files[index]);
       step_done("memory", "decode " + base_name(files[index]));
     }
   }
-  std::vector<uint8_t>().swap(output);
   const uint64_t after_decode_bytes = query.bytes();
   const int64_t released = ceyx_native_idle_shrink(0);
   const char *after_idle_reading = nullptr;
