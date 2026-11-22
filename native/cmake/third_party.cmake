@@ -27,7 +27,7 @@ endif()
 # Acquisition order on Windows:
 #   1. -DDNG_ZLIB_ROOT=<prefix> or a vcpkg/CMAKE_PREFIX_PATH-provided config
 #      (find_package first — a user-supplied build always wins);
-#   2. otherwise fetch and build zlib from source (static, no examples), which
+#   2. otherwise fetch and build zlib from source (static, no examples or tests), which
 #      keeps the produced DLL free of an external zlib1.dll dependency in the
 #      same spirit as the static libjpeg-turbo policy above.
 if(WIN32 AND NOT ZLIB_FOUND)
@@ -40,6 +40,7 @@ if(WIN32 AND NOT ZLIB_FOUND)
     if(NOT ZLIB_FOUND)
         include(FetchContent)
         set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(dng_zlib
             URL      https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
             URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)

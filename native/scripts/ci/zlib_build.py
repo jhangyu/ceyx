@@ -111,6 +111,7 @@ def build_zlib(version: str, workspace: str) -> int:
             "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
             f"-DCMAKE_INSTALL_PREFIX={install_dir}",
             "-DZLIB_BUILD_EXAMPLES=OFF",
+            "-DZLIB_BUILD_TESTING=OFF",
         ],
         cwd=str(workspace_path),
     )
