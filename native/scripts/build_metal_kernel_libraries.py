@@ -34,6 +34,8 @@ Exit 0 = table written; any failure exits non-zero naming the archive/step.
 """
 
 import argparse
+import concurrent.futures
+import hashlib
 import os
 import struct
 import subprocess
@@ -128,16 +130,29 @@ def run_tool(command, archive):
         fail(f"{archive}: `{' '.join(command)}` exited {result.returncode}:\n{result.stdout}{result.stderr}")
 
 
-def compile_metallib(source, stem, work_dir, deployment_target, archive):
-    source_path = os.path.join(work_dir, f"{stem}.metal")
-    air_path = os.path.join(work_dir, f"{stem}.air")
-    library_path = os.path.join(work_dir, f"{stem}.metallib")
-    with open(source_path, "wb") as source_file:
-        source_file.write(source[:-1])
-    # -fno-fast-math matches the runtime's MTLCompileOptions (setFastMathEnabled: false).
-    run_tool(["xcrun", "-sdk", "macosx", "metal", "-c", "-fno-fast-math",
-              f"-mmacosx-version-min={deployment_target}", "-o", air_path, source_path], archive)
-    run_tool(["xcrun", "-sdk", "macosx", "metallib", "-o", library_path, air_path], archive)
+def toolchain_digest(deployment_target):
+    """Cache-key part for everything but the source: deployment target and Metal compiler version."""
+    result = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "--version"], capture_output=True, text=True)
+    if result.returncode != 0:
+        fail(f"`xcrun -sdk macosx metal --version` exited {result.returncode}:\n{result.stdout}{result.stderr}")
+    return hashlib.sha256(f"{deployment_target}\n{result.stdout}".encode()).hexdigest()[:16]
+
+
+def compile_metallib(source, key, work_dir, toolchain, deployment_target, archive):
+    """Return the metallib bytes, reusing the work-dir cache entry of this source and toolchain."""
+    cache_name = f"cache_{key[0]:016x}_{key[1]}_{toolchain}"
+    library_path = os.path.join(work_dir, f"{cache_name}.metallib")
+    if not os.path.exists(library_path):
+        source_path = os.path.join(work_dir, f"{cache_name}.metal")
+        air_path = os.path.join(work_dir, f"{cache_name}.air")
+        temporary_path = f"{library_path}.tmp"
+        with open(source_path, "wb") as source_file:
+            source_file.write(source[:-1])
+        # -fno-fast-math matches the runtime's MTLCompileOptions (setFastMathEnabled: false).
+        run_tool(["xcrun", "-sdk", "macosx", "metal", "-c", "-fno-fast-math",
+                  f"-mmacosx-version-min={deployment_target}", "-o", air_path, source_path], archive)
+        run_tool(["xcrun", "-sdk", "macosx", "metallib", "-o", temporary_path, air_path], archive)
+        os.replace(temporary_path, library_path)
     with open(library_path, "rb") as library_file:
         return library_file.read()
 
@@ -157,7 +172,7 @@ def main():
     arguments = parser.parse_args()
     os.makedirs(arguments.work_dir, exist_ok=True)
 
-    entries = []
+    jobs = []
     seen_keys = set()
     for archive in arguments.archives:
         stem_base = os.path.splitext(os.path.basename(archive))[0]
@@ -167,10 +182,15 @@ def main():
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
-                stem = f"{stem_base}_{len(entries)}"
-                library = compile_metallib(source, stem, arguments.work_dir, arguments.deployment_target,
-                                           f"{archive}({member_name})")
-                entries.append((key, stem, library))
+                jobs.append((key, f"{stem_base}_{len(jobs)}", source, f"{archive}({member_name})"))
+    toolchain = toolchain_digest(arguments.deployment_target)
+    # Distinct sources have distinct cache files, so the compiles are independent.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count()) as executor:
+        futures = [executor.submit(compile_metallib, source, key, arguments.work_dir, toolchain,
+                                   arguments.deployment_target, label)
+                   for key, _, source, label in jobs]
+        # result() in job order keeps the entry order deterministic.
+        entries = [(key, stem, future.result()) for (key, stem, _, _), future in zip(jobs, futures)]
     if not entries:
         fail(f"no Metal kernel source found in {len(arguments.archives)} archive(s): {arguments.archives}")
 
