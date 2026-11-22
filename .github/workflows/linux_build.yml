@@ -464,7 +464,7 @@ jobs:
         # Native single-stage build: on Linux the host IS the target, so the
         # default --platform host path is correct (no cross-compile, unlike
         # Android). halide_aot.cmake's `elseif(UNIX AND NOT APPLE)` branch
-        # selects host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query
+        # selects host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts
         # and turns the split Stage 4 kernel ON automatically; ffi.cmake links
         # no Vulkan library (the Halide runtime dlopen()s libvulkan.so.1).
         # --idle-timeout-sec raised above the 60s default as a CI margin.

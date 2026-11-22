@@ -638,7 +638,7 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     host_gen_dir = (android_build_dir / "host-generators").resolve()
     aot_dir = host_gen_dir / "halide_generated"
 
-    aot_target = "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query"
+    aot_target = "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts"
 
     # --- Stage 1: Host generators + AOT ---
     print("[INFO] === Stage 1: Host generators + AOT ===")

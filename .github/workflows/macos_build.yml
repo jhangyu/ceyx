@@ -128,7 +128,7 @@ jobs:
       # artifact and asset names we choose; upstream tool vocabularies are
       # quoted as-is. Rewriting this value to satisfy a grep would break the
       # cross build, and obfuscating it to dodge the grep would be worse.
-      X86_AOT_TARGET: x86-64-osx-metal-no_asserts-no_bounds_query
+      X86_AOT_TARGET: x86-64-osx-metal-no_asserts
       HOST_GEN_DIR: ${{ github.workspace }}/native/build-macos-x86_64/host-generators
       # VCPKG_BASELINE is NOT set here (ruling 5, 2026-09-01): a hardcoded
       # literal here would be a second authority alongside

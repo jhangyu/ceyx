@@ -26,7 +26,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "DNG_HOST_GENERATORS_ONLY": "ON",
-        "DNG_AOT_TARGET_OVERRIDE": "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query"
+        "DNG_AOT_TARGET_OVERRIDE": "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts"
       }
     },
     {
