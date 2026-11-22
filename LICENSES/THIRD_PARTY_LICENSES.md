@@ -140,17 +140,16 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 
 ## LLVM OpenMP runtime (libomp)
 
-- Source: LLVM OpenMP runtime https://openmp.llvm.org/, version **22.1.8**,
-  taken from the Homebrew `libomp` bottle and **committed directly** to this
-  repository at `native/third_party/libomp/` (756 KB: `lib/libomp.dylib`,
-  `include/omp.h`, `LICENSE.TXT`). No fetch script — see that directory's
-  `PROVENANCE.md` for digests and the arm64-only caveat.
-- License: **Apache License v2.0 with LLVM Exceptions**, per the bundled
-  `native/third_party/libomp/LICENSE.TXT`. Note `brew info libomp` reports
-  "License: MIT", which does not match the shipped licence text; the file
-  bundled with the binary is authoritative and is what is redistributed here.
-- Redistribution obligations (Apache-2.0 §4): the licence text ships in-tree at
-  `native/third_party/libomp/LICENSE.TXT`, and the binary is unmodified — no
+- Source: LLVM OpenMP runtime https://openmp.llvm.org/, built from the
+  `llvmorg-23.1.6` source tarball by `native/scripts/deps/libomp_dist.py`
+  (`build_deps.py build libomp-stack`) for macOS (one dist per arch,
+  `native/third_party/libomp-dist-macos-<arch>/`, about 1 MB each, committed
+  directly) and Windows (`native/third_party/libomp-dist-windows*`). See each
+  dist's `PROVENANCE.md` for the pin and digests.
+- License: **Apache License v2.0 with LLVM Exceptions**, per the
+  `share/licenses/libomp/LICENSE.TXT` in each dist.
+- Redistribution obligations (Apache-2.0 §4): the licence text ships in-tree in
+  each dist, and the binary is built from unmodified upstream source — no
   "Modifications" notice is required. The LLVM Exception removes the
   obligation to attribute in object-code form when the runtime is merely
   linked, but the licence file is retained regardless. No source-offer

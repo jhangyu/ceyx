@@ -746,7 +746,7 @@ _WIN_DIST: dict = {
         "hidden_files": False,
     },
     # User ruling R-11 (2026-10-02): the LLVM OpenMP runtime, built from
-    # source per arch (deps/win_libomp_dist.py), replacing the
+    # source per arch (deps/libomp_dist.py), replacing the
     # non-redistributable copy on the runner image.
     "libomp_dist_windows.yml": {
         "title": "libomp dist (Windows)",
@@ -757,7 +757,7 @@ _WIN_DIST: dict = {
         "job_name": "libomp dist (windows ${{ matrix.arch_tag }}, clang-cl, LLVM OpenMP runtime DLL)",
         "build_step_name": "Build the libomp dist (Python carrier)",
         "timeout_minutes": 45,
-        "path_trigger": "native/scripts/deps/win_libomp_dist.py",
+        "path_trigger": "native/scripts/deps/libomp_dist.py",
         "build_shell": "bash",
         "python_exe": "python3",
         "dist_absolute": False,
