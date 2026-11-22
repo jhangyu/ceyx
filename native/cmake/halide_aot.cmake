@@ -612,6 +612,39 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT})
 endif()
 
+# float32 variants of the Stage-4 kernels (GeneratorParam pixel=float32): the
+# same generator bodies read the float32 Stage 3 of a float or uint32 DNG
+# (dng_render_stage4_expr.h, source_pixel). Archive name = the uint16 twin's
+# name + _f32, built and linked in the twin's family.
+if(DNG_STAGE4_SPLIT_KERNEL)
+    set(DNG_STAGE4_F32_TWINS
+        dng_render_stage4_split
+        dng_render_stage4_split_yuv420
+        dng_render_stage4_split_scaled
+        dng_render_stage4_split_scaled_yuv420)
+else()
+    set(DNG_STAGE4_F32_TWINS
+        dng_render_stage4
+        dng_render_stage4_yuv420
+        dng_render_stage4_scaled_preavg
+        dng_render_stage4_scaled_preavg_yuv420)
+endif()
+set(DNG_STAGE4_F32_AOT_LIBS "")
+set(DNG_STAGE4_F32_AOT_TARGETS "")
+foreach(stage4_twin IN LISTS DNG_STAGE4_F32_TWINS)
+    set(stage4_f32 ${stage4_twin}_f32)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${stage4_f32}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${stage4_f32}.h
+        COMMAND dng_render_generator -g ${stage4_twin} -f ${stage4_f32} -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
+        DEPENDS dng_render_generator
+        COMMENT "Generating Halide AOT ${stage4_f32} (float32 Stage 3)..."
+    )
+    add_custom_target(${stage4_f32}_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/${stage4_f32}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${stage4_f32}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_STAGE4_F32_AOT_LIBS ${HALIDE_OUTPUT_DIR}/${stage4_f32}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_STAGE4_F32_AOT_TARGETS ${stage4_f32}_aot_target)
+endforeach()
+
 # GPU opcode family archives: enumerated above the block (DNG_OPCODE_AOT_ARCHIVES).
 foreach(opcode_archive IN LISTS DNG_OPCODE_AOT_ARCHIVES)
     set(opcode_family ${DNG_OPCODE_AOT_FAMILY_${opcode_archive}})
@@ -839,6 +872,15 @@ set(DNG_STAGE4_SPLIT_AOT_TARGETS
     dng_render_split_yuv420_aot_target
     dng_render_split_scaled_aot_target
     dng_render_split_scaled_yuv420_aot_target)
+# The float32 Stage-4 twins join their uint16 twins' family lists (link,
+# Metal kernel table).
+if(DNG_STAGE4_SPLIT_KERNEL)
+    list(APPEND DNG_STAGE4_SPLIT_AOT_LIBS ${DNG_STAGE4_F32_AOT_LIBS})
+    list(APPEND DNG_STAGE4_SPLIT_AOT_TARGETS ${DNG_STAGE4_F32_AOT_TARGETS})
+else()
+    list(APPEND DNG_STAGE4_NONSPLIT_AOT_LIBS ${DNG_STAGE4_F32_AOT_LIBS})
+    list(APPEND DNG_STAGE4_NONSPLIT_AOT_TARGETS ${DNG_STAGE4_F32_AOT_TARGETS})
+endif()
 
 # Metal backend: every AOT kernel module ships precompiled. The build compiles
 # each linked archive's Metal source to a metallib with the offline Metal
