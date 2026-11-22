@@ -140,13 +140,21 @@ constexpr int kCfaRepeat = 2;
 // each ((v % m) + m) % m) emitted four per coordinate, 50 of the X-Trans
 // demosaic's 2.7k SPIR-V instructions, and they dominated its first-use
 // pipeline compile on Adreno.
+// Bayer (repeat_n 2): repeat = min(2, size) is 2, or 1 for size 1 (size >= 1),
+// so the Euclidean modulo is the low bit, or 0, and the kernel has no division
+// at all (-12 ms per rgba8 fused dispatch on Adreno, warm-gpu-opus probe C).
+// The shorter `& (repeat - 1)` trips a Halide simplifier internal error
+// (variable replaced with a (void *) expression) in dng_demosaic_bilinear.
+// X-Trans keeps the modulo: min(6, size) is not a power of two.
 inline Halide::Expr map_repeat_coord_n(Halide::Expr coord, Halide::Expr size,
                                        int repeat_n) {
     Halide::Expr repeat = Halide::min(Halide::Expr(repeat_n), size);
     Halide::Expr start = size - repeat;
     Halide::Expr base = Halide::select(coord < 0, 0, start);
+    Halide::Expr wrapped = repeat_n == kCfaRepeat ? Halide::select(size >= 2, (coord - base) & 1, 0)
+                                                  : (coord - base) % repeat;
     return Halide::select(coord < 0 || coord >= size,
-                          base + (coord - base) % repeat,
+                          base + wrapped,
                           coord);
 }
 
