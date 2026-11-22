@@ -87,22 +87,6 @@ bool dng_opcode_gpu_unimplemented(const dng_opcode &opcode) {
 
 namespace {
 
-constexpr uint32_t kThreePlaneKernelPlanes = 3;
-
-// Plane count the family's kernel archive is built for; 0 = the family has its
-// own plane handling (FixBadPixels) or no kernel. One entry per family, so a
-// family that gains a 1-plane kernel changes only its own line.
-uint32_t kernelPlanes(uint32_t opcodeId) {
-  switch (opcodeId) {
-    case dngOpcode_WarpRectilinear:  // 1- and 3-plane archives (dng_opcode_gpu_warp.cpp)
-      return 0;
-    case dngOpcode_WarpFisheye:
-      return kThreePlaneKernelPlanes;
-    default:
-      return 0;
-  }
-}
-
 // One opcode on the chain. The bad-pixel opcodes accept only single-plane
 // images in the SDK (dng_bad_pixels.cpp: ThrowBadFormat otherwise), so on a
 // multi-plane image they fail exactly as the SDK does; single-plane images
@@ -112,13 +96,6 @@ uint32_t kernelPlanes(uint32_t opcodeId) {
 // otherwise, as dng_opcode_Unknown::Apply does.
 bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
               DngDeviceOpcodeChain &chain) {
-  const uint32_t expectedPlanes = kernelPlanes(opcode.OpcodeID());
-  if (expectedPlanes != 0 && chain.current().planes != expectedPlanes) {
-    std::fprintf(stderr, "[OpcodeGpu] %s needs a %u-plane image, got %u planes\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()), expectedPlanes,
-                 static_cast<unsigned>(chain.current().planes));
-    return false;
-  }
   // The SDK runs nothing (and checks no pixel type) when an in-place opcode modifies no pixel
   // (dng_inplace_opcode::Apply, dng_opcodes.cpp:542-555): one decision for every in-place family.
   if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
