@@ -80,6 +80,8 @@ struct Scheduler {
   // Per line: the lines used together with it before, the order the thread
   // compiles them in after a decode requested it.
   std::map<ListLine, std::vector<ListLine>> used_together;
+  // Per listed line: the size of its entry point's code (compile cost key).
+  std::map<ListLine, size_t> code_bytes_by_line;
   // The lines the thread has not taken yet, in the order it takes them.
   std::vector<ListLine> pending;
   std::set<const void *> unidentified_sources_reported;
@@ -118,7 +120,14 @@ void identification_error_handler(void *user_context, const char *message) {
     identification_probe->errors.emplace_back(message);
     return;
   }
-  handler_before_identification.load()(user_context, message);
+  void (*const handler_before)(void *, const char *) = handler_before_identification.load();
+  if (handler_before == nullptr) {
+    // Another thread's error between this handler's installation and the store
+    // of the one before: print it as Halide's default handler does.
+    halide_print(user_context, message);
+    return;
+  }
+  handler_before(user_context, message);
 }
 
 bool verbose() {
@@ -375,7 +384,7 @@ void plan_background_order_locked(Scheduler &current) {
   std::map<ListLine, size_t> base_rank;
   for (size_t rank = 0; rank < base_order.size(); ++rank) base_rank[base_order[rank]] = rank;
   // Compile cost key of every line: the size of its entry point's code.
-  std::map<ListLine, size_t> code_bytes;
+  std::map<ListLine, size_t> &code_bytes = current.code_bytes_by_line;
   for (const ListLine &line : base_order) {
     code_bytes[line] = ceyx_gpu_precompile_entry_code_bytes(current.source_by_pipeline.at(line.first),
                                                             current.module_size_by_pipeline.at(line.first),
@@ -496,22 +505,6 @@ void halt_worker_locked(Scheduler &current) {
   current.stop_requested = false;
 }
 
-// EXIT, first compile (gpu_pipeline_precompile.h): the thread-storage objects
-// of the thread that calls exit are destroyed before any atexit handler or
-// static destructor runs (C++ [basic.start.term]), so an exit on the thread
-// that started the background thread halts it before the driver tears its
-// compiler down, whenever the driver registered that teardown. When that
-// thread ends without an exit, the background compile ends with it after the
-// compile in flight; the pipelines not compiled yet are created at their
-// first use.
-struct HaltWorkerAtThreadEnd {
-  ~HaltWorkerAtThreadEnd() {
-    Scheduler &current = scheduler();
-    std::lock_guard<std::mutex> lifecycle(current.lifecycle_mutex);
-    halt_worker_locked(current);
-  }
-};
-
 // The module of a listed pipeline: the one a decode created, or one created now
 // by a real bounds-query call. nullptr after a stop or a failed call (reported).
 void *module_for_pipeline(Scheduler &current, const std::string &pipeline_name) {
@@ -536,90 +529,109 @@ void *module_for_pipeline(Scheduler &current, const std::string &pipeline_name) 
   return nullptr;
 }
 
-void run_worker() {
-  Scheduler &current = scheduler();
-  const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+// The compile counts of this process's background compile (the first compile
+// on the selecting thread, then the thread's).
+struct CompileProgress {
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   size_t taken = 0, compiled = 0, failed = 0, skipped = 0;
+  bool compiler_ran = false;  // a compile reached the driver compiler (compiled or failed)
   std::set<std::string> pipelines_without_module;
-  for (;;) {
-    ListLine line;
-    {
-      std::lock_guard<std::mutex> lock(current.mutex);
-      if (current.stop_requested || current.pending.empty()) break;
-      line = current.pending.front();
-      current.pending.erase(current.pending.begin());
-    }
-    ++taken;
-    if (pipelines_without_module.count(line.first) != 0) continue;
-    void *module = module_for_pipeline(current, line.first);
-    if (module == nullptr) {
-      pipelines_without_module.insert(line.first);
-      continue;
-    }
-    const void *source = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(current.mutex);
-      if (current.stop_requested) break;
-      source = current.source_by_pipeline.at(line.first);
-      // Claimed by a decode (or compiled already): nothing to do.
-      if (!current.entries.emplace(EntryKey{source, line.second}, EntryRecord{}).second) {
-        ++skipped;
-        continue;
-      }
-      current.compiling = line;
-    }
-    std::atexit(stop_at_exit);  // newest exit handler: runs before any driver teardown registered so far
-    const std::chrono::steady_clock::time_point compile_start = std::chrono::steady_clock::now();
-    char error_text[kErrorCapacity] = {};
-    const int result = ceyx_gpu_precompile_compile_entry(module, line.second.c_str(), error_text, sizeof(error_text));
+};
+
+// Takes the next pending line and compiles it. false = no line taken (stop
+// requested or nothing pending).
+bool compile_next_line(Scheduler &current, CompileProgress &progress) {
+  ListLine line;
+  {
     std::lock_guard<std::mutex> lock(current.mutex);
-    current.compiling.reset();
-    if (verbose()) {
-      std::fprintf(stderr, "[GpuPrecompile] compile %s %s result=%d %.1f ms\n", line.first.c_str(),
-                   line.second.c_str(), result, milliseconds_since(compile_start));
+    if (current.stop_requested || current.pending.empty()) return false;
+    line = current.pending.front();
+    current.pending.erase(current.pending.begin());
+  }
+  ++progress.taken;
+  if (progress.pipelines_without_module.count(line.first) != 0) return true;
+  void *module = module_for_pipeline(current, line.first);
+  if (module == nullptr) {
+    progress.pipelines_without_module.insert(line.first);
+    return true;
+  }
+  const void *source = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(current.mutex);
+    if (current.stop_requested) return false;
+    source = current.source_by_pipeline.at(line.first);
+    // Claimed by a decode (or compiled already): nothing to do.
+    if (!current.entries.emplace(EntryKey{source, line.second}, EntryRecord{}).second) {
+      ++progress.skipped;
+      return true;
     }
-    auto found = current.entries.find(EntryKey{source, line.second});
-    if (result == kCeyxGpuPrecompileCompiled) {
-      found->second.state = EntryState::kCompiled;
-      ++compiled;
-    } else if (result == kCeyxGpuPrecompileFailed) {
-      found->second.state = EntryState::kFailed;
-      found->second.error_text = "background compile of GPU pipeline " + line.first + " entry " + line.second +
-                                 " failed: " + error_text;
-      std::fprintf(stderr, "[GpuPrecompile] %s\n", found->second.error_text.c_str());
-      ++failed;
-    } else {
-      // Not compiled here: the decode creates it at its first use, as without
-      // the list.
-      current.entries.erase(found);
-      ++skipped;
-      if (result == kCeyxGpuPrecompileEntryAbsent) {
-        std::fprintf(stderr,
-                     "[GpuPrecompile] used-pipeline list %s line \"%s\t%s\": pipeline %s has no entry point %s "
-                     "(the kernels changed); dropped\n",
-                     current.list_path.c_str(), line.first.c_str(), line.second.c_str(), line.first.c_str(),
-                     line.second.c_str());
-        // Out of every group; an emptied group goes, except this process's
-        // (last) group, whose number later appends use.
-        for (std::vector<ListLine> &group : current.groups) {
-          group.erase(std::remove(group.begin(), group.end(), line), group.end());
-        }
-        current.groups.erase(std::remove_if(current.groups.begin(), current.groups.end() - 1,
-                                            [](const std::vector<ListLine> &group) { return group.empty(); }),
-                             current.groups.end() - 1);
-        rewrite_list_locked(current);
-      } else if (verbose()) {
-        std::fprintf(stderr, "[GpuPrecompile] %s %s depends on the dispatch; left to its first use\n",
-                     line.first.c_str(), line.second.c_str());
+    current.compiling = line;
+  }
+  // Newest exit handler: runs before any driver teardown registered so far.
+  if (std::atexit(stop_at_exit) != 0) {
+    std::fprintf(stderr, "[GpuPrecompile] registering the exit stop before compiling %s %s failed (atexit returned "
+                 "non-zero, expected 0)\n", line.first.c_str(), line.second.c_str());
+  }
+  const std::chrono::steady_clock::time_point compile_start = std::chrono::steady_clock::now();
+  char error_text[kErrorCapacity] = {};
+  const int result = ceyx_gpu_precompile_compile_entry(module, line.second.c_str(), error_text, sizeof(error_text));
+  std::lock_guard<std::mutex> lock(current.mutex);
+  current.compiling.reset();
+  if (verbose()) {
+    std::fprintf(stderr, "[GpuPrecompile] compile %s %s result=%d %.1f ms\n", line.first.c_str(),
+                 line.second.c_str(), result, milliseconds_since(compile_start));
+  }
+  auto found = current.entries.find(EntryKey{source, line.second});
+  if (result == kCeyxGpuPrecompileCompiled) {
+    found->second.state = EntryState::kCompiled;
+    ++progress.compiled;
+    progress.compiler_ran = true;
+  } else if (result == kCeyxGpuPrecompileFailed) {
+    found->second.state = EntryState::kFailed;
+    found->second.error_text = "background compile of GPU pipeline " + line.first + " entry " + line.second +
+                               " failed: " + error_text;
+    std::fprintf(stderr, "[GpuPrecompile] %s\n", found->second.error_text.c_str());
+    ++progress.failed;
+    progress.compiler_ran = true;
+  } else {
+    // Not compiled here: the decode creates it at its first use, as without
+    // the list.
+    current.entries.erase(found);
+    ++progress.skipped;
+    if (result == kCeyxGpuPrecompileEntryAbsent) {
+      std::fprintf(stderr,
+                   "[GpuPrecompile] used-pipeline list %s line \"%s\t%s\": pipeline %s has no entry point %s "
+                   "(the kernels changed); dropped\n",
+                   current.list_path.c_str(), line.first.c_str(), line.second.c_str(), line.first.c_str(),
+                   line.second.c_str());
+      // Out of every group; an emptied group goes, except this process's
+      // (last) group, whose number later appends use.
+      for (std::vector<ListLine> &group : current.groups) {
+        group.erase(std::remove(group.begin(), group.end(), line), group.end());
       }
+      current.groups.erase(std::remove_if(current.groups.begin(), current.groups.end() - 1,
+                                          [](const std::vector<ListLine> &group) { return group.empty(); }),
+                           current.groups.end() - 1);
+      rewrite_list_locked(current);
+    } else if (verbose()) {
+      std::fprintf(stderr, "[GpuPrecompile] %s %s depends on the dispatch; left to its first use\n",
+                   line.first.c_str(), line.second.c_str());
     }
-    current.changed.notify_all();
+  }
+  current.changed.notify_all();
+  return true;
+}
+
+void run_worker(CompileProgress progress) {
+  Scheduler &current = scheduler();
+  while (compile_next_line(current, progress)) {
   }
   if (verbose()) {
     std::lock_guard<std::mutex> lock(current.mutex);
     std::fprintf(stderr,
                  "[GpuPrecompile] finished taken=%zu compiled=%zu failed=%zu skipped=%zu stopped=%d elapsed_ms=%.1f\n",
-                 taken, compiled, failed, skipped, current.stop_requested ? 1 : 0, milliseconds_since(start));
+                 progress.taken, progress.compiled, progress.failed, progress.skipped,
+                 current.stop_requested ? 1 : 0, milliseconds_since(progress.start));
   }
 }
 
@@ -643,6 +655,12 @@ namespace ceyx {
 
 void gpu_pipeline_precompile_start() {
   Scheduler &current = scheduler();
+  {
+    // Every device selection calls this (several per decode); a running device
+    // lifetime returns here without waiting for a stop's join.
+    std::lock_guard<std::mutex> lock(current.mutex);
+    if (current.device_active) return;
+  }
   std::lock_guard<std::mutex> lifecycle(current.lifecycle_mutex);
   {
     std::lock_guard<std::mutex> lock(current.mutex);
@@ -677,9 +695,24 @@ void gpu_pipeline_precompile_start() {
                    current.groups.empty() ? 0 : current.groups.size() - 1, current.pending.size());
     }
     if (current.pending.empty()) return;
+    // EXIT, first compile (gpu_pipeline_precompile.h): the line with the least
+    // code compiles first, on this thread.
+    const auto least_code = std::min_element(
+        current.pending.begin(), current.pending.end(), [&current](const ListLine &left, const ListLine &right) {
+          return current.code_bytes_by_line.at(left) < current.code_bytes_by_line.at(right);
+        });
+    std::rotate(current.pending.begin(), least_code, least_code + 1);
   }
-  thread_local HaltWorkerAtThreadEnd halt_worker_at_thread_end;
-  current.worker = std::thread(run_worker);
+  CompileProgress progress;
+  while (!progress.compiler_ran && compile_next_line(current, progress)) {
+  }
+  if (verbose()) {
+    std::fprintf(stderr, "[GpuPrecompile] first compile on the selecting thread: taken=%zu compiled=%zu failed=%zu "
+                 "%.1f ms\n", progress.taken, progress.compiled, progress.failed, milliseconds_since(progress.start));
+  }
+  std::lock_guard<std::mutex> lock(current.mutex);
+  if (current.pending.empty()) return;
+  current.worker = std::thread(run_worker, std::move(progress));
 }
 
 void gpu_pipeline_precompile_stop() {

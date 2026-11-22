@@ -108,6 +108,15 @@ case's own arithmetic (`(scale + 128 - black) >> 8`, `Pin_uint16`) and the
 2D table is dropped; Process then uses the simple LUT path. Same output
 values, one table read per pixel.
 
+### 10. dng_stream / dng_file_stream / dng_read_image.cpp — parallel tile read
+
+`dng_stream::OpenParallelReader` (new virtual, the base stream throws) and its
+`dng_file_stream` override open a second stream on the same file with its own
+handle, position and buffer (UTF-8 open as in patch 4). The threaded tile
+reader in `dng_read_image.cpp` (~lines 3068-3140) opens one per thread and
+reads its tiles outside the claim mutex, which now covers only the tile index
+claim. Same tile bytes, read concurrently.
+
 ## Applying
 
 The build does not apply these files: `cmake/pipeline.cmake` compiles the

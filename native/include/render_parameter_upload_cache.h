@@ -53,6 +53,11 @@
 // such window.) Cost is bounded: misses are rare by design
 // (ten of the twelve buffers are byte-identical across decodes) and
 // each parameter buffer is tiny.
+// A miss destroys the previous device buffer at once, even while an earlier
+// bind of a Stage 2 chain still wraps it. That is safe only because every
+// bind's dispatch completes (Vulkan waits; Metal retains) before the next bind
+// of the same identity on the same lane; a bind held across a later bind of
+// its identity would break it.
 //
 // NULLPTR IS ALWAYS LEGAL: render_parameter_cache_for_current_lane() returns
 // nullptr when no GPU device exists, or on allocation failure. Every call

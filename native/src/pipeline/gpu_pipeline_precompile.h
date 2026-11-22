@@ -39,8 +39,9 @@
 //     entry point its module lacks is reported on stderr and dropped, and the
 //     file is rewritten without it.
 //   * Background compile. At the first device creation of the process,
-//     gpu_pipeline_precompile_start reads the list and starts ONE thread,
-//     which compiles right away (beside the first decode's CPU work): first
+//     gpu_pipeline_precompile_start reads the list, compiles its first line
+//     (see EXIT) and starts ONE thread, which compiles right away (beside the
+//     first decode's CPU work): first
 //     the pipelines used together with the most common first pipeline of a
 //     group (the predicted first request, which the decode creates itself),
 //     then the rest, newest group first. When a
@@ -65,10 +66,12 @@
 //     under it (SIGSEGV / Scudo abort, docs STEP1-CRASH-GATE.md). The thread
 //     therefore registers the stop with atexit right before every compile.
 //     That cannot cover an exit during the compile that is the compiler's
-//     first use (the driver registers its teardown inside it), so the thread
-//     that started the background thread also holds a thread-storage object
-//     whose destructor halts it: an exit on that thread destroys it before
-//     any atexit handler runs (C++ [basic.start.term]).
+//     first use (the driver registers its teardown inside it), so the first
+//     listed compile (the line with the least code) runs on the selecting
+//     thread inside gpu_pipeline_precompile_start, before the thread starts:
+//     every background compile then has a stop registered after the driver's
+//     teardown. No thread-end hook joins the thread (a Windows DLL runs
+//     thread-storage destructors under the loader lock).
 //   * gpu_pipeline_precompile_stop (first step of the device-object release,
 //     explicit and at exit) stops after the compile in flight and joins the
 //     thread. The background compile runs once per process: after a device

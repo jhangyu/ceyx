@@ -1577,6 +1577,53 @@ int vk_validate_shader_for_device(void *user_context, VulkanMemoryAllocator *all
     return halide_error_code_success;
 }
 
+// [CEYX-FORK] note 13. Called once per kernel by vk_read_module_header with the
+// kernel's index, name, name length in bytes and SPIR-V binary size (binary
+// stays nullptr: the binaries follow the header).
+typedef void (*VulkanModuleHeaderKernelVisitor)(void *context, uint32_t kernel_index,
+                                                const VulkanKernelSource &kernel);
+
+// [CEYX-FORK] note 13. The one reader of a kernel module header, used by
+// vk_compile_kernel_module and ceyx_gpu_precompile_entry_code_bytes: a uint32
+// kernel count, then per kernel its SPIR-V binary size in bytes, its name
+// length in words and its name. Sets *kernel_count, calls visit (may be
+// nullptr) for each kernel in header order and returns the header size in
+// bytes, the offset of the first binary. Returns 0 when the header does not
+// fit in `size` bytes.
+size_t vk_read_module_header(const char *module, size_t size, uint32_t *kernel_count,
+                             VulkanModuleHeaderKernelVisitor visit, void *context) {
+    const uint32_t *header = (const uint32_t *)module;
+    const size_t word_count = size / sizeof(uint32_t);
+    size_t word = 0;
+    *kernel_count = 0;
+    if (word_count == 0) {
+        return 0;
+    }
+    *kernel_count = header[word++];
+    for (uint32_t i = 0; i < *kernel_count; ++i) {
+        if (word + 2 > word_count) {
+            return 0;
+        }
+        VulkanKernelSource kernel;
+        kernel.binary_size = header[word++];
+        const uint32_t name_words = header[word++];
+        if (name_words > word_count - word) {
+            return 0;
+        }
+        kernel.name = (const char *)(header + word);
+        kernel.name_bytes = name_words * sizeof(uint32_t);
+        word += name_words;
+        if (visit != nullptr) {
+            visit(context, i, kernel);
+        }
+    }
+    return word * sizeof(uint32_t);
+}
+
+void vk_store_kernel_source(void *context, uint32_t kernel_index, const VulkanKernelSource &kernel) {
+    ((VulkanKernelSource *)context)[kernel_index] = kernel;
+}
+
 VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, VulkanMemoryAllocator *allocator,
                                                       const char *ptr, int size) {
 #ifdef DEBUG_RUNTIME
@@ -1614,15 +1661,14 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
     memset(cache_entry, 0, sizeof(VulkanCompilationCacheEntry));
 
     // Decode the header and the kernel modules
-    uint32_t word_offset = 0;
-    const uint32_t *module_header = (const uint32_t *)(ptr);
-    if ((size_t)size < sizeof(uint32_t)) {
-        debug(user_context) << "Vulkan: Code module size is invalid!\n";
+    // [CEYX-FORK] note 13. One header reader (vk_read_module_header).
+    uint32_t kernel_count = 0;
+    if (vk_read_module_header(ptr, (size_t)size, &kernel_count, nullptr, nullptr) == 0) {
+        error(user_context) << "Vulkan: kernel module of " << size << " bytes is too short for the header of its "
+                            << kernel_count << " kernels!\n";
+        vk_host_free(user_context, cache_entry, allocator->callbacks());
         return nullptr;
     }
-
-    // Extract the number of kernels from the module header
-    uint32_t kernel_count = module_header[word_offset++];
     debug(user_context) << "  kernel_count=" << kernel_count << "\n";
 
     // Allocate enough space to store the compiled modules
@@ -1645,21 +1691,10 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
     memset(cache_entry->kernel_sources, 0, sizeof(VulkanKernelSource) * kernel_count);
 
     // Extract the size and name of each "SPIR-V Module" for each kernel
-    size_t byte_offset = 0;
-    for (uint32_t i = 0; (i < kernel_count) && (byte_offset < (size_t)size); ++i) {
-        // Extract binary size
-        cache_entry->kernel_sources[i].binary_size = module_header[word_offset++];
-
-        // Skip past the kernel name
-        uint32_t kernel_name_entry_size = module_header[word_offset++];
-        const char *kernel_name = (const char *)(module_header + word_offset);
-        word_offset += kernel_name_entry_size;
-        cache_entry->kernel_sources[i].name = kernel_name;
-        cache_entry->kernel_sources[i].name_bytes = kernel_name_entry_size * sizeof(uint32_t);
-
-        // Compute byte offset for loop range check
-        byte_offset = (word_offset * sizeof(uint32_t));
-        debug(user_context) << "  kernel[" << i << "] name: " << kernel_name << " binary_size: " << cache_entry->kernel_sources[i].binary_size << " bytes\n";
+    size_t byte_offset = vk_read_module_header(ptr, (size_t)size, &kernel_count, vk_store_kernel_source,
+                                               cache_entry->kernel_sources);
+    for (uint32_t i = 0; i < kernel_count; ++i) {
+        debug(user_context) << "  kernel[" << i << "] name: " << cache_entry->kernel_sources[i].name << " binary_size: " << cache_entry->kernel_sources[i].binary_size << " bytes\n";
     }
 
     // Locate each "SPIR-V Module" after the header

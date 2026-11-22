@@ -72,7 +72,9 @@
 //      it again), ceyx_gpu_precompile_entry_code_bytes (one kernel's SPIR-V
 //      size, the compile cost key) and ceyx_gpu_pipeline_cache_path (the
 //      cache file path, next to which the used-pipeline list lives). The shared per-module layouts
-//      are created by vk_ensure_shared_module_layouts, used by both.
+//      are created by vk_ensure_shared_module_layouts, used by both. The
+//      module header is read by vk_read_module_header (vulkan_resources.h),
+//      used by vk_compile_kernel_module and the code-size export.
 //  14. Shader modules on first use (vulkan_resources.h note 10): halide_vulkan_run
 //      and ceyx_gpu_precompile_compile_entry find their entry point through
 //      vk_find_entry_point, which creates the kernel's shader module the first
@@ -1748,6 +1750,20 @@ WEAK __attribute__((constructor)) void register_vulkan_allocation_pool() {
     halide_register_device_allocation_pool(&vulkan_allocation_pool);
 }
 
+// [CEYX-FORK] note 13. The kernel ceyx_gpu_precompile_entry_code_bytes looks for.
+struct CeyxEntryCodeBytesSearch {
+    const char *entry_name = nullptr;
+    uint32_t binary_size = 0;  // 0 until a kernel of that name is seen
+};
+
+void ceyx_match_entry_code_bytes(void *context, uint32_t kernel_index, const VulkanKernelSource &kernel) {
+    (void)kernel_index;
+    CeyxEntryCodeBytesSearch *search = (CeyxEntryCodeBytesSearch *)context;
+    if (search->binary_size == 0 && strncmp(kernel.name, search->entry_name, kernel.name_bytes) == 0) {
+        search->binary_size = kernel.binary_size;
+    }
+}
+
 // --------------------------------------------------------------------------
 
 }  // namespace
@@ -1781,35 +1797,19 @@ WEAK void halide_vulkan_release_at_exit() {
 }
 
 // [CEYX-FORK] note 13. Compile cost key of src/pipeline/gpu_pipeline_precompile.h:
-// the SPIR-V binary size of the kernel named entry_name, read from the module
-// header vk_compile_kernel_module decodes (kernel count, then per kernel its
-// binary size in bytes, its name length in words and its name). 0 = no kernel
-// of that name, or a header that does not fit in module_size.
+// the SPIR-V binary size of the kernel named entry_name, read with the module
+// header reader vk_compile_kernel_module uses (vk_read_module_header). 0 = no
+// kernel of that name, or a header that does not fit in module_size.
 WEAK size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source, size_t module_size,
                                                  const char *entry_name) {
-    const uint32_t *header = (const uint32_t *)module_source;
-    const size_t word_count = module_size / sizeof(uint32_t);
-    size_t word = 0;
-    if (word >= word_count) {
+    CeyxEntryCodeBytesSearch search;
+    search.entry_name = entry_name;
+    uint32_t kernel_count = 0;
+    if (vk_read_module_header((const char *)module_source, module_size, &kernel_count, ceyx_match_entry_code_bytes,
+                              &search) == 0) {
         return 0;
     }
-    const uint32_t kernel_count = header[word++];
-    for (uint32_t i = 0; i < kernel_count; ++i) {
-        if (word + 2 > word_count) {
-            return 0;
-        }
-        const uint32_t binary_size = header[word++];
-        const uint32_t name_words = header[word++];
-        if (word + name_words > word_count) {
-            return 0;
-        }
-        const char *name = (const char *)(header + word);
-        word += name_words;
-        if (strncmp(name, entry_name, name_words * sizeof(uint32_t)) == 0) {
-            return binary_size;
-        }
-    }
-    return 0;
+    return search.binary_size;
 }
 
 // [CEYX-FORK] note 13. Background side of src/pipeline/gpu_pipeline_precompile.h.
