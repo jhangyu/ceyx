@@ -174,19 +174,20 @@ class RenderParameterUploadCache {
 // The calling lane's cache, created on first use. nullptr is always a legal
 // answer — see the header comment.
 //
-// DELIBERATELY LEAKED (per-lane caches, R2.5 nit): a lane's cache is never
-// destroyed when its thread exits; the lane map holds it until the process
-// ends, exactly as the arena leaks its per-lane regions. This is safe under
-// pthread_t recycling — a recycled identifier hands the new thread the old
-// thread's cache, and that is harmless BECAUSE EVERY CACHE KEY IS
-// CONTENT-BASED: each entry is served only after its retained host copy
-// memcmp-matches the incoming bytes, so an inherited entry either matches the
-// new lane's bytes (and is correct to reuse) or misses (and is replaced). No
-// lane-specific state is inherited. The alternative — destroying caches at
-// thread exit — would run GPU releases from a thread-destructor while a
-// failed decode's command buffer may still reference those buffers, the very
-// hazard the write-once rule exists to avoid.
+// LIFETIME = THREAD LIFETIME: when the thread exits, the arena's thread-exit
+// hook (raw_persistent_device_arena_register_current_thread, called here)
+// takes the cache out of the lane map with render_parameter_cache_detach_lane,
+// and its buffers are released later on another decoding thread, the idle
+// shrink or device teardown — never inside the thread-exit destructor. That
+// release only drops our reference: the thread's decodes have all returned
+// (a Vulkan entry point waits for its own GPU work; a committed Metal command
+// buffer retains its buffers until it completes).
 RenderParameterUploadCache *render_parameter_cache_for_current_lane();
+
+// Removes `lane`'s cache from the lane map and hands it to the caller (nullptr:
+// none). For the arena's thread-exit hook only; does no GPU work.
+RenderParameterUploadCache *render_parameter_cache_detach_lane(
+    RenderParameterLaneIdentifier lane);
 
 // Counters. The gate reads the first; the
 // second exists so "0 uploads" cannot be produced by instrumentation that never

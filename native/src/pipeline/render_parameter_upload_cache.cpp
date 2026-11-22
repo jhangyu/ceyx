@@ -107,15 +107,10 @@ std::mutex &lane_map_lock() {
   return *lock;
 }
 
-// DELIBERATE LEAK, TWO LAYERS: the map itself is leaked for the
-// static-destruction-order reason above, and the per-lane caches it holds are
-// never deleted at thread exit — a lane's cache outlives its thread and is
-// reclaimed only by process exit, exactly as the arena leaks its per-lane
-// device regions. pthread_t recycling is therefore harmless: a recycled
-// identifier may hand a new thread a previous thread's cache, but EVERY ENTRY
-// IS SERVED ONLY AFTER A CONTENT MEMCMP (see current_allocation), so an
-// inherited entry is either byte-identical to what the new lane wants — correct
-// to reuse — or it misses and is replaced. Nothing lane-specific is inherited.
+// The map itself is leaked for the static-destruction-order reason above. A
+// lane's cache leaves the map when its thread exits
+// (render_parameter_cache_detach_lane, called by the arena's thread-exit hook),
+// so a recycled thread identifier gets a fresh cache.
 std::unordered_map<RenderParameterLaneIdentifier,
                    RenderParameterUploadCache *> &lane_map() {
   static auto *map =
@@ -229,6 +224,7 @@ RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   // Selection creates the device when absent, for the same first-decode reason
   // as raw_persistent_device_arena_for_current_lane().
   if (!dng_halide_select_gpu_device()) return nullptr;
+  raw_persistent_device_arena_register_current_thread();
 
   const RenderParameterLaneIdentifier lane =
       render_parameter_cache_current_lane_identifier();
@@ -245,6 +241,17 @@ RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   if (!created) return nullptr;
   map[lane] = created;
   return created;
+}
+
+RenderParameterUploadCache *render_parameter_cache_detach_lane(
+    RenderParameterLaneIdentifier lane) {
+  std::lock_guard<std::mutex> guard(lane_map_lock());
+  auto &map = lane_map();
+  auto found = map.find(lane);
+  if (found == map.end()) return nullptr;
+  RenderParameterUploadCache *cache = found->second;
+  map.erase(found);
+  return cache;
 }
 
 void render_parameter_cache_release_all_lanes() {

@@ -20,7 +20,10 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <set>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 // Lane identity needs the platform's own thread-identity call. POSIX has
 // pthread_self(); Windows (clang-cl) has no <pthread.h> at all, so it uses
@@ -58,6 +61,7 @@ extern "C" int halide_vulkan_host_visible_memory_type_rank(uint32_t property_fla
 #include "dng_pipeline_config.h"
 #include "gpu_capability.h"
 #include "gpu_transfer_counters.h"
+#include "render_parameter_upload_cache.h"
 
 // The lane ceiling must be the slot machinery's own absolute cap, not a second
 // number that can drift away from it.
@@ -76,6 +80,10 @@ std::atomic<uint64_t> g_growth_reallocation_count{0};
 std::atomic<uint64_t> g_binding_count{0};
 std::atomic<uint64_t> g_resident_device_bytes{0};
 std::atomic<size_t> g_live_lane_count{0};
+// Decodes that ran without an arena because the lane was refused (over the lane
+// budget or marked surplus), and bindings an existing arena could not give.
+std::atomic<uint64_t> g_lane_denied_count{0};
+std::atomic<uint64_t> g_binding_unavailable_count{0};
 
 // Idle-release counters. Same shape and same reason as the five above.
 std::atomic<uint64_t> g_shrink_call_count{0};
@@ -144,6 +152,42 @@ void log_arena_event(const char *event, RawDecodeLaneIdentifier lane_identifier,
                    g_growth_reallocation_count.load(std::memory_order_relaxed)));
   std::fflush(stderr);
 }
+
+// Retires the lane of a thread that is exiting (defined with the lane map).
+void retire_exited_lane(RawDecodeLaneIdentifier lane_identifier);
+
+// One per thread that has asked for an arena or a render-parameter cache. Its
+// destructor runs on the exiting thread, after all of that thread's decodes
+// returned, so no binding of that thread is live. It takes the lane's arena
+// and the thread's render-parameter cache out of their registries and frees the
+// lane index for the next thread. Without this, every thread that ever decoded
+// kept its device memory until device teardown, and a process that decodes on
+// many short-lived threads ran out of lanes (every later thread then paid a
+// Halide host-to-device copy per decode).
+//
+// NO GPU CALL IN THE DESTRUCTOR: on Windows a thread_local destructor in this
+// library runs at thread detach, under the loader lock. A GPU driver call there
+// can wait on a driver thread that itself needs the loader lock (a deadlock).
+// So the destructor only moves the objects to the retired list (two short
+// mutex sections, no GPU call, nothing that waits for another thread), and
+// release_retired_lane_objects() frees their device memory at the next safe
+// point: the next lane registration on a decoding thread, the idle shrink, or
+// device teardown. Same on every platform.
+struct ThreadExitHook {
+  RawDecodeLaneIdentifier lane_identifier = 0;
+  bool armed = false;
+  // One log line per thread per kind, so a thread that decodes in a loop
+  // reports its refusal once. The counters still count every occurrence.
+  bool lane_budget_exceeded_logged = false;
+  bool surplus_lane_logged = false;
+  bool binding_unavailable_logged[kRawDeviceArenaRegionCount] = {};
+
+  ~ThreadExitHook() {
+    if (armed) retire_exited_lane(lane_identifier);
+  }
+};
+
+thread_local ThreadExitHook t_thread_exit_hook;
 
 size_t round_up_to_arena_alignment(size_t byte_count) {
   const size_t alignment = kRawDeviceArenaAlignmentBytes;
@@ -620,6 +664,14 @@ size_t raw_persistent_device_arena_live_lane_count() {
   return g_live_lane_count.load(std::memory_order_relaxed);
 }
 
+uint64_t raw_persistent_device_arena_lane_denied_count() {
+  return g_lane_denied_count.load(std::memory_order_relaxed);
+}
+
+uint64_t raw_persistent_device_arena_binding_unavailable_count() {
+  return g_binding_unavailable_count.load(std::memory_order_relaxed);
+}
+
 uint64_t raw_persistent_device_arena_shrink_call_count() {
   return g_shrink_call_count.load(std::memory_order_relaxed);
 }
@@ -658,6 +710,17 @@ RawDeviceArenaRegionBinding::RawDeviceArenaRegionBinding(
   // simply reports false and the caller uses the buffer as it would today.
   if (arena_ == nullptr || halide_buffer_ == nullptr) return;
   bound_ = arena_->bind_region(halide_buffer_, region, required_byte_count);
+  if (bound_) return;
+  // An arena exists but gave no binding: the caller falls back to a Halide
+  // upload. Counted every time, logged once per thread per region.
+  g_binding_unavailable_count.fetch_add(1, std::memory_order_relaxed);
+  const size_t region_index = static_cast<size_t>(region);
+  if (region_index < kRawDeviceArenaRegionCount &&
+      !t_thread_exit_hook.binding_unavailable_logged[region_index]) {
+    t_thread_exit_hook.binding_unavailable_logged[region_index] = true;
+    log_arena_event("binding_unavailable", raw_persistent_device_arena_current_lane_identifier(),
+                    region_name(region), required_byte_count);
+  }
 }
 
 RawDeviceArenaRegionBinding::~RawDeviceArenaRegionBinding() {
@@ -679,8 +742,15 @@ std::mutex &lane_map_lock() {
 
 struct LaneRegistryEntry {
   RawPersistentDeviceArena *arena = nullptr;
-  size_t lane_index = 0;  // stable for the process lifetime, see below
+  size_t lane_index = 0;  // stable while the lane lives; reused after its thread exits
 };
+
+// Lane indices of exited threads, smallest first. A new lane takes the smallest
+// free index, so indices stay below the number of live lanes.
+std::set<size_t> &free_lane_indices() {
+  static auto *indices = new std::set<size_t>();
+  return *indices;
+}
 
 std::unordered_map<RawDecodeLaneIdentifier, LaneRegistryEntry> &lane_map() {
   static auto *map =
@@ -688,7 +758,104 @@ std::unordered_map<RawDecodeLaneIdentifier, LaneRegistryEntry> &lane_map() {
   return *map;
 }
 
+// Device objects of exited threads, waiting for release_retired_lane_objects()
+// (see ThreadExitHook). Guarded by lane_map_lock(). Each object is in exactly
+// one place, the registry or this list, and moves between them under that lock,
+// so no object is freed twice.
+struct RetiredLaneObjects {
+  std::vector<RawPersistentDeviceArena *> arenas;
+  std::vector<RenderParameterUploadCache *> render_parameter_caches;
+};
+
+RetiredLaneObjects &retired_lane_objects() {
+  static auto *objects = new RetiredLaneObjects();
+  return *objects;
+}
+
+// Caller holds lane_map_lock().
+RetiredLaneObjects take_retired_lane_objects() {
+  RetiredLaneObjects taken;
+  std::swap(taken, retired_lane_objects());
+  return taken;
+}
+
+// Frees the device memory of retired objects (each arena logs event=release per
+// region). Returns the arena bytes released. Never called from a thread-exit
+// destructor.
+uint64_t release_retired_lane_objects(RetiredLaneObjects &objects) {
+  uint64_t bytes_released = 0;
+  for (RawPersistentDeviceArena *arena : objects.arenas) {
+    bytes_released += arena->resident_device_bytes();
+    delete arena;  // destructor releases every region
+  }
+  for (RenderParameterUploadCache *cache : objects.render_parameter_caches) {
+    delete cache;  // destructor releases every cached buffer
+  }
+  objects = RetiredLaneObjects{};
+  return bytes_released;
+}
+
+void retire_exited_lane(RawDecodeLaneIdentifier lane_identifier) {
+  // Registry bookkeeping only; see NO GPU CALL IN THE DESTRUCTOR. The two
+  // locks are taken one after the other, never nested.
+  RenderParameterUploadCache *cache = render_parameter_cache_detach_lane(lane_identifier);
+  std::lock_guard<std::mutex> guard(lane_map_lock());
+  if (cache != nullptr) retired_lane_objects().render_parameter_caches.push_back(cache);
+  auto &map = lane_map();
+  auto found = map.find(lane_identifier);
+  // No entry: device teardown (release_all_lanes) already released this lane,
+  // or the thread never got one (over the budget).
+  if (found == map.end()) return;
+  if (found->second.arena->has_live_binding()) {
+    // Unreachable while bindings are scoped to a decode; if it happens, the
+    // lane is kept (freeing it would dangle the binding) and stays visible.
+    std::fprintf(stderr,
+                 "[RawPersistentDeviceArena] event=lane_exit_refused "
+                 "reason=live_binding lane_identifier=0x%llx\n",
+                 static_cast<unsigned long long>(lane_identifier));
+    std::fflush(stderr);
+    return;
+  }
+  free_lane_indices().insert(found->second.lane_index);
+  retired_lane_objects().arenas.push_back(found->second.arena);
+  map.erase(found);
+  g_live_lane_count.store(map.size(), std::memory_order_relaxed);
+}
+
+// One line per thread per kind (the counter counts every refusal): the decode
+// still succeeds, through the Halide upload instead of the arena.
+void note_lane_denied(const char *event, bool &logged_for_this_thread,
+                      RawDecodeLaneIdentifier lane_identifier, size_t budget) {
+  g_lane_denied_count.fetch_add(1, std::memory_order_relaxed);
+  if (logged_for_this_thread) return;
+  logged_for_this_thread = true;
+  std::fprintf(stderr,
+               "[RawPersistentDeviceArena] event=%s lane_identifier=0x%llx "
+               "live_lanes=%zu budget=%zu\n",
+               event, static_cast<unsigned long long>(lane_identifier),
+               g_live_lane_count.load(std::memory_order_relaxed), budget);
+  std::fflush(stderr);
+}
+
 }  // namespace
+
+void raw_persistent_device_arena_register_current_thread() {
+  if (!t_thread_exit_hook.armed) {
+    t_thread_exit_hook.lane_identifier = raw_persistent_device_arena_current_lane_identifier();
+    t_thread_exit_hook.armed = true;
+  }
+  // A safe point: a decoding thread, no lock held, before its decode starts.
+  RetiredLaneObjects retired;
+  {
+    std::lock_guard<std::mutex> guard(lane_map_lock());
+    if (retired_lane_objects().arenas.empty() &&
+        retired_lane_objects().render_parameter_caches.empty()) {
+      return;
+    }
+    retired = take_retired_lane_objects();
+  }
+  release_retired_lane_objects(retired);
+}
 
 RawPersistentDeviceArena::RawPersistentDeviceArena(
     RawDecodeLaneIdentifier lane_identifier)
@@ -932,6 +1099,7 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
   // GPU decode path, where device creation is imminent and intended. A system
   // without a usable GPU still yields nullptr here, the normal no-arena answer.
   if (!dng_halide_select_gpu_device()) return nullptr;
+  raw_persistent_device_arena_register_current_thread();
 
   const RawDecodeLaneIdentifier lane =
       raw_persistent_device_arena_current_lane_identifier();
@@ -951,20 +1119,29 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
     auto found = map.find(lane);
     if (found != map.end()) {
       arena = found->second.arena;
-      // lane_index is assigned once and never reused, so a later shrink of the
+      // lane_index is fixed while the lane lives, so a later shrink of the
       // budget deterministically marks the same lanes surplus, and a later
       // growth of the budget lets them back in.
       surplus_lane = found->second.lane_index >= budget;
     } else {
-      const size_t next_index = map.size();
-      if (next_index >= budget) {
+      if (map.size() >= budget) {
         // Beyond the ceiling: this lane gets no arena and takes today's
         // behaviour, which is always correct and merely slower.
+        note_lane_denied("lane_budget_exceeded", t_thread_exit_hook.lane_budget_exceeded_logged,
+                         lane, budget);
         return nullptr;
       }
+      // The smallest index an exited thread gave back, else the next one: the
+      // live indices are then always 0 .. live lanes - 1 plus the free ones.
       auto *created = new (std::nothrow) RawPersistentDeviceArena(lane);
       if (created == nullptr) return nullptr;
-      map[lane] = LaneRegistryEntry{created, next_index};
+      auto &free_indices = free_lane_indices();
+      size_t lane_index = map.size();
+      if (!free_indices.empty()) {
+        lane_index = *free_indices.begin();
+        free_indices.erase(free_indices.begin());
+      }
+      map[lane] = LaneRegistryEntry{created, lane_index};
       g_live_lane_count.store(map.size(), std::memory_order_relaxed);
       return created;
     }
@@ -978,6 +1155,7 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
     // holds that decode's bindings: they stay live, and the release happens
     // at the lane's next call with none.
     if (!arena->has_live_binding()) arena->release_all_regions();
+    note_lane_denied("surplus_lane", t_thread_exit_hook.surplus_lane_logged, lane, budget);
     return nullptr;
   }
   return arena;
@@ -1009,6 +1187,9 @@ void raw_persistent_device_arena_release_all_lanes() {
     delete entry.second.arena;  // destructor releases every region
   }
   map.clear();
+  free_lane_indices().clear();
+  RetiredLaneObjects retired = take_retired_lane_objects();
+  release_retired_lane_objects(retired);
   g_live_lane_count.store(0, std::memory_order_relaxed);
 }
 
@@ -1035,11 +1216,18 @@ RawArenaShrinkOutcome raw_persistent_device_arena_shrink_to_lane_floor(size_t fl
   RawArenaShrinkOutcome outcome;
 
   std::lock_guard<std::mutex> guard(lane_map_lock());
+  // Lanes whose threads exited have no owner left: released whatever the
+  // floor, and counted as released lanes.
+  RetiredLaneObjects retired = take_retired_lane_objects();
+  for (RawPersistentDeviceArena *arena : retired.arenas) {
+    if (arena->resident_device_bytes() > 0) ++outcome.lanes_released;
+  }
+  outcome.bytes_released += release_retired_lane_objects(retired);
   for (auto &entry : lane_map()) {
     auto *arena = entry.second.arena;
     if (arena == nullptr) continue;
-    // Lanes in excess of the floor ONLY; lane_index is stable for the process
-    // lifetime, so the candidate set is deterministic across calls.
+    // Lanes in excess of the floor ONLY; lane_index is fixed while the lane
+    // lives, so the candidate set is deterministic across calls.
     if (entry.second.lane_index < floor) continue;
     // Already released: not a release. Counting it would make lanes_released
     // report "lanes visited" rather than "lanes that gave bytes back", and
