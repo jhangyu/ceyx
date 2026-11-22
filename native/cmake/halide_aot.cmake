@@ -315,6 +315,25 @@ add_custom_command(
 add_custom_target(dng_demosaic_f32_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
 
+# Table-driven Stage 3 demosaic of every rectangular CFA, uint16 and float32
+# (pixel=float32) Stage 2; one archive for split and non-split builds.
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic.h
+    COMMAND dng_cfa_demosaic_generator -g dng_cfa_demosaic -f dng_cfa_demosaic -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET}
+    DEPENDS dng_cfa_demosaic_generator
+    COMMENT "Generating Halide AOT Stage3 CFA table demosaic..."
+)
+add_custom_target(dng_cfa_demosaic_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic${DNG_AOT_LIB_EXT})
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32.h
+    COMMAND dng_cfa_demosaic_generator -g dng_cfa_demosaic -f dng_cfa_demosaic_f32 -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
+    DEPENDS dng_cfa_demosaic_generator
+    COMMENT "Generating Halide AOT Stage3 CFA table demosaic (float32)..."
+)
+add_custom_target(dng_cfa_demosaic_f32_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT})
+
 # Generic-RAW fused normalize + Bayer demosaic AOT kernel.
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic.h
@@ -816,6 +835,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
@@ -852,6 +873,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_demosaic_warp_aot_target
     dng_demosaic_f32_aot_target
     dng_demosaic_warp_f32_aot_target
+    dng_cfa_demosaic_aot_target
+    dng_cfa_demosaic_f32_aot_target
     dng_warp_aot_target
     ${DNG_OPCODE_AOT_TARGETS}
     dng_opcode_bad_pixels_constant_aot_target

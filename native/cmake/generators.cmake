@@ -87,6 +87,11 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_demosaic_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_demosaic_generator PRIVATE Halide::Generator)
 
+    # Table-driven Stage 3 demosaic of every rectangular CFA (Bayer, four-colour, X-Trans).
+    add_executable(dng_cfa_demosaic_generator ${GEN_DIR}/DngCfaDemosaicGenerator.cpp)
+    target_include_directories(dng_cfa_demosaic_generator PRIVATE ${INC_DIR} ${GEN_DIR})
+    target_link_libraries(dng_cfa_demosaic_generator PRIVATE Halide::Generator)
+
     # Fused normalize + Bayer demosaic generator for the generic RAW
     # route. New generator on purpose: dng_demosaic_bilinear's AOT output is a
     # pinned regression artifact and the DNG route must not normalize twice.
