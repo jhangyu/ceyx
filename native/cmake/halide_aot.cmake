@@ -22,16 +22,16 @@ if(DNG_AOT_TARGET_OVERRIDE)
     set(AOT_TARGET "${DNG_AOT_TARGET_OVERRIDE}")
 else()
     if(APPLE)
-        set(AOT_TARGET "host-metal-no_asserts-no_bounds_query")
+        set(AOT_TARGET "host-metal-no_asserts")
     elseif(ANDROID)
         # Strict Android Vulkan device contract: arm64-v8a Vulkan with Halide vk_int8/vk_int16/vk_int64/vk_float16.
-        set(AOT_TARGET "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
+        set(AOT_TARGET "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
     elseif(WIN32)
         # W6a (2026-08-21, Windows port): same strict Vulkan device contract as
         # Android, x86-64 host. The pipeline has no CPU fallback route
         # (dng_pipeline.cpp requireGpuBackend), so a GPU feature is mandatory
         # rather than optional here.
-        set(AOT_TARGET "x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
+        set(AOT_TARGET "x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
     elseif(UNIX AND NOT APPLE)
         # Linux port (2026-08-28): native host Vulkan build, same strict device
         # contract as Android/Windows (vk_int8/vk_int16/vk_int64/vk_float16). `host` picks
@@ -60,17 +60,17 @@ else()
         # Other Linux hosts keep `host` — no published artifact exists for
         # them, so there is no baseline to pin to.
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-            set(AOT_TARGET "x86-64-linux-sse41-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
+            set(AOT_TARGET "x86-64-linux-sse41-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
         elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
             # Same portable-baseline reasoning as the x86_64 branch: pin the
             # ARMv8.0 floor instead of the builder's detected `host` features
             # (dotprod/fp16/sve ...), so the artifact runs off the build machine.
-            set(AOT_TARGET "arm-64-linux-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
+            set(AOT_TARGET "arm-64-linux-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
         else()
-            set(AOT_TARGET "host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query")
+            set(AOT_TARGET "host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
         endif()
     else()
-        set(AOT_TARGET "host-no_asserts-no_bounds_query")
+        set(AOT_TARGET "host-no_asserts")
     endif()
 endif()
 message(STATUS "Halide AOT target: ${AOT_TARGET}")
