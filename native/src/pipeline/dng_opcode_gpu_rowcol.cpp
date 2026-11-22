@@ -71,6 +71,35 @@ bool describe(dng_opcode &opcode, uint32_t pixel_type, RowColSource &out) {
   }
 }
 
+// The step's plan, read by the builder and by the size function.
+struct RowColPlan {
+  RowColSource source;
+  bool is_float = false;    // runs the _f32 archives (never reads the load table)
+  bool touches_pixels = false;  // false: the step is a no-op and uploads nothing
+  DngAreaSpecArgs args;
+  int table_entries = 0;    // one entry per buffer row / column
+};
+
+// False with a stderr message when the step refuses the opcode.
+bool planRowColumn(dng_opcode &opcode, const DngDeviceImage &image, RowColPlan &plan) {
+  plan.is_float = dng_opcode_gpu_runs_float_kernels(image);
+  if (!describe(opcode, plan.is_float ? ttFloat : ttShort, plan.source)) {
+    return dng_opcode_gpu_unimplemented(opcode);
+  }
+  // The SDK table has ceil(area extent / pitch) entries and an empty area
+  // yields none, so the SDK would read past it; refuse instead. (A parsed file
+  // never carries one: dng_misc_opcodes.cpp:142-160 throws on an empty area.)
+  if (plan.source.area->Area().IsEmpty()) {
+    std::fprintf(stderr, "[OpcodeGpu] %s has an empty area: its table has no entries\n",
+                 dng_opcode_gpu_name(opcode.OpcodeID()));
+    return false;
+  }
+  plan.touches_pixels = dng_opcode_gpu_area_args(*plan.source.area, image, plan.args);
+  // Every chain buffer has the extent of its bounds (DngDeviceImage).
+  plan.table_entries = static_cast<int>(std::max(image.bounds.W(), image.bounds.H()));
+  return true;
+}
+
 // Kernel inputs that must outlive the asynchronous dispatch.
 struct KernelInputs {
   Buffer<uint32_t> table;
@@ -93,20 +122,13 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   const bool is_scale = id == dngOpcode_ScalePerRow || id == dngOpcode_ScalePerColumn;
   // Delta* refuse an 8-bit image (BufferPixelType); Scale* take it.
   dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, !is_scale);
-  // A float image (float32 storage) runs the _f32 archives.
-  const bool is_float = image.source_pixel_type == ttFloat;
-  RowColSource source;
-  if (!describe(opcode, is_float ? ttFloat : ttShort, source)) return dng_opcode_gpu_unimplemented(opcode);
   if (!dng_opcode_gpu_planes_supported(dng_opcode_gpu_name(opcode.OpcodeID()), image.planes)) return false;
+  RowColPlan plan;
+  if (!planRowColumn(opcode, image, plan)) return false;
+  const RowColSource &source = plan.source;
+  const DngAreaSpecArgs &args = plan.args;
+  const bool is_float = plan.is_float;
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;
-  // The SDK table has ceil(area extent / pitch) entries and an empty area
-  // yields none, so the SDK would read past it; refuse instead. (A parsed file
-  // never carries one: dng_misc_opcodes.cpp:142-160 throws on an empty area.)
-  if (source.area->Area().IsEmpty()) {
-    std::fprintf(stderr, "[OpcodeGpu] %s has an empty area: its table has no entries\n",
-                 dng_opcode_gpu_name(opcode.OpcodeID()));
-    return false;
-  }
   // ponytail: the _f32 archive keeps the family's signature and never reads the
   // load table; the 16-bit table is bound there.
   const uint32_t *const u16_to_f32_table =
@@ -114,17 +136,14 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
                : dng_opcode_gpu_u16_to_f32_checked(dng_opcode_gpu_name(id), image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kSdkPixelRange8;
-  DngAreaSpecArgs args;
-  if (!dng_opcode_gpu_area_args(*source.area, image, args)) return true;  // touches no pixel
+  if (!plan.touches_pixels) return true;
 
-  const int width = image.buf->dim[0].extent;
-  const int height = image.buf->dim[1].extent;
   auto inputs = std::make_shared<KernelInputs>();
   chain.hold(inputs);
 
   // Expand the SDK table to one entry per buffer row / column; entries the
   // opcode does not target stay 0 and are never used.
-  inputs->table_storage.assign(static_cast<size_t>(std::max(width, height)), 0);
+  inputs->table_storage.assign(static_cast<size_t>(plan.table_entries), 0);
   const int32_t begin = source.by_column ? args.left : args.top;
   const int32_t end = source.by_column ? args.right : args.bottom;
   const int32_t pitch = source.by_column ? args.col_pitch : args.row_pitch;
@@ -135,8 +154,7 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
         floatBits(source.is_scale ? source.table[k] : source.table[k] * source.table_scale);
   }
 
-  const int table_size = static_cast<int>(std::max(width, height));
-  inputs->table = Buffer<uint32_t>(inputs->table_storage.data(), table_size);
+  inputs->table = Buffer<uint32_t>(inputs->table_storage.data(), plan.table_entries);
   inputs->u16_to_f32 = Buffer<uint32_t>(const_cast<uint32_t *>(u16_to_f32_table), kOpcodeConversionEntries);
   inputs->table.set_host_dirty();
   inputs->u16_to_f32.set_host_dirty();
@@ -166,14 +184,15 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   return true;
 }
 
-void dng_opcode_gpu_rowcol_device_buffer_sizes(const DngDeviceImage &image,
+bool dng_opcode_gpu_rowcol_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &opcode,
+                                               const DngDeviceImage &image, uint32_t &,
                                                std::vector<uint64_t> &sizes) {
-  // KernelInputs: the table with one entry per row / column, and the load
-  // table, which only the integer kernels read (a buffer no kernel reads is
-  // never copied to the device).
-  sizes.push_back(sizeof(uint32_t) *
-                  static_cast<uint64_t>(std::max(image.bounds.W(), image.bounds.H())));
-  if (image.source_pixel_type != ttFloat) {
-    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
-  }
+  RowColPlan plan;
+  if (!planRowColumn(opcode, image, plan)) return false;
+  if (!plan.touches_pixels) return true;
+  // KernelInputs: the table, and the load table, which only the integer
+  // kernels read (a buffer no kernel reads is never copied to the device).
+  sizes.push_back(sizeof(uint32_t) * static_cast<uint64_t>(plan.table_entries));
+  if (!plan.is_float) sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+  return true;
 }

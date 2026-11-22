@@ -63,3 +63,13 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_
   chain.replace(next);
   return true;
 }
+
+bool dng_opcode_gpu_fix_bad_pixels_constant_device_buffer_sizes(dng_host &, dng_negative &,
+                                                                dng_opcode &,
+                                                                const DngDeviceImage &image,
+                                                                uint32_t &chain_images,
+                                                                std::vector<uint64_t> &) {
+  // The `output` image, unless the step returns first on empty bounds.
+  chain_images = image.bounds.IsEmpty() ? 0 : 1;
+  return true;
+}

@@ -64,3 +64,11 @@ bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
   chain.replace(trimmed);
   return true;
 }
+
+bool dng_opcode_gpu_trim_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &,
+                                             const DngDeviceImage &, uint32_t &chain_images,
+                                             std::vector<uint64_t> &) {
+  // The `output` image (the trim rectangle, never larger than the input).
+  chain_images = 1;
+  return true;
+}

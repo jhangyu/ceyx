@@ -154,10 +154,9 @@ bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative& negative, dng_opcode& 
                         warpFisheyeParams(static_cast<const dng_opcode_WarpFisheye&>(opcode), negative), chain);
 }
 
-bool dng_opcode_gpu_warp_device_buffer_sizes(dng_negative& negative, const dng_opcode& opcode,
+bool dng_opcode_gpu_warp_device_buffer_sizes(dng_host&, dng_negative& negative, dng_opcode& opcode,
                                              const DngDeviceImage& image, uint32_t& chain_images,
                                              std::vector<uint64_t>& sizes) {
-    chain_images = 0;
     WarpRectilinearParams params;
     if (opcode.OpcodeID() == dngOpcode_WarpFisheye) {
         params = warpFisheyeParams(static_cast<const dng_opcode_WarpFisheye&>(opcode), negative);

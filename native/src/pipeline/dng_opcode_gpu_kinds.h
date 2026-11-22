@@ -45,29 +45,44 @@ bool dng_opcode_gpu_warp_fisheye(dng_host &host, dng_negative &negative, dng_opc
                                  DngDeviceOpcodeChain &chain);
 
 // Device buffer sizes of one family step for device memory admission
-// (dng_opcode_gpu_device_buffer_sizes): each appends the unrounded byte
-// length of every table or parameter buffer its builder above uploads on
-// `image` (image.buf is not read), using the builder's own extents.
-void dng_opcode_gpu_lut_device_buffer_sizes(const DngDeviceImage &image,
-                                            std::vector<uint64_t> &sizes);
-void dng_opcode_gpu_rowcol_device_buffer_sizes(const DngDeviceImage &image,
+// (dng_opcode_gpu_device_buffer_sizes, same contract): what the family's step
+// above would keep on the device if it ran `opcode` on `image` (image.buf is
+// not read). Each reads the plan its step builds from, so the two cannot
+// drift. `chain_images` (set by the caller to 0) counts the step's chain
+// images at the input's extent: 1 for a warp that runs, FixBadPixelsConstant
+// and TrimBounds; 0, 1 or 2 for FixBadPixelsList (the point pass is a second
+// image). False with a stderr message when the step would refuse `opcode`.
+bool dng_opcode_gpu_lut_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                            dng_opcode &opcode, const DngDeviceImage &image,
+                                            uint32_t &chain_images, std::vector<uint64_t> &sizes);
+bool dng_opcode_gpu_rowcol_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                               dng_opcode &opcode, const DngDeviceImage &image,
+                                               uint32_t &chain_images,
                                                std::vector<uint64_t> &sizes);
-void dng_opcode_gpu_gainmap_device_buffer_sizes(const dng_opcode &opcode,
-                                                const DngDeviceImage &image,
+bool dng_opcode_gpu_gainmap_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                                dng_opcode &opcode, const DngDeviceImage &image,
+                                                uint32_t &chain_images,
                                                 std::vector<uint64_t> &sizes);
-void dng_opcode_gpu_vignette_device_buffer_sizes(const DngDeviceImage &image,
+bool dng_opcode_gpu_vignette_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                                 dng_opcode &opcode, const DngDeviceImage &image,
+                                                 uint32_t &chain_images,
                                                  std::vector<uint64_t> &sizes);
-// The two below also return the step's chain image count: 1 for a warp that
-// runs (0 when its parameters are a no-op the SDK skips), and for
-// FixBadPixelsList 0 (nothing to fix), 1, or 2 (points and rectangles: the
-// point pass is a second image); its scratch tiles go to `sizes`. False with
-// a stderr message when the bad-pixel list cannot be read.
-bool dng_opcode_gpu_warp_device_buffer_sizes(dng_negative &negative, const dng_opcode &opcode,
-                                             const DngDeviceImage &image, uint32_t &chain_images,
-                                             std::vector<uint64_t> &sizes);
-bool dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes(dng_host &host, dng_opcode &opcode,
+bool dng_opcode_gpu_fix_bad_pixels_constant_device_buffer_sizes(dng_host &host,
+                                                                dng_negative &negative,
+                                                                dng_opcode &opcode,
+                                                                const DngDeviceImage &image,
+                                                                uint32_t &chain_images,
+                                                                std::vector<uint64_t> &sizes);
+bool dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                                            dng_opcode &opcode,
                                                             const DngDeviceImage &image,
                                                             uint32_t &chain_images,
                                                             std::vector<uint64_t> &sizes);
+bool dng_opcode_gpu_trim_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                             dng_opcode &opcode, const DngDeviceImage &image,
+                                             uint32_t &chain_images, std::vector<uint64_t> &sizes);
+bool dng_opcode_gpu_warp_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                             dng_opcode &opcode, const DngDeviceImage &image,
+                                             uint32_t &chain_images, std::vector<uint64_t> &sizes);
 
 #endif  // DNG_OPCODE_GPU_KINDS_H_

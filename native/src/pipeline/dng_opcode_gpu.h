@@ -107,16 +107,30 @@ bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
 // Device memory admission (dng_pipeline_probe_output_size, before any pixel
 // exists): what the step of `opcode` (the dispatch in
 // dng_opcode_gpu_apply_list) would keep on the device until the chain ends if
-// it ran on `image` (image.buf is not read). Sets `chain_images` to the number
-// of DngDeviceOpcodeChain::allocate images at the input's extent, planes and
-// storage (the warps, TrimBounds and the bad-pixel opcodes; a smaller image
-// counts as a full one) and appends the unrounded byte length of every other
-// buffer the step uploads (tables, parameters, scratch tiles) to `sizes`,
-// each from its family's builder extents. A step that would modify no pixel
-// adds nothing. False with a stderr message when a size cannot be computed.
+// it ran on `image` (image.buf is not read). One dispatch with
+// dng_opcode_gpu_apply_list: every family has a step and a size function, and
+// both read the family's own plan of the step. Sets `chain_images` to the
+// number of DngDeviceOpcodeChain::allocate images at the input's extent,
+// planes and storage (the warps, TrimBounds and the bad-pixel opcodes; a
+// smaller image counts as a full one) and appends the byte length of every
+// other buffer the step uploads to `sizes` (tables and parameters unrounded,
+// smaller chain buffers as dng_opcode_gpu_chain_buffer_bytes). A step that
+// would modify no pixel, or an optional unknown opcode, adds nothing; a
+// required unknown opcode throws as the step does. False with a stderr message
+// when a size cannot be computed.
 bool dng_opcode_gpu_device_buffer_sizes(dng_host &host, dng_negative &negative,
                                         dng_opcode &opcode, const DngDeviceImage &image,
                                         uint32_t &chain_images, std::vector<uint64_t> &sizes);
+
+// Device bytes DngDeviceOpcodeChain::allocate(width, height, planes,
+// storage_type) holds: the arena opcode chain slot, rounded up to the arena
+// alignment.
+uint64_t dng_opcode_gpu_chain_buffer_bytes(int width, int height, int planes,
+                                           DngStorageType storage_type);
+
+// True when a family step on `image` runs its _f32 kernels (a float image);
+// those never read the 16-bit load table, so it is never copied to the device.
+bool dng_opcode_gpu_runs_float_kernels(const DngDeviceImage &image);
 
 // Stderr message "<opcode> has no GPU implementation"; returns false. Body of
 // every family entry point that is not implemented yet.

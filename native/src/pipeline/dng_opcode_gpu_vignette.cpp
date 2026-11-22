@@ -87,7 +87,7 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   const bool mosaic = source.planes == kOpcodeMosaicPlanes;
   // A float image (float32 storage) runs the _f32 archives. ponytail: they keep
   // the family's signature and never read the load table; the 16-bit table is bound there.
-  const bool is_float = source.source_pixel_type == ttFloat;
+  const bool is_float = dng_opcode_gpu_runs_float_kernels(source);
   const uint32_t *const u16_to_f32_table =
       is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
                : dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
@@ -149,13 +149,15 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   return true;
 }
 
-void dng_opcode_gpu_vignette_device_buffer_sizes(const DngDeviceImage &image,
+bool dng_opcode_gpu_vignette_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &,
+                                                 const DngDeviceImage &image, uint32_t &,
                                                  std::vector<uint64_t> &sizes) {
   // The VignetteInputs buffers: the gain table, and u16_to_f32, which only the
   // integer kernels read (a buffer no kernel reads is never copied to the
   // device).
-  if (image.source_pixel_type != ttFloat) {
+  if (!dng_opcode_gpu_runs_float_kernels(image)) {
     sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
   }
   sizes.push_back(sizeof(uint16_t) * kGainTableEntries);
+  return true;
 }

@@ -113,49 +113,80 @@ bool dng_opcode_gpu_unimplemented(const dng_opcode &opcode) {
 
 namespace {
 
-// One opcode on the chain. The bad-pixel opcodes accept only single-plane
-// images in the SDK (dng_bad_pixels.cpp: ThrowBadFormat otherwise), so on a
-// multi-plane image they fail exactly as the SDK does; single-plane images
-// reach them through dng_opcode_gpu_apply_list, called from dng_pipeline.cpp
-// (OpcodeList3) and dng_opcode_gpu_run_list_on_image (harness). An opcode the SDK does not know
+// One opcode family: its chain step and the device buffers that step would
+// keep (dng_opcode_gpu_device_buffer_sizes). Every family has both, so a new
+// family cannot run without being sized.
+struct OpcodeFamily {
+  bool (*apply)(dng_host &, dng_negative &, dng_opcode &, DngDeviceOpcodeChain &);
+  bool (*device_buffer_sizes)(dng_host &, dng_negative &, dng_opcode &, const DngDeviceImage &,
+                              uint32_t &, std::vector<uint64_t> &);
+};
+
+constexpr OpcodeFamily kWarpRectilinear{dng_opcode_gpu_warp_rectilinear,
+                                        dng_opcode_gpu_warp_device_buffer_sizes};
+constexpr OpcodeFamily kWarpFisheye{dng_opcode_gpu_warp_fisheye,
+                                    dng_opcode_gpu_warp_device_buffer_sizes};
+constexpr OpcodeFamily kVignette{dng_opcode_gpu_vignette, dng_opcode_gpu_vignette_device_buffer_sizes};
+constexpr OpcodeFamily kFixBadPixelsConstant{
+    dng_opcode_gpu_fix_bad_pixels_constant,
+    dng_opcode_gpu_fix_bad_pixels_constant_device_buffer_sizes};
+constexpr OpcodeFamily kFixBadPixelsList{dng_opcode_gpu_fix_bad_pixels_list,
+                                         dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes};
+constexpr OpcodeFamily kTrimBounds{dng_opcode_gpu_trim, dng_opcode_gpu_trim_device_buffer_sizes};
+constexpr OpcodeFamily kLut{dng_opcode_gpu_lut, dng_opcode_gpu_lut_device_buffer_sizes};
+constexpr OpcodeFamily kGainMap{dng_opcode_gpu_gainmap, dng_opcode_gpu_gainmap_device_buffer_sizes};
+constexpr OpcodeFamily kRowColumn{dng_opcode_gpu_rowcol, dng_opcode_gpu_rowcol_device_buffer_sizes};
+
+// The family that runs `opcode` on an image with `bounds`, or nullptr when
+// nothing runs. The bad-pixel opcodes accept only single-plane images in the
+// SDK (dng_bad_pixels.cpp: ThrowBadFormat otherwise), so on a multi-plane
+// image they fail exactly as the SDK does. An opcode the SDK does not know
 // (dng_opcode_Unknown) is skipped when optional and a bad-format error
 // otherwise, as dng_opcode_Unknown::Apply does.
-bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
-              DngDeviceOpcodeChain &chain) {
+const OpcodeFamily *familyToRun(dng_opcode &opcode, const dng_rect &bounds) {
   // The SDK runs nothing (and checks no pixel type) when an in-place opcode modifies no pixel
   // (dng_inplace_opcode::Apply, dng_opcodes.cpp:542-555): one decision for every in-place family.
   if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
-    if (inplace->ModifiedBounds(chain.current().bounds).IsEmpty()) return true;
+    if (inplace->ModifiedBounds(bounds).IsEmpty()) return nullptr;
   }
   switch (opcode.OpcodeID()) {
     case dngOpcode_WarpRectilinear:
-      return dng_opcode_gpu_warp_rectilinear(host, negative, opcode, chain);
+      return &kWarpRectilinear;
     case dngOpcode_WarpFisheye:
-      return dng_opcode_gpu_warp_fisheye(host, negative, opcode, chain);
+      return &kWarpFisheye;
     case dngOpcode_FixVignetteRadial:
-      return dng_opcode_gpu_vignette(host, negative, opcode, chain);
+      return &kVignette;
     case dngOpcode_FixBadPixelsConstant:
-      return dng_opcode_gpu_fix_bad_pixels_constant(host, negative, opcode, chain);
+      return &kFixBadPixelsConstant;
     case dngOpcode_FixBadPixelsList:
-      return dng_opcode_gpu_fix_bad_pixels_list(host, negative, opcode, chain);
+      return &kFixBadPixelsList;
     case dngOpcode_TrimBounds:
-      return dng_opcode_gpu_trim(host, negative, opcode, chain);
+      return &kTrimBounds;
     case dngOpcode_MapTable:
     case dngOpcode_MapPolynomial:
-      return dng_opcode_gpu_lut(host, negative, opcode, chain);
+      return &kLut;
     case dngOpcode_GainMap:
-      return dng_opcode_gpu_gainmap(host, negative, opcode, chain);
+      return &kGainMap;
     case dngOpcode_DeltaPerRow:
     case dngOpcode_DeltaPerColumn:
     case dngOpcode_ScalePerRow:
     case dngOpcode_ScalePerColumn:
-      return dng_opcode_gpu_rowcol(host, negative, opcode, chain);
+      return &kRowColumn;
     default:
       if (!opcode.Optional()) {
         ThrowBadFormat();
       }
-      return true;
+      return nullptr;
   }
+}
+
+// One opcode on the chain; single-plane images reach the bad-pixel families
+// through dng_opcode_gpu_apply_list, called from dng_pipeline.cpp and
+// dng_opcode_gpu_run_list_on_image (harness).
+bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
+              DngDeviceOpcodeChain &chain) {
+  const OpcodeFamily *family = familyToRun(opcode, chain.current().bounds);
+  return family == nullptr || family->apply(host, negative, opcode, chain);
 }
 
 }  // namespace
@@ -164,40 +195,23 @@ bool dng_opcode_gpu_device_buffer_sizes(dng_host &host, dng_negative &negative,
                                         dng_opcode &opcode, const DngDeviceImage &image,
                                         uint32_t &chain_images, std::vector<uint64_t> &sizes) {
   chain_images = 0;
-  // The skip of applyOne: an in-place step that modifies no pixel runs nothing.
-  if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
-    if (inplace->ModifiedBounds(image.bounds).IsEmpty()) return true;
-  }
-  switch (opcode.OpcodeID()) {
-    case dngOpcode_WarpRectilinear:
-    case dngOpcode_WarpFisheye:
-      return dng_opcode_gpu_warp_device_buffer_sizes(negative, opcode, image, chain_images, sizes);
-    case dngOpcode_FixVignetteRadial:
-      dng_opcode_gpu_vignette_device_buffer_sizes(image, sizes);
-      return true;
-    case dngOpcode_FixBadPixelsConstant:
-    case dngOpcode_TrimBounds:
-      chain_images = 1;
-      return true;
-    case dngOpcode_FixBadPixelsList:
-      return dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes(host, opcode, image,
-                                                                    chain_images, sizes);
-    case dngOpcode_MapTable:
-    case dngOpcode_MapPolynomial:
-      dng_opcode_gpu_lut_device_buffer_sizes(image, sizes);
-      return true;
-    case dngOpcode_GainMap:
-      dng_opcode_gpu_gainmap_device_buffer_sizes(opcode, image, sizes);
-      return true;
-    case dngOpcode_DeltaPerRow:
-    case dngOpcode_DeltaPerColumn:
-    case dngOpcode_ScalePerRow:
-    case dngOpcode_ScalePerColumn:
-      dng_opcode_gpu_rowcol_device_buffer_sizes(image, sizes);
-      return true;
-    default:
-      return true;  // applyOne skips it or throws; no device buffer either way
-  }
+  const OpcodeFamily *family = familyToRun(opcode, image.bounds);
+  return family == nullptr ||
+         family->device_buffer_sizes(host, negative, opcode, image, chain_images, sizes);
+}
+
+uint64_t dng_opcode_gpu_chain_buffer_bytes(int width, int height, int planes,
+                                           DngStorageType storage_type) {
+  const uint64_t bytes = uint64_t(width) * uint64_t(height) * uint64_t(planes) *
+                         dng_opcode_gpu_storage_bytes(storage_type);
+  // allocate() binds an arena opcode chain slot, whose size rounds up to the
+  // arena alignment.
+  const uint64_t alignment = ceyx::kRawDeviceArenaAlignmentBytes;
+  return (bytes + alignment - 1) / alignment * alignment;
+}
+
+bool dng_opcode_gpu_runs_float_kernels(const DngDeviceImage &image) {
+  return image.source_pixel_type == ttFloat;
 }
 
 bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
