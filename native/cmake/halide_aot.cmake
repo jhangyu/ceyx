@@ -70,8 +70,13 @@ else()
             set(AOT_TARGET "host-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
         endif()
     else()
-        set(AOT_TARGET "host-no_asserts")
+        # Every generator has a GPU schedule only; a target without metal or
+        # vulkan has no schedule to build.
+        message(FATAL_ERROR "No Halide GPU AOT target for CMAKE_SYSTEM_NAME='${CMAKE_SYSTEM_NAME}' (expected macOS, Android, Windows or Linux); pass -DDNG_AOT_TARGET_OVERRIDE=<target with metal or vulkan>")
     endif()
+endif()
+if(NOT AOT_TARGET MATCHES "-(metal|vulkan)(-|$)")
+    message(FATAL_ERROR "Halide AOT target '${AOT_TARGET}' has no metal or vulkan feature; every generator has a GPU schedule only")
 endif()
 message(STATUS "Halide AOT target: ${AOT_TARGET}")
 

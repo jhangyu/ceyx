@@ -140,7 +140,7 @@ public:
         const bool rgb = planes == ceyx_exact_warp::kChannels;
         const bool fisheye = lens == WarpLensModel::kFisheye;
 
-        if (get_target().has_gpu_feature() && fisheye) {
+        if (fisheye) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             // GuardWithIf: an image may be smaller than one tile (the SDK
             // accepts any size), where the default ShiftInwards tail would
@@ -163,7 +163,7 @@ public:
             shared_terms.clip_window.compute_at(dst, xi);
             // Each channel's tap in that channel's iteration.
             shared_terms.tap.compute_at(dst, rgb ? c : xi);
-        } else if (get_target().has_gpu_feature()) {
+        } else {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             if (rgb) {
                 // The channel loop is NOT unrolled (the fused kernels'
@@ -192,24 +192,6 @@ public:
                 schedule_exact_warp_tap(shared_terms, LoopLevel(dst, c));
             } else {
                 schedule_exact_warp_tap(shared_terms, LoopLevel(dst, xi));
-            }
-        } else {
-            Var yo("yo"), yi("yi");
-            if (rgb) {
-                dst.bound(c, 0, 3)
-                   .reorder(c, x, y)
-                   .split(y, yo, yi, 32)
-                   .parallel(yo)
-                   .vectorize(x, 4);
-            } else {
-                dst.split(y, yo, yi, 32)
-                   .parallel(yo)
-                   .vectorize(x, 4);
-            }
-            if (fisheye) {
-                shared_terms.tap.compute_at(dst, yi);
-            } else {
-                schedule_exact_warp_tap(shared_terms, LoopLevel(dst, yi));
             }
         }
         // Loop partitioning would search the exact-arithmetic expression for

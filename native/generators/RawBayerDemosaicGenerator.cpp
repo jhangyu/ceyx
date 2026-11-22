@@ -113,34 +113,22 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
 
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, DEMOSAIC_TILE, DEMOSAIC_TILE, TailStrategy::GuardWithIf)
-               .vectorize(c)  // one store for R, G, B: the taps are read once per pixel
-               .never_partition_all();
-            // Fixed 18x18 (tile + one-pixel demosaic halo each side): under
-            // GuardWithIf the needed region of the last tile shrinks with
-            // the image, which would make the thread extent dynamic, and
-            // Vulkan below v1.3 rejects dynamic workgroup sizes. The extra
-            // rows/columns of a tail tile stay in bounds because every read
-            // of `normalized` wraps through map_repeat_coord.
-            normalized.compute_at(dst, xo)
-                      .bound_extent(x, DEMOSAIC_TILE + 2 * DEMOSAIC_HALO)
-                      .bound_extent(y, DEMOSAIC_TILE + 2 * DEMOSAIC_HALO)
-                      .gpu_threads(x, y);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
-            normalized.compute_at(dst, yo)
-                      .vectorize(x, 8);
-        }
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        dst.bound(c, 0, 3)
+           .reorder(c, x, y)
+           .gpu_tile(x, y, xo, yo, xi, yi, DEMOSAIC_TILE, DEMOSAIC_TILE, TailStrategy::GuardWithIf)
+           .vectorize(c)  // one store for R, G, B: the taps are read once per pixel
+           .never_partition_all();
+        // Fixed 18x18 (tile + one-pixel demosaic halo each side): under
+        // GuardWithIf the needed region of the last tile shrinks with
+        // the image, which would make the thread extent dynamic, and
+        // Vulkan below v1.3 rejects dynamic workgroup sizes. The extra
+        // rows/columns of a tail tile stay in bounds because every read
+        // of `normalized` wraps through map_repeat_coord.
+        normalized.compute_at(dst, xo)
+                  .bound_extent(x, DEMOSAIC_TILE + 2 * DEMOSAIC_HALO)
+                  .bound_extent(y, DEMOSAIC_TILE + 2 * DEMOSAIC_HALO)
+                  .gpu_threads(x, y);
     }
 };
 

@@ -7,7 +7,7 @@
 //     build_dng_render_stage4_rgb8_exprs (dng_render_stage4_expr.h);
 //   * the demosaic is NOT copied: build_xtrans_demosaic_expr
 //     (dng_halide_utils.h), the same body raw_xtrans_demosaic runs;
-//   * no platform guard: the only target test is has_gpu_feature();
+//   * no platform guard and no target test: one GPU schedule;
 //   * nothing is staged on the GPU (runtime orientation affine => dynamic
 //     staged extent => refused on Vulkan < 1.3; Adreno sub-32-bit Workgroup
 //     defect).
@@ -124,7 +124,7 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         // Nothing staged: see the header and RawBayerFusedRenderGenerator.cpp.
         // No loop partitioning on GPU: schedule_rgba8_output.
-        schedule_rgba8_output(get_target(), dst);
+        schedule_rgba8_output(dst);
     }
 };
 
@@ -257,7 +257,7 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule (same as the Bayer sibling).
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };

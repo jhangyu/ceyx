@@ -339,9 +339,9 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
 // ONE LOOP NEST FOR ALL THREE PLANES: one iteration per CHROMA sample. The
 // luma plane is split 2x2 (both halves unrolled, GuardWithIf for odd
 // extents), so its outer loops have the chroma extents ceil(w/2) x ceil(h/2);
-// all three planes are then tiled identically (16x16, GPU blocks/threads or
-// CPU tiles with parallel tile rows) and Cb and Cr are fused into the luma
-// nest at the innermost tile loop (compute_with). The colour block is
+// all three planes are then tiled identically (16x16 GPU blocks/threads) and
+// Cb and Cr are fused into the luma nest at the innermost tile loop
+// (compute_with). The colour block is
 // computed there: four colour-pixel loads per iteration, feeding four Y
 // samples, one Cb and one Cr. The colour pixel itself is computed before the
 // plane nest, one pixel per GPU thread (see COST at the top of this file).
@@ -354,10 +354,9 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
 //
 // Templated on the output type only because the generators' Output<> types are
 // distinct C++ types; the body is identical for all callers and contains no
-// backend branch beyond has_gpu_feature(), which is the same branch every
-// Stage-4-class generator already makes.
+// backend branch.
 template <typename OutputT>
-void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var y,
+void schedule_yuv420_planes(Halide::Var x, Halide::Var y,
                             const Yuv420ColourBlock &block, OutputT &y_plane,
                             OutputT &cb_plane, OutputT &cr_plane) {
     using namespace Halide;
@@ -387,14 +386,8 @@ void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var 
         .unroll(y_half);
 
     auto tile = [&](OutputT &plane, Var column, Var row) {
-        if (t.has_gpu_feature()) {
-            plane.gpu_tile(column, row, xo, yo, xi, yi, kTileExtent,
-                           kTileExtent, TailStrategy::GuardWithIf);
-        } else {
-            plane.tile(column, row, xo, yo, xi, yi, kTileExtent, kTileExtent,
-                       TailStrategy::GuardWithIf)
-                .parallel(yo);
-        }
+        plane.gpu_tile(column, row, xo, yo, xi, yi, kTileExtent,
+                       kTileExtent, TailStrategy::GuardWithIf);
     };
     // compute_with matches loop NAMES, which carry the split chain
     // (y_plane.s0.x.x_pair.xi): give each chroma plane the same chain with a
@@ -418,20 +411,15 @@ void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var 
     // footprint of the tile's 16x16 chroma samples, edge clamp included) in a
     // constant-size uint32 GPU shared array, one output pixel per GPU thread
     // per step. 32 bits keep it clear of the sub-32-bit Workgroup miscompile.
-    // CPU targets compute the same tile region, vectorized.
     Func colour_pixel = block.colour_pixel;
-    if (t.has_gpu_feature()) {
-        Var pixel_xo("xo"), pixel_yo("yo"), pixel_xi(kColourPixelThreadLoop),
-            pixel_yi("yi");
-        colour_pixel.compute_at(luma, xo)
-            .bound_storage(x, 2 * kTileExtent)
-            .bound_storage(y, 2 * kTileExtent)
-            .tile(x, y, pixel_xo, pixel_yo, pixel_xi, pixel_yi, kTileExtent,
-                  kTileExtent, TailStrategy::GuardWithIf)
-            .gpu_threads(pixel_xi, pixel_yi);
-    } else {
-        colour_pixel.compute_at(luma, xo).vectorize(x, 8);
-    }
+    Var pixel_xo("xo"), pixel_yo("yo"), pixel_xi(kColourPixelThreadLoop),
+        pixel_yi("yi");
+    colour_pixel.compute_at(luma, xo)
+        .bound_storage(x, 2 * kTileExtent)
+        .bound_storage(y, 2 * kTileExtent)
+        .tile(x, y, pixel_xo, pixel_yo, pixel_xi, pixel_yi, kTileExtent,
+              kTileExtent, TailStrategy::GuardWithIf)
+        .gpu_threads(pixel_xi, pixel_yi);
 
     // The colour block holds the four colour pixels one plane iteration
     // reads, loaded once for all three planes.

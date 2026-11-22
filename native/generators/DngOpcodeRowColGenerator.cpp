@@ -80,15 +80,11 @@ public:
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         const bool rgb = planes == ceyx_planes::kRgbPlanes;
         if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
-        if (get_target().has_gpu_feature()) {
-            // GuardWithIf: the default shift-inwards tail would compute edge
-            // pixels twice, and a second pass over the in-place buffer would
-            // apply the opcode twice.
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-            if (rgb) dst.unroll(c);
-        } else {
-            dst.parallel(y);
-        }
+        // GuardWithIf: the default shift-inwards tail would compute edge
+        // pixels twice, and a second pass over the in-place buffer would
+        // apply the opcode twice.
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+        if (rgb) dst.unroll(c);
     }
 };
 

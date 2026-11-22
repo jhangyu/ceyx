@@ -142,21 +142,11 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         const bool rgb = planes == ceyx_planes::kRgbPlanes;
-        if (get_target().has_gpu_feature()) {
-            if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-            if (rgb) dst.unroll(c);
-            // Per pixel, in the thread's registers.
-            if (polynomial_.defined()) polynomial_.compute_at(dst, rgb ? c : xi);
-        } else {
-            Var yo2("yo2"), yi2("yi2");
-            if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
-            dst.split(y, yo2, yi2, 64, TailStrategy::GuardWithIf)
-               .parallel(yo2)
-               .vectorize(x, 16, TailStrategy::GuardWithIf);
-            if (rgb) dst.unroll(c);
-            if (polynomial_.defined()) polynomial_.compute_at(dst, rgb ? c : x);
-        }
+        if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+        if (rgb) dst.unroll(c);
+        // Per pixel, in the thread's registers.
+        if (polynomial_.defined()) polynomial_.compute_at(dst, rgb ? c : xi);
     }
 
 private:

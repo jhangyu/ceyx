@@ -1116,37 +1116,28 @@ struct ExactWarpDemosaicFrame {
     }
 
     // The frame once per dispatch.
-    void schedule_frame(const Halide::Target& target) {
+    void schedule_frame() {
         Halide::Var x("x"), y("y"), c("c");
-        if (target.has_gpu_feature()) {
-            // [W1 materialization] compute_root demosaic into a 3D device buffer so
-            // the bicubic warp samples a precomputed plane instead of running the
-            // 144 gather/px demosaic per tap.
-            // [W6 H6 fix] align_bounds(x/y, 8, 0) forces this materialized allocation's
-            // buffer min to literal 0 (no halo-derived min expression). The default
-            // TailStrategy otherwise emits a non-trivial min (max(min(src.ext,8),1)+-8
-            // form) that Vulkan/Adreno mishandles as a buffer-head device base offset,
-            // corrupting the first rows of the R plane.
-            // vectorize(c): one stored value for the three channels, so the CFA
-            // parity, edge wrap and 9 mosaic loads are computed once per pixel
-            // (unroll(c) gave three stores, each re-deriving them: 23 loads).
-            Halide::Var frame_x_outer("dxo"), frame_y_outer("dyo"), frame_x_inner("dxi"),
-                frame_y_inner("dyi");
-            demosaic_local.compute_root()
-                    .bound(c, 0, 3)
-                    .reorder(c, x, y)
-                    .align_bounds(x, 8, 0)
-                    .align_bounds(y, 8, 0)
-                    .gpu_tile(x, y, frame_x_outer, frame_y_outer, frame_x_inner, frame_y_inner, 8, 8)
-                    .vectorize(c);
-        } else {
-            demosaic.compute_root()
-                    .bound(c, 0, 3)
-                    .reorder(c, x, y)
-                    .split(y, Halide::Var("dyo"), Halide::Var("dyi"), 32)
-                    .parallel(Halide::Var("dyo"))
-                    .vectorize(x, 8);
-        }
+        // [W1 materialization] compute_root demosaic into a 3D device buffer so
+        // the bicubic warp samples a precomputed plane instead of running the
+        // 144 gather/px demosaic per tap.
+        // [W6 H6 fix] align_bounds(x/y, 8, 0) forces this materialized allocation's
+        // buffer min to literal 0 (no halo-derived min expression). The default
+        // TailStrategy otherwise emits a non-trivial min (max(min(src.ext,8),1)+-8
+        // form) that Vulkan/Adreno mishandles as a buffer-head device base offset,
+        // corrupting the first rows of the R plane.
+        // vectorize(c): one stored value for the three channels, so the CFA
+        // parity, edge wrap and 9 mosaic loads are computed once per pixel
+        // (unroll(c) gave three stores, each re-deriving them: 23 loads).
+        Halide::Var frame_x_outer("dxo"), frame_y_outer("dyo"), frame_x_inner("dxi"),
+            frame_y_inner("dyi");
+        demosaic_local.compute_root()
+                .bound(c, 0, 3)
+                .reorder(c, x, y)
+                .align_bounds(x, 8, 0)
+                .align_bounds(y, 8, 0)
+                .gpu_tile(x, y, frame_x_outer, frame_y_outer, frame_x_inner, frame_y_inner, 8, 8)
+                .vectorize(c);
     }
 
     // The per-pixel warp terms at `pixel_loop` of `consumer`: on GPU once per
@@ -1157,16 +1148,12 @@ struct ExactWarpDemosaicFrame {
     // and the exact-warp body exists once in the kernel, not once per channel
     // (an unrolled channel loop tripled the SPIR-V, and the first pipeline
     // compile of the radial dng_demosaic_warp kernel took 0.93 s on Adreno).
-    void schedule_pixel_terms(const Halide::Target& target, Halide::Func consumer,
-                              Halide::Var pixel_loop, Halide::Func channel_consumer) {
+    void schedule_pixel_terms(Halide::Func consumer, Halide::Var pixel_loop,
+                              Halide::Func channel_consumer) {
         Halide::Var c("c");
-        if (target.has_gpu_feature()) {
-            shared_terms.radius_squared.compute_at(consumer, pixel_loop);
-            shared_terms.clip_window.compute_at(consumer, pixel_loop);
-            schedule_exact_warp_tap(shared_terms, Halide::LoopLevel(channel_consumer, c));
-        } else {
-            schedule_exact_warp_tap(shared_terms, Halide::LoopLevel(consumer, pixel_loop));
-        }
+        shared_terms.radius_squared.compute_at(consumer, pixel_loop);
+        shared_terms.clip_window.compute_at(consumer, pixel_loop);
+        schedule_exact_warp_tap(shared_terms, Halide::LoopLevel(channel_consumer, c));
     }
 
     // Loop partitioning would search the exact-arithmetic expression for
@@ -1320,26 +1307,15 @@ inline Halide::Func define_box_downscale_average(Halide::Func &box_average,
 // compile; and, in the fused X-Trans kernel, spills that set the Mali
 // per-thread stack). One guarded copy computes the same values.
 template <typename OutputT>
-inline void schedule_rgba8_output(const Halide::Target &target,
-                                  OutputT &dst) {
+inline void schedule_rgba8_output(OutputT &dst) {
     Halide::Var x("x"), y("y"), c("c");
-    if (target.has_gpu_feature()) {
-        Halide::Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-        dst.bound(c, 0, 4)
-           .reorder(c, x, y);
-        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                     Halide::TailStrategy::GuardWithIf);
-        dst.vectorize(c);
-        dst.never_partition_all();
-    } else {
-        Halide::Var yo("yo"), yi("yi");
-        dst.bound(c, 0, 4)
-           .reorder(c, x, y)
-           .split(y, yo, yi, 32)
-           .parallel(yo)
-           .vectorize(x, 8)
-           .unroll(c);
-    }
+    Halide::Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+    dst.bound(c, 0, 4)
+       .reorder(c, x, y);
+    dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                 Halide::TailStrategy::GuardWithIf);
+    dst.vectorize(c);
+    dst.never_partition_all();
 }
 
 }  // namespace

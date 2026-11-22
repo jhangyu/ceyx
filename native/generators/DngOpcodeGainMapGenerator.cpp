@@ -77,12 +77,10 @@ public:
         if (planes == ceyx_planes::kRgbPlanes) {
             dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y).unroll(c);
         }
-        if (get_target().has_gpu_feature()) {
-            // GuardWithIf, not the default ShiftInwards: a shifted tail block
-            // recomputes pixels of its neighbour, and in place it would read
-            // values the neighbour already scaled (gain applied twice).
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-        }
+        // GuardWithIf, not the default ShiftInwards: a shifted tail block
+        // recomputes pixels of its neighbour, and in place it would read
+        // values the neighbour already scaled (gain applied twice).
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
     }
 };
 

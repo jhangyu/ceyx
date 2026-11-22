@@ -73,7 +73,7 @@ public:
     void generate() {
         Var x("x"), y("y"), c("c");
 
-        // macOS/CPU layout: Stage3 produces interleaved RGB.
+        // macOS layout: Stage3 produces interleaved RGB.
         src.dim(0).set_stride(3);
         src.dim(2).set_bounds(0, 3);
         src.dim(2).set_stride(1);
@@ -134,29 +134,17 @@ public:
         // W7 (M-11): macOS outputs 4 channels (RGBA8); Android (separate
         // DngRenderStage4Android generator) stays 3. This generator is only
         // compiled for non-Android targets.
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            // P12-W1-03: fuse rendered_rgb into dst via compute_at to eliminate
-            // the ~145.8 MB intermediate GPU global-memory roundtrip and collapse
-            // two Metal kernel dispatches into one. dst now drives the 16x16 tile.
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y);
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         TailStrategy::GuardWithIf);
-            dst.unroll(c);
-            staged_rgb.compute_at(dst, xo)
-                        .gpu_threads(x, y);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
-            staged_rgb.compute_at(dst, yo)
-                        .vectorize(x, 8);
-        }
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        // P12-W1-03: fuse rendered_rgb into dst via compute_at to eliminate
+        // the ~145.8 MB intermediate GPU global-memory roundtrip and collapse
+        // two Metal kernel dispatches into one. dst now drives the 16x16 tile.
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y);
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                     TailStrategy::GuardWithIf);
+        dst.unroll(c);
+        staged_rgb.compute_at(dst, xo)
+                    .gpu_threads(x, y);
     }
 };
 
@@ -165,7 +153,7 @@ public:
 //
 // G2: wire the three channel results into the interleaved RGBA8 output.
 // red/green/blue are Exprs over (x, y); dst(x, y, c) selects a channel by c
-// (alpha hard 255). On GPU targets reorder(c,x,y) + vectorize(c) makes the
+// (alpha hard 255). reorder(c,x,y) + vectorize(c) makes the
 // four channels one 4-byte store, so the colour body is evaluated once per
 // pixel (see schedule_rgba8_output in dng_halide_utils.h).
 template <typename OutputT>
@@ -338,7 +326,7 @@ public:
 
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
-        schedule_rgba8_output(get_target(), dst);
+        schedule_rgba8_output(dst);
     }
 };
 
@@ -497,24 +485,14 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y);
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         TailStrategy::GuardWithIf);
-            dst.unroll(c);
-            staged_rgb.compute_at(dst, xo)
-                        .gpu_threads(x, y);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 4)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .unroll(c);
-            staged_rgb.compute_at(dst, yo);
-        }
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        dst.bound(c, 0, 4)
+           .reorder(c, x, y);
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                     TailStrategy::GuardWithIf);
+        dst.unroll(c);
+        staged_rgb.compute_at(dst, xo)
+                    .gpu_threads(x, y);
     }
 };
 
@@ -684,7 +662,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -810,7 +788,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -845,7 +823,7 @@ public:
 // out_w/out_h.
 //
 // box_average is INLINE; its cell-sum accumulator (float, 32 bits) is a
-// fixed-size per-thread array on GPU targets (schedule_cell_sum), so there is
+// fixed-size per-thread array (schedule_cell_sum), so there is
 // no staged producer, no Workgroup array and no per-decode device heap.
 // =============================================================================
 class DngRenderStage4SplitScaled
@@ -914,13 +892,11 @@ public:
 
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
-        schedule_rgba8_output(get_target(), dst);
+        schedule_rgba8_output(dst);
         // One box per destination pixel: at the GPU thread loop, outside the
         // unrolled channel loop of dst, instead of once per output channel.
-        if (get_target().has_gpu_feature()) {
-            cell_sum.compute_at(dst, Var("xi"));
-        }
-        schedule_cell_sum(get_target(), cell_sum, 1);
+        cell_sum.compute_at(dst, Var("xi"));
+        schedule_cell_sum(cell_sum, 1);
     }
 
     // The scaled colour body both scaled split classes share: box filter over
@@ -983,10 +959,8 @@ public:
     // thread loop. A fixed size is what keeps it out of a device heap that
     // scales with the frame; every loop over the region is unrolled so every
     // array index is a constant. It is float and per thread, so no Workgroup
-    // array exists. CPU targets keep Halide's default placement.
-    static void schedule_cell_sum(const Target &target, Func cell_sum,
-                                  int region_extent) {
-        if (!target.has_gpu_feature()) return;
+    // array exists.
+    static void schedule_cell_sum(Func cell_sum, int region_extent) {
         Var x("x"), y("y"), c("c");
         cell_sum.bound(c, 0, 3)
             .bound_extent(x, region_extent)
@@ -1105,17 +1079,15 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
         // One cell sum per colour pixel, at the colour pass's GPU thread loop,
         // so its region is a fixed 1x1 and every per-thread index is a
         // constant: a per-thread array addressed from a data-dependent region
         // min gave wrong chroma on lavapipe while Metal was exact.
-        if (get_target().has_gpu_feature()) {
-            cell_sum.compute_at(colour_block.colour_pixel,
-                                Var(ceyx::kColourPixelThreadLoop));
-        }
-        DngRenderStage4SplitScaled::schedule_cell_sum(get_target(), cell_sum, 1);
+        cell_sum.compute_at(colour_block.colour_pixel,
+                            Var(ceyx::kColourPixelThreadLoop));
+        DngRenderStage4SplitScaled::schedule_cell_sum(cell_sum, 1);
     }
 };
 
@@ -1334,7 +1306,7 @@ public:
         Var x("x"), y("y");
         // Nothing beyond the shared plane schedule — in particular box_avg is
         // left INLINE on every target (see the class comment).
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -1357,9 +1329,7 @@ class DeviceZeroFill : public Halide::Generator<DeviceZeroFill> {
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var i("i"), row("row"), io("io"), ii("ii"), ro("ro"), ri("ri");
-        if (get_target().has_gpu_feature()) {
-            dst.gpu_tile(i, row, io, ro, ii, ri, 64, 1, TailStrategy::GuardWithIf);
-        }
+        dst.gpu_tile(i, row, io, ro, ii, ri, 64, 1, TailStrategy::GuardWithIf);
     }
 };
 

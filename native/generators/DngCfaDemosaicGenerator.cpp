@@ -81,12 +81,12 @@ public:
         sample(sample_x, sample_y) = mosaic(sample_x, sample_y);
 
         shape = cfa_table_shape(period_size, x, y, pattern_columns, pattern_rows, width, height);
-        // uint16 period 2 on a GPU: each thread computes one 2x2 block, so every
+        // uint16 period 2: each thread computes one 2x2 block, so every
         // unrolled pixel has one phase for the whole launch, its table scalars
         // are uniform and the block reads one shared sample window. Not
         // float32: 12 emulated chains per thread spill registers (measured
         // 5.4x on Mali).
-        block = get_target().has_gpu_feature() && period_size == 2 && pixel == UInt(16);
+        block = period_size == 2 && pixel == UInt(16);
         if (block) {
             window = cfa_table_window(sample, shape, width, height);
             window_fits = cfa_table_window_fits(scalars, slot_count, output.dim(2).extent());
@@ -104,7 +104,6 @@ public:
         // The emulated float32 chain has selects loop partitioning would try
         // to prove (sdk_f64_exact.h compile-time note).
         output.reorder(c, x, y).never_partition_all();
-        const bool gpu = get_target().has_gpu_feature();
         // GPU tiles guard their tail: the default (shift inwards) starts the
         // last tile at extent - tile, which is negative for an image smaller
         // than one tile, and without asserts those threads write before the
@@ -120,16 +119,9 @@ public:
                     .unroll(xi)
                     .unroll(yi)
                     .unroll(c);
-            } else if (gpu) {
+            } else {
                 Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
                 stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf).unroll(c);
-            } else {
-                Var yo("yo"), yi("yi");
-                stage.split(y, yo, yi, 32).parallel(yo).unroll(c);
-                // float32 computes its tap accumulator per point, inside x.
-                if (pixel == UInt(16)) {
-                    stage.vectorize(x, 8);
-                }
             }
         };
         // Each schedule goes on the Stage specialize() returns, never on the

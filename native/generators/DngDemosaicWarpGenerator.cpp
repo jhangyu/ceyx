@@ -64,23 +64,13 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
-        frame.schedule_frame(get_target());
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            // The channel loop is NOT unrolled (schedule_pixel_terms).
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
-            frame.schedule_pixel_terms(get_target(), dst, xi, dst);
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 4);
-            frame.schedule_pixel_terms(get_target(), dst, yi, dst);
-        }
+        frame.schedule_frame();
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        // The channel loop is NOT unrolled (schedule_pixel_terms).
+        dst.bound(c, 0, 3)
+           .reorder(c, x, y)
+           .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
+        frame.schedule_pixel_terms(dst, xi, dst);
         ExactWarpDemosaicFrame::schedule_warp_mode_kernels(dst, warp_mode);
     }
 };

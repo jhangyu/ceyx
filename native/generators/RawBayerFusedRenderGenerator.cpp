@@ -133,24 +133,16 @@ struct NormalizedMosaicSource {
     // The generic-RAW mosaic is always uint16 (normalized above).
     Type mosaic_pixel() const { return UInt(16); }
 
-    void schedule_rgba8(const Target& target, Func dst) {
-        // On GPU targets normalized is deliberately NOT staged. See the header
-        // note "WHY NOTHING IS STAGED": the render gathers through a RUNTIME
-        // orientation affine, so a staged producer's extent is not known at
-        // compile time, and Vulkan refuses a dynamic workgroup size.
-        if (!target.has_gpu_feature()) {
-            Var x("x"), yo("yo");
-            normalized.compute_at(dst, yo)
-                      .vectorize(x, 8);
-        }
-    }
+    // `normalized` is deliberately NOT staged. See the header note "WHY
+    // NOTHING IS STAGED": the render gathers through a RUNTIME orientation
+    // affine, so a staged producer's extent is not known at compile time, and
+    // Vulkan refuses a dynamic workgroup size.
+    void schedule_rgba8(Func) {}
 
     // NOTHING beyond the shared plane schedule. `normalized` stays INLINE
-    // inside the shared colour pixel on every target (unlike the rgba8
-    // output, which stages it at the CPU dst's row-block), so the three
-    // planes keep one body and one schedule.
-    void schedule_yuv420(const Target&, const ceyx::Yuv420ColourBlock&,
-                         std::initializer_list<Func>) {}
+    // inside the shared colour pixel, so the three planes keep one body and
+    // one schedule.
+    void schedule_yuv420(const ceyx::Yuv420ColourBlock&, std::initializer_list<Func>) {}
 };
 
 // DNG: the Stage-2 mosaic (already linear, no normalization) demosaiced
@@ -218,17 +210,17 @@ struct ExactWarpDemosaicFrameSource {
     }
     Type mosaic_pixel() const { return pixel; }
 
-    void schedule_rgba8(const Target& target, Func dst) {
-        schedule_source(target, dst, Var(target.has_gpu_feature() ? "xi" : "yi"));
+    void schedule_rgba8(Func dst) {
+        schedule_source(dst, Var("xi"));
         ExactWarpDemosaicFrame::schedule_warp_mode_kernels(dst, warp_mode);
     }
 
-    void schedule_yuv420(const Target& target, const ceyx::Yuv420ColourBlock& colour_block,
+    void schedule_yuv420(const ceyx::Yuv420ColourBlock& colour_block,
                          std::initializer_list<Func> planes) {
         // The colour pixel is the one evaluation per output pixel on this
         // format (ceyx_yuv420_write.h COST note).
-        schedule_source(target, colour_block.colour_pixel,
-                        Var(target.has_gpu_feature() ? ceyx::kColourPixelThreadLoop : "y"));
+        schedule_source(colour_block.colour_pixel,
+                        Var(ceyx::kColourPixelThreadLoop));
         // Halide refuses specializations on the compute_with children (Cb, Cr);
         // the luma parent carries the fused group.
         for (Func plane : planes) {
@@ -240,30 +232,26 @@ struct ExactWarpDemosaicFrameSource {
 private:
     // The frame once per dispatch (dng_demosaic_warp's schedule), the warp
     // once per output pixel at `pixel_loop` of `consumer`.
-    void schedule_source(const Target& target, Func consumer, Var pixel_loop) {
+    void schedule_source(Func consumer, Var pixel_loop) {
         Var x("x"), y("y"), c("c");
-        frame.schedule_frame(target);
-        if (target.has_gpu_feature()) {
-            // One point, three channels, one channel per loop iteration. The
-            // channel loop is NOT unrolled: three interleaved bicubic resamples
-            // raise register pressure past the GPU register file, and the
-            // spills set the per-thread stack. Mali sizes its device-wide
-            // thread-local-storage pool by the largest stack rounded up to a
-            // power of two and keeps it until the device is released, so the
-            // unrolled form held 25 MB after idle (stack 160 B, Halide 22,
-            // Immortalis-G925 offline compiler).
-            warped.compute_at(consumer, pixel_loop)
-                  .bound(c, 0, 3)
-                  .bound_extent(x, 1)
-                  .bound_extent(y, 1);
-        } else {
-            warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
-        }
+        frame.schedule_frame();
+        // One point, three channels, one channel per loop iteration. The
+        // channel loop is NOT unrolled: three interleaved bicubic resamples
+        // raise register pressure past the GPU register file, and the
+        // spills set the per-thread stack. Mali sizes its device-wide
+        // thread-local-storage pool by the largest stack rounded up to a
+        // power of two and keeps it until the device is released, so the
+        // unrolled form held 25 MB after idle (stack 160 B, Halide 22,
+        // Immortalis-G925 offline compiler).
+        warped.compute_at(consumer, pixel_loop)
+              .bound(c, 0, 3)
+              .bound_extent(x, 1)
+              .bound_extent(y, 1);
         // Each channel's first tap is computed in that channel's iteration of
         // `warped`, just before its resample, so no channel's tap stays live
         // across the other two (plain / tangential / radial stack 32 / 80 /
         // 192 B vs 160 / 304 / 496 B unrolled, Halide 22 on Immortalis-G925).
-        frame.schedule_pixel_terms(target, consumer, pixel_loop, warped);
+        frame.schedule_pixel_terms(consumer, pixel_loop, warped);
     }
 };
 
@@ -394,8 +382,8 @@ public:
         // faster there but was never validated against threadgroup-memory
         // and occupancy limits on smaller Apple GPUs, so changing it is a
         // separate, measured decision.
-        schedule_rgba8_output(get_target(), dst);
-        source.schedule_rgba8(get_target(), dst);
+        schedule_rgba8_output(dst);
+        source.schedule_rgba8(dst);
     }
 };
 
@@ -613,9 +601,9 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
+        ceyx::schedule_yuv420_planes(x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
-        source.schedule_yuv420(get_target(), colour_block, {y_plane, cb_plane, cr_plane});
+        source.schedule_yuv420(colour_block, {y_plane, cb_plane, cr_plane});
     }
 };
 

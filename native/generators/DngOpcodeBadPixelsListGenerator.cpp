@@ -281,12 +281,10 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         RVar ro("ro"), ri("ri");
-        if (get_target().has_gpu_feature()) {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-            // Distinct points (the host drops duplicates) write distinct pixels.
-            dst.update().allow_race_conditions().gpu_tile(r.x, ro, ri, 64,
-                                                          TailStrategy::GuardWithIf);
-        }
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+        // Distinct points (the host drops duplicates) write distinct pixels.
+        dst.update().allow_race_conditions().gpu_tile(r.x, ro, ri, 64,
+                                                      TailStrategy::GuardWithIf);
     }
 };
 
@@ -376,11 +374,9 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         scratch.compute_root();
-        if (get_target().has_gpu_feature()) {
-            scratch.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-            scratch.update().gpu_single_thread();
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-        }
+        scratch.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+        scratch.update().gpu_single_thread();
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
     }
 };
 

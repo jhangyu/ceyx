@@ -87,22 +87,12 @@ public:
         // per-thread stack (80 B vs 48 B, Halide 22, Immortalis-G925 offline
         // compiler), which sizes the device-wide stack pool kept until device
         // release.
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
-               .vectorize(c)
-               .never_partition_all();
-        } else {
-            Var yo("yo"), yi("yi");
-            dst.bound(c, 0, 3)
-               .reorder(c, x, y)
-               .split(y, yo, yi, 32)
-               .parallel(yo)
-               .vectorize(x, 8)
-               .unroll(c);
-        }
+        Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        dst.bound(c, 0, 3)
+           .reorder(c, x, y)
+           .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
+           .vectorize(c)
+           .never_partition_all();
     }
 };
 
