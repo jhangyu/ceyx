@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <sstream>
 
@@ -520,6 +521,58 @@ bool dng_build_cfa_interpolation_table_from_pattern(int32_t pattern_rows, int32_
     const uint8 plane_colors[DngCfaInterpolationTable::kMaximumPlanes] = {0, 1, 2, 3};
     return build_table(static_cast<uint32>(pattern_rows), static_cast<uint32>(pattern_columns), cfa_pattern,
                        plane_colors, static_cast<uint32>(planes), table, error);
+}
+
+bool dng_pack_cfa_kernel_taps(const DngCfaInterpolationTable& table, DngCfaKernelTaps& packed, std::string* error) {
+    constexpr int32_t slots = DngCfaKernelTaps::kKernelSlots;
+    constexpr int32_t words = DngCfaKernelTaps::kWordsPerTap;
+    constexpr int32_t kCoordinateBias = 16;
+    constexpr int32_t kRowShift = 5;
+    constexpr int32_t kWeightShift = 10;
+    constexpr int32_t kLiveFlagShift = 19;
+    constexpr int32_t kScalarPhases = 4;
+    constexpr int32_t kScalarPlaneSlots = 4;
+    packed = DngCfaKernelTaps{};
+    const int32_t phases = table.pattern_rows * table.pattern_columns;
+    const bool period_two = table.pattern_rows == 2 && table.pattern_columns == 2;
+    packed.taps.assign(static_cast<size_t>(phases * table.planes * slots * words), 0);
+    if (period_two) {
+        packed.scalars.assign(DngCfaKernelTaps::kPeriodTwoScalars, 0);
+    }
+    for (int32_t phase = 0; phase < phases; phase++) {
+        for (int32_t plane = 0; plane < table.planes; plane++) {
+            const int32_t slot = phase * table.planes + plane;
+            const int32_t count = table.counts[static_cast<size_t>(slot)];
+            if (count > slots) {
+                std::ostringstream message;
+                message << "CFA kernel taps: at most " << slots << " taps per (phase, plane), got " << count
+                        << " for plane " << plane << " at phase " << phase << " of the " << table.pattern_rows
+                        << "x" << table.pattern_columns << " pattern";
+                return fail(error, message.str());
+            }
+            for (int32_t tap = 0; tap < slots; tap++) {
+                const size_t source = (static_cast<size_t>(slot) * DngCfaInterpolationTable::kMaximumTaps + tap) *
+                                      DngCfaInterpolationTable::kFieldsPerTap;
+                const int32_t weight16 = table.packed[source + 2];
+                const int32_t word = (table.packed[source + 0] + kCoordinateBias) |
+                                     ((table.packed[source + 1] + kCoordinateBias) << kRowShift) |
+                                     (weight16 << kWeightShift);
+                const size_t target = (static_cast<size_t>(slot) * slots + tap) * words;
+                packed.taps[target] = word;
+                // weight16 / 256 exactly, the real32 dng_bilinear_kernel::Finalize recomputes.
+                const float weight = static_cast<float>(weight16) * (1.0f / 256.0f);
+                std::memcpy(&packed.taps[target + 1], &weight, sizeof(weight));
+                if (period_two) {
+                    const int32_t live = tap < count ? 1 : 0;
+                    packed.scalars[static_cast<size_t>((phase * kScalarPlaneSlots + plane) * slots + tap)] =
+                        word | (live << kLiveFlagShift);
+                }
+            }
+        }
+    }
+    static_assert(kScalarPhases * kScalarPlaneSlots * slots == DngCfaKernelTaps::kPeriodTwoScalars,
+                  "period-2 scalar count must equal phases x plane slots x taps");
+    return true;
 }
 
 bool dng_cfa_interpolation_table_is_bayer(const DngCfaInterpolationTable& table) {
