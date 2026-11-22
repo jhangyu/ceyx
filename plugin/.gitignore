@@ -1,6 +1,6 @@
 # Tooling output.
-.dart_tool/
-build/
+.dart_tool
+build
 .flutter-plugins-dependencies
 
 # NOTE: neither macos/Libraries/*.dylib nor android/src/main/jniLibs/**/*.so
