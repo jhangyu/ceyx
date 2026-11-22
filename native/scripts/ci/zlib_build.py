@@ -44,10 +44,11 @@ _PINS = {
     },
 }
 
-# Hard-required artifacts everything downstream depends on, transcribed
-# verbatim from the shell's own `for required in ...` list
-# (windows_build.yml:340).
-_REQUIRED_INSTALLED_FILES = ("include/zlib.h", "include/zconf.h", "lib/zlibstatic.lib")
+# Hard-required artifacts everything downstream depends on. zlib 1.4 on
+# MSVC names the static archive libzs.lib (its CMakeLists.txt:236-237 and
+# :325-327, `ARCHIVE_OUTPUT_NAME libz${zlib_static_suffix}` with suffix "s");
+# lib/libz.lib next to it is the import library for bin/libz.dll.
+_REQUIRED_INSTALLED_FILES = ("include/zlib.h", "include/zconf.h", "lib/libzs.lib")
 
 
 def _print_output(result) -> None:
@@ -139,5 +140,5 @@ def build_zlib(version: str, workspace: str) -> int:
             report.error(f"zlib install is missing {required}.")
             return 1
 
-    report.plain("zlib install verified: zlib.h, zconf.h, zlibstatic.lib all present")
+    report.plain("zlib install verified: zlib.h, zconf.h, libzs.lib all present")
     return 0

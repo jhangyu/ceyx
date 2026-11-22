@@ -358,15 +358,18 @@ jobs:
       # ship a binary reporting every HEIC file as unreadable while this job
       # reports green.
       #
-      # -DZLIB_USE_STATIC_LIBS=ON: zlib's CMake build emits BOTH zlib.lib (the
-      # import library for zlib.dll) and zlibstatic.lib, and FindZLIB prefers
-      # the former — run 33177220892 logged
-      # "Found ZLIB: .../zlib-install/lib/zlib.lib". Linking that would stamp a
-      # runtime dependency on zlib.dll into libdng_decoder_native, a DLL we do
-      # not ship, and would contradict the static-linking policy
-      # third_party.cmake:29-32 states for exactly this reason ("keeps the
-      # produced DLL free of an external zlib1.dll dependency"). This flag makes
-      # every find_package(ZLIB) in the build resolve to zlibstatic.lib.
+      # -DZLIB_USE_STATIC_LIBS=ON: zlib's CMake build emits BOTH an import
+      # library for its DLL and a static archive (zlib 1.4 on MSVC: libz.lib
+      # for bin/libz.dll, and libzs.lib), and without the flag FindZLIB took
+      # the import library — run 33177220892 logged
+      # "Found ZLIB: .../zlib-install/lib/zlib.lib" (zlib 1.3 names). Linking
+      # that would stamp a runtime dependency on the zlib DLL into
+      # libdng_decoder_native, a DLL we do not ship, and would contradict the
+      # static-linking policy third_party.cmake:29-32 states for exactly this
+      # reason ("keeps the produced DLL free of an external zlib1.dll
+      # dependency"). With the flag every find_package(ZLIB) in the build
+      # resolves to the static archive (configure logs
+      # "Found ZLIB: .../zlib-install/lib/libzs.lib").
       # G1 fix v3 (round 2, task #6): native/third_party/libjxl-dist-windows
       # is now a real committed dist (see its PROVENANCE.md) produced by the
       # Python carrier (win_jxl_dist.py via `build_deps.py build jxl-stack`)
