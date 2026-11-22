@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from worktree_outputs import output_root, shared_third_party_dir, worktree_id  # sibling; callers have native/scripts on sys.path
+from worktree_outputs import OUTPUT_LINKS, output_root, shared_third_party_dir, worktree_id  # sibling; callers have native/scripts on sys.path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 IGNORED_DIRECTORY_LIMIT_BYTES = 32 * 1024 * 1024  # logs and caches stay well below; any build tree is above
@@ -95,9 +95,9 @@ def main(arguments: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     require_small_worktree_footprint()
-    for name, kind in (("native/build", "build"), ("native/build-android", "Android build"), ("artifacts", "artifact")):
+    for name in OUTPUT_LINKS:
         if (REPOSITORY_ROOT / name).exists():
-            require_under_output_root(kind, REPOSITORY_ROOT / name)
+            require_under_output_root(name, REPOSITORY_ROOT / name)
     print(f"[worktree guard] OK ({'linked worktree ' + str(worktree_id()) if is_linked_worktree() else 'not a linked worktree'})")
     return 0
 

@@ -8,6 +8,8 @@ and native/third_party stay real directories. In a linked worktree:
   <worktree>/native/build-android  -> MAIN/worktree-outputs/<id>/native-build-android
   <worktree>/artifacts             -> MAIN/worktree-outputs/<id>/artifacts
   <worktree>/app/android/app/.cxx  -> MAIN/worktree-outputs/<id>/app-android-cxx
+  ... and the Flutter output dirs of app/ and plugin/: OUTPUT_LINKS is the one table
+  that both these links and native/scripts/worktree_guard.py read.
   <worktree>/native/third_party/<fetched dependency entry> -> the same path in MAIN
 
 MAIN is the main tree root and <id> is the worktree's git admin name (the
@@ -49,6 +51,13 @@ OUTPUT_LINKS = {
     "native/build-android": "native-build-android",
     "artifacts": "artifacts",
     "app/android/app/.cxx": "app-android-cxx",  # Gradle's externalNativeBuild CMake tree
+    "app/android/build": "app-android-build",  # Gradle root project output of flutter build apk
+    # Flutter, Gradle and Xcode output of the example app and the plugin (flutter build/test, pub).
+    "app/build": "app-build",
+    "app/dist": "app-dist",  # build_native_watchdog.py's published app bundles
+    "app/.dart_tool": "app-dart-tool",
+    "plugin/build": "plugin-build",
+    "plugin/.dart_tool": "plugin-dart-tool",
 }
 
 
