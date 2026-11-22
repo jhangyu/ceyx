@@ -2873,7 +2873,7 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
     dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
     // A uint16 Stage 3 (ranged) or the float32 Stage 3 of a float or uint32
-    // DNG, which Stage 4 reads unscaled (src_scale 1).
+    // DNG: the two storages dng_opcode_gpu_stage4_source_scale accepts.
     const bool float_stage3 = stage3 != nullptr && stage3->PixelType() == ttFloat;
     if (!stage3 || stage3->Planes() < 3 ||
         (!float_stage3 && (stage3->PixelType() != ttShort || stage3->PixelRange() == 0)) ||
@@ -2891,7 +2891,7 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
     }
     return render_stage4_halide_from_device_buffer(
         host, negative, renderer, source.buf,
-        float_stage3 ? 1.0f : 1.0f / static_cast<float>(stage3->PixelRange()), config,
+        dng_opcode_gpu_stage4_source_scale(source), config,
         out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format,
         device_frame_consumer);
 }
