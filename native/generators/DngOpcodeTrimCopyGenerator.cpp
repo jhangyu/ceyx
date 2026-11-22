@@ -39,8 +39,12 @@ public:
             // The default ShiftInwards cannot shift a tile into an output
             // narrower than 16 px: it would write before the allocation.
             if (planes == ceyx_planes::kRgbPlanes) dst.reorder(c, x, y).unroll(c);
+            // Without never_partition_all the GuardWithIf split is partitioned into an
+            // interior and two edge copies of the thread loops, each with the whole
+            // body (as DngLinearizeGenerator.cpp).
             dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         TailStrategy::GuardWithIf);
+                         TailStrategy::GuardWithIf)
+               .never_partition_all();
         }
     }
 };
