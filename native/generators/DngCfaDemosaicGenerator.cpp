@@ -9,15 +9,15 @@ using namespace Halide;
 
 // Stage 3 demosaic of every rectangular CFA (2x2 Bayer, 2x2 four-colour, 6x6
 // X-Trans) from a per-phase kernel table: dng_cfa_table_demosaic_expr.h.
-// Archives: period 0 (any pattern up to 8x8, runtime size), 2 (2x2 patterns:
-// table as kernel scalars, uint16 one 2x2 block per GPU thread) and 6 (6x6).
+// Archives: period 0 (any pattern up to 8x8, runtime size) and 2 (2x2
+// patterns: table as kernel scalars, uint16 one 2x2 block per GPU thread).
 class DngCfaDemosaic : public Halide::Generator<DngCfaDemosaic> {
 public:
     // uint16, or float32 for a float Stage 2 (the SDK demosaics its floats
     // unscaled into a float Stage 3).
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
-    // 0 = pattern size from pattern_columns / pattern_rows; 2 or 6 = that
-    // square pattern size at compile time (the host picks the archive).
+    // 0 = pattern size from pattern_columns / pattern_rows; 2 = a 2x2 pattern
+    // at compile time (the host picks the archive).
     GeneratorParam<int> period{"period", 0};
     // Tap slots evaluated per (phase, plane); the host refuses a table with a
     // count above it.
@@ -28,7 +28,7 @@ public:
     // DngCfaInterpolationTable::counts: (plane, phase).
     Input<Buffer<int32_t, 2>> counts{"counts"};
     // Period 2 only (size via table_scalars.size): packed | active << 19,
-    // index ((phase * 4 + plane) * slots + tap); empty for periods 0 and 6.
+    // index ((phase * 4 + plane) * slots + tap); empty for period 0.
     Input<int32_t[]> table_scalars{"table_scalars"};
     Input<int32_t> pattern_columns{"pattern_columns"};
     Input<int32_t> pattern_rows{"pattern_rows"};
