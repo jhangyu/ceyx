@@ -77,9 +77,9 @@ def test_missing_platform_in_declared_fails(tmp_path, monkeypatch, capsys):
 
 
 # --- per-arch declarations (added 2026-09-12, CI run 34697591379) -----------
-# The macOS floor is arch-dependent: the arm64 leg bundles libomp.dylib at
-# 15.0, the x86_64 cross leg the vendored libomp-x86_64 at 14.0. A single
-# scalar made the x86_64 leg compare itself against the arm64 floor and fail.
+# The macOS floor is arch-dependent (the two legs ship different binaries).
+# A single scalar made the x86_64 leg compare itself against the arm64 floor and
+# fail. The values below are test fixtures, independent of the real declaration.
 
 PER_ARCH_MACOS = (
     '[macos.arm64]\nvalue = "15.0"\nmeasured_on = "2026-09-12"\nreason = "t"\n'

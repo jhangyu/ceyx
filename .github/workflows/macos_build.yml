@@ -747,9 +747,10 @@ jobs:
       # by this point in the job — confirmed empirically from a real
       # successful CI run's `otool -L` output on the built dylib (run
       # 33343548641, apple-silicon leg), not inferred from a local dev
-      # build. libomp is vendored from this repo's own
-      # native/third_party/libomp (not Homebrew), so it is reproducible on
-      # every run, not just this dev machine's.
+      # build. libomp comes from this repo's own committed
+      # native/third_party/libomp-dist-macos-<arch> (built from LLVM source by
+      # build_deps.py build libomp-stack, not Homebrew), so it is reproducible
+      # on every run, not just this dev machine's.
       #
       # WIDENED TO BOTH LEGS (2026-09-01, user ruling: Intel artifact must
       # carry the same six files as Apple Silicon). Previously restricted to

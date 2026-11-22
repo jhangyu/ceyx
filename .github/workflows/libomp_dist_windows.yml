@@ -7,7 +7,7 @@ on:
     branches:
       - "ci/**"
     paths:
-      - "native/scripts/deps/win_libomp_dist.py"
+      - "native/scripts/deps/libomp_dist.py"
       - "native/scripts/build_deps.py"
       - ".github/workflows/libomp_dist_windows.yml"
 
