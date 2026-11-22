@@ -661,8 +661,17 @@ SideResult runGpu(const std::string &path, uint32_t list_number, const Pixels &p
 struct Comparison {
   uint64_t changed = 0;
   uint64_t differ = 0;
+  // Differing float32 samples that match an INVARIANTS "Metal float32 linearization" case:
+  // SDK subnormal -> GPU +-0, SDK NaN -> GPU canonical NaN. differ - these = unexplained.
+  uint64_t subnormal_flushed = 0;
+  uint64_t nan_canonical = 0;
   std::string first = "-";
+  std::string first_unexplained_bits = "-";  // float32 only: "sdk/gpu" hex of the first unexplained sample
 };
+
+constexpr uint32_t kFloatExponentMask = 0x7f800000u;
+constexpr uint32_t kFloatMantissaMask = 0x007fffffu;
+constexpr uint32_t kFloatCanonicalNan = 0x7fc00000u;
 
 Comparison compare(const Pixels &pre, const SideResult &sdk, const SideResult &gpu) {
   Comparison comparison;
@@ -680,6 +689,20 @@ Comparison compare(const Pixels &pre, const SideResult &sdk, const SideResult &g
   const uint32_t width = static_cast<uint32_t>(reference.bounds.W());
   for (size_t i = 0; i < reference.values.size(); ++i) {
     if (reference.values[i] == gpu.pixels.values[i]) continue;
+    if (reference.pixel_type == ttFloat) {
+      const uint32_t want = reference.values[i], got = gpu.pixels.values[i];
+      const bool want_subnormal = (want & kFloatExponentMask) == 0 && (want & kFloatMantissaMask) != 0;
+      const bool want_nan = (want & kFloatExponentMask) == kFloatExponentMask && (want & kFloatMantissaMask) != 0;
+      const bool flushed = want_subnormal && (got & ~0x80000000u) == 0;
+      const bool canonical = want_nan && got == kFloatCanonicalNan;
+      if (flushed) ++comparison.subnormal_flushed;
+      if (canonical) ++comparison.nan_canonical;
+      if (!flushed && !canonical && comparison.first_unexplained_bits == "-") {
+        char bits[24];
+        std::snprintf(bits, sizeof(bits), "%08x/%08x", want, got);
+        comparison.first_unexplained_bits = bits;
+      }
+    }
     if (comparison.differ++ == 0) {
       const size_t pixel = i / reference.planes;
       char text[64];
@@ -876,12 +899,15 @@ void stage2Sample(const Sample &sample, Totals &totals) {
     const bool types_equal = sdk.pixels.pixel_type == gpu.pixels.pixel_type;
     pass = sample.expect != "expected_error" && comparison.differ == 0 && types_equal &&
            sdk.pixels.bounds == gpu.pixels.bounds;
-    std::printf(" planes=%u pixel_type_ref=%u pixel_type_gpu=%u bounds_ref=%s bounds_gpu=%s sdk=%s gpu=%s differ=%llu first=%s",
+    std::printf(" planes=%u pixel_type_ref=%u pixel_type_gpu=%u bounds_ref=%s bounds_gpu=%s sdk=%s gpu=%s differ=%llu first=%s subnormal_flushed=%llu nan_canonical=%llu unexplained_bits=%s",
                 sdk.pixels.planes, sdk.pixels.pixel_type, gpu.pixels.pixel_type,
                 boundsText(sdk.pixels.bounds).c_str(), boundsText(gpu.pixels.bounds).c_str(),
                 hex16(hashPixels(sdk.pixels, sdk.pixels.pixel_type)).c_str(),
                 hex16(hashPixels(gpu.pixels, gpu.pixels.pixel_type)).c_str(),
-                static_cast<unsigned long long>(comparison.differ), comparison.first.c_str());
+                static_cast<unsigned long long>(comparison.differ), comparison.first.c_str(),
+                static_cast<unsigned long long>(comparison.subnormal_flushed),
+                static_cast<unsigned long long>(comparison.nan_canonical),
+                comparison.first_unexplained_bits.c_str());
   } else {
     pass = sample.expect == "expected_error" && !sdk.ok && !gpu.ok && sdk.error == gpu.error;
   }
