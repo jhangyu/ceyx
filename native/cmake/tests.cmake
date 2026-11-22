@@ -158,7 +158,14 @@ ceyx_link_pipeline_static(test_concurrent_decode)
 # local-pool groups compile without any of the heavy include dirs.
 # (Block authored by impl-sync-opus; applied by lead-r1-opus, tests.cmake being
 # a lead-serialised shared file this round.)
-add_executable(test_slot_config tests/test_slot_config.cpp)
+# PipelineConfig::residentBytesPerSlotForPixels (inline) calls
+# ceyx::decode_sizing_frame_footprint_bytes, which the DLL does not export, so
+# the test compiles device_memory_admission.cpp (and the gpu_capability /
+# vulkan selection TUs it reads) itself, as test_stage4_oriented does.
+add_executable(test_slot_config tests/test_slot_config.cpp
+    src/pipeline/device_memory_admission.cpp
+    src/pipeline/gpu_capability.cpp
+    src/pipeline/vulkan_device_selection.cpp)
 target_include_directories(test_slot_config PRIVATE
     ${INC_DIR}
     ${SRC_DIR}/pipeline
