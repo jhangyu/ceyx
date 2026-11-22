@@ -2845,6 +2845,9 @@ def main() -> int:
         ap.error("--repeat must be >= 1")
 
     root = Path(args.repo_root).resolve()
+    sys.path.insert(0, str(root / "native" / "scripts"))
+    import worktree_outputs
+    worktree_outputs.ensure_worktree_output_links(root)
 
     # --- Platform flags ---
     # One platform per run: the host matrix runs from the gpu-decode test

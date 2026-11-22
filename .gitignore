@@ -10,7 +10,7 @@
 *.pgm
 
 # Matrix test intermediate artifacts
-/artifacts/
+/artifacts
 
 # Python / Env
 .venv/
@@ -22,8 +22,8 @@ __pycache__/
 node_modules/
 
 # Build artifacts
-native/build/
-native/build-android/
+native/build
+native/build-android
 native/build_diag/
 native/.cache/
 
@@ -39,7 +39,7 @@ native/compile_commands.json
 
 # Vendored Halide v21 binary distribution (~540MB)
 # Fetch after clone: python3 native/scripts/build_deps.py fetch halide
-native/third_party/halide/
+native/third_party/halide
 
 # DNG SDK non-build artifacts (only source/*.cpp,*.h needed)
 native/third_party/dng_sdk/targets/
@@ -70,7 +70,7 @@ native/third_party/libjpeg-turbo/ChangeLog.md
 
 # Vendored LibRaw source + CMake wrapper
 native/third_party/libraw/
-native/third_party/libraw-cmake/
+native/third_party/libraw-cmake
 !native/third_party/libraw/PROVENANCE.md
 
 # Vendored HEIF decode distribution (libheif + libde265, built by
@@ -83,7 +83,7 @@ native/third_party/heif-dist/*
 # LINUX-HEIF round 3's heif-dist-linux): same fetched-and-built-never-tracked
 # policy, no PROVENANCE.md carve-out because none of these is a reviewed,
 # committed INPUT (unlike heif-dist-windows below).
-native/third_party/heif-dist-*/
+native/third_party/heif-dist-*
 # EXCEPTION: the Android dist IS committed (user ruling 2026-08-31:
 # CI-built once by heif_dist_android.yml, committed as a reviewed, pinned
 # INPUT because Android cannot be rebuilt casually on the dev machine --
@@ -100,7 +100,7 @@ native/third_party/heif-dist-*/
 # fetched and built, never tracked; PROVENANCE.md IS tracked.
 native/third_party/libwebp-dist/*
 !native/third_party/libwebp-dist/PROVENANCE.md
-native/third_party/libwebp-dist-*/
+native/third_party/libwebp-dist-*
 # EXCEPTION: libwebp-dist-windows IS committed (user ruling 2026-08-30, codec expansion) -- no machine in this project can produce Windows binaries
 # locally, so unlike the macOS/Linux dist above, the Windows one is a
 # reviewed, pinned INPUT, same policy as heif-dist-windows.
@@ -117,7 +117,7 @@ native/third_party/libwebp-dist-*/
 # above: fetched and built, never tracked; PROVENANCE.md IS tracked.
 native/third_party/libjxl-dist/*
 !native/third_party/libjxl-dist/PROVENANCE.md
-native/third_party/libjxl-dist-*/
+native/third_party/libjxl-dist-*
 # EXCEPTION: libjxl-dist-windows IS committed (user ruling 2026-08-30, codec expansion) -- same rationale as the libwebp-dist-windows exception above.
 !native/third_party/libjxl-dist-windows/
 # EXCEPTION: libjxl-dist-windows-arm64 IS committed (windows-arm64 leg, R-7),
@@ -226,3 +226,7 @@ plugin/windows/Libraries/*.dll
 # survives a clean checkout; see README-jnilibs.md for the fetch policy.
 plugin/android/src/main/jniLibs/*/*.so
 !plugin/android/src/main/jniLibs/*/.gitkeep
+
+# Per-worktree build trees and test artifacts of linked git worktrees
+# (native/scripts/worktree_outputs.py; worktrees reach them through symbolic links).
+/worktree-outputs/

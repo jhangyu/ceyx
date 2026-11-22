@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import worktree_outputs
+
 
 def print_dependency_hints(native_dir: Path, build_dir: Path, last_step: str) -> None:
     cmake_file = native_dir / "CMakeLists.txt"
@@ -906,6 +908,11 @@ def main() -> int:
     native_dir = Path(args.native_dir).resolve()
     if not native_dir.exists():
         print(f"[ERROR] native dir not found: {native_dir}", file=sys.stderr)
+        return 2
+    try:
+        worktree_outputs.ensure_worktree_output_links(native_dir.parent)
+    except worktree_outputs.WorktreeOutputError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
         return 2
     app_dir = app_dir_from_native_dir(native_dir)
 
