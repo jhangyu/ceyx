@@ -651,15 +651,29 @@ add_custom_command(
 add_custom_target(dng_opcode_bad_pixels_list_rects_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
-    COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f dng_warp_fisheye -o ${HALIDE_OUTPUT_DIR}
-        target=${AOT_TARGET}-no_runtime
-    DEPENDS dng_warp_fisheye_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_warp_fisheye..."
-)
-add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT})
+# WarpFisheye: one archive per plane count and pixel range, on the warp
+# target (strict_float, as rectilinear_warp: the shared exact resample).
+set(DNG_WARP_FISHEYE_INSTANCES
+    "dng_warp_fisheye|planes=3 pixel_range=65535"
+    "dng_warp_fisheye_p1|planes=1 pixel_range=65535"
+    "dng_warp_fisheye_r255|planes=3 pixel_range=255"
+    "dng_warp_fisheye_p1_r255|planes=1 pixel_range=255")
+set(DNG_WARP_FISHEYE_ARCHIVES)
+foreach(fisheye_instance IN LISTS DNG_WARP_FISHEYE_INSTANCES)
+    string(REPLACE "|" ";" fisheye_instance_fields "${fisheye_instance}")
+    list(GET fisheye_instance_fields 0 fisheye_name)
+    list(GET fisheye_instance_fields 1 fisheye_params)
+    separate_arguments(fisheye_params UNIX_COMMAND "${fisheye_params}")
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${fisheye_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${fisheye_name}.h
+        COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f ${fisheye_name} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} ${fisheye_params}
+        DEPENDS dng_warp_fisheye_generator
+        COMMENT "Generating Halide AOT ${fisheye_name}..."
+    )
+    list(APPEND DNG_WARP_FISHEYE_ARCHIVES ${HALIDE_OUTPUT_DIR}/${fisheye_name}${DNG_AOT_LIB_EXT})
+endforeach()
+add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${DNG_WARP_FISHEYE_ARCHIVES})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_WARP_FISHEYE_ARCHIVES})
 
 # Stage 2 linearize, six archives from one generator. All six use the
 # strict_float target (DNG_RENDER_STAGE4_AOT_TARGET = AOT_TARGET + strict_float):
@@ -773,7 +787,7 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
+    ${DNG_WARP_FISHEYE_ARCHIVES}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT}
