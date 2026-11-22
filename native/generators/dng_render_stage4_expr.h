@@ -96,14 +96,14 @@ inline Halide::Expr exact_division_residual(const Halide::Expr &numerator,
 // REQUIRES the strict_float target (GPU_STRICT_FLOAT_AOT_TARGET,
 // native/cmake/halide_aot.cmake): without it Halide's simplifier deletes the
 // Dekker terms (c - (c - x) -> x) and the result is no longer exact.
-// The denominator's sign is moved to the numerator (exact), so the residual
-// test runs with a positive denominator.
-inline Halide::Expr divide_correctly_rounded(const Halide::Expr &numerator_in,
-                                             const Halide::Expr &denominator_in) {
+// The residual test runs with a positive denominator.
+// This form REQUIRES a denominator that is never negative (NaN and +0 are not
+// negative); a caller that proves that skips the sign normalisation of
+// divide_correctly_rounded, which is the same division otherwise.
+inline Halide::Expr divide_by_positive_correctly_rounded(const Halide::Expr &numerator,
+                                                         const Halide::Expr &denominator) {
     using Halide::Expr;
     using Halide::select;
-    Expr numerator = select(denominator_in < 0.0f, numerator_in * -1.0f, numerator_in);
-    Expr denominator = Halide::abs(denominator_in);
     Expr reciprocal = 1.0f / denominator;
     Expr seed = numerator * reciprocal;
     Expr corrected = seed + exact_division_residual(numerator, seed, denominator) * reciprocal;
@@ -119,6 +119,16 @@ inline Halide::Expr divide_correctly_rounded(const Halide::Expr &numerator_in,
     Expr take_neighbour = (true_quotient_above && midpoint_residual > 0.0f) ||
                           (!true_quotient_above && midpoint_residual < 0.0f);
     return select(take_neighbour, neighbour, corrected);
+}
+
+// Any-sign denominator: its sign is moved to the numerator (exact), then the
+// positive-denominator division runs.
+inline Halide::Expr divide_correctly_rounded(const Halide::Expr &numerator_in,
+                                             const Halide::Expr &denominator_in) {
+    using Halide::Expr;
+    using Halide::select;
+    Expr numerator = select(denominator_in < 0.0f, numerator_in * -1.0f, numerator_in);
+    return divide_by_positive_correctly_rounded(numerator, Halide::abs(denominator_in));
 }
 
 // Builds the display-referred R, G and B as THREE PLAIN uint8 Exprs.
@@ -260,7 +270,12 @@ void build_dng_render_stage4_rgb8_exprs(
             return stage4_colour_table_layout::interpolate_packed_curve(table, v);
         };
 
-        auto rgb_to_hsv = [&](Expr r, Expr g, Expr b, Expr& h, Expr& s, Expr& v) {
+        // inputs_non_negative: the caller proves r, g and b are never below 0
+        // (clamped to [0,1]), so v > mn >= 0 wherever gap > 0 and the
+        // saturation denominator needs no sign normalisation. The hue
+        // denominator gap_den is positive for every input.
+        auto rgb_to_hsv = [&](Expr r, Expr g, Expr b, Expr& h, Expr& s, Expr& v,
+                              bool inputs_non_negative) {
             v = max(r, max(g, b));
             Expr mn = min(r, min(g, b));
             Expr gap = v - mn;
@@ -272,7 +287,7 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr hue_numerator = select(r == v, g - b,
                                         g == v, b - r,
                                                 r - g);
-            Expr hue_quotient = divide_correctly_rounded(hue_numerator, gap_den);
+            Expr hue_quotient = divide_by_positive_correctly_rounded(hue_numerator, gap_den);
             Expr h_r_fix = select(hue_quotient < 0.0f, hue_quotient + 6.0f, hue_quotient);
 
             h = select(gap > 0.0f,
@@ -280,7 +295,11 @@ void build_dng_render_stage4_rgb8_exprs(
                               g == v, 2.0f + hue_quotient,
                                       4.0f + hue_quotient),
                        0.0f);
-            s = select(gap > 0.0f, divide_correctly_rounded(gap, select(gap > 0.0f, v, 1.0f)), 0.0f);
+            Expr saturation_den = select(gap > 0.0f, v, 1.0f);
+            Expr saturation_quotient = inputs_non_negative
+                                           ? divide_by_positive_correctly_rounded(gap, saturation_den)
+                                           : divide_correctly_rounded(gap, saturation_den);
+            s = select(gap > 0.0f, saturation_quotient, 0.0f);
         };
 
         auto hsv_to_rgb = [&](Expr h, Expr s, Expr v, Expr& r, Expr& g, Expr& b) {
@@ -332,9 +351,10 @@ void build_dng_render_stage4_rgb8_exprs(
                                   Expr b,
                                   Expr& out_r,
                                   Expr& out_g,
-                                  Expr& out_b) {
+                                  Expr& out_b,
+                                  bool inputs_non_negative) {
             Expr h, s, v;
-            rgb_to_hsv(r, g, b, h, s, v);
+            rgb_to_hsv(r, g, b, h, s, v, inputs_non_negative);
 
             // select() is not short-circuit in Halide; always keep dimensions valid.
             Expr hue_div_safe = max(hue_div, 2);
@@ -356,7 +376,7 @@ void build_dng_render_stage4_rgb8_exprs(
             // would still be read at each pixel's own value: scattered GPU reads
             // (about 50 ms of a 60 MP Stage4 on Mali). Its index is pinned to 0
             // when the curve is unused; when it is used, the index is unchanged.
-            Expr v_encoded = select(use_encode, table_interp(encode_table, select(use_encode, clamp(v, 0.0f, 1.0f), 0.0f)), v_encoded0);
+            Expr v_encoded = select(use_encode, table_interp(encode_table, select(use_encode, v, 0.0f)), v_encoded0);
 
             Expr h_scaled = h * hue_scale;
             Expr s_scaled = s * sat_scale;
@@ -434,7 +454,8 @@ void build_dng_render_stage4_rgb8_exprs(
                        abc_b,
                        p_r1,
                        p_g1,
-                       p_b1);
+                       p_b1,
+                       true);  // abc_* are clamped to [0,1] above
 
         Expr e_r = table_interp(exp_ramp, p_r1);
         Expr e_g = table_interp(exp_ramp, p_g1);
@@ -454,7 +475,8 @@ void build_dng_render_stage4_rgb8_exprs(
                        e_b,
                        p_r2,
                        p_g2,
-                       p_b2);
+                       p_b2,
+                       false);  // exposure-ramp outputs: sign not provable
 
         auto rgb_tone = [&](Expr r, Expr g, Expr b, Expr& rr, Expr& gg, Expr& bb) {
             Expr tr = table_interp(tone_curve, r);
@@ -486,7 +508,9 @@ void build_dng_render_stage4_rgb8_exprs(
             Expr top = select(c1, tr, c2, tb, c3, tr, c4, tg, c5, tg, c6, tb, tg);
             Expr numerator = select(c1, g - b, c2, r - g, c3, b - g, c4, 0.0f, c5, r - b, c6, g - r, b - r);
             Expr denominator = select(c1, r - b, c2, b - g, c3, r - g, c4, 1.0f, c5, g - b, c6, b - r, g - r);
-            Expr interpolated = base + divide_correctly_rounded((top - base) * numerator, denominator);
+            // Each case's denominator is positive in its own case (above), and
+            // the default arm is case 7.
+            Expr interpolated = base + divide_by_positive_correctly_rounded((top - base) * numerator, denominator);
 
             rr = select(c2 || c5, interpolated, tr);
             gg = select(c1 || c6, interpolated, tg);
@@ -509,10 +533,7 @@ void build_dng_render_stage4_rgb8_exprs(
         Expr f_g_sum = f_g_rg + tone_b * rgb_to_final(2, 1);
         Expr f_b_sum = f_b_rg + tone_b * rgb_to_final(2, 2);
 
-        Expr f_r = clamp(f_r_sum, 0.0f, 1.0f);
-        Expr f_g = clamp(f_g_sum, 0.0f, 1.0f);
-        Expr f_b = clamp(f_b_sum, 0.0f, 1.0f);
-
+        // No clamp here: interpolate_packed_curve clamps its input to [0,1].
         auto encode8 = [&](Expr v) {
             Expr g = table_interp(encode_gamma, v);
             return clamp(g * 255.0f + 0.5f, 0.0f, 255.0f);
@@ -558,9 +579,9 @@ void build_dng_render_stage4_rgb8_exprs(
         // reproducing this function's previous emission exactly -- asserted
         // mechanically by the unchanged dng_render_stage4.a and
         // raw_bayer_fused_render.a archive hashes, never assumed.
-        out_encoded_r = encode8(f_r);
-        out_encoded_g = encode8(f_g);
-        out_encoded_b = encode8(f_b);
+        out_encoded_r = encode8(f_r_sum);
+        out_encoded_g = encode8(f_g_sum);
+        out_encoded_b = encode8(f_b_sum);
 // ---- END Stage-4 colour body ------------------------------------------------
 }
 
