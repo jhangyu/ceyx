@@ -1,9 +1,9 @@
 #import "CeyxDisplayPlugin.h"
 
 #import <CoreVideo/CoreVideo.h>
+#import <dlfcn.h>
 
-// C ABI of native/src/display/ceyx_display_surface.h (the plugin links the
-// vendored libdng_decoder_native.dylib).
+// C ABI of native/src/display/ceyx_display_surface.h.
 typedef struct {
   uint64_t handle;
   uint64_t allocation_size;
@@ -14,7 +14,37 @@ typedef struct {
   uint8_t device_uuid[16];
   uint8_t driver_uuid[16];
 } CeyxDisplayEngineHandle;
-extern int32_t ceyx_display_surface_engine_handle(void *surface, CeyxDisplayEngineHandle *handle_out);
+typedef int32_t (*CeyxEngineHandleFunction)(void *, CeyxDisplayEngineHandle *);
+
+// Looked up in the decoder library Dart has already loaded (matched by its
+// install name, as the Linux and Windows plugins do); the plugin has no
+// link-time dependency on it. A found function is cached. A failed lookup is
+// not cached, so a later call retries once Dart has loaded the library, and
+// it is logged once.
+static CeyxEngineHandleFunction CeyxEngineHandleLookup(void) {
+  static CeyxEngineHandleFunction cached = NULL;
+  static BOOL failureLogged = NO;
+  @synchronized([CeyxDisplayPlugin class]) {
+    if (cached != NULL) return cached;
+    void *library = dlopen("libdng_decoder_native.dylib", RTLD_NOW | RTLD_NOLOAD);
+    if (library == NULL) {
+      if (!failureLogged) {
+        failureLogged = YES;
+        NSLog(@"ceyx display: expected the loaded library libdng_decoder_native.dylib, dlopen(RTLD_NOLOAD) failed: %s",
+              dlerror());
+      }
+      return NULL;
+    }
+    cached = (CeyxEngineHandleFunction)dlsym(library, "ceyx_display_surface_engine_handle");
+    if (cached == NULL && !failureLogged) {
+      failureLogged = YES;
+      NSLog(@"ceyx display: libdng_decoder_native.dylib has no symbol ceyx_display_surface_engine_handle: %s",
+            dlerror());
+    }
+    dlclose(library);  // drops only the reference RTLD_NOLOAD added
+    return cached;
+  }
+}
 
 // The engine pulls the IOSurface-backed CVPixelBuffer on its raster thread;
 // the plugin reads it from native on the platform thread only.
@@ -38,7 +68,8 @@ extern int32_t ceyx_display_surface_engine_handle(void *surface, CeyxDisplayEngi
 
 - (BOOL)refresh {
   CeyxDisplayEngineHandle handle = {0};
-  if (ceyx_display_surface_engine_handle(_surface, &handle) != 0 || handle.handle == 0) {
+  CeyxEngineHandleFunction engineHandle = CeyxEngineHandleLookup();
+  if (engineHandle == NULL || engineHandle(_surface, &handle) != 0 || handle.handle == 0) {
     return NO;
   }
   CVPixelBufferRef buffer = CVPixelBufferRetain((CVPixelBufferRef)(uintptr_t)handle.handle);
