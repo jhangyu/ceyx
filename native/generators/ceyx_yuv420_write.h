@@ -123,8 +123,12 @@ inline const char *const kColourPixelThreadLoop = "xi";
 struct Yuv420ColourBlock {
     Halide::Func colour_pixel{"yuv420_colour_pixel"};
     Halide::Func packed_rgb{"yuv420_colour_block"};
+    // The block entries unpacked ONCE (channel 0 = R, 1 = G, 2 = B, each an
+    // int32 in [0,255]); luma, Cb and Cr all read this, none re-unpacks.
+    Halide::Func channels{"yuv420_colour_block_channels"};
     Halide::Var column{"block_column"};
     Halide::Var row{"block_row"};
+    Halide::Var channel_index{"block_channel"};
 };
 
 template <typename PlaneOut>
@@ -162,16 +166,21 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
             block.colour_pixel(sx, sy);
     }
 
+    // Unsigned shift and mask, then ONE cast to the int32 the plane
+    // arithmetic below runs in (that arithmetic stays signed: the luma
+    // comment's do-not-retry list covers it). Each block entry is unpacked
+    // here once; luma, Cb and Cr read the unpacked channels.
+    block.channels(block.column, block.row, x, y, block.channel_index) =
+        cast<int32_t>((block.packed_rgb(block.column, block.row, x, y) >>
+                       cast<uint32_t>(8 * block.channel_index)) &
+                      Expr(uint32_t(0xFF)));
+
     // `index` is a C++ int, resolved at generator time -- this selects one of
-    // three packed fields, it does not emit a select() into the pipeline.
+    // three channels, it does not emit a select() into the pipeline.
     // (column, row, chroma_x, chroma_y) addresses the colour block; see above.
     auto channel = [&](Expr column, Expr row, Expr chroma_x, Expr chroma_y,
                        int index) {
-        Expr packed = block.packed_rgb(column, row, chroma_x, chroma_y);
-        // Unsigned shift and mask, then ONE cast to the int32 the plane
-        // arithmetic below runs in (that arithmetic stays signed: the luma
-        // comment's do-not-retry list covers it).
-        return cast<int32_t>((packed >> (8 * index)) & Expr(uint32_t(0xFF)));
+        return block.channels(column, row, chroma_x, chroma_y, index);
     };
 
     // --- luma, one sample per output pixel ---------------------------------
@@ -437,6 +446,17 @@ void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
         .bound_extent(y, 1)
         .unroll(block.column)
         .unroll(block.row);
+
+    Func channels = block.channels;
+    channels.compute_at(luma, xi)
+        .bound(block.column, 0, 2)
+        .bound(block.row, 0, 2)
+        .bound(block.channel_index, 0, 3)
+        .bound_extent(x, 1)
+        .bound_extent(y, 1)
+        .unroll(block.column)
+        .unroll(block.row)
+        .unroll(block.channel_index);
 }
 
 }  // namespace ceyx
