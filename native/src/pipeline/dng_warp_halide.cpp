@@ -19,8 +19,6 @@
 #include "dng_cfa_demosaic_f32.h"
 #include "dng_cfa_demosaic_period2.h"
 #include "dng_cfa_demosaic_period2_f32.h"
-#include "dng_cfa_demosaic_period6.h"
-#include "dng_cfa_demosaic_period6_f32.h"
 #include "dng_cfa_interpolation_table.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_bilinear_f32.h"
@@ -793,16 +791,11 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
         handle->counts_buf = Buffer<int32_t>(handle->table.counts.data(), table->planes, phases);
         handle->taps_buf.set_host_dirty();
         handle->counts_buf.set_host_dirty();
-        // Archive by pattern period: 2x2 and 6x6 patterns have a specialised kernel, every other
+        // Archive by pattern period: 2x2 patterns have a specialised kernel, every other
         // size the runtime-pattern kernel (same expression, generator param `period`).
         const bool period_two = table->pattern_rows == 2 && table->pattern_columns == 2;
-        const bool period_six = table->pattern_rows == 6 && table->pattern_columns == 6;
-        const char* kernel_name = float32 ? (period_two ? "dng_cfa_demosaic_period2_f32"
-                                             : period_six ? "dng_cfa_demosaic_period6_f32"
-                                                          : "dng_cfa_demosaic_f32")
-                                          : (period_two ? "dng_cfa_demosaic_period2"
-                                             : period_six ? "dng_cfa_demosaic_period6"
-                                                          : "dng_cfa_demosaic");
+        const char* kernel_name = float32 ? (period_two ? "dng_cfa_demosaic_period2_f32" : "dng_cfa_demosaic_f32")
+                                          : (period_two ? "dng_cfa_demosaic_period2" : "dng_cfa_demosaic");
         ceyx::GpuSegmentRequest request =
             ceyx::stage3_segment_request(kernel_name, handle->dst_buf.raw_buffer());
         // Taps reach table->reach pixels; edge taps wrap by the pattern size.
@@ -823,8 +816,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                            table->pattern_columns, table->pattern_rows, width, height,
                                            crops[0], std::make_index_sequence<DngCfaKernelTaps::kPeriodTwoScalars>{});
             }
-            const auto kernel = period_six ? (float32 ? dng_cfa_demosaic_period6_f32 : dng_cfa_demosaic_period6)
-                                           : (float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic);
+            const auto kernel = float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic;
             return kernel(crops[1], taps, counts, table->pattern_columns, table->pattern_rows, width, height,
                           crops[0]);
         });
