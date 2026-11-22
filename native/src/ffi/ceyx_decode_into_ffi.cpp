@@ -53,7 +53,8 @@ CEYX_FFI_EXPORT int32_t ceyx_probe_output_size(const char *file_path,
                                                int32_t max_dim,
                                                int32_t *out_width,
                                                int32_t *out_height) {
-  return ceyx::probeOutputSize(file_path, max_dim, out_width, out_height);
+  return ceyx::probeOutputSize(file_path, max_dim, out_width, out_height,
+                               /*probed=*/nullptr);
 }
 
 }  // extern "C"

@@ -1124,7 +1124,8 @@ Rgba8Image renderSdk(const std::string &path) {
 bool productionDecode(const std::string &path, int32_t output_format, uint32_t &width, uint32_t &height,
                       std::vector<uint8_t> &bytes, std::string &error) {
   DngPipelineResult size;
-  if (!dng_pipeline_probe_output_size(path.c_str(), kNoSizeCap, size)) {
+  std::shared_ptr<DngParsedHeader> parsedHeader;
+  if (!dng_pipeline_probe_output_size(path.c_str(), kNoSizeCap, size, &parsedHeader)) {
     error = "probe_error_" + std::to_string(size.error_code);
     return false;
   }
@@ -1145,7 +1146,8 @@ bool productionDecode(const std::string &path, int32_t output_format, uint32_t &
   DngPipelineResult decoded;
   if (!dng_pipeline_decode_to_rgb_into_oriented(path.c_str(), kNoSizeCap, destination,
                                                 static_cast<size_t>(byte_count), kIdentityOrientation, decoded,
-                                                output_format) ||
+                                                output_format, /*device_frame_consumer=*/nullptr,
+                                                std::move(parsedHeader)) ||
       decoded.error_code != 0) {
     error = "gpu_decode_error_" + std::to_string(decoded.error_code);
     return false;

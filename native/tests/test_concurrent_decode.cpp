@@ -272,7 +272,8 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
   // colour baseline is validated against this binary and stays valid.
   {
     DngPipelineResult probe;
-    if (!dng_pipeline_probe_output_size(path, 0, probe) ||
+    std::shared_ptr<DngParsedHeader> parsedHeader;
+    if (!dng_pipeline_probe_output_size(path, 0, probe, &parsedHeader) ||
         probe.error_code != 0 || probe.width == 0 || probe.height == 0) {
       r.error_code = probe.error_code != 0 ? probe.error_code : -2;
       return false;
@@ -284,7 +285,8 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
       r.error_code = -12;   // allocation failure
       return false;
     }
-    if (!dng_pipeline_decode_to_rgb_into(path, 0, buf, capacity, r) ||
+    if (!dng_pipeline_decode_to_rgb_into(path, 0, buf, capacity, r,
+                                         std::move(parsedHeader)) ||
         r.error_code != 0 || !r.rgba_ptr) {
       ceyx_pool_aligned_free(buf);
       r.rgba_ptr = nullptr;

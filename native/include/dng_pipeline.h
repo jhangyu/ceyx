@@ -174,7 +174,11 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_sized(const char *file_path,
 // any code path that could free dst.
 CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
-                                     DngPipelineResult &result);
+                                     DngPipelineResult &result,
+                                     // The header dng_pipeline_probe_output_size
+                                     // returned for this file, consumed by the
+                                     // decode. Null: the decode parses it.
+                                     std::shared_ptr<DngParsedHeader> parsed_header);
 
 // The oriented sibling of dng_pipeline_decode_to_rgb_into. exif_orientation is an
 // EXPLICIT PARAMETER, not a PipelineConfig field — PipelineConfig is
@@ -206,7 +210,7 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_p
                                               // is SERVED by the same Stage-4
                                               // colour body as the generic-RAW
                                               // route, not carved out of it.
-                                              int32_t output_format = 0,
+                                              int32_t output_format,
                                               // Non-null: Stage4 hands the
                                               // frame to this consumer as a
                                               // device buffer (the display
@@ -214,14 +218,14 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_p
                                               // nullptr; rgba8 only
                                               // (dng_render_params.h).
                                               const Stage4DeviceFrameConsumer
-                                                  *device_frame_consumer = nullptr,
+                                                  *device_frame_consumer,
                                               // The header the probe of this
                                               // same file returned. Non-null:
                                               // the decode uses it and parses
                                               // nothing; consumed (the decode
                                               // fills its negative).
                                               std::shared_ptr<DngParsedHeader>
-                                                  parsed_header = nullptr);
+                                                  parsed_header);
 
 // Metadata-only output-extent probe. Same sizing rules as
 // dng_pipeline_decode_to_rgb_sized (the same stage4MaximumSize() +
@@ -233,7 +237,7 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_p
 // dng_pipeline_decode_to_rgb_into_oriented of the same file.
 CEYX_FFI_EXPORT bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
                                     DngPipelineResult &result,
-                                    std::shared_ptr<DngParsedHeader> *parsed_header = nullptr);
+                                    std::shared_ptr<DngParsedHeader> *parsed_header);
 
 CEYX_FFI_EXPORT bool dng_pipeline_warmup_for_size(int32_t width, int32_t height);
 

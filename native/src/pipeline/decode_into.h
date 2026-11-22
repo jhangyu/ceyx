@@ -32,7 +32,7 @@ struct DngProbedHeader {
 // that follows.
 int32_t probeOutputSize(const char *file_path, int32_t max_dim,
                         int32_t *out_width, int32_t *out_height,
-                        DngProbedHeader *probed = nullptr);
+                        DngProbedHeader *probed);
 
 // Phases 1-2 (route probe, extent probe, capacity refusal).
 // Returns true when the caller may proceed to decodeIntoPhase3. `probed` is

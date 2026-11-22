@@ -136,7 +136,8 @@ static DecodeOutput runDecode(const char* path) {
     // A probe failure FAILS the case; it never skips it. A silently skipped
     // case prints the same PASS total as one that executed.
     DngPipelineResult probe;
-    if (!dng_pipeline_probe_output_size(path, /*max_dim=*/0, probe) ||
+    std::shared_ptr<DngParsedHeader> parsedHeader;
+    if (!dng_pipeline_probe_output_size(path, /*max_dim=*/0, probe, &parsedHeader) ||
         probe.error_code != 0 || probe.width == 0 || probe.height == 0) {
         cerr << "  [decode FAIL] probe failed error_code=" << probe.error_code
              << " w=" << probe.width << " h=" << probe.height << "\n";
@@ -149,7 +150,7 @@ static DecodeOutput runDecode(const char* path) {
     DngPipelineResult result;
     bool success = dng_pipeline_decode_to_rgb_into(path, /*max_dim=*/0,
                                                    dst.data(), dst.size(),
-                                                   result);
+                                                   result, std::move(parsedHeader));
     // WP1 phase 3: rgb_ptr is gone — RGB8 output no longer exists. The
     // pipeline always sets rgba_ptr now.
     const uint8_t* src = result.rgba_ptr;

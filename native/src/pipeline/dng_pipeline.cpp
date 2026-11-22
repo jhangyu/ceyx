@@ -1334,7 +1334,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
                           int32_t exif_orientation,
                           int32_t output_format,
                           const Stage4DeviceFrameConsumer *device_frame_consumer,
-                          std::shared_ptr<DngParsedHeader> parsed_header = nullptr) {
+                          std::shared_ptr<DngParsedHeader> parsed_header) {
   // L-4: signal pending decode so warmup yields between sub-steps.  Counter
   // is incremented before the mutex lock so warmup (which checks the counter
   // after releasing the mutex between steps) detects this decode immediately.
@@ -1456,18 +1456,21 @@ bool dng_pipeline_decode_to_rgb_sized(const char *file_path, int32_t max_dim,
   return decodeToRgbSizedImpl(file_path, max_dim, nullptr, 0, result,
                               /*exif_orientation=*/1,
                               /*output_format=*/0,
-                              /*device_frame_consumer=*/nullptr);
+                              /*device_frame_consumer=*/nullptr,
+                              /*parsed_header=*/nullptr);
 }
 
 // The caller-owned-buffer sibling. Additive; the two entries share one
 // body, so the caller-buffer path can never drift from the ordinary decode.
 bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
-                                     DngPipelineResult &result) {
+                                     DngPipelineResult &result,
+                                     std::shared_ptr<DngParsedHeader> parsed_header) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
                               /*exif_orientation=*/1,
                               /*output_format=*/0,
-                              /*device_frame_consumer=*/nullptr);
+                              /*device_frame_consumer=*/nullptr,
+                              std::move(parsed_header));
 }
 
 // The oriented sibling.
