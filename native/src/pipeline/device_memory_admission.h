@@ -20,7 +20,18 @@ namespace ceyx {
 // (gpu_capability_record().unified_memory == false). These are the arena
 // regions kSourceMosaicRegion, kStageThreeInterleavedRgb16Region,
 // kDestinationRgba8Region and kUploadDeviceRegion.
-uint64_t decode_device_footprint_bytes(uint64_t pixels);
+//
+// Floating-point DNG (layout.float_samples): the source mosaic and the opcode
+// chain slot hold 4 B per sample, Stage3 holds float RGB 12 B, destination
+// 4 B, discrete upload region 4 B. Per pixel:
+// 2 * 4 * samples_per_pixel + 12 + 4 (+ 4 discrete). The default layout is the
+// integer figure above, unchanged.
+struct DecodeSampleLayout {
+  bool float_samples = false;
+  uint32_t samples_per_pixel = 1;
+};
+uint64_t decode_device_footprint_bytes(uint64_t pixels,
+                                       const DecodeSampleLayout &layout = {});
 
 // Device memory budget in bytes; 0 = unknown (admission never waits).
 uint64_t device_memory_admission_budget_bytes();

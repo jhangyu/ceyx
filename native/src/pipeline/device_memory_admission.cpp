@@ -15,18 +15,31 @@ constexpr uint64_t kStageThreeBytesPerPixel = 6;
 constexpr uint64_t kDestinationBytesPerPixel = 4;
 constexpr uint64_t kDiscreteUploadDeviceBytesPerPixel = 2;
 
+constexpr uint64_t kFloatSampleBytes = 4;
+// Source mosaic region plus opcode chain slot: both sized per sample.
+constexpr uint64_t kFloatSampleRegionCount = 2;
+constexpr uint64_t kFloatStageThreeBytesPerPixel = 12;
+constexpr uint64_t kFloatDiscreteUploadDeviceBytesPerPixel = 4;
+
 std::mutex g_admission_mutex;
 std::condition_variable g_admission_changed;
 uint64_t g_reserved_bytes = 0;
 
 }  // namespace
 
-uint64_t decode_device_footprint_bytes(uint64_t pixels) {
-  uint64_t bytes_per_pixel = kMosaicUploadBytesPerPixel +
-                             kStageThreeBytesPerPixel +
-                             kDestinationBytesPerPixel;
-  if (!gpu_capability_record().unified_memory) {
-    bytes_per_pixel += kDiscreteUploadDeviceBytesPerPixel;
+uint64_t decode_device_footprint_bytes(uint64_t pixels,
+                                       const DecodeSampleLayout &layout) {
+  const bool discrete = !gpu_capability_record().unified_memory;
+  uint64_t bytes_per_pixel = 0;
+  if (layout.float_samples) {
+    bytes_per_pixel = kFloatSampleRegionCount * kFloatSampleBytes *
+                          layout.samples_per_pixel +
+                      kFloatStageThreeBytesPerPixel + kDestinationBytesPerPixel;
+    if (discrete) bytes_per_pixel += kFloatDiscreteUploadDeviceBytesPerPixel;
+  } else {
+    bytes_per_pixel = kMosaicUploadBytesPerPixel + kStageThreeBytesPerPixel +
+                      kDestinationBytesPerPixel;
+    if (discrete) bytes_per_pixel += kDiscreteUploadDeviceBytesPerPixel;
   }
   return pixels * bytes_per_pixel;
 }

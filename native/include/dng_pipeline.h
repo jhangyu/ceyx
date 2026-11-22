@@ -34,6 +34,11 @@ struct DngPipelineResult {
   bool     rgba_caller_owned = false;
   uint32_t width = 0;
   uint32_t height = 0;
+  // Filled by dng_pipeline_probe_output_size only (header facts the device
+  // memory admission needs): whether the main IFD stores floating-point
+  // samples, and its samples per pixel (1 = Bayer mosaic, 3 = LinearRaw).
+  bool sample_format_is_float = false;
+  uint32_t samples_per_pixel = 0;
   double decode_ms = 0.0;
   double process_ms = 0.0;
   int32_t error_code = 0;

@@ -152,10 +152,26 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // extent first (waits while the device memory budget is full), then the DNG
   // route takes its decode slot inside dng_pipeline and the RAW route takes
   // one below. Same order everywhere, so the two waits cannot deadlock.
+  // The DNG route sizes the footprint by the file's sample format (float
+  // files hold 4 B per sample, integer files 2 B); the generic RAW route
+  // decodes 16-bit samples only, so it keeps the default integer layout.
+  ceyx::DecodeSampleLayout sample_layout;
+  if (route == kRawRouteDng) {
+    DngPipelineResult header_probe;
+    if (!dng_pipeline_probe_output_size(file_path, max_dim, header_probe)) {
+      result->error_code = header_probe.error_code != 0
+                               ? header_probe.error_code
+                               : kCeyxErrProbeFailed;
+      return;
+    }
+    sample_layout.float_samples = header_probe.sample_format_is_float;
+    sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
+  }
   const ceyx::DeviceMemoryReservation reservation(
       ceyx::decode_device_footprint_bytes(
           static_cast<uint64_t>(result->width) *
-          static_cast<uint64_t>(result->height)));
+              static_cast<uint64_t>(result->height),
+          sample_layout));
   if (route == kRawRouteDng) {
     // The DNG route now
     // SERVES the format instead of refusing it. The earlier refusal lived here
