@@ -1,45 +1,22 @@
 /**
- * ---
- * file_summary: "Stage3->4 / Stage2->4 device handoff correctness harness"
- * functions:
- *   - name: "computePsnr8"
- *     description: "Compute uint8 RGB PSNR, returning 999 dB for byte-exact output"
- *     lines: "57-66"
- *   - name: "runDecode"
- *     description: "Decode one DNG through pipeline v2 and retain an owned RGB copy"
- *     lines: "75-88"
- *   - name: "validateContract"
- *     description: "Validate post-Stage4 handoff ON/OFF interleaved RGB contract before PSNR"
- *     lines: "90-134"
- *   - name: "testSample"
- *     description: "Run one handoff ON/OFF sample, enforce contract-first validation, then gate PSNR"
- *     lines: "140-197"
- *   - name: "main"
- *     description: "Run lossless Stage3->4 and lossy Stage2->4 handoff regression samples"
- *     lines: "209-259"
- * ---
+ * test_device_handoff.cpp - Stage2->4 device handoff engagement (lossy DNG)
  *
- * test_device_handoff.cpp — W5-4 / TD-2: Device handoff path independent test
- *
- * Validates that Stage3→Stage4 device handoff (lossless) and Stage2→Stage4
- * device handoff (lossy) produce bit-identical (PSNR ≥99dB) output compared
- * to the host-copy fallback path. Both paths call the same dng_render_stage4
- * Halide AOT kernel; any difference points to a buffer dim / crop / clamp
- * alignment bug (Gotcha #44, memory.md).
+ * Decodes one lossy DNG through the production pipeline with
+ * DNG_PIPELINE_VERBOSE=1 and requires exactly one "[Pipeline] Stage2 on device:"
+ * line: the lossy route builds Stage 2 on the device once and hands it to
+ * Stage 4. The decode builds no host Stage 2, so there is no host alternative
+ * to compare with; the decode matrix checks the decoded image against the
+ * Adobe SDK render (run_decode_matrix.py, FFI cases).
  *
  * Usage:
- *   ./test_device_handoff <lossless_dng> <lossy_dng>
+ *   ./test_device_handoff <lossy_dng>
  *
- * Exit codes:
- *   0  ALL PASS  (both samples, both handoff variants ≥99dB)
- *   1  FAIL      (at least one sample failed the PSNR gate or decode error)
+ * Exit codes: 0 engaged, 1 failed, 2 incomplete (usage error or nothing run).
  */
 
-#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <iomanip>
 #include <iostream>
 #include <cstdio>
 #include <string>
@@ -71,17 +48,6 @@ using namespace std;
 // Helpers
 // ---------------------------------------------------------------------------
 
-static double computePsnr8(const uint8_t* a, const uint8_t* b, size_t n) {
-    double mse = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        double d = static_cast<double>(a[i]) - static_cast<double>(b[i]);
-        mse += d * d;
-    }
-    if (mse == 0.0) return 999.0;
-    mse /= static_cast<double>(n);
-    return 10.0 * log10(255.0 * 255.0 / mse);
-}
-
 struct DecodeOutput {
     vector<uint8_t> rgb;  // deep copy
     uint32_t width = 0;
@@ -90,18 +56,11 @@ struct DecodeOutput {
 };
 
 // ---------------------------------------------------------------------------
-// Round 4 review M3 — engagement assertion.
+// Engagement assertion.
 //
-// The PSNR gate alone cannot fail on lost engagement: every
-// restoreHostStage2() fallback inside runLossyStage2Stage4DeviceHandoff
-// (dng_pipeline.cpp) produces output byte-identical to handoff-OFF, i.e. PSNR
-// 999.00 dB, which is the gate's PASS value. That is the "unobservable
-// configuration" form of a false green, and since test_decode's handoff block
-// became a no-op this harness is the only observer left for plan Tasks 6-8.
-//
-// So: run the handoff-ON decode with DNG_PIPELINE_VERBOSE=1, capture stderr,
-// and require exactly one "[Pipeline] Stage2 on device:" line. Exactly one, not
-// at least one: two would mean Stage 2 was built twice for a single decode.
+// Run the decode with DNG_PIPELINE_VERBOSE=1, capture stderr, and require
+// exactly one "[Pipeline] Stage2 on device:" line. Exactly one, not at least
+// one: two would mean Stage 2 was built twice for a single decode.
 // The captured text is echoed back to stderr afterwards so nothing is hidden
 // from the matrix driver, which merges stderr into stdout.
 // ---------------------------------------------------------------------------
@@ -172,7 +131,7 @@ static DecodeOutput runDecode(const char* path) {
     // WP5: was dng_pipeline_decode_to_rgb(path, result), whose rgba_ptr came
     // from the native RGBA pool and had to be handed back with
     // released back to that pool. The test now owns its destination, which is the
-    // production ownership model. The PSNR assertions below are untouched.
+    // production ownership model.
     //
     // A probe failure FAILS the case; it never skips it. A silently skipped
     // case prints the same PASS total as one that executed.
@@ -226,123 +185,8 @@ static DecodeOutput runDecode(const char* path) {
     return out;
 }
 
-static bool validateContract(
-    const DecodeOutput& handoffOut,
-    const DecodeOutput& fallbackOut,
-    size_t& logicalRgbBytes
-) {
-    constexpr size_t kPlanes = 3;
-    constexpr size_t kPixelSize = sizeof(uint8_t);
-    const uint64_t expectedBytes =
-        static_cast<uint64_t>(handoffOut.width) *
-        static_cast<uint64_t>(handoffOut.height) *
-        kPlanes *
-        kPixelSize;
-
-    cout << "  [Contract] post-Stage4 handoff ON vs OFF\n";
-    cout << "    width=" << handoffOut.width
-         << "  height=" << handoffOut.height
-         << "  planes=" << kPlanes
-         << "  pixelType=uint8"
-         << "  pixelSize=" << kPixelSize
-         << "  buffer_size=" << handoffOut.rgb.size()
-         << "  logical_rgb_bytes=" << expectedBytes
-         << "  layout=interleaved RGB\n";
-
-    if (handoffOut.width == 0 || handoffOut.height == 0) {
-        cerr << "  [Contract] FAIL: width/height must be non-zero\n";
-        return false;
-    }
-    if (handoffOut.width != fallbackOut.width ||
-        handoffOut.height != fallbackOut.height) {
-        cerr << "  [Contract] FAIL: width/height mismatch between handoff ON and OFF\n";
-        return false;
-    }
-    if (handoffOut.rgb.size() != fallbackOut.rgb.size()) {
-        cerr << "  [Contract] FAIL: buffer size mismatch between handoff ON and OFF\n";
-        return false;
-    }
-    if (handoffOut.rgb.size() < expectedBytes) {
-        cerr << "  [Contract] FAIL: buffer size is smaller than interleaved RGB layout\n";
-        return false;
-    }
-
-    logicalRgbBytes = static_cast<size_t>(expectedBytes);
-    cout << "  [Contract] PASS\n";
-    return true;
-}
-
 // ---------------------------------------------------------------------------
-// Per-sample gate
-// ---------------------------------------------------------------------------
-
-static bool testSample(
-    const char* label,
-    const char* path,
-    const char* handoffEnvKey,      // e.g. "DNG_STAGE3_STAGE4_DEVICE_HANDOFF"
-    double psnrThreshold            // required ≥ this value
-) {
-    cout << "\n[" << label << "] path=" << path << "\n";
-    cout << "  handoff_env=" << handoffEnvKey << "\n";
-
-    // --- Run with handoff ENABLED ---
-    test_env::set(handoffEnvKey, "1");
-    cout << "  [Run] device-handoff ON\n";
-    DecodeOutput handoffOut = runDecode(path);
-    if (!handoffOut.ok) {
-        cerr << "  [FAIL] device-handoff ON decode failed\n";
-        test_env::unset(handoffEnvKey);
-        return false;
-    }
-    cout << "    dimensions: " << handoffOut.width << "x" << handoffOut.height
-         << "  rgb_bytes=" << handoffOut.rgb.size() << "\n";
-    // Each decode is its own timed check (the OFF one includes the gates below).
-    test_report::reportDuration("DeviceHandoff", (string(label) + " ON decode").c_str());
-
-    // --- Run with handoff DISABLED ---
-    test_env::set(handoffEnvKey, "0");
-    cout << "  [Run] device-handoff OFF\n";
-    DecodeOutput fallbackOut = runDecode(path);
-    if (!fallbackOut.ok) {
-        cerr << "  [FAIL] device-handoff OFF decode failed\n";
-        test_env::unset(handoffEnvKey);
-        return false;
-    }
-    cout << "    dimensions: " << fallbackOut.width << "x" << fallbackOut.height
-         << "  rgb_bytes=" << fallbackOut.rgb.size() << "\n";
-
-    test_env::unset(handoffEnvKey);
-
-    // --- Contract gate: PSNR is invalid until layout compatibility is proven. ---
-    size_t logicalRgbBytes = 0;
-    if (!validateContract(handoffOut, fallbackOut, logicalRgbBytes)) {
-        return false;
-    }
-
-    // --- PSNR gate ---
-    double psnr = computePsnr8(
-        handoffOut.rgb.data(),
-        fallbackOut.rgb.data(),
-        logicalRgbBytes
-    );
-    bool passed = psnr >= psnrThreshold;
-    cout << "  PSNR(handoff ON vs OFF): " << fixed << setprecision(2) << psnr << " dB  "
-         << (passed ? "[PASS]" : "[FAIL]")
-         << "  (threshold=" << psnrThreshold << " dB)\n";
-
-    if (!passed) {
-        cerr << "  [FAIL] " << label << ": PSNR " << psnr
-             << " dB < threshold " << psnrThreshold << " dB\n";
-    }
-    test_report::reportDuration("DeviceHandoff", (string(label) + " OFF decode and PSNR").c_str());
-    return passed;
-}
-
-// ---------------------------------------------------------------------------
-// Lossy sample: engagement only. The Stage 2 device route has no host
-// alternative to compare with (the decode builds no host Stage 2), so the gate
-// is the one-decode engagement count; the decode matrix checks the lossy
-// image against its reference.
+// Lossy sample: engagement only (see the file header).
 // ---------------------------------------------------------------------------
 
 static bool testLossyEngagement(const char* label, const char* path) {
@@ -377,50 +221,27 @@ static bool testLossyEngagement(const char* label, const char* path) {
 // ---------------------------------------------------------------------------
 
 static void printUsage(const char* prog) {
-    cerr << "Usage: " << prog << " <lossless_dng> <lossy_dng>\n";
-    cerr << "  Validates device-handoff path against host-copy fallback.\n";
-    cerr << "  Exit 0 = every executed case passed; 1 = a case failed; 2 = incomplete (usage error or nothing executed).\n";
+    cerr << "Usage: " << prog << " <lossy_dng>\n";
+    cerr << "  Requires one Stage 2 on-device build per lossy decode.\n";
+    cerr << "  Exit 0 = engaged; 1 = failed; 2 = incomplete (usage error or nothing executed).\n";
 }
 
 int main(int argc, char** argv) {
-    // Both paths are mandatory: a missing lossy path used to print a synthetic
-    // 999 dB PASS. Every runner passes both (run_decode_matrix.py), so a
-    // missing argument is a usage error -> exit 2 (incomplete).
-    if (argc < 3) {
+    if (argc != 2) {
         printUsage(argv[0]);
         return 2;
     }
 
-    const char* lossless = argv[1];
-    const char* lossy = argv[2];
+    const char* lossy = argv[1];
 
-    // Force both handoff switches ON as default for the first run.
-    // W5-4: C++ equivalent of "os.environ.setdefault(...)" — only set if not
-    // already in env (setenv with overwrite=0).
     // pipelineVerbose() caches the variable at its first read, so it must be set
-    // before the first decode (the lossless one) for the lossy capture to see it.
+    // before the first decode for the capture to see the marker.
     test_env::set("DNG_PIPELINE_VERBOSE", "1");
-    test_env::set_if_unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "1");
 
     cout << "=== test_device_handoff ===\n";
-    cout << "Lossless DNG: " << lossless << "\n";
     cout << "Lossy DNG:    " << lossy << "\n";
 
-    // Threshold: ≥99dB (Gotcha #44: same Halide AOT kernel, different src
-    // residency; result must be bit-identical, but we allow 1dB slack for
-    // any minor env-induced path variation).
-    constexpr double kPsnrThreshold = 99.0;
-
-    // Test 1: lossless — Stage3→Stage4 device handoff
-    ++test_report::executed;
-    if (!testSample("Lossless / Stage3-Stage4 handoff",
-                    lossless,
-                    "DNG_STAGE3_STAGE4_DEVICE_HANDOFF",
-                    kPsnrThreshold)) {
-        ++test_report::failures;
-    }
-
-    // Test 2: lossy — Stage2→Stage4 device handoff
+    // Lossy — Stage2→Stage4 device handoff
     // Android NDK builds without libjpeg (qDNGUseLibJPEG=0) cannot decode lossy
     // (JPEG-tiled) DNGs. That is reported as an explicit SKIP -- no number, no
     // PASS -- and counted; the parser (run_decode_matrix.py

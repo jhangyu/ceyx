@@ -9,7 +9,7 @@ functions:
     description: "Validate the interleaved RGBA8 FFI result before any RGB comparison."
     lines: "96-140"
   - name: "writeAndCompareRgb"
-    description: "Stream RGBA-to-RGB output and optionally compare the Halide test render."
+    description: "Stream RGBA-to-RGB output and optionally compare the SDK render."
     lines: "142-220"
   - name: "main"
     description: "Parse arguments, invoke the production C ABI, verify, and free results."
@@ -179,12 +179,8 @@ bool writeAndCompareRgb(const DngResult &result, const fs::path &artifactDir,
   const size_t pixelCount =
       static_cast<size_t>(result.width) * static_cast<size_t>(result.height);
   const size_t rgbBytes = pixelCount * 3;
-  const fs::path output =
-      artifactDir / (prefix == "lossless_dng_sample" ? "lossless_ffi_render.raw"
-                                                     : "lossy_ffi_render.raw");
-  const fs::path expected =
-      artifactDir / (prefix == "lossless_dng_sample" ? "lossless_test_render.raw"
-                                                     : "lossy_test_render.raw");
+  const fs::path output = artifactDir / (prefix + "_ffi_render.raw");
+  const fs::path expected = artifactDir / (prefix + "_sdk_render.raw");
 
   std::ofstream rgbOut(output, std::ios::binary);
   if (!rgbOut) {
@@ -202,7 +198,7 @@ bool writeAndCompareRgb(const DngResult &result, const fs::path &artifactDir,
     }
     testRender.open(expected, std::ios::binary);
     if (!testRender) {
-      std::cerr << "ERROR: could not read Halide test render: " << expected
+      std::cerr << "ERROR: could not read SDK render: " << expected
                 << "\n";
       return false;
     }

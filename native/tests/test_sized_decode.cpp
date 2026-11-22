@@ -272,7 +272,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    // ---- Stage1-3 once, for the reference source -------------------------
+    // ---- Stage1-3 once (Adobe SDK, CPU), for the reference source ---------
     dng_host host;
     AutoPtr<dng_negative> negative;
     try {
@@ -285,15 +285,12 @@ int main(int argc, char **argv) {
         negative->PostParse(host, stream, info);
         negative->ReadStage1Image(host, stream, info);
         negative->BuildStage2Image(host);
+        negative->BuildStage3Image(host);
     } catch (const dng_exception &e) {
-        printf("FAIL: DNG SDK exception during parse/stage2: %d\n", e.ErrorCode());
+        printf("FAIL: DNG SDK exception during parse/stage3: %d\n", e.ErrorCode());
         return 1;
     }
 
-    if (!dng_pipeline_run_stage3(host, *negative, true, nullptr)) {
-        printf("FAIL: dng_pipeline_run_stage3 failed\n");
-        return 1;
-    }
     const dng_image *s3 = negative->Stage3Image();
     if (!s3 || s3->Planes() < 3) {
         printf("FAIL: no usable Stage3Image\n");

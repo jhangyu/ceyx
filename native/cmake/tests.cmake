@@ -58,8 +58,8 @@ if(NOT DNG_CROSS_BUILD)
 
 
 # W5-4 / TD-2: Device handoff path independent test.
-# Validates that Stage3→Stage4 (lossless) and Stage2→Stage4 (lossy) device
-# handoff paths produce bit-identical (PSNR ≥99dB) output vs host-copy fallback.
+# Validates that the lossy Stage2 output stays on the device into Stage4
+# (the Stage2-on-device engagement line).
 add_executable(test_device_handoff tests/test_device_handoff.cpp
     ${CEYX_PIPELINE_STATIC_SOURCES})
 target_include_directories(test_device_handoff PRIVATE

@@ -1,41 +1,24 @@
 #!/usr/bin/env python3
 # ---
 # file_summary: >
-#   SDK vs Halide Metal pipeline 比較矩陣工具。
-#   執行 Lossless/Lossy × SDK/Halide Metal 四組 case，
-#   解析 stdout 的 Stage1-4 時間與 PSNR，支援 repeat timing 平均與逐輪 correctness gate，輸出 Markdown 表格。
+#   SDK 參考 vs production C ABI 解碼 比較矩陣工具。
+#   對 Lossless / Lossy / 未融合 OpcodeList3 三個樣本各跑一次 Adobe SDK CPU
+#   baseline（test_decode baseline，作為 ground truth，存 .raw），再把 SDK render
+#   複製成 `<stem>_sdk_render.raw`，由 dng_ffi_harness 逐位元組比對 production
+#   解碼的最終影像（byte_exact）。輸出 Markdown 表格。
 #
 # cases:
 #   Lossless / SDK:      baseline mode，全 SDK Stage3+Stage4，作為 reference（存 .raw）
-#   Lossless / Halide:   Halide bilinear/fused Stage3 + Halide Metal render
-#   Lossless / Halide Metal (OpcodeList3 host step):
-#                        同一 fixture + cmd，env 加 DNG_FUSED_DEMOSAIC_WARP=0，
-#                        Stage3 走 bilinear device demosaic + OpcodeList3 host
-#                        step（standalone rectilinear_warp kernel）——production
-#                        對非「單一 WarpRectilinear」OpcodeList3 走的路徑。PSNR
-#                        門檻沿用 "Lossless / Halide" 前綴比對。
-#   Lossy    / SDK:      baseline mode，全 SDK Stage3+Stage4，作為 reference（存 .raw）
-#   Lossy    / Halide:   SDK YCbCr Stage3（passthrough）+ Halide Metal render
-#
-# psnr_semantics:
-#   SDK cases:          無 PSNR（本身即為 baseline）
-#   Lossless Halide:
-#     Stage1/2 PSNR:    999 dB（同 DNG parse）
-#     Stage3 PSNR:      Halide bilinear/fused Stage3 vs SDK demosaic+SDK warp（end-to-end Stage3 品質；基準 ≈ 102.72 dB）
-#     Stage4 PSNR:      最終影像 end-to-end 差（含 Stage3 差異；基準 ≈ 79.85 dB）
-#   Lossy Halide:
-#     Stage1/2/3 PSNR:  999 dB（Stage3 走同一 SDK YCbCr 路徑）
-#     Stage4 PSNR:      Halide Metal render vs SDK render（Stage4 單獨品質，已排除 Stage3 差異；基準 999 dB）
+#   Lossy    / SDK:      baseline mode，同上
+#   OpcodeList3 unfused / SDK:
+#                        baseline mode；樣本的 OpcodeList3 為 WarpRectilinear 後接
+#                        FixVignetteRadial，production 走未融合的 Bayer 路徑
+#   <sample> / FFI:      production 解碼 vs 上列 SDK render，byte_exact 必須為 1
 #
 # stage4_timing_note: >
-#   Stage4 time 包含 dng_render() 建構器時間（兩條路徑共有，約 250-260ms）。
+#   Stage4 time 包含 dng_render() 建構器時間。
 #   啟用 --timing 後，僅注入仍被認可的 DiagnosticConfig timing envs
 #   (DNG_STAGE1_TIMING, DNG_STAGE2_SDK_TIMING)。
-#   歷史上的 [halideFull] / [DemosaicHalideTiming] / [DemosaicWarpHalideTiming]
-#   / [RenderHalideTiming] 等診斷輸出與其對應 envs (DNG_RENDER_HALIDE_TIMING、
-#   DNG_DEMOSAIC_HALIDE_TIMING、DNG_DEMOSAIC_WARP_HALIDE_TIMING、
-#   DNG_WARP_HALIDE_TIMING、DNG_WARP_BIT_EXACT) 已於 49d8111 sweep 全數退役；
-#   本腳本 2026-05-28 cleanup 後已移除對應 parsers / fields / 表格欄位。
 #
 # usage: |
 #   python3 run_decode_matrix.py --repo-root . --repeat 2 --timing
@@ -271,29 +254,12 @@ class AggResult:
 
 
 @dataclass
-class FailedGateInfo:
-    gate_kind: str
-    case_name: str
-    stage: str
-    actual_psnr: Optional[float]
-    threshold: Optional[float]
-    raw_prefix: str
-    reference_raw: Optional[Path]
-    candidate_raw: Optional[Path]
-    expected_hash: Optional[str] = None
-    actual_hash: Optional[str] = None
-
-
-@dataclass
 class DeviceHandoffResult:
     sample_name: str
-    psnr_db: Optional[float]
-    gate_pass: bool
-    byte_exact: bool
-    # "PASS" (PSNR gate), "ENGAGED" (lossy route: Stage 2 on-device engagement)
-    # or "SKIP". A SKIP route ran nothing (e.g. lossy on a libjpeg-off
-    # build); it is recorded as a skip, never folded into a pass.
-    status: str = "PASS"
+    # "ENGAGED" (Stage 2 on-device engagement) or "SKIP". A SKIP route ran
+    # nothing (e.g. lossy on a libjpeg-off build); it is recorded as a skip,
+    # never folded into a pass.
+    status: str
     skip_reason: str = ""
 
 
@@ -413,21 +379,17 @@ _FFI_RGB_MATCH_RE = re.compile(
     r"^\[FFI RGB MATCH\]\s+render:\s+byte_exact=(\d+)\s+"
     r"psnr=([0-9]+(?:\.[0-9]+)?)\s+dB\s+\[(PASS|FAIL)\]"
 )
-# R2.5-T6: the RAW-route FFI case has no staged Halide test-render baseline
-# (_stage_ffi_test_render is DNG-only), so dng_ffi_harness's
-# writeAndCompareRgb (dng_ffi_harness.cpp) prints this SKIP form instead of
-# the byte_exact/psnr form above when the expected render file is absent.
-# Treated as a pass by _run_ffi_case's caller for that case only -- DNG cases
-# always stage a baseline first and so never hit this branch.
+# R2.5-T6: the RAW-route FFI case has no SDK reference render (the SDK
+# baseline is DNG-only), so dng_ffi_harness's writeAndCompareRgb
+# (dng_ffi_harness.cpp) prints this SKIP form instead of the byte_exact/psnr
+# form above when the expected render file is absent. Treated as a pass by
+# _run_ffi_case's caller for that case only -- DNG cases always stage the SDK
+# render first and so never hit this branch.
 _FFI_RGB_MATCH_SKIP_RE = re.compile(
     r"^\[FFI RGB MATCH\]\s+render:\s+SKIP\s+test_render_missing="
 )
-_HANDOFF_PSNR_RE = re.compile(
-    r"^\s*PSNR\(handoff ON vs OFF\):\s*([0-9]+(?:\.[0-9]+)?)\s+"
-    r"dB\s+\[(PASS|FAIL)\]"
-)
-# The lossy route has no host alternative to compare with: its verdict is the
-# Stage 2 on-device engagement line (PASS or an explicit SKIP).
+# The lossy route's verdict is the Stage 2 on-device engagement line (PASS or
+# an explicit SKIP); the decoded image itself is compared by the FFI cases.
 _HANDOFF_ENGAGEMENT_RE = re.compile(
     r"^\s*Engagement\(Stage2 on device\):\s*(PASS|SKIP)(?: reason=(\S+)| lines=\d+)"
 )
@@ -437,6 +399,12 @@ _HANDOFF_SUMMARY_RE = re.compile(
 _KV_FLOAT_RE = re.compile(r"\b([A-Za-z0-9_]+)=(-?[0-9]+(?:\.[0-9]+)?)")
 _DEFAULT_ANDROID_TEST_DECODE = (
     "native/build-android/android-arm64/test_decode_android"
+)
+# Small committed Bayer DNG whose OpcodeList3 is WarpRectilinear then
+# FixVignetteRadial (not one fusable warp), so production takes the unfused
+# Bayer route (generator: see the sample's provenance note).
+_UNFUSED_OPCODE_LIST3_SAMPLE = (
+    "native/tests/data/opcode_list3_warp_rectilinear_fix_vignette_radial_bayer16.dng"
 )
 _DEFAULT_FFI_HARNESS = "native/build/dng_ffi_harness"
 _DEFAULT_DEVICE_HANDOFF_HARNESS = "native/build/test_device_handoff"
@@ -574,11 +542,10 @@ def _adb_stage_binaries(
     serial: str,
     test_decode_local: Path,
     shared_libs: list[Path],
-    lossless_local: Path,
-    lossy_local: Path,
+    samples_local: list[Path],
     remote_dir: str,
 ) -> None:
-    """Stage test_decode_android, the sidecar .so files and the two DNG
+    """Stage test_decode_android, the sidecar .so files and the DNG
     samples under <remote_dir> (pushing only what changed, see
     adb_push_changed), and create <remote_dir>/artifacts."""
     remote_bin = f"{remote_dir}/test_decode_android"
@@ -586,7 +553,7 @@ def _adb_stage_binaries(
     adb_push_changed(adb, serial,
                      [(test_decode_local, remote_bin)]
                      + [(lib, f"{remote_dir}/{lib.name}") for lib in shared_libs]
-                     + [(sample, f"{remote_dir}/samples/{sample.name}") for sample in (lossless_local, lossy_local)],
+                     + [(sample, f"{remote_dir}/samples/{sample.name}") for sample in samples_local],
                      executables=(remote_bin,))
 
 
@@ -624,59 +591,40 @@ def adb_push_changed(adb: str, serial: str, pairs: list, executables: tuple = ()
     return len(changed)
 
 
+@dataclass(frozen=True)
+class SdkReferenceCase:
+    """One DNG sample whose Adobe SDK CPU render (test_decode baseline) is the
+    ground truth the production decode is compared with."""
+    case_name: str
+    dng_path: str
+    # test_decode names its render `<prefix>_render.raw`: "lossless" for a
+    # Bayer CFA file, "lossy" otherwise.
+    render_prefix: str
+
+    @property
+    def sample_stem(self) -> str:
+        return Path(self.dng_path).stem
+
+    @property
+    def sdk_render_name(self) -> str:
+        """The file name dng_ffi_harness reads the reference from."""
+        return f"{self.sample_stem}_sdk_render.raw"
+
+
 def _build_android_cases(
     lossless_remote: str,
     lossy_remote: str,
-    remote_artifacts: str,
-    extra_env: dict[str, str],
-    enable_timing: bool,
+    unfused_remote: str,
     include_lossy: bool,
-) -> list[tuple[str, list[str], list[str], dict[str, str], dict[str, str]]]:
-    """Return Android test cases with device-side baseline and Vulkan test.
-
-    Returns:
-        [(case_name, baseline_args, test_args, baseline_env, test_env), ...]
-
-    test_env includes:
-        DNG_GPU_BACKEND=vulkan
-        DNG_TEST_DECODE_ARTIFACT_DIR=<remote_artifacts>
-        Optional timing envs when enable_timing is True.
-    """
-    baseline_env: dict[str, str] = {
-        "DNG_TEST_DECODE_ARTIFACT_DIR": remote_artifacts,
-        **extra_env,
-    }
-    test_env: dict[str, str] = {
-        **baseline_env,
-        "DNG_GPU_BACKEND": "vulkan",
-    }
-    if enable_timing:
-        timing_env = {
-            "DNG_STAGE1_TIMING": "1",
-            "DNG_STAGE2_SDK_TIMING": "1",
-        }
-        baseline_env.update(timing_env)
-        test_env.update(timing_env)
-
+) -> list[SdkReferenceCase]:
+    """The device-side SDK baseline cases (the FFI harness then compares the
+    on-device production decode with each one)."""
     cases = [
-        (
-            "Lossless / Halide GPU (Android)",
-            [lossless_remote, "baseline"],
-            [lossless_remote, "test", "halide-gpu"],
-            dict(baseline_env),
-            dict(test_env),
-        ),
+        SdkReferenceCase("Lossless / SDK (Android)", lossless_remote, "lossless"),
+        SdkReferenceCase("OpcodeList3 unfused / SDK (Android)", unfused_remote, "lossless"),
     ]
     if include_lossy:
-        cases.append(
-            (
-                "Lossy / Halide GPU (Android)",
-                [lossy_remote, "baseline", "auto", "cpu"],
-                [lossy_remote, "test", "halide-gpu"],
-                dict(baseline_env),
-                dict(test_env),
-            )
-        )
+        cases.append(SdkReferenceCase("Lossy / SDK (Android)", lossy_remote, "lossy"))
     return cases
 
 
@@ -684,8 +632,6 @@ def _parse_test_decode_output(
     output: str,
     returncode: int,
     case_name: str,
-    *,
-    require_android_vulkan_gate: bool = False,
 ) -> RunResult:
     """Parse test_decode stdout and validate contract markers.
 
@@ -746,17 +692,6 @@ def _parse_test_decode_output(
         suffix = f" ({'; '.join(details)})" if details else ""
         raise RuntimeError(f"[{case_name}] exit={returncode}{suffix}\n{output}")
 
-    if require_android_vulkan_gate:
-        details = []
-        if "GPU backend: vulkan" not in output:
-            details.append("missing 'GPU backend: vulkan' marker")
-        if "[PSNR GATE] ALL PASS" not in output:
-            details.append("missing PSNR gate pass marker")
-        if details:
-            raise RuntimeError(
-                f"[{case_name}] exit={returncode} ({'; '.join(details)})\n{output}"
-            )
-
     return RunResult(
         case_name=case_name,
         stage1=stages["1"],
@@ -809,73 +744,64 @@ def _run_android_case(
     adb: str,
     serial: str,
     remote_dir: str,
-    baseline_args: list[str],
-    test_args: list[str],
-    case_name: str,
-    baseline_env: dict[str, str],
-    test_env: dict[str, str],
+    case: SdkReferenceCase,
+    env: dict[str, str],
     *,
     local_bin: Path,
 ) -> RunResult:
-    """Execute one Android test case via ADB shell.
+    """Run one device-side SDK baseline and stage its render as the reference
+    (`<stem>_sdk_render.raw` in the remote artifact directory) for the FFI
+    harness run that follows.
 
     Steps:
     1. Clear remote artifacts.
-    2. Run device-side SDK baseline to generate raw references.
-    3. Run Vulkan test against those references. Each adb shell returns only
-       after its process exited (see `_adb_shell_with_repush_retry`), so the
-       two never overlap.
-    4. Parse stdout using shared _parse_test_decode_output.
+    2. Run the device-side SDK baseline (stdout parsed by the shared
+       _parse_test_decode_output). The adb shell returns only after its
+       process exited (see `_adb_shell_with_repush_retry`).
+    3. Copy the baseline render to the reference name.
     """
     remote_artifacts = f"{remote_dir}/artifacts"
     remote_bin = f"{remote_dir}/test_decode_android"
 
-    with timed("Matrix", f"{case_name} clear remote artifacts"):
+    with timed("Matrix", f"{case.case_name} clear remote artifacts"):
         _adb_cmd(adb, serial, "shell",
                  f"rm -f {shlex.quote(remote_artifacts)}/*.raw", check=False)
 
-    def shell_cmd(remote_args: list[str], env: dict[str, str]) -> str:
-        exports = " ; ".join(
-            f"export {k}={shlex.quote(v)}"
-            for k, v in {**env, "DNG_TEST_DECODE_CHECK_LABEL": case_name}.items()
-        )
-        args_str = " ".join(shlex.quote(a) for a in remote_args)
-        return (
-            f"cd {shlex.quote(remote_artifacts)} ; "
-            f"export LD_LIBRARY_PATH={shlex.quote(remote_dir)}:$LD_LIBRARY_PATH ; "
-            f"{exports} ; "
-            f"{shlex.quote(remote_bin)} {args_str}"
-        )
-
-    baseline = _run_timed_child(f"{case_name} baseline", lambda: _adb_shell_with_repush_retry(
-        adb, serial, shell_cmd(baseline_args, baseline_env),
-        local_bin=local_bin, remote_bin=remote_bin,
+    exports = " ; ".join(
+        f"export {k}={shlex.quote(v)}"
+        for k, v in {
+            **env,
+            "DNG_TEST_DECODE_ARTIFACT_DIR": remote_artifacts,
+            "DNG_TEST_DECODE_CHECK_LABEL": case.case_name,
+        }.items()
+    )
+    shell_command = (
+        f"cd {shlex.quote(remote_artifacts)} ; "
+        f"export LD_LIBRARY_PATH={shlex.quote(remote_dir)}:$LD_LIBRARY_PATH ; "
+        f"{exports} ; "
+        f"{shlex.quote(remote_bin)} {shlex.quote(case.dng_path)} baseline"
+    )
+    baseline = _run_timed_child(f"{case.case_name} baseline", lambda: _adb_shell_with_repush_retry(
+        adb, serial, shell_command, local_bin=local_bin, remote_bin=remote_bin,
     ), echoed=True)
-    if baseline.returncode != 0:
-        raise RuntimeError(
-            f"[{case_name} baseline] exit={baseline.returncode}\n{baseline.stdout}"
-        )
-
-    proc = _run_timed_child(f"{case_name} test", lambda: _adb_shell_with_repush_retry(
-        adb, serial, shell_cmd(test_args, test_env),
-        local_bin=local_bin, remote_bin=remote_bin,
-    ), echoed=True)
-    result = _parse_test_decode_output(
-        proc.stdout,
-        proc.returncode,
-        case_name,
-        require_android_vulkan_gate=True,
+    result = _parse_test_decode_output(baseline.stdout, baseline.returncode, case.case_name)
+    _adb_cmd(
+        adb, serial, "shell",
+        f"cp {shlex.quote(f'{remote_artifacts}/{case.render_prefix}_render.raw')} "
+        f"{shlex.quote(f'{remote_artifacts}/{case.sdk_render_name}')}",
     )
     return result
 
 
-def _run_case(cwd: Path, cmd: list[str], case_name: str, env: dict[str, str]) -> RunResult:
+def _run_case(cwd: Path, test_decode: str, case: SdkReferenceCase,
+              env: dict[str, str]) -> RunResult:
+    case_name = case.case_name
     merged = os.environ.copy()
     merged.update(env)
     merged["DNG_TEST_DECODE_ARTIFACT_DIR"] = str(cwd)
     merged["DNG_TEST_DECODE_CHECK_LABEL"] = case_name
     proc = _run_timed_child(case_name, lambda: subprocess.run(
-        cmd,
+        [test_decode, case.dng_path, "baseline"],
         cwd=str(cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -938,7 +864,7 @@ def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
     # require_rgb_match=False is for the RAW-route case only (no staged
     # Halide test-render baseline exists for it): a SKIP line there is the
     # expected, honest outcome, not a defect. DNG cases keep the strict
-    # default and always stage a baseline first (_stage_ffi_test_render).
+    # default and always stage the SDK render first (_stage_sdk_reference).
     rgb_gate_pass = rgb_match_pass or (not require_rgb_match and rgb_match_skipped)
     if (
         proc.returncode != 0
@@ -996,16 +922,20 @@ def _parse_android_ffi_output(
 ) -> list[FfiRunResult]:
     """Parse `dng_ffi_harness_android <dng> <repeat_count>` stdout.
 
-    The harness loops `repeat_count` times inside a single process (no
-    --save-raw: there is no repo root / host Halide reference render
-    on-device, see dng_ffi_harness.cpp's resolveArtifactDir), so this parser
-    splits the output into one segment per `[FFI run k]` line and extracts a
-    FfiRunResult per segment. `rgb_match_pass` is trivially True — RGB
-    byte-exact comparison against a macOS-generated reference is out of
-    scope on-device and is never attempted (writeAndCompareRgb is only
-    called when --save-raw is passed).
+    The harness loops `repeat_count` times inside a single process and, with
+    --save-raw, compares every run's final image byte for byte with the
+    device-side SDK render staged by _run_android_case. This parser splits
+    the output into one segment per `[FFI run k]` line and extracts a
+    FfiRunResult per segment. `rgb_match_pass` requires one byte-exact PASS
+    `[FFI RGB MATCH]` line per run and no other verdict.
     """
     lines = output.splitlines()
+    rgb_matches = [m for m in map(_FFI_RGB_MATCH_RE.match, lines) if m]
+    rgb_match_pass = (
+        len(rgb_matches) == expected_runs
+        and all(m.group(1) == "1" and m.group(3) == "PASS" for m in rgb_matches)
+        and not any(_FFI_RGB_MATCH_SKIP_RE.match(line) for line in lines)
+    )
     segments: list[list[str]] = []
     current: list[str] = []
     for line in lines:
@@ -1049,13 +979,14 @@ def _parse_android_ffi_output(
             stage2_opcode2_ms=stage2_probe.get("opcode2"),
             stage2_total_ms=stage2_probe.get("total"),
             contract_pass=contract_pass,
-            rgb_match_pass=True,
+            rgb_match_pass=rgb_match_pass,
         ))
 
-    if returncode != 0 or not pool_pass or len(results) != expected_runs:
+    if returncode != 0 or not pool_pass or len(results) != expected_runs or not rgb_match_pass:
         raise RuntimeError(
             f"[Android FFI {sample_name}] exit={returncode} "
-            f"parsed_runs={len(results)}/{expected_runs} pool_pass={pool_pass}\n{output}"
+            f"parsed_runs={len(results)}/{expected_runs} pool_pass={pool_pass} "
+            f"rgb_byte_exact_runs={sum(1 for m in rgb_matches if m.group(1) == '1')}\n{output}"
         )
     return results
 
@@ -1073,13 +1004,17 @@ def _run_android_ffi_case(
     local_bin: Path,
 ) -> list[FfiRunResult]:
     """Execute the Android FFI harness for `repeat_count` runs in ONE process
-    invocation (the harness's own internal repeat loop).
+    invocation (the harness's own internal repeat loop). The harness compares
+    each run with `<stem>_sdk_render.raw` in `<remote_dir>/artifacts`, staged by
+    _run_android_case.
     """
     cmd_str = (
         f"cd {shlex.quote(remote_dir)} ; "
         f"export LD_LIBRARY_PATH={shlex.quote(remote_dir)}:$LD_LIBRARY_PATH ; "
         f"{_shell_export_prefix(env)}"
-        f"{shlex.quote(remote_bin)} {shlex.quote(remote_dng_path)} {repeat_count}"
+        f"{shlex.quote(remote_bin)} {shlex.quote(remote_dng_path)} {repeat_count} "
+        f"--save-raw {shlex.quote(remote_dir + '/artifacts')} "
+        f"--repo-root {shlex.quote(remote_dir)}"
     )
     proc = _run_timed_child(sample_name, lambda: _adb_shell_with_repush_retry(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
@@ -1091,64 +1026,36 @@ def _run_android_ffi_case(
 def _parse_device_handoff_output(
     output: str,
     return_code: int,
-    labels: tuple[str, str],
+    label: str,
     tag: str,
 ) -> list[DeviceHandoffResult]:
-    """Shared by the macOS and Android handoff runs. Accepts exactly two
-    route results plus the emitter's summary line: the lossless route (first)
-    is a numeric PSNR line of handoff ON vs OFF, the lossy route (second) is
-    the Stage 2 on-device engagement line (PASS, or an explicit SKIP). Rejects
-    the pre-2026-10-02 synthetic 999 dB PASS (no summary line, SYNTHETIC tag)."""
+    """Shared by the macOS and Android handoff runs. Accepts exactly one
+    engagement line (Stage 2 on device: PASS, or an explicit SKIP) plus the
+    emitter's summary line."""
     lines = output.splitlines()
-    contract_passes = sum(1 for line in lines if _CONTRACT_PASS_RE.match(line))
-    contract_failed = any(_CONTRACT_FAIL_RE.match(line) for line in lines)
-    psnr_verdicts = [m.groups() for m in map(_HANDOFF_PSNR_RE.match, lines) if m]
     engagement_verdicts = [m.groups() for m in map(_HANDOFF_ENGAGEMENT_RE.match, lines) if m]
-    synthetic = any("SYNTHETIC" in line for line in lines)
     has_summary = any(_HANDOFF_SUMMARY_RE.match(line) for line in lines)
-    if (
-        return_code != 0
-        or contract_failed
-        or synthetic
-        or not has_summary
-        or contract_passes != 1
-        or len(psnr_verdicts) != 1
-        or len(engagement_verdicts) != 1
-    ):
+    if return_code != 0 or not has_summary or len(engagement_verdicts) != 1:
         raise RuntimeError(f"[{tag}] exit={return_code}\n{output}")
 
-    psnr_text, psnr_verdict = psnr_verdicts[0]
-    psnr = float(psnr_text)
-    if psnr_verdict != "PASS" or psnr < 99.0:
-        raise RuntimeError(f"[{tag}] gate failed\n{output}")
-    results = [DeviceHandoffResult(
-        sample_name=labels[0], psnr_db=psnr, gate_pass=True, byte_exact=psnr >= 998.0,
-    )]
     engagement, skip_reason = engagement_verdicts[0]
     if engagement == "SKIP":
-        results.append(DeviceHandoffResult(
-            sample_name=labels[1], psnr_db=None, gate_pass=False,
-            byte_exact=False, status="SKIP", skip_reason=skip_reason,
-        ))
-    else:
-        results.append(DeviceHandoffResult(
-            sample_name=labels[1], psnr_db=None, gate_pass=True, byte_exact=False,
-            status="ENGAGED",
-        ))
-    return results
+        return [DeviceHandoffResult(
+            sample_name=label, status="SKIP", skip_reason=skip_reason,
+        )]
+    return [DeviceHandoffResult(sample_name=label, status="ENGAGED")]
 
 
 def _run_device_handoff(
     cwd: Path,
     harness: str,
-    lossless: str,
     lossy: str,
     env: dict[str, str],
 ) -> list[DeviceHandoffResult]:
     merged = os.environ.copy()
     merged.update(env)
     proc = _run_timed_child("Device Handoff", lambda: subprocess.run(
-        [harness, lossless, lossy],
+        [harness, lossy],
         cwd=str(cwd),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -1158,7 +1065,7 @@ def _run_device_handoff(
     ), echoed=False)
     return _parse_device_handoff_output(
         proc.stdout, proc.returncode,
-        ("Lossless / Stage3-Stage4", "Lossy / Stage2-Stage4"),
+        "Lossy / Stage2-Stage4",
         "Device Handoff",
     )
 
@@ -1168,24 +1075,22 @@ def _run_android_device_handoff(
     serial: str,
     remote_dir: str,
     remote_bin: str,
-    remote_lossless: str,
     remote_lossy: str,
     env: dict[str, str],
     *,
     local_bin: Path,
 ) -> list[DeviceHandoffResult]:
-    """Run `test_device_handoff_android <lossless> <lossy>` on device.
+    """Run `test_device_handoff_android <lossy>` on device.
 
     Mirrors `_run_device_handoff` (macOS): same CLI signature, same
-    [Contract]/PSNR(handoff ON vs OFF) output contract (see
-    test_device_handoff.cpp), just executed over adb shell instead of a
-    local subprocess.
+    engagement output contract (see test_device_handoff.cpp), just executed
+    over adb shell instead of a local subprocess.
     """
     cmd_str = (
         f"cd {shlex.quote(remote_dir)} ; "
         f"export LD_LIBRARY_PATH={shlex.quote(remote_dir)}:$LD_LIBRARY_PATH ; "
         f"{_shell_export_prefix(env)}"
-        f"{shlex.quote(remote_bin)} {shlex.quote(remote_lossless)} {shlex.quote(remote_lossy)}"
+        f"{shlex.quote(remote_bin)} {shlex.quote(remote_lossy)}"
     )
     proc = _run_timed_child("Android Device Handoff", lambda: _adb_shell_with_repush_retry(
         adb, serial, cmd_str, local_bin=local_bin, remote_bin=remote_bin,
@@ -1193,7 +1098,7 @@ def _run_android_device_handoff(
     output = proc.stdout
     return _parse_device_handoff_output(
         output, proc.returncode,
-        ("Lossless / Stage3-Stage4 (Android)", "Lossy / Stage2-Stage4 (Android)"),
+        "Lossy / Stage2-Stage4 (Android)",
         "Android Device Handoff",
     )
 
@@ -1547,22 +1452,15 @@ def _build_markdown(
         L.append("")
 
     if handoff_results:
-        L.append("## Device Handoff PSNR")
+        L.append("## Device Handoff Engagement")
         L.append("")
-        L.append("| Sample | PSNR | >=99dB gate | Byte exact |")
-        L.append("|---|---:|---|---|")
+        L.append("| Sample | Result |")
+        L.append("|---|---|")
         for r in handoff_results:
             if r.status == "SKIP":
-                L.append(f"| {r.sample_name} | — | SKIP ({r.skip_reason}) | no |")
-                continue
-            if r.status == "ENGAGED":
-                L.append(f"| {r.sample_name} | — | Stage 2 on device (engagement) | n/a |")
-                continue
-            L.append(
-                f"| {r.sample_name} | {r.psnr_db:.2f} dB "
-                f"| {'PASS' if r.gate_pass else 'FAIL'} "
-                f"| {'yes' if r.byte_exact else 'no'} |"
-            )
+                L.append(f"| {r.sample_name} | SKIP ({r.skip_reason}) |")
+            else:
+                L.append(f"| {r.sample_name} | Stage 2 on device (engagement) |")
         L.append("")
 
     if cfa_results:
@@ -1740,131 +1638,14 @@ def _load_regression_baselines(path: Path) -> dict[str, Any]:
     return data
 
 
-def _build_psnr_thresholds_from_baselines(baselines: dict[str, Any]) -> dict[tuple[str, str], float]:
-    """Convert JSON cases.*.thresholds to the (case_fragment, stage_attr) dict."""
-    fallback: dict[tuple[str, str], float] = {
-        ("Lossless / Halide", "stage1"): 999.0,
-        ("Lossless / Halide", "stage2"): 999.0,
-        ("Lossless / Halide", "stage3"): 100.0,
-        ("Lossless / Halide", "stage4"): 75.0,
-        ("Lossy / Halide",    "stage1"): 999.0,
-        ("Lossy / Halide",    "stage2"): 999.0,
-        ("Lossy / Halide",    "stage3"): 999.0,
-        ("Lossy / Halide",    "stage4"): 999.0,
-    }
-
-    cases = baselines["cases"]
-
-    result: dict[tuple[str, str], float] = {}
-    # Map JSON case keys to runner case name fragments
-    case_fragment_map = {
-        "lossless": "Lossless / Halide",
-        "lossy": "Lossy / Halide",
-    }
-    for json_key, fragment in case_fragment_map.items():
-        case_data = cases.get(json_key, {})
-        thresholds = case_data.get("thresholds", {})
-        for stage in ("stage1", "stage2", "stage3", "stage4"):
-            if stage in thresholds:
-                result[(fragment, stage)] = float(thresholds[stage])
-            elif (fragment, stage) in fallback:
-                result[(fragment, stage)] = fallback[(fragment, stage)]
-    return result
-
-
-_SELECTED_ARTIFACT_CONTRACT_SEMANTICS = {
-    "stage3": {
-        "pixelType": "uint16",
-        "pixelSize": 2,
-        "layout": "interleaved RGB",
-        "opcodeScope": "post-OpcodeList3",
-    },
-    "stage4": {
-        "pixelType": "uint8",
-        "pixelSize": 1,
-        "layout": "interleaved RGB",
-        "opcodeScope": "final post-Stage4 render",
-    },
-}
-
-
-def _validate_selected_artifact_manifest(item: dict[str, Any]) -> bool:
-    artifact_id = item.get("id", "unknown")
-    contract = item.get("contract")
-    required = (
-        "width", "height", "planes", "pixelType", "pixelSize",
-        "bufferSize", "layout", "opcodeScope",
-    )
-    if not isinstance(contract, dict):
-        print(f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — contract is missing")
-        return False
-    missing = [key for key in required if key not in contract]
-    if missing:
-        print(f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — missing fields: {', '.join(missing)}")
-        return False
-
-    for key in ("width", "height", "planes", "pixelSize", "bufferSize"):
-        if type(contract[key]) is not int or contract[key] <= 0:
-            print(f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — {key} must be a positive integer")
-            return False
-    calculated_size = (
-        contract["width"]
-        * contract["height"]
-        * contract["planes"]
-        * contract["pixelSize"]
-    )
-    if calculated_size != contract["bufferSize"]:
-        print(
-            f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — "
-            f"bufferSize={contract['bufferSize']}, calculated={calculated_size}"
-        )
-        return False
-
-    stage = item.get("stage")
-    semantics = _SELECTED_ARTIFACT_CONTRACT_SEMANTICS.get(stage)
-    if semantics is None:
-        print(f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — unsupported stage: {stage!r}")
-        return False
-    for key, expected in semantics.items():
-        if contract[key] != expected:
-            print(
-                f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — "
-                f"{key}={contract[key]!r}, expected {expected!r} for {stage}"
-            )
-            return False
-    if contract["planes"] != 3:
-        print(f"[ARTIFACT CONTRACT] {artifact_id}: FAIL — interleaved RGB requires planes=3")
-        return False
-    return True
-
-
 def _validate_regression_baselines_schema(baselines: dict[str, Any]) -> bool:
     if baselines.get("version") != 1:
         print("[REGRESSION BASELINES] FAIL — expected schema version 1")
         return False
     fixtures = baselines.get("fixtures")
-    cases = baselines.get("cases")
-    selected = baselines.get("selected_artifacts")
     if not isinstance(fixtures, dict) or not {"lossless", "lossy"} <= fixtures.keys():
         print("[REGRESSION BASELINES] FAIL — fixtures must define lossless and lossy")
         return False
-    if not isinstance(cases, dict) or not {"lossless", "lossy"} <= cases.keys():
-        print("[REGRESSION BASELINES] FAIL — cases must define lossless and lossy")
-        return False
-    for case_name in ("lossless", "lossy"):
-        thresholds = cases[case_name].get("thresholds")
-        if not isinstance(thresholds, dict) or not {
-            "stage1", "stage2", "stage3", "stage4"
-        } <= thresholds.keys():
-            print(f"[REGRESSION BASELINES] FAIL — {case_name} thresholds incomplete")
-            return False
-    if not isinstance(selected, list) or not selected:
-        print("[REGRESSION BASELINES] FAIL — selected_artifacts must not be empty")
-        return False
-    for item in selected:
-        if not isinstance(item, dict) or not _validate_selected_artifact_manifest(item):
-            print("[REGRESSION BASELINES] FAIL — invalid selected artifact contract")
-            return False
     return True
 
 
@@ -1906,157 +1687,6 @@ def _verify_fixture_hashes(baselines: dict[str, Any], root: Path) -> bool:
     return all_ok
 
 
-def _run_sha256_gate(
-    baselines: dict[str, Any],
-    artifact_dir: Path,
-    case_artifact_map: dict[str, Path],
-    selected_artifacts: Optional[list[dict[str, Any]]] = None,
-) -> tuple[bool, list[dict[str, str]]]:
-    """Check SHA-256 of selected artifacts against manifest.
-
-    Args:
-        baselines: The loaded JSON manifest.
-        artifact_dir: The directory containing current run artifacts.
-        case_artifact_map: Maps "<fixture>/<artifact_pattern>" to actual file path.
-
-    Returns:
-        (all_passed, entries) where entries is a list of dicts for diff output.
-    """
-    selected = (
-        baselines.get("selected_artifacts", [])
-        if selected_artifacts is None
-        else selected_artifacts
-    )
-    if not selected:
-        print("[SHA256 GATE] FAIL — selected_artifacts is empty")
-        return False, []
-
-    all_ok = True
-    entries: list[dict[str, str]] = []
-    for item in selected:
-        artifact_id = item.get("id", "unknown")
-        expected_hash = item.get("sha256", "")
-        pattern = item.get("artifact_pattern", "")
-        fixture = item.get("fixture", "")
-        lookup_key = f"{fixture}/{pattern}"
-
-        actual_path = case_artifact_map.get(lookup_key)
-        if actual_path is None or not actual_path.exists():
-            print(f"[SHA256 GATE] {artifact_id}: FAIL — selected artifact not found")
-            entries.append({
-                "id": artifact_id,
-                "expected": expected_hash,
-                "actual": "<missing>",
-                "fixture": fixture,
-                "stage": item.get("stage", "unknown"),
-                "path": str(artifact_dir / "matrix-current" / fixture / pattern),
-            })
-            all_ok = False
-            continue
-
-        actual_hash = _compute_sha256(actual_path)
-        entry = {
-            "id": artifact_id,
-            "expected": expected_hash,
-            "actual": actual_hash,
-            "fixture": fixture,
-            "stage": item.get("stage", "unknown"),
-            "path": str(actual_path),
-        }
-        entries.append(entry)
-
-        if not _validate_selected_artifact_contract(item, actual_path):
-            all_ok = False
-
-        if not expected_hash:
-            print(f"[SHA256 GATE] {artifact_id}: FAIL — locked sha256 is empty")
-            all_ok = False
-            continue
-
-        ok = actual_hash == expected_hash
-        marker = "PASS" if ok else "FAIL"
-        print(f"[SHA256 GATE] {artifact_id}: {marker}")
-        if not ok:
-            print(f"  expected: {expected_hash}")
-            print(f"  actual:   {actual_hash}")
-            all_ok = False
-
-    return all_ok, entries
-
-
-def _validate_selected_artifact_contract(item: dict[str, Any], path: Path) -> bool:
-    artifact_id = item.get("id", "unknown")
-    contract = item.get("contract")
-    if not _validate_selected_artifact_manifest(item):
-        return False
-    assert isinstance(contract, dict)
-
-    calculated_size = (
-        contract["width"]
-        * contract["height"]
-        * contract["planes"]
-        * contract["pixelSize"]
-    )
-    expected_size = contract["bufferSize"]
-    actual_size = path.stat().st_size
-    ok = calculated_size == expected_size and actual_size == expected_size
-    marker = "PASS" if ok else "FAIL"
-    print(
-        f"[ARTIFACT CONTRACT] {artifact_id}: {marker} — "
-        f"{contract['width']}x{contract['height']} planes={contract['planes']} "
-        f"pixelType={contract['pixelType']} pixelSize={contract['pixelSize']} "
-        f"bufferSize={actual_size} layout={contract['layout']} "
-        f"opcodeScope={contract['opcodeScope']}"
-    )
-    if not ok:
-        print(
-            f"  expected bufferSize={expected_size} calculated={calculated_size} "
-            f"actual={actual_size}"
-        )
-    return ok
-
-
-def _write_baseline_candidate_diff(
-    entries: list[dict[str, str]],
-    output_path: Path,
-) -> None:
-    """Write baseline_candidate_diff.txt for --propose-baseline-update."""
-    lines = [
-        "# Baseline Candidate Diff",
-        f"# Generated: {dt.datetime.now().astimezone().isoformat()}",
-        "#",
-        "# Review these changes and update kernel_regression_baselines.json manually.",
-        "# Only user-approved changes should be committed.",
-        "",
-    ]
-    changed = False
-    for e in entries:
-        status = "MATCH" if e["expected"] == e["actual"] else "CHANGED"
-        if e["expected"] == "":
-            status = "NEW (was uninitialized)"
-        lines.append(f"[{status}] {e['id']}")
-        if status != "MATCH":
-            changed = True
-            if e["expected"]:
-                lines.append(f"  - old: {e['expected']}")
-            lines.append(f"  + new: {e['actual']}")
-        lines.append("")
-
-    if not changed:
-        lines.append("No changes detected — all hashes match manifest.")
-
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text("\n".join(lines), encoding="utf-8")
-    print(f"[INFO] Baseline candidate diff written: {output_path}")
-
-
-def _clear_auto_diff_outputs(artifact_dir: Path) -> None:
-    """Remove reports owned by this runner so a PASS run leaves no stale diff."""
-    for pattern in ("diff_report_*.txt", "heatmap_*.png"):
-        for path in artifact_dir.glob(pattern):
-            path.unlink()
-
-
 def _reset_artifact_dir(root: Path, artifact_dir: Path) -> None:
     """Clear ephemeral matrix artifacts before writing the current run. Only a
     direct child of <repo>/artifacts is ever cleared, never <repo>/artifacts
@@ -2088,272 +1718,19 @@ def _discard_decoded_images(artifact_dir: Path) -> None:
     print(f"[INFO] Passing run: discarded {len(discarded)} decoded image files under {artifact_dir}")
 
 
-def _clear_halide_case_outputs(artifact_dir: Path) -> None:
-    """Avoid staging raw files emitted by an earlier Halide case."""
-    for name in ("halide_demosaic_output.raw", "halide_render_output.raw"):
-        path = artifact_dir / name
-        if path.exists():
-            path.unlink()
-
-
-def _stage_halide_artifacts(
+def _stage_sdk_reference(
     artifact_dir: Path,
-    matrix_current: Path,
-    fixture: str,
-) -> dict[str, Path]:
-    """Stage one Halide repeat without retaining files from an earlier round."""
-    fixture_staging = matrix_current / fixture
-    if fixture_staging.exists():
-        shutil.rmtree(fixture_staging)
-    fixture_staging.mkdir(parents=True, exist_ok=True)
-
-    case_artifact_map: dict[str, Path] = {}
-    for artifact_name in ("halide_demosaic_output.raw", "halide_render_output.raw"):
-        src = artifact_dir / artifact_name
-        if src.exists():
-            dst = fixture_staging / artifact_name
-            shutil.copy2(str(src), str(dst))
-            case_artifact_map[f"{fixture}/{artifact_name}"] = dst
-    return case_artifact_map
-
-
-def _psnr_raw_pair(
-    artifact_dir: Path,
-    matrix_current: Path,
-    fixture: str,
-    stage: str,
-) -> tuple[Optional[Path], Optional[Path]]:
-    """Return the same-run SDK reference and Halide candidate when available."""
-    if stage == "stage3" and fixture == "lossless":
-        reference = artifact_dir / "lossless_stage3.raw"
-        candidate = matrix_current / fixture / "halide_demosaic_output.raw"
-    elif stage == "stage4" and fixture in ("lossless", "lossy"):
-        reference = artifact_dir / (
-            "lossless_render.raw" if fixture == "lossless" else "lossy_render.raw"
-        )
-        candidate = matrix_current / fixture / "halide_render_output.raw"
-    else:
-        return None, None
-
-    return reference if reference.exists() else None, candidate if candidate.exists() else None
-
-
-def _run_psnr_gate(
-    run: RunResult,
-    thresholds: dict[tuple[str, str], float],
-    artifact_dir: Path,
-    matrix_current: Path,
-    round_label: str,
-) -> list[FailedGateInfo]:
-    failed: list[FailedGateInfo] = []
-    for (fragment, stage_attr), threshold in thresholds.items():
-        if fragment not in run.case_name:
-            continue
-        stage_result = getattr(run, stage_attr)
-        psnr = stage_result.psnr_db
-        fixture = "lossless" if "Lossless" in run.case_name else "lossy"
-        reference_raw, candidate_raw = _psnr_raw_pair(
-            artifact_dir, matrix_current, fixture, stage_attr
-        )
-        if psnr is None:
-            print(
-                f"[MATRIX PSNR GATE] {round_label} {run.case_name} {stage_attr}: "
-                "missing PSNR  [FAIL]"
-            )
-        else:
-            ok = psnr >= threshold
-            marker = "PASS" if ok else "FAIL"
-            print(
-                f"[MATRIX PSNR GATE] {round_label} {run.case_name} {stage_attr}: "
-                f"{psnr:.2f} dB {'>=' if ok else '<'} {threshold} dB  [{marker}]"
-            )
-            if ok:
-                continue
-        failed.append(FailedGateInfo(
-            gate_kind="psnr",
-            case_name=f"{run.case_name} ({round_label})",
-            stage=stage_attr,
-            actual_psnr=psnr,
-            threshold=threshold,
-            raw_prefix=fixture,
-            reference_raw=reference_raw,
-            candidate_raw=candidate_raw,
-        ))
-    return failed
-
-
-def _failed_sha_gate_infos(
-    entries: list[dict[str, str]],
-    round_label: str,
-) -> list[FailedGateInfo]:
-    return [
-        FailedGateInfo(
-            gate_kind="sha256",
-            case_name=f"{entry['id']} ({round_label})",
-            stage=entry["stage"],
-            actual_psnr=None,
-            threshold=None,
-            raw_prefix=entry["fixture"],
-            reference_raw=None,
-            candidate_raw=Path(entry["path"]),
-            expected_hash=entry["expected"],
-            actual_hash=entry["actual"],
-        )
-        for entry in entries
-        if entry["expected"] != entry["actual"]
-    ]
-
-
-def _stage_ffi_test_render(
-    artifact_dir: Path,
-    matrix_current: Path,
-    fixture: str,
-    dng_path: str,
-) -> Path:
-    source = matrix_current / fixture / "halide_render_output.raw"
-    if not source.is_file():
-        raise RuntimeError(f"[FFI {fixture}] Halide test render missing: {source}")
-
-    reference = artifact_dir / (
-        "lossless_render.raw" if fixture == "lossless" else "lossy_render.raw"
-    )
-    if not reference.is_file() or reference.stat().st_size != source.stat().st_size:
-        raise RuntimeError(f"[FFI {fixture}] SDK render reference missing or size mismatch")
-
-    destination = matrix_current / fixture / (
-        "lossless_test_render.raw" if fixture == "lossless" else "lossy_test_render.raw"
-    )
-    shutil.copy2(source, destination)
-    return destination.parent
-
-
-def _comparison_scope(stage: str) -> str:
-    if stage == "stage3":
-        return "post OpcodeList3 Stage3 SDK baseline vs Halide Stage3 output"
-    if stage == "stage4":
-        return "final Stage4 rendered RGB; no pre/post OpcodeList3 artifact mixing"
-    return "no same-run raw diagnostic pair for this stage"
-
-
-def _raw_dimension_args(reference_raw: Path) -> list[str]:
-    if reference_raw.name == "lossless_stage3.raw":
-        return ["--width", "6048", "--height", "4024", "--planes", "3"]
-    if reference_raw.name in ("lossless_render.raw", "lossy_render.raw"):
-        return ["--width", "6000", "--height", "4000", "--planes", "3"]
-    return []
-
-
-def _auto_diff_on_failure(
-    artifact_dir: Path,
-    failed_cases: list[FailedGateInfo],
-    script_dir: Path,
-    baselines: dict[str, Any],
-    root: Path,
+    reference_dir: Path,
+    case: SdkReferenceCase,
 ) -> None:
-    """Write gate diagnostics and run optional same-run raw comparisons."""
-    for failed in failed_cases:
-        report_path = artifact_dir / "diff_report.txt"
-        heatmap_path = artifact_dir / "heatmap.png"
-        fixture = baselines.get("fixtures", {}).get(failed.raw_prefix, {})
-        fixture_path = root / fixture.get("path", "")
-        fixture_expected = fixture.get("sha256") or "n/a"
-        fixture_actual = (
-            _compute_sha256(fixture_path) if fixture_path.is_file() else "unavailable"
-        )
-        candidate_actual = failed.actual_hash
-        if candidate_actual is None and failed.candidate_raw and failed.candidate_raw.is_file():
-            candidate_actual = _compute_sha256(failed.candidate_raw)
-
-        lines = [
-            "# Gate Failure Auto Diff",
-            f"gate kind: {failed.gate_kind}",
-            f"case: {failed.case_name}",
-            f"stage: {failed.stage}",
-            f"comparison scope: {_comparison_scope(failed.stage)}",
-            f"actual PSNR: {failed.actual_psnr if failed.actual_psnr is not None else 'n/a'}",
-            f"threshold: {failed.threshold if failed.threshold is not None else 'n/a'}",
-            f"fixture path: {fixture_path if fixture else 'n/a'}",
-            f"fixture expected SHA-256: {fixture_expected}",
-            f"fixture actual SHA-256: {fixture_actual}",
-            f"expected artifact SHA-256: {failed.expected_hash or 'n/a'}",
-            f"actual artifact SHA-256: {candidate_actual or 'n/a'}",
-            (
-                f"reference raw: {failed.reference_raw} "
-                f"(exists={bool(failed.reference_raw and failed.reference_raw.is_file())})"
-            ),
-            (
-                f"candidate raw: {failed.candidate_raw} "
-                f"(exists={bool(failed.candidate_raw and failed.candidate_raw.is_file())})"
-            ),
-        ]
-
-        have_raw_pair = bool(
-            failed.reference_raw
-            and failed.reference_raw.is_file()
-            and failed.candidate_raw
-            and failed.candidate_raw.is_file()
-        )
-        if not have_raw_pair:
-            lines.append("contract / PSNR diagnostic: SKIP (same-run raw pair unavailable)")
-            lines.append("heatmap: SKIP (same-run raw pair unavailable)")
-        else:
-            compare_cmd = [
-                sys.executable,
-                str(script_dir / "compare_psnr.py"),
-                str(failed.reference_raw),
-                str(failed.candidate_raw),
-                "--min-psnr",
-                "0",
-                *_raw_dimension_args(failed.reference_raw),
-            ]
-            compare = subprocess.run(
-                compare_cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-            lines.extend([
-                "",
-                "## compare_psnr.py",
-                f"exit code: {compare.returncode}",
-                compare.stdout.rstrip(),
-            ])
-
-            if compare.returncode != 0:
-                lines.append("heatmap: SKIP (compare_psnr contract / diagnostic failed)")
-            else:
-                heatmap_cmd = [
-                    sys.executable,
-                    str(script_dir / "heatmap_diff.py"),
-                    str(failed.reference_raw),
-                    str(failed.candidate_raw),
-                    "--output",
-                    str(heatmap_path),
-                    "--plane",
-                    "-1",
-                    *_raw_dimension_args(failed.reference_raw),
-                ]
-                heatmap = subprocess.run(
-                    heatmap_cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                lines.extend([
-                    "",
-                    "## heatmap_diff.py",
-                    f"exit code: {heatmap.returncode}",
-                    heatmap.stdout.rstrip(),
-                ])
-                if heatmap.returncode == 0:
-                    lines.append(f"heatmap: {heatmap_path}")
-                else:
-                    lines.append("heatmap: SKIP (optional dependency or heatmap command failed)")
-
-        report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"[AUTO DIFF] report: {report_path}")
+    """Copy the SDK render the baseline case just wrote (test_decode names it
+    `<prefix>_render.raw`, and the next baseline overwrites it) to the name
+    dng_ffi_harness compares against."""
+    render = artifact_dir / f"{case.render_prefix}_render.raw"
+    if not render.is_file():
+        raise RuntimeError(f"[{case.case_name}] SDK render missing: {render}")
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(render, reference_dir / case.sdk_render_name)
 
 
 # ---------------------------------------------------------------------------
@@ -2361,67 +1738,26 @@ def _auto_diff_on_failure(
 # ---------------------------------------------------------------------------
 
 def _build_cases(
-    test_decode: str,
     lossless: str,
     lossy: str,
-    extra_env: dict[str, str],
-    enable_timing: bool,
-) -> list[tuple[str, list[str], dict[str, str]]]:
-    """Returns [(case_name, cmd, env), ...]."""
+    unfused: str,
+) -> list[SdkReferenceCase]:
+    """The host SDK baseline cases, one per sample."""
+    return [
+        SdkReferenceCase("Lossless / SDK", lossless, "lossless"),
+        SdkReferenceCase("Lossy / SDK", lossy, "lossy"),
+        SdkReferenceCase("OpcodeList3 unfused / SDK", unfused, "lossless"),
+    ]
 
-    # --timing injects DiagnosticConfig env switches that are still honored.
-    # Retired switches (DNG_RENDER_HALIDE_TIMING, DNG_DEMOSAIC_HALIDE_TIMING,
-    # DNG_DEMOSAIC_WARP_HALIDE_TIMING, DNG_WARP_HALIDE_TIMING, DNG_DEMOSAIC_AOT)
-    # were swept in commit 49d8111 and are no longer read by the native pipeline.
-    # See dng_pipeline_config.h for the current env category catalogue.
-    timing_env = {
+
+def _timing_env(enable_timing: bool) -> dict[str, str]:
+    """--timing injects the DiagnosticConfig env switches that are honored."""
+    if not enable_timing:
+        return {}
+    return {
         "DNG_STAGE1_TIMING": "1",          # DiagnosticConfig (ConcurrentDngHost)
         "DNG_STAGE2_SDK_TIMING": "1",      # DiagnosticConfig (vendor DNG SDK)
-    } if enable_timing else {}
-
-    # NOTE: DNG_WARP_BIT_EXACT was retired in 49d8111; setting it explicitly
-    # is a no-op now. Lossless / Halide path therefore inherits the same env
-    # as the SDK case plus the diagnostic timing envs.
-    sdk_env = {**extra_env, **timing_env}
-    halide_env_lossless = {**extra_env, **timing_env}
-    halide_env_lossy = {**extra_env, **timing_env}
-    # OpcodeList3 host-step coverage. DNG_FUSED_DEMOSAIC_WARP=0 makes Stage3
-    # skip the fused demosaic+WarpRectilinear kernel: the bilinear device
-    # demosaic runs, then the OpcodeList3 host step applies the warp through
-    # the standalone rectilinear_warp kernel -- the production route for any
-    # DNG whose OpcodeList3 is not exactly one WarpRectilinear. Same cmd as
-    # "Lossless / Halide Metal": only the env flip changes which kernels run.
-    halide_env_lossless_opcode_host_step = {
-        **extra_env, **timing_env, "DNG_FUSED_DEMOSAIC_WARP": "0",
     }
-
-    return [
-        (
-            "Lossless / SDK",
-            [test_decode, lossless, "baseline"],
-            sdk_env,
-        ),
-        (
-            "Lossless / Halide Metal",
-            [test_decode, lossless, "test", "halide-metal"],
-            halide_env_lossless,
-        ),
-        (
-            "Lossless / Halide Metal (OpcodeList3 host step)",
-            [test_decode, lossless, "test", "halide-metal"],
-            halide_env_lossless_opcode_host_step,
-        ),
-        (
-            "Lossy / SDK",
-            [test_decode, lossy, "baseline"],
-            sdk_env,
-        ),
-        (
-            "Lossy / Halide Metal",
-            [test_decode, lossy, "test", "halide-metal"],
-            halide_env_lossy,
-        ),
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -2621,15 +1957,6 @@ def main() -> int:
             "Default: <script_dir>/kernel_regression_baselines.json"
         ),
     )
-    ap.add_argument(
-        "--propose-baseline-update",
-        action="store_true",
-        default=False,
-        help=(
-            "After matrix completes, write artifacts/baseline_candidate_diff.txt "
-            "with current hashes vs manifest. Does NOT modify the manifest."
-        ),
-    )
     # --- Android device testing ---
     ap.add_argument(
         "--android-test-decode",
@@ -2747,7 +2074,8 @@ def main() -> int:
 
     lossless = str((root / args.lossless).resolve())
     lossy = str((root / args.lossy).resolve())
-    for p in (lossless, lossy):
+    unfused = str((root / _UNFUSED_OPCODE_LIST3_SAMPLE).resolve())
+    for p in (lossless, lossy, unfused):
         if not Path(p).exists():
             ap.error(f"DNG sample not found: {p}")
 
@@ -2761,11 +2089,10 @@ def main() -> int:
             ap.error(f"--env key empty: {item!r}")
         extra_env[k] = v
 
-    cases: list[tuple[str, list[str], dict[str, str]]] = []
+    sdk_env = {**extra_env, **_timing_env(args.timing)}
+    cases: list[SdkReferenceCase] = []
     if macos_enabled:
-        cases = _build_cases(
-            str(bin_path), lossless, lossy, extra_env, enable_timing=args.timing
-        )
+        cases = _build_cases(lossless, lossy, unfused)
 
     if args.artifact_dir:
         artifact_dir = Path(args.artifact_dir)
@@ -2808,35 +2135,22 @@ def main() -> int:
     matrix_current.mkdir(parents=True, exist_ok=True)
     print(f"[INFO] Clean artifact staging: {matrix_current}")
 
-    # Map case_name fragments to fixture keys for artifact staging
-    _CASE_FIXTURE_MAP: dict[str, str] = {
-        "Lossless / Halide": "lossless",
-        "Lossy / Halide": "lossy",
-    }
-
-    psnr_thresholds = _build_psnr_thresholds_from_baselines(baselines)
-    gate_failed = False
-    sha_ok = True
-    sha_entries_by_id: dict[str, dict[str, str]] = {}
+    # The SDK render of every sample, as dng_ffi_harness reads it
+    # (`<stem>_sdk_render.raw`); the harness also writes its own render here.
+    sdk_reference_dir = matrix_current / "sdk_references"
 
     agg_results: list[AggResult] = []
     host_case_failures = 0  # host cases that errored; the run continues past them
     if macos_enabled:
-        for case_name, cmd, env in cases:
+        for case in cases:
             runs: list[RunResult] = []
-            fixture_key = next(
-                (fixture for fragment, fixture in _CASE_FIXTURE_MAP.items() if fragment in case_name),
-                None,
-            )
             for i in range(args.repeat):
                 round_label = f"[RUN {i+1}/{args.repeat}]"
-                round_sha_failures: list[FailedGateInfo] = []
-                print(f"{round_label} {case_name}")
+                print(f"{round_label} {case.case_name}")
                 try:
-                    if "Halide" in case_name:
-                        _clear_halide_case_outputs(artifact_dir)
-                    run = _run_case(artifact_dir, cmd, case_name, env)
+                    run = _run_case(artifact_dir, str(bin_path), case, sdk_env)
                     runs.append(run)
+                    _stage_sdk_reference(artifact_dir, sdk_reference_dir, case)
                 except RuntimeError as exc:
                     # A failed host case is counted and the run goes on, so one
                     # failure never hides the harness cases after it.
@@ -2844,48 +2158,8 @@ def main() -> int:
                     host_case_failures += 1
                     break
 
-                if fixture_key is not None:
-                    case_artifact_map = _stage_halide_artifacts(
-                        artifact_dir, matrix_current, fixture_key
-                    )
-                    selected = [
-                        item for item in baselines["selected_artifacts"]
-                        if item.get("fixture") == fixture_key
-                    ]
-                    print(f"[SHA256 GATE] {round_label} {case_name}")
-                    round_sha_ok, round_sha_entries = _run_sha256_gate(
-                        baselines,
-                        artifact_dir,
-                        case_artifact_map,
-                        selected_artifacts=selected,
-                    )
-                    sha_ok = round_sha_ok and sha_ok
-                    for entry in round_sha_entries:
-                        sha_entries_by_id[entry["id"]] = entry
-                    if not round_sha_ok:
-                        round_sha_failures = _failed_sha_gate_infos(
-                            round_sha_entries, round_label
-                        )
-
-                round_psnr_failures = _run_psnr_gate(
-                    run,
-                    psnr_thresholds,
-                    artifact_dir,
-                    matrix_current,
-                    round_label,
-                )
-                gate_failed = bool(round_psnr_failures) or gate_failed
-                if round_psnr_failures or round_sha_failures:
-                    _auto_diff_on_failure(
-                        artifact_dir,
-                        [*round_psnr_failures, *round_sha_failures],
-                        script_dir,
-                        baselines,
-                        root,
-                    )
-
             if runs:
-                agg_results.append(AggResult(case_name=case_name, runs=runs))
+                agg_results.append(AggResult(case_name=case.case_name, runs=runs))
 
     # --- Android test execution ---
     android_agg_results: list[AggResult] = []
@@ -2947,44 +2221,23 @@ def main() -> int:
             _adb_stage_binaries(
                 adb, android_serial, android_bin,
                 shared_libs,
-                Path(lossless), Path(lossy),
+                [Path(lossless), Path(lossy), Path(unfused)],
                 args.android_remote_dir,
             )
         except subprocess.CalledProcessError as exc:
             print(f"  ERROR: ADB staging failed: {exc}")
             raise SystemExit(1)
 
-        # Build and run Android cases
         remote_lossless = f"{args.android_remote_dir}/samples/{Path(lossless).name}"
         remote_lossy = f"{args.android_remote_dir}/samples/{Path(lossy).name}"
-        remote_artifacts = f"{args.android_remote_dir}/artifacts"
+        remote_unfused = f"{args.android_remote_dir}/samples/{Path(unfused).name}"
         android_cases = _build_android_cases(
-            remote_lossless, remote_lossy, remote_artifacts,
-            extra_env,
-            enable_timing=args.timing,
+            remote_lossless, remote_lossy, remote_unfused,
             include_lossy=args.android_include_lossy,
         )
         if not args.android_include_lossy:
             print("[SKIP] Android lossy DNG case skipped (JPEG decode is disabled in current Android SDK build)")
             _record_skip("android-lossy", "jpeg-decode-disabled", declared=True)
-
-        for case_name, baseline_args, test_args, baseline_env, test_env in android_cases:
-            android_runs: list[RunResult] = []
-            for i in range(args.repeat):
-                round_label = f"[RUN {i+1}/{args.repeat}]"
-                print(f"{round_label} {case_name}")
-                try:
-                    run = _run_android_case(
-                        adb, android_serial, args.android_remote_dir,
-                        baseline_args, test_args, case_name, baseline_env, test_env,
-                        local_bin=android_bin,
-                    )
-                    android_runs.append(run)
-                except RuntimeError as exc:
-                    print(f"  ERROR: {exc}")
-                    raise SystemExit(1)
-
-            android_agg_results.append(AggResult(case_name=case_name, runs=android_runs))
 
         # --- Android FFI harness (auto-enable pattern mirrors macOS FFI) ---
         requested_android_ffi_harness = args.android_ffi_harness
@@ -3005,6 +2258,7 @@ def main() -> int:
             _record_skip("android-ffi", "binary-not-built", declared=True)
             args.android_ffi_harness = ""
 
+        android_ffi_bin: Optional[Path] = None
         if args.android_ffi_harness:
             android_ffi_bin = (root / args.android_ffi_harness).resolve()
             if not android_ffi_bin.exists():
@@ -3013,21 +2267,35 @@ def main() -> int:
             remote_ffi_bin = _adb_push_extra_binary(
                 adb, android_serial, android_ffi_bin, args.android_remote_dir
             )
-            android_ffi_env: dict[str, str] = {**extra_env}
-            if args.timing:
-                android_ffi_env.update({
-                    "DNG_STAGE1_TIMING": "1",
-                    "DNG_STAGE2_SDK_TIMING": "1",
-                })
-            android_ffi_cases = [("Lossless / FFI (Android)", remote_lossless)]
-            if args.android_include_lossy:
-                android_ffi_cases.append(("Lossy / FFI (Android)", remote_lossy))
-            for sample_name, remote_dng in android_ffi_cases:
+        android_ffi_env: dict[str, str] = {**extra_env, **_timing_env(args.timing)}
+
+        # Each case: the device-side SDK baseline, then (the baseline clears
+        # the remote artifacts first, so it must be right after) the on-device
+        # production decode compared with that SDK render byte for byte.
+        for case in android_cases:
+            android_runs: list[RunResult] = []
+            for i in range(args.repeat):
+                round_label = f"[RUN {i+1}/{args.repeat}]"
+                print(f"{round_label} {case.case_name}")
+                try:
+                    run = _run_android_case(
+                        adb, android_serial, args.android_remote_dir, case, sdk_env,
+                        local_bin=android_bin,
+                    )
+                    android_runs.append(run)
+                except RuntimeError as exc:
+                    print(f"  ERROR: {exc}")
+                    raise SystemExit(1)
+
+            android_agg_results.append(AggResult(case_name=case.case_name, runs=android_runs))
+
+            if android_ffi_bin is not None:
+                sample_name = case.case_name.replace("/ SDK", "/ FFI")
                 print(f"[Android FFI] {sample_name} (repeat={args.repeat}, single process)")
                 try:
                     ffi_runs = _run_android_ffi_case(
                         adb, android_serial, args.android_remote_dir, remote_ffi_bin,
-                        sample_name, remote_dng, android_ffi_env, args.repeat,
+                        sample_name, case.dng_path, android_ffi_env, args.repeat,
                         local_bin=android_ffi_bin,
                     )
                 except RuntimeError as exc:
@@ -3070,7 +2338,7 @@ def main() -> int:
             try:
                 android_handoff_results = _run_android_device_handoff(
                     adb, android_serial, args.android_remote_dir, remote_handoff_bin,
-                    remote_lossless, remote_lossy, extra_env,
+                    remote_lossy, extra_env,
                     local_bin=android_handoff_bin,
                 )
                 handoff_results.extend(android_handoff_results)
@@ -3138,7 +2406,7 @@ def main() -> int:
             ap.error(f"Device handoff harness not found: {handoff_harness}")
         try:
             macos_handoff_results = _run_device_handoff(
-                root, str(handoff_harness), lossless, lossy, extra_env
+                root, str(handoff_harness), lossy, extra_env
             )
             handoff_results.extend(macos_handoff_results)
             for result in macos_handoff_results:
@@ -3160,25 +2428,14 @@ def main() -> int:
             "DNG_STAGE1_TIMING": "1",
             "DNG_STAGE2_SDK_TIMING": "1",
         }
-        ffi_cases = [
-            ("Lossless / FFI", lossless, "lossless"),
-            ("Lossy / FFI", lossy, "lossy"),
-        ]
-        for sample_name, dng_path, fixture in ffi_cases:
+        for case in cases:
+            sample_name = case.case_name.replace("/ SDK", "/ FFI")
             runs: list[FfiRunResult] = []
-            try:
-                ffi_artifact_dir = _stage_ffi_test_render(
-                    artifact_dir, matrix_current, fixture, dng_path
-                )
-            except RuntimeError as exc:
-                print(f"  ERROR: {exc}")
-                host_case_failures += 1
-                continue
             for i in range(args.repeat):
                 print(f"[FFI {i+1}/{args.repeat}] {sample_name}")
                 try:
                     run = _run_ffi_case(root, str(ffi_harness), sample_name,
-                                        dng_path, ffi_env, ffi_artifact_dir)
+                                        case.dng_path, ffi_env, sdk_reference_dir)
                 except RuntimeError as exc:
                     print(f"  ERROR: {exc}")
                     host_case_failures += 1
@@ -3384,9 +2641,6 @@ def main() -> int:
         else:
             _record_skip("encode-yuv420", "opted-out")
 
-    if any(c.status == "FAIL" for c in cfa_results):
-        gate_failed = True
-
     generated_at = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     md = _build_markdown(
         agg_results,
@@ -3412,18 +2666,8 @@ def main() -> int:
     else:
         print(md)
 
-    sha_entries = list(sha_entries_by_id.values())
-    if args.propose_baseline_update and sha_entries:
-        diff_path = artifact_dir / "baseline_candidate_diff.txt"
-        _write_baseline_candidate_diff(sha_entries, diff_path)
-
     for c in cfa_results:
         print(f"[CFA GATE] {c.name}: {c.status} — {c.detail}")
-
-    if gate_failed:
-        print("[MATRIX PSNR GATE] FAIL — one or more cases below threshold")
-    if not sha_ok:
-        print("[SHA256 GATE] FAIL — one or more artifacts do not match manifest")
 
     executed = (
         len(agg_results) + len(android_agg_results)
@@ -3432,10 +2676,6 @@ def main() -> int:
         + sum(1 for check in cfa_results if check.status != "SKIP")
     )
     failed = sum(1 for check in cfa_results if check.status == "FAIL") + host_case_failures
-    if gate_failed and failed == 0:
-        failed = 1  # PSNR gate failure (the PSNR loop tracks a flag, not a count)
-    if not sha_ok:
-        failed += 1
     exit_code = _summary_and_exit_code(executed, failed)
     if exit_code == 0:
         _discard_decoded_images(artifact_dir)

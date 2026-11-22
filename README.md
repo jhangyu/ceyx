@@ -760,10 +760,10 @@ The sample files below are **not** included in a clone — `image_samples/` ship
 README. Point these commands at your own DNG and RAW files.
 
 ```bash
-# Single-file 4-stage decode + PSNR
-./native/build/test_decode image_samples/lossless_dng_sample.dng
+# Single-file Adobe SDK reference decode (CPU, the ground truth the matrix compares with)
+./native/build/test_decode image_samples/lossless_dng_sample.dng baseline
 
-# Regression matrix (lossless/lossy × stage1/full)
+# Regression matrix (SDK reference render vs the production decode, byte for byte)
 python3 native/tests/run_decode_matrix.py --repeat 3
 
 # PSNR comparison of two raw buffers
@@ -791,8 +791,9 @@ python3 native/tests/run_decode_matrix.py --repeat 3
 - `dng_ffi_harness` drives the production `extern "C"` entry point
   (`ceyx_decode_into_buffer`) directly, gating the contract checks and a byte-exact RGB
   match.
-- `test_device_handoff` calls `dng_pipeline_decode_to_rgb_into` directly and gates
-  device-handoff PSNR (handoff on versus off) for the fused Stage 3 → Stage 4 path.
+- `test_device_handoff` calls `dng_pipeline_decode_to_rgb_into` directly and gates that
+  the lossy Stage 2 output stays on the device for Stage 4 (engagement line). The decoded
+  image itself is compared byte for byte with the SDK render by `dng_ffi_harness`.
 - `test_abi_layout` pins every offset/size in `DngResult`, `CeyxStillResult`,
   and `CeyxEncodeOptions` (S-3), and the matrix separately asserts against
   the shipped dylib that the oracle-only `ceyx_orient_rgba` symbol never re-enters the
