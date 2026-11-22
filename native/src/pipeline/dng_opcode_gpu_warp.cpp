@@ -13,6 +13,10 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_gpu_pixel_range.h"
 #include "dng_pixel_range.h"
+#include "dng_warp_fisheye.h"
+#include "dng_warp_fisheye_p1.h"
+#include "dng_warp_fisheye_p1_r255.h"
+#include "dng_warp_fisheye_r255.h"
 #include "dng_warp_halide.h"
 #include "rectilinear_warp.h"
 #include "rectilinear_warp_f32.h"
@@ -24,21 +28,20 @@
 
 namespace ew = ceyx_exact_warp;
 
-// One WarpRectilinear on the GPU opcode chain: the standalone warp kernel
-// reads the chain's current image (3-plane RGB16, or the 2-D one-plane image
-// of OpcodeList1/2 on a CFA mosaic) and writes a new chain-owned buffer with
-// the same SDK bounds and plane count. A sole WarpRectilinear in OpcodeList3
-// never gets here: it is fused into dng_stage3_device_dispatch or, unscaled,
-// into the Stage-4 colour kernel. Every exact warp kernel shares one
-// expression (dng_halide_utils.h exact warp).
-bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
-                                     DngDeviceOpcodeChain& chain) {
+namespace {
+
+// One warp opcode on the GPU opcode chain: the warp kernel reads the chain's
+// current image (3-plane RGB16, or the 2-D one-plane image of OpcodeList1/2
+// on a CFA mosaic) and writes a new chain-owned buffer with the same SDK
+// bounds and plane count. `params` are the opcode's parameters as
+// buildExactWarpInputs takes them; params.model picks the kernels.
+bool runExactWarp(const char* name, WarpRectilinearParams params, DngDeviceOpcodeChain& chain) {
     const DngDeviceImage source = chain.current();
     // SDK: a ttLong Stage 1 image raises not_yet_implemented (warp is float-only for it); bytes are accepted.
     dng_opcode_gpu_check_float_buffer_type(source.source_pixel_type, false);
     const bool one_plane = source.planes == 1;
     if (!one_plane && source.planes != ew::kChannels) {
-        std::fprintf(stderr, "[Warp] WarpRectilinear needs a 1- or 3-plane image, got %u planes\n",
+        std::fprintf(stderr, "[Warp] %s needs a 1- or 3-plane image, got %u planes\n", name,
                      static_cast<unsigned>(source.planes));
         return false;
     }
@@ -46,17 +49,12 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     const bool is_float = source.source_pixel_type == ttFloat;
     const bool eight_bit = source.pixel_range == kSdkPixelRange8;
     if (!is_float && !eight_bit && source.pixel_range != kSdkPixelRange16) {
-        std::fprintf(stderr, "[Warp] WarpRectilinear needs pixel range %u or %u, got %u\n",
+        std::fprintf(stderr, "[Warp] %s needs pixel range %u or %u, got %u\n", name,
                      kSdkPixelRange8, kSdkPixelRange16, source.pixel_range);
         return false;
     }
-    WarpRectilinearParams params;
-    if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
-                                      negative, params)) {
-        // AboutToApply already rejected invalid and no-op parameters.
-        std::fprintf(stderr, "[Warp] WarpRectilinear with %u planes rejected after AboutToApply\n",
-                     static_cast<unsigned>(static_cast<const dng_opcode_WarpRectilinear&>(opcode)
-                                               .WarpParams().fPlanes));
+    if (is_float && params.model == WarpLensModel::kFisheye) {
+        std::fprintf(stderr, "[Warp] %s has no float archive\n", name);
         return false;
     }
     if (one_plane) {
@@ -64,7 +62,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
         // plane and takes the clip windows over that plane alone
         // (dng_filter_warp: PropagateToAllPlanes (fDstPlanes), SrcArea); the
         // radial / tangential branch still follows every opcode plane
-        // (IsRadNOPAll / IsTanNOPAll), which extractWarpRectilinearParams set.
+        // (IsRadNOPAll / IsTanNOPAll), which the caller set.
         params.planes = 1;
     }
     const int width = source.buf->dim[0].extent;
@@ -87,7 +85,7 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
         return false;
     }
 
-    ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("rectilinear_warp", output);
+    ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request(name, output);
     request.segmented.push_back(
         {source.buf, ceyx::GpuBindingRole::kInput, [&](const ceyx::GpuRect& tile) {
              // Full rows: the kernel clamps columns to the source buffer's bounds.
@@ -96,13 +94,19 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
          }});
     addExactWarpFixedBindings(request, in);
     const ExactWarpKernelArguments warp = exactWarpKernelArguments(in);
-    // One archive per plane count and pixel range (the SDK loads with
+    // One archive per model, plane count and pixel range (the SDK loads with
     // 1.0f / range and stores with the range), and per plane count for float.
-    const auto kernel = is_float ? (one_plane ? rectilinear_warp_p1_f32 : rectilinear_warp_f32)
-                        : one_plane ? (eight_bit ? rectilinear_warp_p1_r255 : rectilinear_warp_p1)
-                                    : (eight_bit ? rectilinear_warp_r255 : rectilinear_warp);
     const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                         halide_buffer_t* const* crops) {
+        if (params.model == WarpLensModel::kFisheye) {
+            const auto kernel = one_plane ? (eight_bit ? dng_warp_fisheye_p1_r255 : dng_warp_fisheye_p1)
+                                          : (eight_bit ? dng_warp_fisheye_r255 : dng_warp_fisheye);
+            return kernel(crops[1], warp.params, source.bounds.l, source.bounds.t,
+                          warp.row_terms, warp.column_terms, warp.tile_bounds, crops[0]);
+        }
+        const auto kernel = is_float ? (one_plane ? rectilinear_warp_p1_f32 : rectilinear_warp_f32)
+                            : one_plane ? (eight_bit ? rectilinear_warp_p1_r255 : rectilinear_warp_p1)
+                                        : (eight_bit ? rectilinear_warp_r255 : rectilinear_warp);
         return kernel(crops[1], warp.params, warp.mode,
                       source.bounds.l, source.bounds.t,
                       warp.row_terms, warp.column_terms,
@@ -119,7 +123,47 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     return true;
 }
 
-bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative&, dng_opcode& opcode,
-                                 DngDeviceOpcodeChain&) {
-    return dng_opcode_gpu_unimplemented(opcode);
+}  // namespace
+
+// A sole WarpRectilinear in OpcodeList3 never gets here: it is fused into
+// dng_stage3_device_dispatch or, unscaled, into the Stage-4 colour kernel.
+// Every exact warp kernel shares one expression (dng_halide_utils.h exact
+// warp).
+bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
+                                     DngDeviceOpcodeChain& chain) {
+    WarpRectilinearParams params;
+    if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
+                                      negative, params)) {
+        // AboutToApply already rejected invalid and no-op parameters.
+        std::fprintf(stderr, "[Warp] WarpRectilinear with %u planes rejected after AboutToApply\n",
+                     static_cast<unsigned>(static_cast<const dng_opcode_WarpRectilinear&>(opcode)
+                                               .WarpParams().fPlanes));
+        return false;
+    }
+    return runExactWarp("rectilinear_warp", params, chain);
+}
+
+// WarpFisheye in any opcode list: the SDK's dng_filter_warp with the fisheye
+// parameters, which always take the radial-only branch
+// (dng_warp_params_fisheye: IsRadNOP false, IsTanNOP true); the tangential
+// words stay 0 and are never read.
+bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative& negative, dng_opcode& opcode,
+                                 DngDeviceOpcodeChain& chain) {
+    // The SDK's reader and AboutToApply (IsValidForNegative) already limited
+    // fPlanes to 1..kMaxColorPlanes, one block each in rad_params64.
+    const dng_warp_params_fisheye& warp = static_cast<const dng_opcode_WarpFisheye&>(opcode).WarpParams();
+    WarpRectilinearParams params;
+    params.planes = warp.fPlanes;
+    params.center_h64 = warp.fCenter.h;
+    params.center_v64 = warp.fCenter.v;
+    params.pixel_aspect_ratio64 = negative.PixelAspectRatio();
+    params.is_rad_nop_all = false;
+    params.is_tan_nop_all = true;
+    params.model = WarpLensModel::kFisheye;
+    for (uint32_t plane = 0; plane < warp.fPlanes; ++plane) {
+        for (int i = 0; i < 4; ++i) {
+            params.rad_params64[plane][i] = warp.fRadParams[plane][i];
+        }
+    }
+    return runExactWarp("dng_warp_fisheye", params, chain);
 }

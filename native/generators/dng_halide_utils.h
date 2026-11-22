@@ -36,6 +36,7 @@
 #include "df32_fast_position.h"
 #include "sdk_f32_exact.h"
 #include "sdk_f64_exact.h"
+#include <cstring>
 #include <functional>
 #include <map>
 #include <set>
@@ -396,6 +397,15 @@ struct ExactWarpPackedTap {
     Halide::Expr h, v;
 };
 
+// ProcessArea's integer and fractional parts of one axis' sPos, packed.
+// floor_and_subsample_fraction gives the SDK's (int32) floor (sPos) and
+// (int32) ((sPos - sInt) * 32) by integer shifts.
+inline Halide::Expr pack_exact_warp_position(ceyx_f64::Builder& b, ceyx_f64::Builder::F64 position) {
+    static_assert(ceyx_exact_warp::kSubsamples == 32, "floor_and_subsample_fraction scales by 32");
+    const ceyx_f64::Builder::WholeAndFraction parts = b.floor_and_subsample_fraction(position);
+    return pack_exact_warp_tap(Halide::cast<int32_t>(parts.whole), Halide::cast<int32_t>(parts.fraction));
+}
+
 // ProcessArea's first-tap position of output pixel (x, y) and channel c by
 // the real64 GetSrcPixelPosition, packed: (int32) floor (sPos) and
 // (int32) ((sPos - floor) * 32), per axis.
@@ -448,15 +458,7 @@ inline ExactWarpPackedTap exact_rectilinear_packed_tap(ceyx_f64::Builder& b, Hal
     const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
     const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
 
-    // ProcessArea: integer and fractional parts. floor_and_subsample_fraction
-    // gives the SDK's (int32) floor (sPos) and (int32) ((sPos - sInt) * 32) by
-    // integer shifts.
-    static_assert(ew::kSubsamples == 32, "floor_and_subsample_fraction scales by 32");
-    auto decompose = [&](F64 s) {
-        const Builder::WholeAndFraction parts = b.floor_and_subsample_fraction(s);
-        return pack_exact_warp_tap(Halide::cast<int32_t>(parts.whole), Halide::cast<int32_t>(parts.fraction));
-    };
-    return {decompose(src_h), decompose(src_v)};
+    return {pack_exact_warp_position(b, src_h), pack_exact_warp_position(b, src_v)};
 }
 
 // Halide back end of df32_fast_position.h: binary32 Exprs, each operation in
@@ -542,6 +544,16 @@ inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Hal
         Halide::select(decided, limited(offset_h) * 65536 + (limited(offset_v) & 0xFFFF), kFastTapUndecided));
 }
 
+// The SDK clip tile of pixel (x, y): its index per column and row is a host word.
+inline void define_exact_warp_clip_window(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
+                                          const ExactWarpBindings& in) {
+    namespace ew = ceyx_exact_warp;
+    Halide::Expr tile_x = Halide::cast<int32_t>(in.col(ew::kColTileWord, x));
+    Halide::Expr tile_y = Halide::cast<int32_t>(in.row(ew::kRowTileWord, y));
+    terms.clip_window(x, y) = Halide::Tuple(in.tile_bounds(0, tile_x, tile_y), in.tile_bounds(1, tile_x, tile_y),
+                                            in.tile_bounds(2, tile_x, tile_y), in.tile_bounds(3, tile_x, tile_y));
+}
+
 inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
                                            Halide::Var c, const ExactWarpBindings& in) {
     namespace ew = ceyx_exact_warp;
@@ -566,13 +578,7 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
         terms.tangential_sums(x, y) =
             Halide::Tuple(b.wrap(sum_v.hi), b.wrap(sum_v.lo), b.wrap(sum_h.hi), b.wrap(sum_h.lo));
     }
-    {
-        // The SDK clip tile of this pixel: its index per column and row is a host word.
-        Halide::Expr tile_x = Halide::cast<int32_t>(in.col(ew::kColTileWord, x));
-        Halide::Expr tile_y = Halide::cast<int32_t>(in.row(ew::kRowTileWord, y));
-        terms.clip_window(x, y) = Halide::Tuple(in.tile_bounds(0, tile_x, tile_y), in.tile_bounds(1, tile_x, tile_y),
-                                                in.tile_bounds(2, tile_x, tile_y), in.tile_bounds(3, tile_x, tile_y));
-    }
+    define_exact_warp_clip_window(terms, x, y, in);
     {
         // The fast path, then the real64 path where it did not decide.
         terms.tap(x, y, c) = Halide::Tuple(exact_rectilinear_fast_tap(x, y, c, in), kFastTapMarker);
@@ -757,6 +763,98 @@ inline void define_exact_warp(Halide::Func output, Halide::Var x, Halide::Var y,
                               const ExactWarpBindings& in, ExactWarpSharedTerms& terms) {
     Halide::Internal::run_with_large_stack([&] {
         define_exact_warp_shared_terms(terms, x, y, c, in);
+        output(x, y, c) = build_exact_warp_expr(x, y, c, in, terms);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The DNG SDK's WarpFisheye, bit for bit. The SDK runs the WarpRectilinear
+// filter (dng_filter_warp) on the radial-only branch of GetSrcPixelPosition
+// (dng_warp_params_fisheye::IsTanNOP is always true) with the fisheye ratio
+// (dng_warp_params_fisheye::EvaluateRatio and Evaluate,
+// dng_lens_correction.cpp):
+//   ratio = rr < 1e-12 ? 1 : Evaluate (r) / r,  r = sqrt (rr),
+//   Evaluate (r) = t * (K0 + t2 * (K1 + t2 * (K2 + t2 * K3))),
+//   t = atan (r) (the vendored fdlibm), t2 = t * t,
+// then sPos = center + diff * ratio, all in real64 (sdk_f64_exact.h). The
+// clip, resample and store are the rectilinear warp's (build_exact_warp_expr);
+// the first tap is always the packed real64 form, never the double-f32 fast
+// form (rectilinear only). Argument words: the rectilinear warp's
+// (include/dng_warp_halide.h); the kernel reads the K0..K3 plane words, the
+// centre, the row and column diff / diffNormSqr words and the clip tiles.
+//
+// `radius` and `angle` depend on the pixel only (the SDK computes them again
+// for every plane, with the same operations on the same values); the GPU
+// schedule computes them once per thread, before the plane loop. Separate
+// Funcs keep each Let chain short (sdk_f64_exact.h compile time note).
+// ---------------------------------------------------------------------------
+struct ExactFisheyeTerms {
+    Halide::Func radius{"exact_fisheye_radius"};  // rr, r = sqrt (rr)
+    Halide::Func angle{"exact_fisheye_angle"};    // t = atan (r)
+};
+
+// dng_warp_params_fisheye::EvaluateRatio's threshold: rSqr below it gives ratio 1.
+constexpr double kFisheyeRatioEpsilon = 1.0e-12;
+
+inline void define_exact_fisheye_warp(Halide::Func output, Halide::Var x, Halide::Var y, Halide::Var c,
+                                      const ExactWarpBindings& in, ExactWarpSharedTerms& terms,
+                                      ExactFisheyeTerms& fisheye) {
+    namespace ew = ceyx_exact_warp;
+    using Builder = ceyx_f64::Builder;
+    using F64 = Builder::F64;
+    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto constant64 = [&](double value) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        return F64{u32(static_cast<uint32_t>(bits >> 32)), u32(static_cast<uint32_t>(bits))};
+    };
+    auto row = [&](int i) { return Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y)); };
+    auto col = [&](int i) { return Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x)); };
+    auto global = [&](int i) {
+        return Builder::from_bits(in.param(ew::kGlobalWordOffset + 2 * i),
+                                  in.param(ew::kGlobalWordOffset + 2 * i + 1));
+    };
+    const F64 one = constant64(1.0);
+    Halide::Internal::run_with_large_stack([&] {
+        define_exact_warp_clip_window(terms, x, y, in);
+        {
+            Builder b;
+            // rr: the expression of define_exact_warp_shared_terms' radius_squared.
+            const F64 sqr_v = row(3), sqr_h = col(2);
+            const F64 rr = b.bind(b.min_sdk(b.add(sqr_v, sqr_h), one));
+            const F64 r = b.sqrt(rr);
+            fisheye.radius(x, y) = Halide::Tuple(b.wrap(rr.hi), b.wrap(rr.lo), b.wrap(r.hi), b.wrap(r.lo));
+        }
+        {
+            Builder b;
+            const F64 r = Builder::from_bits(fisheye.radius(x, y)[2], fisheye.radius(x, y)[3]);
+            const F64 t = b.atan(r);
+            fisheye.angle(x, y) = Halide::Tuple(b.wrap(t.hi), b.wrap(t.lo));
+        }
+        {
+            Builder b;
+            const F64 rr = Builder::from_bits(fisheye.radius(x, y)[0], fisheye.radius(x, y)[1]);
+            const F64 r = Builder::from_bits(fisheye.radius(x, y)[2], fisheye.radius(x, y)[3]);
+            const F64 t = b.bind(Builder::from_bits(fisheye.angle(x, y)[0], fisheye.angle(x, y)[1]));
+            const Halide::Expr plane_base = c * ew::kPlaneWords;
+            auto plane = [&](int i) {
+                return Builder::from_bits(in.param(plane_base + 2 * i), in.param(plane_base + 2 * i + 1));
+            };
+            const F64 t2 = b.mul(t, t);
+            F64 sum = b.add(plane(2), b.mul(t2, plane(3)));
+            sum = b.add(plane(1), b.mul(t2, sum));
+            sum = b.add(plane(0), b.mul(t2, sum));
+            const F64 evaluated = b.mul(t, sum);
+            const F64 quotient = b.div(evaluated, r);
+            const Halide::Expr near_centre = b.lt(rr, constant64(kFisheyeRatioEpsilon));
+            const F64 ratio = b.bind(F64{Halide::select(near_centre, one.hi, quotient.hi),
+                                         Halide::select(near_centre, one.lo, quotient.lo)});
+            // dSrc = diff * ratio; sPos = center + dSrc.
+            const F64 src_h = b.add(global(0), b.mul(col(0), ratio));
+            const F64 src_v = b.add(global(1), b.mul(row(0), ratio));
+            terms.tap(x, y, c) = Halide::Tuple(b.wrap(pack_exact_warp_position(b, src_h)),
+                                               b.wrap(pack_exact_warp_position(b, src_v)));
+        }
         output(x, y, c) = build_exact_warp_expr(x, y, c, in, terms);
     });
 }

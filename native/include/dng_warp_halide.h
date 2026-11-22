@@ -8,6 +8,11 @@ class dng_negative;
 class dng_opcode_WarpRectilinear;
 class dng_rect;
 
+// The SDK warp model whose radial ratio the exact warp evaluates
+// (dng_lens_correction.cpp: dng_warp_params_rectilinear::EvaluateRatio,
+// dng_warp_params_fisheye::EvaluateRatio).
+enum class WarpLensModel { kRectilinear, kFisheye };
+
 struct WarpRectilinearParams {
     uint32_t planes = 0;
     double rad_params64[4][4] = {};
@@ -17,6 +22,10 @@ struct WarpRectilinearParams {
     double pixel_aspect_ratio64 = 1.0;
     bool is_rad_nop_all = false;
     bool is_tan_nop_all = false;
+    // kFisheye (dng_warp_params_fisheye): rad_params64 hold its K0..K3,
+    // tan_params64 stay 0, is_tan_nop_all is true, and the ratio is the
+    // fisheye one (dng_warp_halide.cpp sdkSrcPixelPosition).
+    WarpLensModel model = WarpLensModel::kRectilinear;
 };
 
 // False when the opcode cannot run as a warp exactly like the SDK: not valid

@@ -1,29 +1,148 @@
-// GPU opcode family kernel: WarpFisheye (OL3_GPU_DESIGN.md 3.1).
-// Minimal body placed by the foundation step so the build declares every
-// family kernel; the family's owner replaces it with the SDK-identical kernel
-// (generators/sdk_f32_exact.h, generators/dng_area_spec_expr.h). Not called
-// by the host until then.
 #include "Halide.h"
 #include "dng_halide_utils.h"
 
 using namespace Halide;
 
+// WarpFisheye on the GPU opcode chain, every list (OpcodeList1/2/3), equal to
+// the DNG SDK's Apply (define_exact_fisheye_warp in dng_halide_utils.h). Same
+// arguments as rectilinear_warp minus the branch mode: the SDK's fisheye
+// always takes the radial-only branch.
 class DngWarpFisheyeGenerator : public Generator<DngWarpFisheyeGenerator> {
 public:
-    Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    // 3: interleaved RGB (x, y, c). 1: the 2-D one-plane image (x, y) of the
+    // chain; the SDK warps its single plane with plane 0's coefficients.
+    GeneratorParam<int> planes{"planes", ceyx_exact_warp::kChannels};
+    // The image's pixel range: 65535, or 255 for an 8-bit image widened into
+    // the chain's uint16 storage (the SDK loads and stores with the range).
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
+    Input<Buffer<uint16_t>> src{"src"};         // dimensions: configure()
+    // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
+    Input<Buffer<uint32_t>> params{"params", 1};
+    Input<int32_t> origin_x{"origin_x"};          // SDK bounds.l
+    Input<int32_t> origin_y{"origin_y"};          // SDK bounds.t
+    Input<Buffer<uint32_t>> row_terms{"row_terms", 2};  // word, buffer row
+    Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
+    Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
+
+    Output<Buffer<uint16_t>> dst{"dst"};
+    Func src_clamped{"src_clamped"};
+    Func one_plane_warp{"one_plane_warp"};  // planes == 1: the warp of plane 0
+    ExactWarpSharedTerms shared_terms;
+    ExactFisheyeTerms fisheye_terms;
+
+    void configure() {
+        if (planes != 1 && planes != ceyx_exact_warp::kChannels) {
+            throw CompileError("dng_warp_fisheye planes must be 1 or " +
+                               std::to_string(ceyx_exact_warp::kChannels) + ", got " +
+                               std::to_string(static_cast<int>(planes)));
+        }
+        if (pixel_range != static_cast<int>(kSdkPixelRange8) && pixel_range != static_cast<int>(kSdkPixelRange16)) {
+            throw CompileError("dng_warp_fisheye pixel_range must be " + std::to_string(kSdkPixelRange8) +
+                               " or " + std::to_string(kSdkPixelRange16) + ", got " +
+                               std::to_string(static_cast<int>(pixel_range)));
+        }
+        const int dimensions = planes == 1 ? 2 : 3;
+        src.set_dimensions(dimensions);
+        dst.set_dimensions(dimensions);
+    }
 
     void generate() {
         Var x("x"), y("y"), c("c");
-        dst(x, y, c) = src(x, y, c);
+        const bool rgb = planes == ceyx_exact_warp::kChannels;
+
+        if (rgb) {
+            src.dim(0).set_stride(3);
+            src.dim(2).set_bounds(0, 3);
+            src.dim(2).set_stride(1);
+            dst.dim(0).set_stride(3);
+            dst.dim(2).set_bounds(0, 3);
+            dst.dim(2).set_stride(1);
+        }
+        tile_bounds.dim(0).set_bounds(0, 4);
+
+        // Clamps to the bounds of the buffer passed in (the SDK's edge_repeat
+        // read): the host passes either the whole frame or a row band that
+        // contains every tap of the output tile and reaches the frame edge
+        // wherever a tap does, so the clamp is exact.
+        Expr clamped_x = clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1);
+        Expr clamped_y = clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1);
+        if (rgb) {
+            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y, clamp(c, 0, src.dim(2).extent() - 1)));
+        } else {
+            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y));
+        }
+
+        ExactWarpBindings in;
+        in.param = [&](Expr word) { return params(word); };
+        in.row = [&](int word, Expr row) { return row_terms(word, row); };
+        in.col = [&](int word, Expr column) { return col_terms(word, column); };
+        // The host already clamps the tile indices into the grid; the clamp here only
+        // gives Halide the bound of tile_bounds dims 1 and 2.
+        in.tile_bounds = [&](int kind, Expr tx, Expr ty) {
+            return tile_bounds(kind, clamp(tx, 0, tile_bounds.dim(1).extent() - 1),
+                               clamp(ty, 0, tile_bounds.dim(2).extent() - 1));
+        };
+        in.mode = ceyx_exact_warp::kModeRadial;
+        in.origin_x = origin_x;
+        in.origin_y = origin_y;
+        in.pixel_range = static_cast<uint32_t>(static_cast<int>(pixel_range));
+        in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
+        if (rgb) {
+            define_exact_fisheye_warp(dst, x, y, c, in, shared_terms, fisheye_terms);
+        } else {
+            // Plane 0's parameter block (the host propagates plane 0 to every
+            // block, as the SDK's PropagateToAllPlanes does).
+            define_exact_fisheye_warp(one_plane_warp, x, y, c, in, shared_terms, fisheye_terms);
+            dst(x, y) = one_plane_warp(x, y, 0);
+        }
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
-        Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        Var x("x"), y("y"), c("c");
+        const bool rgb = planes == ceyx_exact_warp::kChannels;
+
         if (get_target().has_gpu_feature()) {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
+            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+            // GuardWithIf: an image may be smaller than one tile (the SDK
+            // accepts any size), where the default ShiftInwards tail would
+            // write outside the output buffer.
+            if (rgb) {
+                dst.bound(c, 0, 3)
+                   .reorder(c, x, y)
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf)
+                   .unroll(c);
+            } else {
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
+            }
+            // Once per pixel for all planes, in the thread's registers.
+            fisheye_terms.radius.compute_at(dst, xi);
+            fisheye_terms.angle.compute_at(dst, xi);
+            shared_terms.clip_window.compute_at(dst, xi);
+            if (rgb) {
+                shared_terms.tap.compute_at(dst, xi).unroll(c);
+            } else {
+                shared_terms.tap.compute_at(dst, xi);
+            }
+        } else {
+            Var yo("yo"), yi("yi");
+            if (rgb) {
+                dst.bound(c, 0, 3)
+                   .reorder(c, x, y)
+                   .split(y, yo, yi, 32)
+                   .parallel(yo)
+                   .vectorize(x, 4);
+            } else {
+                dst.split(y, yo, yi, 32)
+                   .parallel(yo)
+                   .vectorize(x, 4);
+            }
+            shared_terms.tap.compute_at(dst, yi);
         }
+        // Loop partitioning would search the exact-arithmetic expression for
+        // boundary conditions; it finds none worth splitting and does not
+        // finish in minutes.
+        dst.never_partition_all();
     }
 };
 

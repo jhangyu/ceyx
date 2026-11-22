@@ -15,6 +15,7 @@
 #include "HalideBuffer.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_warp.h"
+#include "../../third_party/fdlibm/ceyx_fdlibm.h"
 #include "dng_halide_device.h"
 #include "dng_sdk_tile_extent.h"
 #include "dng_warp_position_bound.h"
@@ -48,9 +49,23 @@ inline int normalizeCfaPhase(int v) {
     return (v == 1) ? 1 : 0;
 }
 
+// SDK dng_warp_params_fisheye::EvaluateRatio (with Evaluate), operation by
+// operation.
+real64 sdkFisheyeRatio(const real64* k, real64 rr) {
+    constexpr real64 kEpsilon = 1.0e-12;
+    if (rr < kEpsilon) {
+        return 1.0;
+    }
+    const real64 r = sqrt(rr);
+    const real64 t = ceyx_fdlibm_atan(r);
+    const real64 t2 = t * t;
+    return t * (k[0] + t2 * (k[1] + t2 * (k[2] + t2 * k[3]))) / r;
+}
+
 // SDK dng_filter_warp::GetSrcPixelPosition with the rectilinear
-// EvaluateRatio / EvaluateTangential, operation by operation.
-dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, real64 dst_v, real64 dst_h,
+// EvaluateRatio / EvaluateTangential, or the fisheye EvaluateRatio (radial
+// only), operation by operation.
+dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, WarpLensModel model, real64 dst_v, real64 dst_h,
                                      int plane) {
     const SdkWarpAxisTerms row = sdkWarpRowTerms(g, dst_v);
     const SdkWarpAxisTerms column = sdkWarpColumnTerms(g, dst_h);
@@ -69,7 +84,7 @@ dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, real64 dst_v, rea
     real64 d_h;
     real64 d_v;
     if (g.tan_nop) {
-        const real64 ratio = k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
+        const real64 ratio = model == WarpLensModel::kFisheye ? sdkFisheyeRatio(k, rr) : k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
         d_h = diff_h * ratio;
         d_v = diff_v * ratio;
     } else {
@@ -111,7 +126,7 @@ namespace {
 
 // SDK dng_filter_warp::SrcArea of each tile, then ProcessArea's
 // hMin = srcArea.l, hMax = srcArea.r - wCount - 1 (same for v).
-TileClippingGrid buildTileClippingGrid(const SdkWarpGeometry& g, int distinct_planes) {
+TileClippingGrid buildTileClippingGrid(const SdkWarpGeometry& g, WarpLensModel model, int distinct_planes) {
     const int width = g.bounds.W();
     const int height = g.bounds.H();
     TileClippingGrid grid;
@@ -137,15 +152,15 @@ TileClippingGrid buildTileClippingGrid(const SdkWarpGeometry& g, int distinct_pl
             for (int plane = 0; plane < distinct_planes; ++plane) {
                 for (int32 c = l; c < r; ++c) {
                     y_min = Min_int32(y_min, static_cast<int32>(floor(
-                                                 sdkSrcPixelPosition(g, t, c, plane).v)));
+                                                 sdkSrcPixelPosition(g, model, t, c, plane).v)));
                     y_max = Max_int32(y_max, static_cast<int32>(ceil(
-                                                 sdkSrcPixelPosition(g, b - 1, c, plane).v)));
+                                                 sdkSrcPixelPosition(g, model, b - 1, c, plane).v)));
                 }
                 for (int32 row = t; row < b; ++row) {
                     x_min = Min_int32(x_min, static_cast<int32>(floor(
-                                                 sdkSrcPixelPosition(g, row, l, plane).h)));
+                                                 sdkSrcPixelPosition(g, model, row, l, plane).h)));
                     x_max = Max_int32(x_max, static_cast<int32>(ceil(
-                                                 sdkSrcPixelPosition(g, row, r - 1, plane).h)));
+                                                 sdkSrcPixelPosition(g, model, row, r - 1, plane).h)));
                 }
             }
             // srcArea = [min - radius, max + radius + 1); hMax = srcArea.r - taps - 1.
@@ -332,7 +347,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
                                                       const WarpRectilinearParams& params) {
     auto in = std::make_shared<ExactWarpInputs>();
     const SdkWarpGeometry g = buildSdkWarpGeometry(bounds, params);
-    in->grid = buildTileClippingGrid(g, params.planes == 1 ? 1 : ew::kChannels);
+    in->grid = buildTileClippingGrid(g, params.model, params.planes == 1 ? 1 : ew::kChannels);
     // The kernel's packed taps (kPackedWholeLimit) need the bounds and every
     // clip window, in image coordinates, within +-kPackedImageLimit.
     const auto outside_packed_range = [](int64_t v) {
@@ -380,7 +395,15 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     }
     putDoubleWord(g.center_h, in->param_words + ew::kFastCenterWord);
     putDoubleWord(g.center_v, in->param_words + ew::kFastCenterWord + 2);
-    const WarpPositionBound position_bound = computeWarpPositionBound(params, bounds);
+    // The fast path and its position bound evaluate the rectilinear ratio
+    // K0 + rr * (K1 + rr * (K2 + rr * K3)) (SDK dng_lens_correction.cpp:429-437).
+    // The fisheye ratio is atan (r) * poly (atan (r)^2) / r (:813-847), which
+    // that proof does not cover, and a (1, 0, 0, 0) fisheye plane is no
+    // identity (atan (r) / r != 1). So a fisheye warp has the switch off and
+    // no identity plane; every pixel runs the real64 path.
+    const bool fisheye = params.model == WarpLensModel::kFisheye;
+    const WarpPositionBound position_bound =
+        fisheye ? WarpPositionBound{} : computeWarpPositionBound(params, bounds);
     const real64 bin_margin = 32.0 * static_cast<real64>(position_bound.bound_in_pixels) + std::ldexp(1.0, -22);
     putFloat(roundUpToFloat(bin_margin), in->param_words + ew::kFastLowWord);
     putFloat(roundDownToFloat(1.0 - bin_margin), in->param_words + ew::kFastHighWord);
@@ -402,7 +425,7 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     // and ProcessArea's decomposition here; the kernel uses it only in the
     // radial kernel (fIsTanNOP on every plane).
     for (int c = 0; c < ew::kChannels; ++c) {
-        const bool identity = g.rad[c][0] == 1.0 && g.rad[c][1] == 0.0 && g.rad[c][2] == 0.0 && g.rad[c][3] == 0.0;
+        const bool identity = !fisheye && g.rad[c][0] == 1.0 && g.rad[c][1] == 0.0 && g.rad[c][2] == 0.0 && g.rad[c][3] == 0.0;
         in->param_words[ew::kFastIdentityWord + c] = identity ? 1u : 0u;
     }
     const auto identityBin = [&](real64 center, real64 diff) {
