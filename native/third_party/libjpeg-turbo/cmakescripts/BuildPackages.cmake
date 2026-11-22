@@ -40,10 +40,22 @@ message(STATUS "RPM architecture = ${RPMARCH}, DEB architecture = ${DEBARCH}")
 boolean_number(CMAKE_POSITION_INDEPENDENT_CODE)
 
 configure_file(release/makerpm.in pkgscripts/makerpm)
+if(NOT WITH_JNA)
+  set(RPM_WITH_JNA %{nil})
+else()
+  set(RPM_WITH_JNA ${WITH_JNA})
+endif()
 configure_file(release/rpm.spec.in pkgscripts/rpm.spec @ONLY)
 
-add_custom_target(rpm pkgscripts/makerpm
-  SOURCES pkgscripts/makerpm)
+if(GENERATOR_IS_MULTI_CONFIG)
+  add_custom_target(rpm pkgscripts/makerpm -config $<CONFIG>
+    DEPENDS rdjpgcom wrjpgcom cjpeg djpeg jpegtran
+    SOURCES pkgscripts/makerpm)
+else()
+  add_custom_target(rpm pkgscripts/makerpm
+    DEPENDS rdjpgcom wrjpgcom cjpeg djpeg jpegtran
+    SOURCES pkgscripts/makerpm)
+endif()
 
 configure_file(release/makesrpm.in pkgscripts/makesrpm)
 
@@ -54,8 +66,13 @@ add_custom_target(srpm pkgscripts/makesrpm
 configure_file(release/makedpkg.in pkgscripts/makedpkg)
 configure_file(release/deb-control.in pkgscripts/deb-control)
 
-add_custom_target(deb pkgscripts/makedpkg
-  SOURCES pkgscripts/makedpkg)
+if(GENERATOR_IS_MULTI_CONFIG)
+  add_custom_target(deb pkgscripts/makedpkg -config $<CONFIG>
+    SOURCES pkgscripts/makedpkg)
+else()
+  add_custom_target(deb pkgscripts/makedpkg
+    SOURCES pkgscripts/makedpkg)
+endif()
 
 endif() # Linux
 
@@ -81,22 +98,30 @@ endif()
 
 if(BITS EQUAL 64)
   set(INST_PLATFORM "${INST_PLATFORM} 64-bit")
-  set(INST_NAME ${INST_NAME}64)
+  if(CPU_TYPE STREQUAL "arm64")
+    set(INST_NAME ${INST_NAME}-arm64)
+  elseif(CPU_TYPE STREQUAL "x86_64")
+    set(INST_NAME ${INST_NAME}-x64)
+  else()
+    set(INST_NAME ${INST_NAME}64)
+  endif()
   set(INST_REG_NAME ${INST_REG_NAME}64)
   set(INST_DEFS ${INST_DEFS} -DWIN64)
+elseif(CPU_TYPE STREQUAL "i386")
+  set(INST_NAME ${INST_NAME}-x86)
 endif()
 
-if(WITH_JAVA)
-  set(INST_DEFS ${INST_DEFS} -DJAVA)
+if(WITH_JNA)
+  set(INST_DEFS ${INST_DEFS} -DJNA)
 endif()
 
 if(GENERATOR_IS_MULTI_CONFIG)
-  set(INST_DEFS ${INST_DEFS} "-DBUILDDIR=${CMAKE_CFG_INTDIR}\\")
+  set(INST_DEFS ${INST_DEFS} "-DBUILDDIR=$<CONFIG>\\")
 else()
   set(INST_DEFS ${INST_DEFS} "-DBUILDDIR=")
 endif()
 
-string(REGEX REPLACE "/" "\\\\" INST_DIR ${CMAKE_INSTALL_PREFIX})
+string(REGEX REPLACE "/" "\\\\" INST_DIR "${CMAKE_INSTALL_PREFIX}")
 
 configure_file(release/installer.nsi.in installer.nsi @ONLY)
 # TODO: It would be nice to eventually switch to CPack and eliminate this mess,
@@ -106,8 +131,8 @@ configure_file(win/projectTargets.cmake.in
 configure_file(win/${INST_ID}/projectTargets-release.cmake.in
   win/${CMAKE_PROJECT_NAME}Targets-release.cmake @ONLY)
 
-if(WITH_JAVA)
-  set(JAVA_DEPEND turbojpeg-java)
+if(WITH_JNA)
+  set(JNA_DEPEND turbojpeg-jna)
 endif()
 if(WITH_TURBOJPEG)
   set(TURBOJPEG_DEPEND turbojpeg turbojpeg-static tjbench)
@@ -115,7 +140,7 @@ endif()
 add_custom_target(installer
   makensis -nocd ${INST_DEFS} installer.nsi
   DEPENDS jpeg jpeg-static rdjpgcom wrjpgcom cjpeg djpeg jpegtran
-    ${JAVA_DEPEND} ${TURBOJPEG_DEPEND}
+    ${JNA_DEPEND} ${TURBOJPEG_DEPEND}
   SOURCES installer.nsi)
 
 endif() # WIN32
@@ -131,17 +156,22 @@ set(SECONDARY_BUILD "" CACHE PATH
   "Directory containing cross-compiled x86-64 or Armv8 (64-bit) iOS or macOS build to include in universal binaries")
 
 set(MACOS_APP_CERT_NAME "" CACHE STRING
-  "Name of the Developer ID Application certificate (in the macOS keychain) that should be used to sign the libjpeg-turbo DMG.  Leave this blank to generate an unsigned DMG.")
+  "Name of the Developer ID Application certificate (in the macOS keychain) that should be used to sign the ${CMAKE_PROJECT_NAME} DMG.  Leave this blank to generate an unsigned DMG.")
 set(MACOS_INST_CERT_NAME "" CACHE STRING
-  "Name of the Developer ID Installer certificate (in the macOS keychain) that should be used to sign the libjpeg-turbo installer package.  Leave this blank to generate an unsigned package.")
+  "Name of the Developer ID Installer certificate (in the macOS keychain) that should be used to sign the ${CMAKE_PROJECT_NAME} installer package.  Leave this blank to generate an unsigned package.")
 
 configure_file(release/makemacpkg.in pkgscripts/makemacpkg)
 configure_file(release/Distribution.xml.in pkgscripts/Distribution.xml)
 configure_file(release/Welcome.rtf.in pkgscripts/Welcome.rtf)
 configure_file(release/uninstall.in pkgscripts/uninstall)
 
-add_custom_target(dmg pkgscripts/makemacpkg
-  SOURCES pkgscripts/makemacpkg)
+if(GENERATOR_IS_MULTI_CONFIG)
+  add_custom_target(dmg pkgscripts/makemacpkg -config $<CONFIG>
+    SOURCES pkgscripts/makemacpkg)
+else()
+  add_custom_target(dmg pkgscripts/makemacpkg
+    SOURCES pkgscripts/makemacpkg)
+endif()
 
 endif() # APPLE
 
@@ -157,12 +187,22 @@ add_custom_target(dist
 
 configure_file(release/maketarball.in pkgscripts/maketarball)
 
-add_custom_target(tarball pkgscripts/maketarball
-  SOURCES pkgscripts/maketarball)
+if(GENERATOR_IS_MULTI_CONFIG)
+  add_custom_target(tarball pkgscripts/maketarball -config $<CONFIG>
+    SOURCES pkgscripts/maketarball)
+else()
+  add_custom_target(tarball pkgscripts/maketarball
+    SOURCES pkgscripts/maketarball)
+endif()
 
 configure_file(release/libjpeg.pc.in pkgscripts/libjpeg.pc @ONLY)
 
 if(WITH_TURBOJPEG)
+  if(WITH_SYSTEM_SPNG)
+    set(LIBTURBOJPEG_REQUIRES_PRIVATE "Requires.private: spng")
+  elseif(WITH_SYSTEM_ZLIB)
+    set(LIBTURBOJPEG_REQUIRES_PRIVATE "Requires.private: zlib")
+  endif()
   configure_file(release/libturbojpeg.pc.in pkgscripts/libturbojpeg.pc @ONLY)
 endif()
 

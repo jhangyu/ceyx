@@ -9,7 +9,7 @@
 #
 # ACQUISITION: the exact release asset pinned in native/deps/manifest.toml
 # (sha256 f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475 ==
-# the sha512 below, same bytes) at version 1.23.7 (upstream vcpkg is also 1.23.7 at baseline b94b6bdc).
+# the sha512 below, same bytes) at version 1.23.7 (upstream vcpkg is also 1.23.7 at baseline 93ad765c).
 # All three retained upstream patches were verified to apply cleanly to it.
 # gdk-pixbuf.patch and cmake-project-include.cmake are NOT carried: they exist
 # only for WITH_GDK_PIXBUF and WITH_X265, both of which are hard OFF below.

@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build-webp-dist:
     name: libwebp dist (android arm64-v8a, NDK, static, encode+decode+mux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Checkout

@@ -45,17 +45,17 @@
 # .github/workflows/macos_build.yml's drift-gate comment the fix is a per-arch
 # declaration -- NOT skipping the gate on x86_64. Since 2026-11-22 libomp is built
 # from LLVM source at the project deployment target (11.0, native/third_party/
-# libomp-dist-macos-<arch>), so the vendored libjpeg.8.dylib (14.0, from the
-# jpegturbo-<arch> dists) sets the floor on both arches.
+# libomp-dist-macos-<arch>), and the vendored libjpeg.8.dylib is built from libjpeg-turbo 3.2.1 source at the same
+# deployment target (11.0, jpegturbo-<arch> dists), so every shipped companion is 11.0.
 [macos.arm64]
-value       = "14.0"
+value       = "11.0"
 measured_on = "2026-11-22"
-reason      = "Group MAXIMUM over the shipped companion set measured with native/scripts/read_min_runtime.py on a fresh arm64 build: libdng_decoder_native=11.0, libheif=11.0, libde265=11.0, libomp=11.0 (built from LLVM 23.1.6 source, minos 11.0), libjpeg.8.dylib=14.0 (vendored native/third_party/jpegturbo-arm64) -> 14.0. Was 15.0 while libomp was a Homebrew bottle built for macOS 15."
+reason      = "Group MAXIMUM over the shipped companion set measured with native/scripts/read_min_runtime.py: libdng_decoder_native=11.0, libheif=11.0, libde265=11.0, libomp=11.0 (built from LLVM 23.1.6 source, minos 11.0), libjpeg.8.dylib=11.0 (libjpeg-turbo 3.2.1 built from source, native/third_party/jpegturbo-arm64) -> 11.0. Was 14.0 while libjpeg.8.dylib was a Homebrew bottle built for macOS 14."
 
 [macos.x86_64]
-value       = "14.0"
+value       = "11.0"
 measured_on = "2026-11-22"
-reason      = "Group MAXIMUM over the shipped companion set: libjpeg.8.dylib=14.0 (vendored native/third_party/jpegturbo-x86_64, vtool minos 14.0) sets it; libomp is now minos 11.0 (built from LLVM 23.1.6 source, native/third_party/libomp-dist-macos-x86_64; was 14.0 as a Homebrew bottle), decoder/libheif/libde265=11.0 (CI run 34697591379 companion breakdown). Same value as before, but the libomp contribution no longer sets it."
+reason      = "Group MAXIMUM over the shipped companion set: libjpeg.8.dylib=11.0 (libjpeg-turbo 3.2.1 built from source, native/third_party/jpegturbo-x86_64), libomp=11.0 (built from LLVM 23.1.6 source, native/third_party/libomp-dist-macos-x86_64), decoder/libheif/libde265=11.0 (CI run 34697591379 companion breakdown). Was 14.0 while libjpeg.8.dylib was a Homebrew bottle built for macOS 14."
 
 [windows.x86_64]
 value       = "6.0"

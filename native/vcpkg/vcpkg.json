@@ -2,7 +2,7 @@
   "name": "ceyx-heif-stack",
   "version-string": "round2-od2-spike",
   "description": "Consuming manifest for the product build's vcpkg-supplied third-party stack: the HEIF stack (libheif + libde265 + kvazaar + aom) plus libwebp. Round-2 began this as the OD-2 overlay-port spike; D5 makes it load-bearing for the product build.",
-  "builtin-baseline": "b94b6bdc326c0faea9070b4862e0e0d4e4ac5396",
+  "builtin-baseline": "93ad765c7b66ab9ce97469ec23a90b15c3a14ee5",
   "$comment-dependencies": "CORE = what every consuming platform needs. libwebp is core because native/cmake/encode.cmake links it on macOS and Linux; it is platform-qualified !windows because encode.cmake's WIN32 branch links the COMMITTED native/third_party/libwebp-dist-<suffix> instead and nothing on Windows consumes the vcpkg libwebp (building it there was dead work, and on windows-arm64 it fails: libwebp 1.6.0 cmake/cpu.cmake attaches -mfpu=neon under clang-cl, rejected for aarch64 -- CI run 36892768268). The HEIF stack sits behind the `heif` feature below, which is a DEFAULT feature -- so an unqualified `vcpkg install` against this manifest resolves exactly what it resolved before D5. A leg that needs libwebp alone (the Linux product build passes -DDNG_ENABLE_HEIF=OFF) adds --x-no-default-features and skips building aom/libheif/kvazaar entirely, rather than paying for a stack it then disables.",
   "dependencies": [
     {

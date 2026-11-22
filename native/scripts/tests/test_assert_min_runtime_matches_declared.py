@@ -176,8 +176,8 @@ def test_real_declaration_file_is_resolvable_for_every_shipped_leg():
     real = pathlib.Path(__file__).resolve().parents[2] / "deps" / "min_runtime_expected.toml"
     with real.open("rb") as fh:
         data = tomllib.load(fh)
-    assert amr.resolve_declared(data, "macos", "arm64") == "15.0"
-    assert amr.resolve_declared(data, "macos", "x86_64") == "14.0"
+    assert amr.resolve_declared(data, "macos", "arm64") == "11.0"
+    assert amr.resolve_declared(data, "macos", "x86_64") == "11.0"
     assert amr.resolve_declared(data, "windows", "x86_64") == "6.0"
     assert amr.resolve_declared(data, "windows", "arm64") == "6.0"
     for platform in ("linux", "android"):

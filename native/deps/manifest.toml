@@ -371,7 +371,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # names aom as a static port. One pin, three platforms.
   kind    = "registry"
   version = "3.15.3"
-  reason  = "supplied by vcpkg at exactly 3.15.3 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396 -- never the floating baseline, N30); Spec_build_rewrite.md §3.2/§6.5 resolves this component to registry and Ruling 1 approves the 3.12.1 -> 3.15.0 bump, which is why this is the only component in the migration whose version changes and why it lands alone (A5.1b)"
+  reason  = "supplied by vcpkg at exactly 3.15.3 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline 93ad765c7b66ab9ce97469ec23a90b15c3a14ee5 -- never the floating baseline, N30); Spec_build_rewrite.md §3.2/§6.5 resolves this component to registry and Ruling 1 approves the 3.12.1 -> 3.15.0 bump, which is why this is the only component in the migration whose version changes and why it lands alone (A5.1b)"
   # Retained as HISTORY, not as an instruction: the exact bytes the 3.12.1
   # source build downloaded. Nothing reads them now that `kind` is "registry" --
   # and unlike libde265, no licence fetch uses them either: aom's licence is
@@ -707,7 +707,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
   # kind="registry" precisely so a future edit cannot let it float.
   kind    = "registry"
   version = "1.6.0"
-  reason  = "supplied by vcpkg at exactly 1.6.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396); Spec_build_rewrite.md §3.2 resolves this component to registry with no version change needed, and D5 landed that wiring on macOS/Linux -- Windows continues to use the committed dist described below, which no script in this repo has ever produced"
+  reason  = "supplied by vcpkg at exactly 1.6.0 (native/vcpkg/vcpkg.json `overrides`, resolved against pinned baseline 93ad765c7b66ab9ce97469ec23a90b15c3a14ee5); Spec_build_rewrite.md §3.2 resolves this component to registry with no version change needed, and D5 landed that wiring on macOS/Linux -- Windows continues to use the committed dist described below, which no script in this repo has ever produced"
   # The self-built acquisition data is retained as HISTORY, not as an
   # instruction: these are the exact bytes the former libwebp fetch shell script downloaded, and
   # keeping them is what lets a reviewer confirm the registry build is the same
@@ -826,7 +826,7 @@ path_keys     = ["CMAKE_INSTALL_PREFIX"]
 
   [component.libjxl.source.default]
   kind       = "git"
-  reason     = "downgrade: OD-9 ruled self-built -- vcpkg's libjxl versions database topped out at 0.11.2, below the then-pinned tag v0.12.0 (verified 2026-08-30). At baseline b94b6bdc326c0faea9070b4862e0e0d4e4ac5396 the registry carries 0.13.0, equal to this pin (verified 2026-11-22); moving libjxl to the registry was not evaluated in the 2026-11-22 version upgrade"
+  reason     = "downgrade: OD-9 ruled self-built -- vcpkg's libjxl versions database topped out at 0.11.2, below the then-pinned tag v0.12.0 (verified 2026-08-30). At baseline 93ad765c7b66ab9ce97469ec23a90b15c3a14ee5 the registry carries 0.13.0, equal to this pin (verified 2026-11-22); moving libjxl to the registry was not evaluated in the 2026-11-22 version upgrade"
   repo       = "https://github.com/libjxl/libjxl.git"
   tag        = "v{version}"
   # Pin mechanism is commit-SHA based, not a tarball SHA-256: upstream has
@@ -968,51 +968,3 @@ licence_files = ["LICENSE.LGPL", "LICENSE.CDDL"]
   root = "third_party/libraw"
   mode = "apply-in-order"
   why  = "project-authored; must apply AFTER LibRaw's own (overlaid) RawSpeed3 set (the former LibRaw fetch script ordered it last)"
-
-# ---------------------------------------------------------------------------
-[component.halide]
-role    = "aot-codegen"
-version = "21.0.0"
-# Halide is a prebuilt binary distribution consumed for ahead-of-time code
-# generation, not a library ceyx links a source build of -- there is no
-# `linkage` in the licence-compliance sense §4.4 defines for the HEIF stack.
-linkage = "n/a (prebuilt binary distribution, download-only)"
-licence = "MIT"
-licence_files = ["LICENSE.txt"]
-# No `cmake` block and no `path_keys`: the former Halide fetch shell script has no
-# configure/build step at all -- it downloads a prebuilt archive and extracts
-# it (the former Halide fetch shell script, lines 71-96). Nothing for render.py to produce.
-
-  [component.halide.source.default]
-  kind   = "tarball"
-  reason = "downgrade: OD-9 ruled self-built -- the vcpkg Halide port is 18.0.0, three major versions below our pinned v21.0.0 (verified 2026-08-30), and native/third_party/halide/VERSION's own abi_notes warn 'schedule changes break AOT artifacts; bump requires full regen' -- a downgrade here would invalidate every AOT artefact in the decode pipeline, not merely ship an older tool"
-  # Same build commit backs every platform/arch asset (the former Halide fetch shell script, lines 23-26,
-  # "all share the same b629c80... build commit, so the ABI matches the pinned
-  # version"), so this is the one hash-like pin recorded per component, not
-  # per asset.
-  commit = "b629c80de18f1534ec71fddd8b567aa7027a0876"
-  # No published SHA-256 for these release assets -- the former Halide fetch shell script
-  # itself performs no hash verification (verbatim gap, not introduced here;
-  # flagged for D4/D6, not silently "fixed" by inventing a hash this manifest
-  # cannot independently verify).
-  url_template = "https://github.com/halide/Halide/releases/download/v{version}/Halide-{version}-{halide_platform}-{commit}.{ext}"
-
-    # platform.arch -> {halide_platform, ext} asset-name components, verbatim
-    # from the former Halide fetch shell script's case statement (:30-60). Windows is
-    # included because, unlike libwebp/libjxl, Halide DOES run through this
-    # fetch script on the Windows runner today (windows_build.yml:150) --
-    # MSYS/Git-Bash's `uname` there reports "MINGW*"/x86_64, which the script's
-    # case statement maps to the same canonical arch_map x86_64 spelling used
-    # everywhere else in this manifest.
-    [component.halide.source.default.assets]
-    macos.arm64    = { halide_platform = "arm-64-osx",     ext = "tar.gz" }
-    macos.x86_64   = { halide_platform = "x86-64-osx",     ext = "tar.gz" }
-    linux.arm64    = { halide_platform = "arm-64-linux",   ext = "tar.gz" }
-    linux.x86_64   = { halide_platform = "x86-64-linux",   ext = "tar.gz" }
-    windows.x86_64 = { halide_platform = "x86-64-windows", ext = "zip" }
-
-  [component.halide.outputs]
-  # Windows ships an import library (Halide.lib); POSIX hosts a static
-  # archive (the former Halide fetch shell script, lines 65-69 verbatim).
-  static_lib.candidates = ["lib/libHalide.a", "lib/Halide.lib"]
-  static_lib.required   = true
