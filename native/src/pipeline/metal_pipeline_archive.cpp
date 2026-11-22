@@ -308,17 +308,13 @@ namespace Metal {
 
 void *new_compute_pipeline_state_with_function(halide_metal_device *device, mtl_function *function) {
   // Background pipeline compile (gpu_pipeline_precompile.h): wait for this
-  // function's background compile if one is in flight, fail with its error if
-  // it failed, then create (a compiler cache hit after a background compile).
+  // function's background compile if one is in flight, then create (a
+  // compiler cache hit after a background compile).
   const void *module_source = nullptr;
   if (!ceyx_metal_function_module_source(function, &module_source)) return nullptr;
   const char *entry_name = reinterpret_cast<MsgSendConstCharPointer>(objc_msgSend)(
       send(function, "name"), sel_registerName("UTF8String"));
-  char precompile_error[512];
-  if (ceyx_gpu_precompile_wait(module_source, entry_name, precompile_error, sizeof(precompile_error)) != 0) {
-    std::fprintf(stderr, "[MetalPipelineArchive] %s\n", precompile_error);
-    return nullptr;
-  }
+  ceyx_gpu_precompile_wait(module_source, entry_name);
   void *pipeline = create_pipeline_state(device, function);
   ceyx_gpu_precompile_created(module_source, entry_name, pipeline != nullptr ? 1 : 0);
   return pipeline;

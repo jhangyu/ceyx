@@ -1416,15 +1416,10 @@ WEAK int halide_vulkan_run(void *user_context,
     VulkanLaneBinding *lane_binding = &(entry_point_binding->lane_bindings[ctx.lane->index]);
 
     // [CEYX-FORK] note 13. The lane's first creation of this pipeline waits for
-    // a background compile of it in flight (then hits the pipeline cache), or
-    // fails with the background compile's error.
+    // a background compile of it in flight (then hits the pipeline cache).
     const bool first_creation_on_lane = (lane_binding->compute_pipeline == VK_NULL_HANDLE);
     if (first_creation_on_lane) {
-        char precompile_error[512];
-        if (ceyx_gpu_precompile_wait(cache_entry->module_source, entry_name, precompile_error, sizeof(precompile_error)) != 0) {
-            error(user_context) << "Vulkan: " << precompile_error << "\n";
-            return halide_error_code_generic_error;
-        }
+        ceyx_gpu_precompile_wait(cache_entry->module_source, entry_name);
     }
 
     // 2c. Setup the compute pipeline (eg override any specializations for shared mem or workgroup size)

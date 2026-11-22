@@ -67,8 +67,7 @@
 extern "C" {
 int ceyx_gpu_precompile_module_creating(const void *module_source, size_t module_size);
 void ceyx_gpu_precompile_module_created(const void *module_source, void *module);
-int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
-                             size_t error_capacity);
+void ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name);
 void ceyx_gpu_precompile_created(const void *module_source, const char *entry_name, int created);
 }
 

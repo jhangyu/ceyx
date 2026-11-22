@@ -58,8 +58,9 @@
 //     ceyx_gpu_precompile_wait: a pipeline the background thread is compiling
 //     makes the decode wait for THAT pipeline only (its creation is then a
 //     driver cache hit); a pipeline nobody compiles yet is claimed by the
-//     decode; a pipeline whose background compile failed fails the decode with
-//     that error. ceyx_gpu_precompile_created reports the result.
+//     decode; a pipeline whose background compile failed (reported on stderr)
+//     is created by the decode as without the list.
+//     ceyx_gpu_precompile_created reports the result.
 //   * EXIT. Exit handlers run newest first, and the Mali compiler registers its
 //     own shutdown at its first use, after ceyx's device release was
 //     registered: an exit during a background compile tore the compiler down
@@ -114,12 +115,11 @@ size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source, size_t mo
 // device is released, which stops the background thread first.
 void ceyx_gpu_precompile_module_created(const void *module_source, void *module);
 
-// Decode side, before the backend creates a pipeline. 0 = create it now (after
-// waiting for a background compile of the same pipeline in flight). -1 = the
-// background compile of this pipeline failed; error_text (error_capacity
-// bytes, NUL-terminated) receives that failure.
-int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
-                             size_t error_capacity);
+// Decode side, before the backend creates a pipeline: returns when the backend
+// may create it (after waiting for a background compile of the same pipeline
+// in flight). A failed background compile was reported on stderr and leaves
+// the pipeline to this creation.
+void ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name);
 
 // Decode side, after the creation a 0 from the wait allowed; created = 0 when
 // it failed. A created pipeline not in the list is appended to it.

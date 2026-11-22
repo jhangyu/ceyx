@@ -51,11 +51,10 @@ std::vector<RegisteredPipeline> &registered_pipelines() {
 using ListLine = std::pair<std::string, std::string>;
 using EntryKey = std::pair<const void *, std::string>;
 
-enum class EntryState { kCompiling, kCompiled, kFailed };
+enum class EntryState { kCompiling, kCompiled };
 
 struct EntryRecord {
   EntryState state = EntryState::kCompiling;
-  std::string error_text;
 };
 
 // One owner: every field below `mutex` is read and written under it. `worker`
@@ -587,10 +586,13 @@ bool compile_next_line(Scheduler &current, CompileProgress &progress) {
     ++progress.compiled;
     progress.compiler_ran = true;
   } else if (result == kCeyxGpuPrecompileFailed) {
-    found->second.state = EntryState::kFailed;
-    found->second.error_text = "background compile of GPU pipeline " + line.first + " entry " + line.second +
-                               " failed: " + error_text;
-    std::fprintf(stderr, "[GpuPrecompile] %s\n", found->second.error_text.c_str());
+    // Released to the decode, whose own creation reports its own error if it
+    // fails too: a transient failure here never fails later decodes.
+    current.entries.erase(found);
+    std::fprintf(stderr,
+                 "[GpuPrecompile] background compile of GPU pipeline %s entry %s failed: %s; the decode compiles it "
+                 "at its first use\n",
+                 line.first.c_str(), line.second.c_str(), error_text);
     ++progress.failed;
     progress.compiler_ran = true;
   } else {
@@ -743,12 +745,11 @@ extern "C" void ceyx_gpu_precompile_module_created(const void *module_source, vo
   if (current.device_active) current.modules[module_source] = module;
 }
 
-extern "C" int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
-                                        size_t error_capacity) {
+extern "C" void ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name) {
   Scheduler &current = scheduler();
   const EntryKey key{module_source, entry_name};
   std::unique_lock<std::mutex> lock(current.mutex);
-  if (!current.device_active) return 0;
+  if (!current.device_active) return;
   auto pipeline = current.pipeline_by_source.find(module_source);
   if (pipeline != current.pipeline_by_source.end()) {
     prioritize_used_together_locked(current, ListLine{pipeline->second, entry_name});
@@ -757,11 +758,7 @@ extern "C" int ceyx_gpu_precompile_wait(const void *module_source, const char *e
   bool waited = false;
   for (;;) {
     auto found = current.entries.find(key);
-    if (found == current.entries.end()) {
-      current.entries.emplace(key, EntryRecord{});  // claimed by this decode
-      return 0;
-    }
-    if (found->second.state == EntryState::kCompiling) {
+    if (found != current.entries.end() && found->second.state == EntryState::kCompiling) {
       waited = true;
       current.changed.wait(lock);
       continue;
@@ -770,9 +767,10 @@ extern "C" int ceyx_gpu_precompile_wait(const void *module_source, const char *e
       std::fprintf(stderr, "[GpuPrecompile] decode waited %.1f ms for entry %s\n", milliseconds_since(wait_start),
                    entry_name);
     }
-    if (found->second.state == EntryState::kCompiled) return 0;
-    std::snprintf(error_text, error_capacity, "%s", found->second.error_text.c_str());
-    return -1;
+    // Compiled already, or claimed by this decode (also after a failed
+    // background compile released it).
+    if (found == current.entries.end()) current.entries.emplace(key, EntryRecord{});
+    return;
   }
 }
 
