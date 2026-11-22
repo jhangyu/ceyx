@@ -21,8 +21,8 @@ namespace ceyx {
 // dng_pipeline_probe_output_size). One formula for every DNG sample format
 // and every backend: each device buffer the decode holds at its peak, on the
 // extent it is allocated on, rounded up to kRawDeviceArenaAlignmentBytes
-// (tables too: Metal holds a small table at its exact length, a backend with
-// a coarser small-buffer granule may hold the full granule).
+// (a table below that size counts its exact length: the driver suballocates
+// it).
 // Sample bytes = 4 for a float32 device Stage 2 (float and 32-bit integer
 // DNGs), else 2.
 //   sample buffers   sample bytes x samples_per_pixel x Stage 1 pixels, for

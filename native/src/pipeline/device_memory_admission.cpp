@@ -40,6 +40,16 @@ uint64_t allocatedBytes(uint64_t bytes) {
   return (bytes + alignment - 1) / alignment * alignment;
 }
 
+// One table buffer (a runtime device_malloc, not an arena region) of `bytes`:
+// below kRawDeviceArenaAlignmentBytes the driver suballocates it and it holds
+// its exact length (measured on Metal: 4, 36, 368, 3920 B buffers report
+// those lengths); larger tables round like allocatedBytes. Applied on every
+// backend; a backend with a coarser small-buffer granule holds at most
+// kRawDeviceArenaAlignmentBytes more per small table than counted.
+uint64_t allocatedTableBytes(uint64_t bytes) {
+  return bytes < kRawDeviceArenaAlignmentBytes ? bytes : allocatedBytes(bytes);
+}
+
 uint64_t alignUp(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) / alignment * alignment;
 }
@@ -102,7 +112,7 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
                        alignUp(layout.stage1_height, kStageThreeFrameAlign));
     bytes += stage3_buffer * (1 + uint64_t{layout.opcode_stage3_buffers});
   }
-  for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedBytes(table);
+  for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedTableBytes(table);
   return bytes;
 }
 
