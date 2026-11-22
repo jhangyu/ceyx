@@ -32,10 +32,28 @@ namespace Vulkan {
 // (runtime_internal.h already declares fclose/fwrite/remove/getenv/malloc/free;
 // fopen is intentionally bottlenecked there behind halide_fopen, which is a
 // WEAK_INLINE bitcode symbol we cannot rely on from a plain C++ TU, so we
-// declare bionic's fopen/fread/rename directly. Android-only code path.)
+// declare fopen/fread directly. The fork compiles on every Vulkan platform.)
 extern "C" void *fopen(const char *path, const char *mode);
 extern "C" size_t fread(void *ptr, size_t size, size_t nmemb, void *stream);
+
+// Replace-existing rename: the temp file takes the place of any file at the
+// target on every platform. POSIX rename(2) does this atomically. The Windows
+// CRT rename() fails with EEXIST when the target exists (the cache then never
+// updated after its first save), so the Windows binding calls kernel32
+// MoveFileExA with MOVEFILE_REPLACE_EXISTING, which replaces the target and
+// uses the same ANSI path encoding as the CRT fopen.
+#ifdef WINDOWS
+extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char *existing, const char *replacement, unsigned long flags);
+constexpr unsigned long DNG_VKPC_MOVEFILE_REPLACE_EXISTING = 0x1;
+WEAK bool dng_vkpc_replace_file(const char *temp_path, const char *target_path) {
+    return MoveFileExA(temp_path, target_path, DNG_VKPC_MOVEFILE_REPLACE_EXISTING) != 0;
+}
+#else
 extern "C" int rename(const char *oldpath, const char *newpath);
+WEAK bool dng_vkpc_replace_file(const char *temp_path, const char *target_path) {
+    return rename(temp_path, target_path) == 0;
+}
+#endif
 
 // --- persisted file envelope -------------------------------------------------
 // Guards against: foreign/corrupted files (magic+version), driver or GPU
@@ -268,7 +286,7 @@ WEAK void dng_vkpc_mark_dirty() {
     dng_vkpc_dirty = true;
 }
 
-// Serialize the cache to disk (atomic: <path>.tmp + rename). No-op unless
+// Serialize the cache to disk (atomic: <path>.tmp + replace-existing rename). No-op unless
 // dirty. Never propagates errors. Must NOT be called under dng_vkpc_lock.
 WEAK int dng_vkpc_save(void *user_context) {
     ScopedSpinLock lock(&dng_vkpc_lock);
@@ -323,7 +341,7 @@ WEAK int dng_vkpc_save(void *user_context) {
              (fwrite(payload, 1, payload_size, f) == payload_size);
         ok = (fclose(f) == 0) && ok;
         if (ok) {
-            ok = (rename(tmp_path, path) == 0);
+            ok = dng_vkpc_replace_file(tmp_path, path);
         }
         if (!ok) {
             remove(tmp_path);

@@ -133,7 +133,7 @@ compiles the fork with the target toolchain.
 Cache file = envelope header (magic `DNGVKPC1`, version,
 vendorID/deviceID/driverVersion/pipelineCacheUUID, payload size, FNV-1a 64
 hash) + `vkGetPipelineCacheData` payload. Any mismatch/truncation ⇒ silent
-empty-cache fallback. Writes are atomic (`<path>.tmp` + `rename`). Cache
+empty-cache fallback. Writes are atomic (`<path>.tmp` + a replace-existing rename: `rename` on POSIX, `MoveFileExA` with `MOVEFILE_REPLACE_EXISTING` on Windows, where CRT `rename` fails on an existing target). Cache
 failure can never fail a decode: pipeline creation retries with
 `VK_NULL_HANDLE` on any cache-path error.
 
