@@ -9,12 +9,16 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "HalideBuffer.h"
 #include "dng_cfa_demosaic.h"
 #include "dng_cfa_demosaic_f32.h"
+#include "dng_cfa_demosaic_period2.h"
+#include "dng_cfa_demosaic_period2_f32.h"
 #include "dng_cfa_interpolation_table.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_bilinear_f32.h"
@@ -606,11 +610,21 @@ struct DngStage3DeviceHandle {
     // The table-driven demosaic's inputs: a copy of the caller's table and
     // the generator buffers over it (taps, counts).
     DngCfaInterpolationTable table;
+    DngCfaKernelTaps kernel_taps;
     Buffer<int32_t> taps_buf;
     Buffer<int32_t> counts_buf;
 };
 
 namespace {
+
+// The period-2 archives take the 64 table scalars (generator input `table_scalars`, an
+// Input<int32_t[]> of DngCfaKernelTaps::kPeriodTwoScalars) between counts and pattern_columns.
+template <typename Kernel, size_t... Index>
+int callPeriodTwoKernel(Kernel kernel, const int32_t* scalars, halide_buffer_t* mosaic, halide_buffer_t* taps,
+                        halide_buffer_t* counts, int32_t columns, int32_t rows, int32_t width, int32_t height,
+                        halide_buffer_t* output, std::index_sequence<Index...>) {
+    return kernel(mosaic, taps, counts, scalars[Index]..., columns, rows, width, height, output);
+}
 
 // True when the element type is float32 (the _f32 kernels), false for uint16.
 bool isFloat32(halide_type_t type) {
@@ -766,15 +780,24 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
         // The table as the generator's dense (field, tap, plane, phase) and
         // (plane, phase) inputs; the handle owns both until it is released.
         handle->table = *table;
+        std::string pack_error;
+        if (!dng_pack_cfa_kernel_taps(handle->table, handle->kernel_taps, &pack_error)) {
+            std::fprintf(stderr, "[Stage3] dng_stage3_device_dispatch: %s\n", pack_error.c_str());
+            return nullptr;
+        }
         const int phases = table->pattern_rows * table->pattern_columns;
-        handle->taps_buf = Buffer<int32_t>(handle->table.packed.data(), DngCfaInterpolationTable::kFieldsPerTap,
-                                           DngCfaInterpolationTable::kMaximumTaps, table->planes, phases);
+        handle->taps_buf = Buffer<int32_t>(handle->kernel_taps.taps.data(), DngCfaKernelTaps::kWordsPerTap,
+                                           DngCfaKernelTaps::kKernelSlots, table->planes, phases);
         handle->counts_buf = Buffer<int32_t>(handle->table.counts.data(), table->planes, phases);
         handle->taps_buf.set_host_dirty();
         handle->counts_buf.set_host_dirty();
+        // Archive by pattern period: 2x2 patterns have a specialised kernel, every other
+        // size the runtime-pattern kernel (same expression, generator param `period`).
+        const bool period_two = table->pattern_rows == 2 && table->pattern_columns == 2;
+        const char* kernel_name = float32 ? (period_two ? "dng_cfa_demosaic_period2_f32" : "dng_cfa_demosaic_f32")
+                                          : (period_two ? "dng_cfa_demosaic_period2" : "dng_cfa_demosaic");
         ceyx::GpuSegmentRequest request =
-            ceyx::stage3_segment_request(float32 ? "dng_cfa_demosaic_f32" : "dng_cfa_demosaic",
-                                         handle->dst_buf.raw_buffer());
+            ceyx::stage3_segment_request(kernel_name, handle->dst_buf.raw_buffer());
         // Taps reach table->reach pixels; edge taps wrap by the pattern size.
         // ponytail: one repeat for both axes (the larger pattern side) reads a
         // superset of the wrapped rows / columns; per-axis repeat if a
@@ -783,11 +806,19 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
             source, table->reach, std::max(table->pattern_rows, table->pattern_columns)));
         request.fixed.push_back(handle->taps_buf.raw_buffer());
         request.fixed.push_back(handle->counts_buf.raw_buffer());
-        const auto kernel = float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic;
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                       halide_buffer_t* const* crops) {
-            return kernel(crops[1], handle->taps_buf.raw_buffer(), handle->counts_buf.raw_buffer(),
-                          table->pattern_columns, table->pattern_rows, width, height, crops[0]);
+            halide_buffer_t* const taps = handle->taps_buf.raw_buffer();
+            halide_buffer_t* const counts = handle->counts_buf.raw_buffer();
+            if (period_two) {
+                return callPeriodTwoKernel(float32 ? dng_cfa_demosaic_period2_f32 : dng_cfa_demosaic_period2,
+                                           handle->kernel_taps.scalars.data(), crops[1], taps, counts,
+                                           table->pattern_columns, table->pattern_rows, width, height,
+                                           crops[0], std::make_index_sequence<DngCfaKernelTaps::kPeriodTwoScalars>{});
+            }
+            const auto kernel = float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic;
+            return kernel(crops[1], taps, counts, table->pattern_columns, table->pattern_rows, width, height,
+                          crops[0]);
         });
     } else if (warp == nullptr) {
         ceyx::GpuSegmentRequest request =
