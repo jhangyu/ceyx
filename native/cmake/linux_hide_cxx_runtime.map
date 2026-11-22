@@ -1,0 +1,17 @@
+/* ELF version script for dng_decoder_native (Linux): the statically linked C++
+   runtime and the standard-library template instantiations compiled into our own
+   objects stay out of the dynamic symbol table, so they cannot interpose on or be
+   interposed by a libstdc++ the host process loads. Every other symbol keeps its
+   default visibility (the FFI surface is CEYX_FFI_EXPORT). */
+{
+  global:
+    *;
+  local:
+    /* Itanium-mangled names: demangled globs miss template functions whose
+       demangled form starts with the return type */
+    _ZNSt*; _ZNKSt*; _ZSt*; _ZNSs*; _ZNKSs*; _ZN9__gnu_cxx*; _ZNK9__gnu_cxx*;
+    _ZN10__cxxabiv1*; _ZNK10__cxxabiv1*; _ZZNSt*; _ZZSt*; _ZZN9__gnu_cxx*; _ZGVZNSt*;
+    _ZTVSt*; _ZTVNSt*; _ZTISt*; _ZTINSt*; _ZTSSt*; _ZTSNSt*; _ZGVNSt*;
+    _ZTVN9__gnu_cxx*; _ZTIN9__gnu_cxx*; _ZTSN9__gnu_cxx*;
+    _ZTVN10__cxxabiv1*; _ZTIN10__cxxabiv1*; _ZTSN10__cxxabiv1*;
+};

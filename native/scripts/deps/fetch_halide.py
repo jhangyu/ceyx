@@ -111,13 +111,21 @@ def resolve_asset(system: str, machine: str) -> Tuple[str, str, str]:
     return platform_tag, sha256, asset
 
 
+def halide_config_path(dest: Path) -> Optional[Path]:
+    """HalideConfig.cmake inside the unpacked wheel. The wheel's library dir is
+    ``lib`` on some platforms and ``lib64`` on others (aarch64 manylinux), so it
+    is located, not assumed; cmake/generators.cmake locates it the same way."""
+    matches = sorted(Path(dest).glob("lib*/cmake/Halide/HalideConfig.cmake"))
+    return matches[0] if matches else None
+
+
 def already_present(dest: Path) -> bool:
     """A dist is present when its VERSION file names the pinned version and
     the CMake package that ``find_package(Halide)`` loads exists -- an older
     dist left in place is re-fetched, not reused."""
     dest = Path(dest)
     version_file = dest / "VERSION"
-    if not version_file.is_file() or not (dest / "lib" / "cmake" / "Halide" / "HalideConfig.cmake").is_file():
+    if not version_file.is_file() or halide_config_path(dest) is None:
         return False
     first_line = version_file.read_text(encoding="utf-8").splitlines()[:1]
     return first_line == [f"halide/Halide@v{HALIDE_VERSION}"]

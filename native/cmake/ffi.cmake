@@ -183,6 +183,13 @@ elseif(UNIX AND NOT APPLE)
     # so a local RelWithDebInfo/Debug build stays debuggable.
     target_link_options(dng_decoder_native PRIVATE
         $<$<CONFIG:Release>:-Wl,--strip-debug>)
+
+    # Static C++ runtime (user ruling 2026-11-22), defined once for every shipped
+    # Linux library in linux_static_cxx_runtime.cmake.
+    include(${CMAKE_CURRENT_LIST_DIR}/linux_static_cxx_runtime.cmake)
+    target_link_options(dng_decoder_native PRIVATE ${CEYX_LINUX_STATIC_CXX_RUNTIME_LINK_OPTIONS})
+    set_property(TARGET dng_decoder_native APPEND PROPERTY
+        LINK_DEPENDS ${CEYX_LINUX_STATIC_CXX_RUNTIME_LINK_DEPENDS})
 endif()
 
 # Re-guard (split mechanics): the enclosing `if(NOT DNG_HOST_GENERATORS_ONLY)`

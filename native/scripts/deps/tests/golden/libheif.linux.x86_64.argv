@@ -39,6 +39,7 @@
 -DWITH_FUZZERS=OFF
 -DCMAKE_INSTALL_NAME_DIR=@rpath
 -DCMAKE_INSTALL_RPATH=$ORIGIN
+-DCMAKE_PROJECT_INCLUDE=/home/build/ceyx-dist/../../cmake/linux_static_cxx_runtime_project_include.cmake
 -DLIBDE265_LIBRARY=/home/build/ceyx-dist/lib/libde265.so
 -DKVAZAAR_LIBRARY=/home/build/ceyx-dist/lib/libkvazaar.a
 -DAOM_LIBRARY=/home/build/ceyx-dist/lib/libaom.a
