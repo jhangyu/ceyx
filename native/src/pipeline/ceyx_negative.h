@@ -1,5 +1,4 @@
-// CeyxNegative: the SDK negative plus the Stage 2 build on the GPU
-// (scratch/phase21-shared/seam.md section 1). Made by
+// CeyxNegative: the SDK negative plus the Stage 2 build on the GPU. Made by
 // ConcurrentDngHost::Make_dng_negative; its only overrides are Parse (the
 // WhiteLevel range rule) and DoBuildStage2 (the shared active-area clip), so
 // every other SDK path (Stage 3, rendering) keeps the base behaviour.

@@ -5,8 +5,8 @@
 // MapPolynomial, Delta / Scale, GainMap, FixVignetteRadial, TrimBounds).
 // planes == 3: 3-D interleaved buffer (dim0 stride 3, dim2 plane stride 1).
 // planes == 1: 2-D buffer (dim0 x stride 1, dim1 y), the chain layout of a
-// one-plane image (scratch/phase21-shared/seam.md section 3). The host picks
-// the archive (`<name>` or `<name>_p1`) from the chain image's plane count.
+// one-plane image. The host picks the archive (`<name>` or `<name>_p1`) from
+// the chain image's plane count.
 
 #include "Halide.h"
 #include "sdk_f32_exact.h"
