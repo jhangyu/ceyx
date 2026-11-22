@@ -902,11 +902,14 @@ bool decodeStages(ConcurrentDngHost &host,
       return false;
     }
     const auto stage2Start = Clock::now();
-    if (!ceyxNegative->BuildStage2OnDevice(host, stage2)) {
+    double stage1UploadMs = 0.0;
+    if (!ceyxNegative->BuildStage2OnDevice(host, stage2,
+                                           pipelineVerbose() ? &stage1UploadMs : nullptr)) {
       result.error_code = kDngErrOpcodeListGpuFailed;
       return false;
     }
     if (pipelineVerbose()) {
+      std::cerr << "[Pipeline] Stage1 upload: " << stage1UploadMs << " ms\n";
       // Timing only: wait for the device so the time covers the Stage 2 kernels.
       const int syncRc = halide_device_sync(nullptr, stage2.chain.current().buf);
       std::cerr << "[Pipeline] Stage2 on device: "

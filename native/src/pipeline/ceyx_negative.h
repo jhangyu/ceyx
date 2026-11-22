@@ -6,6 +6,7 @@
 #ifndef CEYX_NEGATIVE_H_
 #define CEYX_NEGATIVE_H_
 
+#include <chrono>
 #include <cstdio>
 
 #include <dng_auto_ptr.h>
@@ -13,6 +14,8 @@
 #include <dng_host.h>
 #include <dng_linearization_info.h>
 #include <dng_negative.h>
+
+#include "HalideRuntime.h"
 
 #include "dng_linearize_gpu.h"
 #include "dng_opcode_gpu.h"
@@ -39,7 +42,12 @@ class CeyxNegative : public dng_negative {
   // no host Stage 2 image: `stage2.chain.current()` is the result. Returns
   // false with a stderr message at the first failing step; SDK exceptions
   // propagate.
-  bool BuildStage2OnDevice(dng_host &host, DeviceStage2 &stage2) {
+  //
+  // `stage1_upload_ms`, when not null, receives the time from the start of the
+  // Stage 1 seed upload to a device sync right after it (the sync is made
+  // only then).
+  bool BuildStage2OnDevice(dng_host &host, DeviceStage2 &stage2,
+                           double *stage1_upload_ms = nullptr) {
     if (!fStage1Image.Get()) {
       std::fprintf(stderr, "[Stage2Device] expected a Stage 1 image, got none\n");
       return false;
@@ -48,7 +56,19 @@ class CeyxNegative : public dng_negative {
     ClearRawJPEGImage();
     ClearRawJPEGImageDigest();
     SetRawFloatBitDepth(0);
+    const auto uploadStart = std::chrono::high_resolution_clock::now();
     if (!dng_stage2_seed_upload(*fStage1Image, stage2)) return false;
+    if (stage1_upload_ms != nullptr) {
+      const int syncReturnCode = halide_device_sync(nullptr, stage2.chain.current().buf);
+      if (syncReturnCode != 0) {
+        std::fprintf(stderr, "[Stage2Device] expected device sync rc=0 after the Stage 1 upload, got %d\n",
+                     syncReturnCode);
+        return false;
+      }
+      *stage1_upload_ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::high_resolution_clock::now() - uploadStart)
+                              .count();
+    }
     fStage1Image.Reset();
     if (!dng_opcode_gpu_apply_list(host, *this, fOpcodeList1, stage2.chain)) return false;
     fOpcodeList1.Clear();
