@@ -568,9 +568,7 @@ RawErrorCode runBayerBranch(const RawGpuInput& input,
     // exists because the two yuv420 arms must be comparable ON THE SAME INPUT
     // inside one process (test Y7): with fusion unconditional for an unscaled
     // Bayer decode, arm B would be unreachable on this route and the cross-arm
-    // agreement claim would have no control to compare against. Same purpose
-    // and same mechanism as the DNG route's DNG_FUSED_DEMOSAIC_WARP, which Y11
-    // already drives.
+    // agreement claim would have no control to compare against.
     const std::optional<std::string> fused_env_value = ceyx::process_environment_variable("DNG_RAW_FUSED_BAYER_RENDER");
     const char *fused_env = fused_env_value ? fused_env_value->c_str() : nullptr;
     const bool fused_disabled_by_env = (fused_env && fused_env[0] == '0');

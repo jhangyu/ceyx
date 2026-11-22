@@ -63,21 +63,6 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
                                               const FusedMosaicSource*
                                                   fused_mosaic_source = nullptr);
 
-// Stage4 from the negative's host Stage3 image (the host-source Stage4 test
-// selector): one upload of that image, then the same device runner as above.
-bool render_stage4_halide_from_stage3_image(dng_host& host,
-                                            dng_negative& negative,
-                                            const dng_render& renderer,
-                                            const PipelineConfig& config,
-                                            uint8_t* out_rgb_ptr,
-                                            size_t out_rgb_size,
-                                            uint32_t& out_w,
-                                            uint32_t& out_h,
-                                            int32_t exif_orientation = 1,
-                                            int32_t output_format = 0,
-                                            const Stage4DeviceFrameConsumer*
-                                                device_frame_consumer = nullptr);
-
 // Idle-time prewarm of the Stage4 render kernel at one size, so the GPU
 // pipeline state is built before the first real decode of that resolution.
 // One identity-parameter dispatch from `source_device_buf` (a width x height

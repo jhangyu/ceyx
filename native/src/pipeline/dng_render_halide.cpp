@@ -2839,35 +2839,3 @@ bool render_stage4_halide_from_device_buffer(dng_host& host,
     return ok;
 }
 
-bool render_stage4_halide_from_stage3_image(dng_host& host,
-                                            dng_negative& negative,
-                                            const dng_render& renderer,
-                                            const PipelineConfig& config,
-                                            uint8_t* out_rgb_ptr,
-                                            size_t out_rgb_size,
-                                            uint32_t& out_w,
-                                            uint32_t& out_h,
-                                            int32_t exif_orientation,
-                                            int32_t output_format,
-                                            const Stage4DeviceFrameConsumer* device_frame_consumer) {
-    dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
-    const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
-    if (!stage3 || stage3->Planes() < 3 || stage3->PixelType() != ttShort ||
-        stage3->PixelRange() == 0 || device_interface == nullptr) {
-        return false;
-    }
-
-    // The whole Stage3 image, so DefaultCropArea offsets stay valid, goes
-    // through the one host-to-device upload shared with the opcode chain.
-    DngDeviceOpcodeChain upload_owner{DngDeviceImage{}};
-    const DngDeviceImage source = dng_opcode_gpu_upload(*stage3, upload_owner);
-    if (source.buf == nullptr) {
-        fprintf(stderr, "[Stage4] Stage3 upload failed\n");
-        return false;
-    }
-    return render_stage4_halide_from_device_buffer(
-        host, negative, renderer, source.buf,
-        1.0f / static_cast<float>(stage3->PixelRange()), config,
-        out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format,
-        device_frame_consumer);
-}

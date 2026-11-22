@@ -19,12 +19,9 @@
 // PipelineConfig — single source of truth for runtime env switches.
 //
 // Categories:
-//   1. RouteConfig:
-//        Production-relevant kill-switches and routing toggles. Default ON;
-//        flip OFF to take a fallback path. Read at decode entry.
-//        Envs: DNG_AREA_THREADS (tuning, see ThreadConfig),
-//              DNG_FUSED_DEMOSAIC_WARP,
-//              DNG_STAGE3_STAGE4_DEVICE_HANDOFF.
+//   1. ThreadConfig:
+//        Tuning read at decode entry. Env: DNG_AREA_THREADS. There is no route
+//        switch: the decode takes the device route for every input.
 //   2. DiagnosticConfig:
 //        Observability / timing flags. Default OFF; flip ON to log timings.
 //        These are read lazily at their call sites (cached via static const)
@@ -52,14 +49,6 @@
 // ---------------------------------------------------------------------------
 
 struct PipelineConfig {
-  // Category 1: production routing / kill-switches.
-  struct RouteConfig {
-    bool fused_demosaic_warp = true;
-    bool stage3_stage4_device_handoff = true;
-  };
-
-  RouteConfig route;
-
   struct Threads {
     uint32_t area_threads = 0;
   } threads;
@@ -233,22 +222,11 @@ struct PipelineConfig {
 
   static PipelineConfig loadFromEnv() {
     PipelineConfig config;
-    config.route.fused_demosaic_warp =
-        !envExplicitZero("DNG_FUSED_DEMOSAIC_WARP");
-    config.route.stage3_stage4_device_handoff =
-        !envExplicitZero("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-
     config.threads.area_threads = envPositiveU32("DNG_AREA_THREADS");
     return config;
   }
 
 private:
-  static bool envExplicitZero(const char *key) {
-    const std::optional<std::string> value = ceyx::process_environment_variable(key);
-    const char *v = value ? value->c_str() : nullptr;
-    return v && v[0] == '0';
-  }
-
   static uint32_t envPositiveU32(const char *key) {
     const std::optional<std::string> value = ceyx::process_environment_variable(key);
     const char *v = value ? value->c_str() : nullptr;
