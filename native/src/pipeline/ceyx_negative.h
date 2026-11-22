@@ -1,7 +1,8 @@
 // CeyxNegative: the SDK negative plus the Stage 2 build on the GPU
 // (scratch/phase21-shared/seam.md section 1). Made by
-// ConcurrentDngHost::Make_dng_negative; it overrides nothing, so every SDK
-// path (BuildStage2Image, Stage 3, rendering) keeps the base behaviour.
+// ConcurrentDngHost::Make_dng_negative; its only override is DoBuildStage2
+// (the shared active-area clip), so every other SDK path (Stage 3,
+// rendering) keeps the base behaviour.
 #ifndef CEYX_NEGATIVE_H_
 #define CEYX_NEGATIVE_H_
 
@@ -55,20 +56,7 @@ class CeyxNegative : public dng_negative {
     dng_linearization_info &info = *fLinearizationInfo.Get();
     const dng_rect image_bounds = stage2.chain.current().bounds;
     if (info.fActiveArea.IsEmpty()) info.fActiveArea = image_bounds;
-    // User ruling 2026-11-22 (INVARIANTS.md): an active area past the image
-    // OpcodeList1 leaves is clipped to the intersection (the SDK would read out
-    // of bounds), so the tables below are built for the clipped area.
-    const dng_rect expected_active_area = info.fActiveArea;
-    info.fActiveArea = expected_active_area & image_bounds;
-    if (info.fActiveArea.IsEmpty()) {
-      std::fprintf(stderr,
-                   "[Stage2Device] expected an active area that intersects the image after "
-                   "OpcodeList1: active area t=%d l=%d b=%d r=%d, image bounds t=%d l=%d b=%d r=%d\n",
-                   expected_active_area.t, expected_active_area.l, expected_active_area.b,
-                   expected_active_area.r, image_bounds.t, image_bounds.l, image_bounds.b,
-                   image_bounds.r);
-      return false;
-    }
+    if (!ClipActiveAreaToImage(info, image_bounds)) return false;
     if (!dng_linearize_gpu_apply(host, info, stage2.chain)) return false;
     ClearLinearizationInfo();
     if (!dng_opcode_gpu_apply_list(host, *this, fOpcodeList2, stage2.chain)) return false;
@@ -77,6 +65,34 @@ class CeyxNegative : public dng_negative {
   }
 
  protected:
+  // User ruling 2026-11-22 (INVARIANTS.md): an active area past the image
+  // OpcodeList1 leaves is clipped to the intersection (the SDK would read out
+  // of bounds), so the linearization tables are built for the clipped area.
+  // The one clip rule of the GPU path (BuildStage2OnDevice) and the SDK path
+  // (DoBuildStage2 below). Returns false with a stderr message naming both
+  // rectangles when the intersection is empty.
+  static bool ClipActiveAreaToImage(dng_linearization_info &info, const dng_rect &image_bounds) {
+    const dng_rect expected_active_area = info.fActiveArea;
+    info.fActiveArea = expected_active_area & image_bounds;
+    if (!info.fActiveArea.IsEmpty()) return true;
+    std::fprintf(stderr,
+                 "[Stage2] expected an active area that intersects the image after "
+                 "OpcodeList1: active area t=%d l=%d b=%d r=%d, image bounds t=%d l=%d b=%d r=%d\n",
+                 expected_active_area.t, expected_active_area.l, expected_active_area.b,
+                 expected_active_area.r, image_bounds.t, image_bounds.l, image_bounds.b,
+                 image_bounds.r);
+    return false;
+  }
+
+  // The SDK Stage 2 build with the active area clipped first; an empty
+  // intersection is a bad format error after the message above.
+  void DoBuildStage2(dng_host &host) override {
+    if (!ClipActiveAreaToImage(*fLinearizationInfo.Get(), fStage1Image->Bounds())) {
+      ThrowBadFormat();
+    }
+    dng_negative::DoBuildStage2(host);
+  }
+
   explicit CeyxNegative(dng_host &host) : dng_negative(host) {}
 };
 
