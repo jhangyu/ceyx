@@ -142,19 +142,6 @@ CEYX_FFI_EXPORT size_t dng_decode_body_alias_events();
 CEYX_FFI_EXPORT size_t dng_stage3_workspace_alias_events();
 CEYX_FFI_EXPORT size_t dng_stage3_workspace_registrations();
 
-struct DngPipelineStage3Timing {
-  double make_image_ms = 0.0;
-  double demosaic_ms = 0.0;
-  // The dng_demosaic_warp dispatch. 0 on the route that evaluates the warp
-  // inside the Stage-4 colour kernel: that time is part of Stage 4.
-  double fused_demosaic_warp_ms = 0.0;
-  double fast_warp_setup_ms = 0.0;
-  double inject_put_ms = 0.0;
-  double apply_opcode3_ms = 0.0;
-  double sdk_build_ms = 0.0;
-  double total_ms = 0.0;
-};
-
 CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb(const char *file_path,
                                    DngPipelineResult &result);
 
@@ -240,11 +227,3 @@ CEYX_FFI_EXPORT bool dng_pipeline_warmup_for_size(int32_t width, int32_t height)
 // default, including unset) makes this a predictable-branch no-op. This is NOT
 // removed after the migration — it stays as a permanent debugging instrument.
 CEYX_FFI_EXPORT void dngRaceDelay();
-
-// The negative's host Stage3 image. use_halide_bayer (Bayer only): Stage3 on
-// the device, OpcodeList3 on the GPU opcode chain, one copy into the host
-// image; otherwise the SDK build (SDK OpcodeList3). For harnesses.
-CEYX_FFI_EXPORT bool dng_pipeline_run_stage3(dng_host &host,
-                             dng_negative &negative,
-                             bool use_halide_bayer,
-                             DngPipelineStage3Timing *timing);

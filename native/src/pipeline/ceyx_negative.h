@@ -106,9 +106,9 @@ class CeyxNegative : public dng_negative {
       const real64 white = info.fWhiteLevel[plane];
       if (std::isfinite(white) && white <= kMaximumWhiteLevel) continue;
       std::fprintf(stderr,
-                   "[Parse] expected a finite WhiteLevel <= 4294967295 (DNG 1.4: SHORT or LONG), "
+                   "[Parse] expected a finite WhiteLevel <= %.0f (DNG 1.4: SHORT or LONG), "
                    "got %.17g for plane %u\n",
-                   white, plane);
+                   kMaximumWhiteLevel, white, plane);
       ThrowBadFormat("WhiteLevel outside the LONG range");
     }
   }

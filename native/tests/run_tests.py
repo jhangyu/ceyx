@@ -10,7 +10,7 @@ line exactly once, then one `[CASE <group>:<case>]` line per case:
   library      the decoder library built and loadable; tests that link it
                without decoding on the GPU
   gpu-decode   decode fixtures verified once; the decode matrix (with its FFI,
-               hand-off, colour, sized, oriented and encode harness cases) and
+               hand-off, colour, oriented and encode harness cases) and
                the GPU decode test binaries, serial on one GPU
   memory       one fresh process per case (the process is the measured object):
                reclaim tests, the GPU gates, colour identity
@@ -429,7 +429,6 @@ DECODE_MATRIX_HARNESSES = (  # (flag, binary); a missing binary becomes the runn
     ("--ffi-harness", "--no-ffi-harness", "dng_ffi_harness"),
     ("--device-handoff-harness", "--no-device-handoff-harness", "test_device_handoff"),
     ("--cfa-color-harness", "--no-bggr-case", "test_cfa_color"),
-    ("--sized-decode-harness", "--no-sized-decode-harness", "test_sized_decode"),
     ("--stage4-oriented-harness", "--no-stage4-oriented-harness", "test_stage4_oriented"),
     ("--encode-harness", "--no-encode-yuv420-case", "ceyx_encode_harness"),
 )

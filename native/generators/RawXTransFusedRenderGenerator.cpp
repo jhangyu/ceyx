@@ -125,13 +125,8 @@ public:
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         // Nothing staged: see the header and RawBayerFusedRenderGenerator.cpp.
+        // No loop partitioning on GPU: schedule_rgba8_output.
         schedule_rgba8_output(get_target(), guard_tail, dst);
-        // No loop partitioning on GPU, same reason as raw_xtrans_demosaic
-        // (RawXTransDemosaicGenerator.cpp): the partitioned copies of the
-        // 5x5 window spilled, and the spills set the Mali per-thread stack.
-        if (get_target().has_gpu_feature()) {
-            dst.never_partition_all();
-        }
     }
 };
 

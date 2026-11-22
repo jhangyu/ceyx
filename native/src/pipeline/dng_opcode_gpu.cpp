@@ -244,8 +244,8 @@ float dng_opcode_gpu_stage4_source_scale(const DngDeviceImage &image) {
 
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
   // Owned memory, not the lane's upload region: this upload may run while
-  // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The
-  // chain holds the upload, so its buffers outlive the chain's kernels.
+  // Stage 3 holds that region (a host image uploaded while a decode holds
+  // the lane). The chain holds the upload, so its buffers outlive the chain's kernels.
   auto upload = std::make_shared<ceyx::DeviceSourceUpload>(ceyx::DeviceSourceMemory::kOwned);
   owner.hold(upload);
   return dng_opcode_gpu_upload_into(image, *upload, nullptr);

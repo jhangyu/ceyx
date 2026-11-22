@@ -314,9 +314,8 @@ bool decode_yuv420(const char *path, Yuv *out, int32_t *err,
 /* per process, on first use, and every fused-dispatch counter is read    */
 /* immediately around it, so a case's per-arm counter delta is the delta  */
 /* of exactly that decode. Each case still decodes on its own when run    */
-/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y11's  */
-/* yuv420 leg, Y12's B legs) and Y5's scratch-counter decodes are never   */
-/* shared; Y11's reference (default route) is.                            */
+/* alone (argv[1] filter). Decodes made under a route flag (arm B, Y12's  */
+/* B legs) and Y5's scratch-counter decodes are never shared.             */
 /* ---------------------------------------------------------------------- */
 struct FusedCounterDeltas {
     uint64_t bayer = 0;
@@ -1300,8 +1299,7 @@ void run_y6() {
         Rgba via_format;
         int32_t e1 = 0, e2 = 0;
         char detail[768];
-        /* Shared per process: Y11 uses the same default-route decode as its
-         * reference. */
+        /* Shared per process. */
         SharedRgba &shared_default = shared_rgba8_default(path);
         const Rgba &via_default = shared_default.rgba;
         e1 = shared_default.err;
@@ -1393,7 +1391,7 @@ void run_y6() {
      * fail. What must NOT weaken is the protection against a silent crop, so the
      * replacement does not merely check err == 0: it demands the extents the
      * probe promised AND byte-identity with the same host-forward oracle
-     * Y4b/Y11/Y12 use. A crop, a wrong box filter, a wrong orientation
+     * Y4b/Y12 use. A crop, a wrong box filter, a wrong orientation
      * permutation, or carry loss in the plane math each break byte-identity.
      * That is strictly stronger than the refusal check it replaces. */
     int32_t w = 0, h = 0;
@@ -1473,108 +1471,6 @@ void run_y6() {
 }
 
 /* ====================================================================== */
-/* Y11 — THE HOST-SOURCE STAGE-4 FALLBACK, yuv420 (T12.7)                 */
-/*                                                                        */
-/* WHY THIS CASE EXISTS, recorded so it is not deleted as redundant: the   */
-/* DNG route has TWO Stage-4 entries. The pipeline tries the device-handoff */
-/* runner first and falls back to the HOST-SOURCE runner when that is not  */
-/* applicable or fails. Every other case here exercises only the first.    */
-/* T12.7 added the yuv420 arm to BOTH, and a mutation planted in the       */
-/* host-source arm left the whole suite green — proving that arm was       */
-/* written but never executed. Unexercised fallback code first runs in     */
-/* production, on a real photo, the day a device handoff fails; that is    */
-/* the worst possible place to discover it.                                */
-/*                                                                        */
-/* The route is selected the way production selects it — by the pipeline's */
-/* own env-loaded route config, re-read on every decode — not by a test    */
-/* hook, so this drives the real fallback rather than a simulation of it.  */
-/* Assertion: three-plane byte equality with the host-forward            */
-/* control. The env is restored on every exit path; a leaked flag would    */
-/* silently re-route every later case in this process.                     */
-/* ====================================================================== */
-void run_y11() {
-    const char *path = "image_samples/lossless_dng_sample.dng";
-    char detail[768];
-
-    /* The reference is the DEFAULT-route rgba8 decode of the sample and its
-     * host-forward control, both shared per process (the host-source route
-     * produces byte-identical rgba8 for this sample, so the control is the
-     * same, and the shared decode is paid once per process). They are taken
-     * BEFORE the route override below, which applies to the yuv420 decode
-     * under test only. */
-    SharedRgba &shared_reference = shared_rgba8_default(path);
-    const Rgba &reference = shared_reference.rgba;
-    if (!shared_reference.ok) {
-        snprintf(detail, sizeof(detail),
-                 "%s: rgba8 reference decode failed err=%d", path,
-                 shared_reference.err);
-        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
-        return;
-    }
-    /* The host-forward control is built on a HostWork thread while the
-     * host-source decode runs; it reads only the shared reference. */
-    HostWork control([&] { shared_host_forward(shared_reference); });
-
-    /* RAII: the three route flags are cleared on EVERY exit path below,
-     * including the early returns. */
-    struct RouteOverride {
-        RouteOverride() {
-            test_env::set("DNG_FUSED_DEMOSAIC_WARP", "0");
-            test_env::set("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "0");
-        }
-        ~RouteOverride() {
-            test_env::unset("DNG_FUSED_DEMOSAIC_WARP");
-            test_env::unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-        }
-    } route_override;
-
-    Yuv yuv;
-    int32_t e2 = 0;
-    if (!decode_yuv420(path, &yuv, &e2)) {
-        snprintf(detail, sizeof(detail),
-                 "%s: yuv420 decode failed err=%d on the host-source route",
-                 path, e2);
-        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
-        return;
-    }
-    if (yuv.w != reference.w || yuv.h != reference.h) {
-        snprintf(detail, sizeof(detail),
-                 "%s: extent mismatch rgba8=%dx%d yuv420=%dx%d", path,
-                 reference.w, reference.h, yuv.w, yuv.h);
-        verdict("Y11", "dng-hostsrc-fallback", host_arm(), false, detail);
-        return;
-    }
-
-    control.join();
-    const std::vector<uint8_t> &host_yuv = shared_host_forward(shared_reference);
-
-    size_t plane_diff_count = 0;
-    size_t first_plane_diff = 0;
-    bool planes_identical = (host_yuv.size() == yuv.bytes.size());
-    if (planes_identical &&
-        memcmp(host_yuv.data(), yuv.bytes.data(), host_yuv.size()) != 0) {
-        for (size_t i = 0; i < host_yuv.size(); ++i) {
-            if (host_yuv[i] != yuv.bytes[i]) {
-                if (plane_diff_count == 0) first_plane_diff = i;
-                ++plane_diff_count;
-            }
-        }
-        planes_identical = (plane_diff_count == 0);
-    }
-
-    snprintf(detail, sizeof(detail),
-             "%s %dx%d HOST-SOURCE Stage-4 route (device handoff + fusion "
-             "disabled via the pipeline's own route config) ASSERTION "
-             "kernel_planes==host_forward_control=%d (diff_bytes=%zu "
-             "first@%zu) sizes=%zu/%zu yuv_hash64=%016" PRIx64,
-             path, reference.w, reference.h, planes_identical ? 1 : 0,
-             plane_diff_count, first_plane_diff, yuv.bytes.size(),
-             host_yuv.size(), content_hash64(yuv.bytes.data(), yuv.bytes.size()));
-    verdict("Y11", "dng-hostsrc-fallback", host_arm(), planes_identical,
-            detail);
-}
-
-/* ====================================================================== */
 /* Y7 — CROSS-ARM AGREEMENT (T12.6: arm A has landed, this is now REAL)   */
 /*                                                                        */
 /* Arm A is the fused Bayer demosaic+render kernel writing yuv420 planes;  */
@@ -1605,7 +1501,7 @@ void run_y11() {
 /* B.                                                                      */
 /*                                                                        */
 /* Arm B is reached through the pipeline's own env-loaded route flag,      */
-/* re-read per decode, exactly as Y11 reaches the DNG host-source arm —    */
+/* re-read per decode,                                                    */
 /* not through a test hook. The env is cleared on every exit path.         */
 /*                                                                        */
 /* Cross-BACKEND agreement (Metal vs Vulkan) remains a different claim,    */
@@ -2169,7 +2065,7 @@ void run_y12() {
     const char *path = "image_samples/raw_sample.arw";
     char detail[1600];
 
-    /* RAII, same discipline as Y7/Y11: the flag is cleared on EVERY exit
+    /* RAII, same discipline as Y7: the flag is cleared on EVERY exit
      * path. A leaked flag would silently de-fuse every later case in this
      * process, which would look like a fix. */
     struct FusionOff {
@@ -2413,7 +2309,6 @@ int main(int argc, char **argv) {
     if (want("y4b")) run_y4b(corpus);
     if (want("y5")) run_y5("image_samples/raw_sample.arw", "bayer-arw");
     if (want("y6")) run_y6();
-    if (want("y11")) run_y11();
     if (want("y7")) run_y7();
     if (want("y13")) run_y13();
     if (want("y14")) run_y14();

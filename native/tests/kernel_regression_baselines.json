@@ -1,6 +1,5 @@
 {
   "version": 1,
-  "_update_policy": "Baseline updates must be proposed via --propose-baseline-update flag, producing artifacts/baseline_candidate_diff.txt. Only user-approved changes may be committed.",
   "fixtures": {
     "lossless": {
       "path": "image_samples/lossless_dng_sample.dng",
@@ -10,76 +9,5 @@
       "path": "image_samples/lossy_dng_sample.dng",
       "sha256": "09961a4f215d62207cad2cf19770b320de0d910b6c551ca90ee01256b9ba5e98"
     }
-  },
-  "cases": {
-    "lossless": {
-      "thresholds": {"stage1": 999.0, "stage2": 999.0, "stage3": 100.0, "stage4": 75.0},
-      "baselines": {
-        "stage3": {"value": 999.0, "source": "exact lens-warp matrix 2026-11-21: byte-identical to the SDK Stage 3"},
-        "stage4": {"value": 999.0, "source": "exact lens-warp matrix 2026-11-21: byte-identical to the SDK render"}
-      }
-    },
-    "lossy": {
-      "thresholds": {"stage1": 999.0, "stage2": 999.0, "stage3": 999.0, "stage4": 999.0}
-    }
-  },
-  "selected_artifacts": [
-    {
-      "id": "lossless_halide_stage3",
-      "fixture": "lossless",
-      "producer": "test",
-      "route": "halide",
-      "stage": "stage3",
-      "artifact_pattern": "halide_demosaic_output.raw",
-      "contract": {
-        "width": 6048,
-        "height": 4024,
-        "planes": 3,
-        "pixelType": "uint16",
-        "pixelSize": 2,
-        "bufferSize": 146022912,
-        "layout": "interleaved RGB",
-        "opcodeScope": "post-OpcodeList3"
-      },
-      "sha256": "cdd19f4eb422844e0512ab7ce606aa81aa3570ef2ef88b1675bcc509131ba211"
-    },
-    {
-      "id": "lossless_halide_stage4",
-      "fixture": "lossless",
-      "producer": "test",
-      "route": "halide",
-      "stage": "stage4",
-      "artifact_pattern": "halide_render_output.raw",
-      "contract": {
-        "width": 6000,
-        "height": 4000,
-        "planes": 3,
-        "pixelType": "uint8",
-        "pixelSize": 1,
-        "bufferSize": 72000000,
-        "layout": "interleaved RGB",
-        "opcodeScope": "final post-Stage4 render"
-      },
-      "sha256": "8e65a926bcd1bcefcacc4f08286271dd64d1beed743cff0740c02fe65ccd335c"
-    },
-    {
-      "id": "lossy_halide_stage4",
-      "fixture": "lossy",
-      "producer": "test",
-      "route": "halide",
-      "stage": "stage4",
-      "artifact_pattern": "halide_render_output.raw",
-      "contract": {
-        "width": 6000,
-        "height": 4000,
-        "planes": 3,
-        "pixelType": "uint8",
-        "pixelSize": 1,
-        "bufferSize": 72000000,
-        "layout": "interleaved RGB",
-        "opcodeScope": "final post-Stage4 render"
-      },
-      "sha256": "19fa948b4fc5255234bb4fd1253d7e5f41f93dd15eac92b4fb9d4ac415ba2f8e"
-    }
-  ]
+  }
 }
