@@ -278,7 +278,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         RVar ro("ro"), ri("ri");
         if (get_target().has_gpu_feature()) {
@@ -373,7 +373,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         scratch.compute_root();
         if (get_target().has_gpu_feature()) {

@@ -74,7 +74,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
 
         // GPU: one 3-lane vector store per pixel, so the 5x5 window is read
