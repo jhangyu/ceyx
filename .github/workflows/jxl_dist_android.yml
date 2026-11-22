@@ -20,7 +20,7 @@ concurrency:
 jobs:
   build-jxl-dist:
     name: libjxl dist (android arm64-v8a, NDK, static, encode+decode)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Checkout

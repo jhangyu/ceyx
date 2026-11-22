@@ -839,7 +839,7 @@ concurrency:
 jobs:
   build-{d['short']}-dist:
     name: {d['job_name']}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: {d['timeout_minutes']}
     steps:
       - name: Checkout

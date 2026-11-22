@@ -1,12 +1,21 @@
-cmake_minimum_required(VERSION 2.8.12...3.28)
+cmake_minimum_required(VERSION 3.15...3.28)
 
 if(CMAKE_EXECUTABLE_SUFFIX)
   set(CMAKE_EXECUTABLE_SUFFIX_TMP ${CMAKE_EXECUTABLE_SUFFIX})
 endif()
 
+set(CMAKE_C_FLAGS_RELEASE_INITIALIZED_TO_DEFAULT 1)
+if(CMAKE_C_FLAGS_RELEASE)
+  set(CMAKE_C_FLAGS_RELEASE_INITIALIZED_TO_DEFAULT 0)
+endif()
+set(CMAKE_C_FLAGS_RELWITHDEBINFO_INITIALIZED_TO_DEFAULT 1)
+if(CMAKE_C_FLAGS_RELWITHDEBINFO)
+  set(CMAKE_C_FLAGS_RELWITHDEBINFO_INITIALIZED_TO_DEFAULT 0)
+endif()
+
 project(libjpeg-turbo C)
-set(VERSION 3.1.0)
-set(COPYRIGHT_YEAR "1991-2024")
+set(VERSION 3.2.1)
+set(COPYRIGHT_YEAR "1991-2026")
 string(REPLACE "." ";" VERSION_TRIPLET ${VERSION})
 list(GET VERSION_TRIPLET 0 VERSION_MAJOR)
 list(GET VERSION_TRIPLET 1 VERSION_MINOR)
@@ -60,6 +69,8 @@ endif()
 # Subdirectory guard removed: vendored copy used via add_subdirectory() with
 # ENABLE_SHARED=OFF, WITH_TURBOJPEG=OFF (static jpeg lib only).
 # Original check: "cannot be integrated ... using add_subdirectory()"
+# Downstream edit: CMAKE_SOURCE_DIR -> CMAKE_CURRENT_SOURCE_DIR in the
+# right_shift_is_unsigned try_run and the `wrappers` target, for the same reason.
 
 # CMake 3.14 and later sets CMAKE_MACOSX_BUNDLE to TRUE by default when
 # CMAKE_SYSTEM_NAME is iOS, tvOS, or watchOS, which breaks the libjpeg-turbo
@@ -72,12 +83,6 @@ set(CMAKE_MACOSX_BUNDLE FALSE)
 
 get_property(GENERATOR_IS_MULTI_CONFIG GLOBAL PROPERTY
   GENERATOR_IS_MULTI_CONFIG)
-# If the GENERATOR_IS_MULTI_CONFIG property doesn't exist (CMake < 3.9), then
-# set the GENERATOR_IS_MULTI_CONFIG variable manually if the generator is
-# Visual Studio or Xcode (the only multi-config generators in CMake < 3.9).
-if(NOT GENERATOR_IS_MULTI_CONFIG AND (MSVC_IDE OR XCODE))
-  set(GENERATOR_IS_MULTI_CONFIG TRUE)
-endif()
 
 string(TIMESTAMP DEFAULT_BUILD "%Y%m%d")
 set(BUILD ${DEFAULT_BUILD} CACHE STRING "Build string (default: ${DEFAULT_BUILD})")
@@ -98,12 +103,14 @@ include(cmakescripts/PackageInfo.cmake)
 math(EXPR BITS "${CMAKE_SIZEOF_VOID_P} * 8")
 string(TOLOWER ${CMAKE_SYSTEM_PROCESSOR} CMAKE_SYSTEM_PROCESSOR_LC)
 set(COUNT 1)
-foreach(ARCH ${CMAKE_OSX_ARCHITECTURES})
-  if(COUNT GREATER 1)
-    message(FATAL_ERROR "libjpeg-turbo contains assembly code, so it cannot be built with multiple values in CMAKE_OSX_ARCHITECTURES.")
-  endif()
-  math(EXPR COUNT "${COUNT}+1")
-endforeach()
+if(WITH_SIMD OR NOT DEFINED WITH_SIMD)
+  foreach(ARCH ${CMAKE_OSX_ARCHITECTURES})
+    if(COUNT GREATER 1)
+      message(FATAL_ERROR "${CMAKE_PROJECT_NAME} contains assembly code, so it cannot be built with multiple values in CMAKE_OSX_ARCHITECTURES.")
+    endif()
+    math(EXPR COUNT "${COUNT}+1")
+  endforeach()
+endif()
 if(CMAKE_SYSTEM_PROCESSOR_LC MATCHES "x86_64" OR
   CMAKE_SYSTEM_PROCESSOR_LC MATCHES "amd64" OR
   CMAKE_SYSTEM_PROCESSOR_LC MATCHES "i[0-9]86" OR
@@ -138,8 +145,17 @@ endif()
 if(CMAKE_OSX_ARCHITECTURES MATCHES "ppc")
   set(CPU_TYPE powerpc)
 endif()
-if(MSVC_IDE AND CMAKE_GENERATOR_PLATFORM MATCHES "arm64")
-  set(CPU_TYPE arm64)
+if(MSVC_IDE AND CMAKE_GENERATOR_PLATFORM)
+  string(TOLOWER ${CMAKE_GENERATOR_PLATFORM} CMAKE_GENERATOR_PLATFORM_LC)
+  if(CMAKE_GENERATOR_PLATFORM_LC STREQUAL "x64")
+    set(CPU_TYPE x86_64)
+  elseif(CMAKE_GENERATOR_PLATFORM_LC STREQUAL "win32")
+    set(CPU_TYPE i386)
+  elseif(CMAKE_GENERATOR_PLATFORM_LC MATCHES "arm64")
+    set(CPU_TYPE arm64)
+  elseif(CMAKE_GENERATOR_PLATFORM_LC STREQUAL "arm")
+    set(CPU_TYPE arm)
+  endif()
 endif()
 
 message(STATUS "${BITS}-bit build (${CPU_TYPE})")
@@ -204,6 +220,13 @@ if(UNIX)
   list(APPEND DIRLIST "MANDIR")
 endif()
 foreach(dir ${DIRLIST})
+  # CMAKE_INSTALL_BINDIR, CMAKE_INSTALL_DOCDIR, CMAKE_INSTALL_INCLUDEDIR,
+  # CMAKE_INSTALL_LIBDIR, and CMAKE_INSTALL_MANDIR cannot be blank, because
+  # either CMake will fail to configure the build, or install() will attempt to
+  # install files to the root directory.
+  if(NOT dir STREQUAL "DATAROOTDIR" AND NOT CMAKE_INSTALL_${dir})
+    message(FATAL_ERROR "CMAKE_INSTALL_${dir} cannot be blank")
+  endif()
   report_directory(${dir})
 endforeach()
 
@@ -237,12 +260,13 @@ option(WITH_ARITH_ENC
   TRUE)
 boolean_number(WITH_ARITH_ENC)
 if(CMAKE_C_COMPILER_ABI MATCHES "ELF X32")
-  set(WITH_JAVA 0)
+  unset(WITH_JNA)
 else()
-  option(WITH_JAVA
-    "Build Java wrapper for the TurboJPEG API library (implies ENABLE_SHARED=1)"
-    FALSE)
-  boolean_number(WITH_JAVA)
+  set(WITH_JNA "" CACHE PATH
+    "Build TurboJPEG Java Native Access interfaces (TurboJPEG/JNA) using the specified JNA JAR path (implies ENABLE_SHARED=1 and WITH_TURBOJPEG=1)")
+  if(WITH_JNA AND NOT EXISTS ${WITH_JNA})
+    message(FATAL_ERROR "${WITH_JNA} does not exist.")
+  endif()
 endif()
 option(WITH_JPEG7
   "Emulate libjpeg v7 API/ABI (this makes ${CMAKE_PROJECT_NAME} backward-incompatible with libjpeg v6b)"
@@ -252,23 +276,43 @@ option(WITH_JPEG8
   "Emulate libjpeg v8 API/ABI (this makes ${CMAKE_PROJECT_NAME} backward-incompatible with libjpeg v6b)"
   FALSE)
 boolean_number(WITH_JPEG8)
-option(WITH_SIMD "Include SIMD extensions, if available for this platform" TRUE)
+option(WITH_SIMD "Include SIMD extensions, if available for this platform"
+  TRUE)
 boolean_number(WITH_SIMD)
 option(WITH_TURBOJPEG
-  "Include the TurboJPEG API library and associated test programs" TRUE)
+  "Include the TurboJPEG API library and associated command-line tools/test programs"
+  TRUE)
 boolean_number(WITH_TURBOJPEG)
+option(WITH_TOOLS
+  "Build command-line tools (Disabling this disables WITH_TESTS)" TRUE)
+boolean_number(WITH_TOOLS)
+option(WITH_TESTS "Enable regression tests, and build associated test programs (WARNING: Disable this at your own risk. If a build is not validated with the regression tests, then it is the responsibility of the builder to ensure, via other means, that the build produces mathematically correct results.)"
+  TRUE)
+boolean_number(WITH_TESTS)
+if(NOT WITH_TOOLS)
+  set(WITH_TESTS 0)
+endif()
 option(WITH_FUZZ "Build fuzz targets" FALSE)
+option(WITH_PROFILE "Enable low-level JPEG algorithm performance profiling (useful for SIMD module development but not suitable for production)"
+  FALSE)
 
 macro(report_option var desc)
   if(${var})
-    message(STATUS "${desc} enabled (${var} = ${${var}})")
+    set(ENABLED enabled)
   else()
-    message(STATUS "${desc} disabled (${var} = ${${var}})")
+    set(ENABLED disabled)
   endif()
+  set(OPTION_REPORT "${desc} ${ENABLED} (${var} = ${${var}})")
+  string(LENGTH ${OPTION_REPORT} OPTION_REPORT_LENGTH)
+  if(OPTION_REPORT_LENGTH GREATER 76)
+    set(OPTION_REPORT "${desc} ${ENABLED}\n   (${var} = ${${var}})")
+  endif()
+  message(STATUS "${OPTION_REPORT}")
 endmacro()
 
-if(WITH_JAVA)
+if(WITH_JNA)
   set(ENABLE_SHARED 1)
+  set(WITH_TURBOJPEG 1)
 endif()
 
 # Explicitly setting CMAKE_POSITION_INDEPENDENT_CODE=FALSE disables PIC for all
@@ -304,7 +348,9 @@ endif()
 report_option(WITH_ARITH_ENC "Arithmetic encoding support")
 
 report_option(WITH_TURBOJPEG "TurboJPEG API library")
-report_option(WITH_JAVA "TurboJPEG Java wrapper")
+report_option(WITH_JNA "TurboJPEG Java Native Access interfaces (TurboJPEG/JNA)")
+report_option(WITH_TOOLS "Command-line tools")
+report_option(WITH_TESTS "Regression tests")
 
 if(NOT WITH_JPEG8)
   set(MEM_SRCDST_FUNCTIONS "global:  jpeg_mem_dest;  jpeg_mem_src;")
@@ -387,7 +433,8 @@ set(TURBOJPEG_SO_MAJOR_VERSION 0)
 #    forward API/ABI compatibility.
 # 3: TurboJPEG 3.0.x API
 # 4: TurboJPEG 3.1.x API
-set(TURBOJPEG_SO_AGE 4)
+# 5: TurboJPEG 3.2.x API
+set(TURBOJPEG_SO_AGE 5)
 set(TURBOJPEG_SO_VERSION 0.${TURBOJPEG_SO_AGE}.0)
 
 
@@ -404,33 +451,25 @@ if(MSVC_LIKE)
   boolean_number(WITH_CRT_DLL)
   if(NOT WITH_CRT_DLL)
     # Use the static C library for all build types
-    if(CMAKE_VERSION VERSION_EQUAL "3.15" OR
-      CMAKE_VERSION VERSION_GREATER "3.15")
-      if(CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
-        set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDebug)
-      elseif(MSVC_IDE)
-        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-      else()
-        set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
-      endif()
-      message(STATUS "Visual C++ run-time library: ${CMAKE_MSVC_RUNTIME_LIBRARY} (WITH_CRT_DLL = ${WITH_CRT_DLL})")
-    elseif(MSVC)
-      foreach(var CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-        CMAKE_C_FLAGS_MINSIZEREL CMAKE_C_FLAGS_RELWITHDEBINFO)
-        if(${var} MATCHES "/MD")
-          string(REGEX REPLACE "/MD" "/MT" ${var} "${${var}}")
-        endif()
-      endforeach()
+    if(CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
+      set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDebug)
+    elseif(GENERATOR_IS_MULTI_CONFIG)
+      set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    else()
+      set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
     endif()
+    message(STATUS "Visual C++ run-time library: ${CMAKE_MSVC_RUNTIME_LIBRARY} (WITH_CRT_DLL = ${WITH_CRT_DLL})")
   endif()
   add_definitions(-D_CRT_NONSTDC_NO_WARNINGS)
 endif()
 
 if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
   # Use the maximum optimization level for release builds
-  foreach(var CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO)
-    if(${var} MATCHES "-O2")
-      string(REGEX REPLACE "-O2" "-O3" ${var} "${${var}}")
+  foreach(build_type RELEASE RELWITHDEBINFO)
+    if(CMAKE_C_FLAGS_${build_type} MATCHES "-O2" AND
+      CMAKE_C_FLAGS_${build_type}_INITIALIZED_TO_DEFAULT)
+      string(REGEX REPLACE "-O2" "-O3" CMAKE_C_FLAGS_${build_type}
+        "${CMAKE_C_FLAGS_${build_type}}")
     endif()
   endforeach()
 endif()
@@ -438,12 +477,16 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "SunOS")
   if(CMAKE_C_COMPILER_ID MATCHES "SunPro")
     # Use the maximum optimization level for release builds
-    foreach(var CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO)
-      if(${var} MATCHES "-xO3")
-        string(REGEX REPLACE "-xO3" "-xO5" ${var} "${${var}}")
+    foreach(build_type RELEASE RELWITHDEBINFO)
+      if(CMAKE_C_FLAGS_${build_type} MATCHES "-xO3" AND
+        CMAKE_C_FLAGS_${build_type}_INITIALIZED_TO_DEFAULT)
+        string(REGEX REPLACE "-xO3" "-xO5" CMAKE_C_FLAGS_${build_type}
+          "${CMAKE_C_FLAGS_${build_type}}")
       endif()
-      if(${var} MATCHES "-xO2")
-        string(REGEX REPLACE "-xO2" "-xO5" ${var} "${${var}}")
+      if(CMAKE_C_FLAGS_${build_type} MATCHES "-xO2" AND
+        CMAKE_C_FLAGS_${build_type}_INITIALIZED_TO_DEFAULT)
+        string(REGEX REPLACE "-xO2" "-xO5" CMAKE_C_FLAGS_${build_type}
+          "${CMAKE_C_FLAGS_${build_type}}")
       endif()
     endforeach()
   endif()
@@ -474,30 +517,25 @@ if(UNIX)
   if(CMAKE_CROSSCOMPILING)
     set(RIGHT_SHIFT_IS_UNSIGNED 0)
   else()
-    include(CheckCSourceRuns)
-    check_c_source_runs("
-      #include <stdio.h>
-      #include <stdlib.h>
-      static int is_shifting_signed (long arg) {
-        long res = arg >> 4;
-        if (res == -0x7F7E80CL)
-          return 1; /* right shift is signed */
-        /* see if unsigned-shift hack will fix it. */
-        /* we can't just test exact value since it depends on width of long... */
-        res |= 0xFFFFFFFFL << (32-4);
-        if (res == -0x7F7E80CL)
-          return 0; /* right shift is unsigned */
-        printf(\"Right shift isn't acting as I expect it to.\\\\n\");
-        printf(\"I fear the JPEG software will not work at all.\\\\n\\\\n\");
-        return 0; /* try it with unsigned anyway */
-      }
-      int main (void) {
-        exit(is_shifting_signed(-0x7F7E80B1L));
-      }" RIGHT_SHIFT_IS_UNSIGNED)
+    try_run(RIGHT_SHIFT_IS_UNSIGNED RIGHT_SHIFT_IS_UNSIGNED_COMPILES
+      ${CMAKE_CURRENT_BINARY_DIR}
+      ${CMAKE_CURRENT_SOURCE_DIR}/cmakescripts/right_shift_is_unsigned.c)
+    if(RIGHT_SHIFT_IS_UNSIGNED EQUAL 1)
+      message(STATUS "Right shift is unsigned")
+    elseif(RIGHT_SHIFT_IS_UNSIGNED EQUAL 0)
+      message(STATUS "Right shift is signed")
+    elseif(RIGHT_SHIFT_IS_UNSIGNED EQUAL 2)
+      message(FATAL_ERROR
+        "Could not determine whether right shift is signed or unsigned.")
+    else()
+      message(WARNING
+        "Could not determine whether right shift is signed or unsigned.  Assuming signed.  (This is normal if cross-compiling.)")
+      set(RIGHT_SHIFT_IS_UNSIGNED 0)
+    endif()
   endif()
 endif()
 
-if(NOT MSVC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
+if(NOT WIN32)
   check_c_source_compiles("extern const int table[1]; const int __attribute__((visibility(\"hidden\"))) table[1] = { 0 }; int main(void) { return table[0]; }"
     HIDDEN_WORKS)
   if(HIDDEN_WORKS)
@@ -589,8 +627,7 @@ if(UNIX)
 endif()
 
 # Include directories and compiler definitions
-include_directories(${CMAKE_CURRENT_BINARY_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 
 ###############################################################################
@@ -602,20 +639,51 @@ if(CMAKE_EXECUTABLE_SUFFIX_TMP)
 endif()
 message(STATUS "CMAKE_EXECUTABLE_SUFFIX = ${CMAKE_EXECUTABLE_SUFFIX}")
 
-set(JPEG16_SOURCES src/jcapistd.c src/jccolor.c src/jcdiffct.c src/jclossls.c
-  src/jcmainct.c src/jcprepct.c src/jcsample.c src/jdapistd.c src/jdcolor.c
-  src/jddiffct.c src/jdlossls.c src/jdmainct.c src/jdpostct.c src/jdsample.c
-  src/jutils.c)
-set(JPEG12_SOURCES ${JPEG16_SOURCES} src/jccoefct.c src/jcdctmgr.c
-  src/jdcoefct.c src/jddctmgr.c src/jdmerge.c src/jfdctfst.c src/jfdctint.c
-  src/jidctflt.c src/jidctfst.c src/jidctint.c src/jidctred.c src/jquant1.c
-  src/jquant2.c)
-set(JPEG_SOURCES ${JPEG12_SOURCES} src/jcapimin.c src/jchuff.c src/jcicc.c
-  src/jcinit.c src/jclhuff.c src/jcmarker.c src/jcmaster.c src/jcomapi.c
-  src/jcparam.c src/jcphuff.c src/jctrans.c src/jdapimin.c src/jdatadst.c
-  src/jdatasrc.c src/jdhuff.c src/jdicc.c src/jdinput.c src/jdlhuff.c
-  src/jdmarker.c src/jdmaster.c src/jdphuff.c src/jdtrans.c src/jerror.c
-  src/jfdctflt.c src/jmemmgr.c src/jmemnobs.c src/jpeg_nbits.c)
+add_custom_target(wrappers COMMAND ${CMAKE_COMMAND}
+ -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/wrapper
+ -P ${CMAKE_CURRENT_SOURCE_DIR}/cmakescripts/GenerateWrappers.cmake)
+
+set(JPEG_SOURCES src/jcapimin.c
+  src/wrapper/jcapistd-8.c src/wrapper/jcapistd-12.c src/wrapper/jcapistd-16.c
+  src/wrapper/jccoefct-8.c src/wrapper/jccoefct-12.c
+  src/wrapper/jccolor-8.c src/wrapper/jccolor-12.c src/wrapper/jccolor-16.c
+  src/wrapper/jcdctmgr-8.c src/wrapper/jcdctmgr-12.c
+  src/wrapper/jcdiffct-8.c src/wrapper/jcdiffct-12.c src/wrapper/jcdiffct-16.c
+  src/jchuff.c src/jcicc.c src/jcinit.c src/jclhuff.c
+  src/wrapper/jclossls-8.c src/wrapper/jclossls-12.c src/wrapper/jclossls-16.c
+  src/wrapper/jcmainct-8.c src/wrapper/jcmainct-12.c src/wrapper/jcmainct-16.c
+  src/jcmarker.c src/jcmaster.c src/jcomapi.c src/jcparam.c src/jcphuff.c
+  src/wrapper/jcprepct-8.c src/wrapper/jcprepct-12.c src/wrapper/jcprepct-16.c
+  src/wrapper/jcsample-8.c src/wrapper/jcsample-12.c src/wrapper/jcsample-16.c
+  src/jctrans.c src/jdapimin.c
+  src/wrapper/jdapistd-8.c src/wrapper/jdapistd-12.c src/wrapper/jdapistd-16.c
+  src/jdatadst.c src/jdatasrc.c
+  src/wrapper/jdcoefct-8.c src/wrapper/jdcoefct-12.c
+  src/wrapper/jdcolor-8.c src/wrapper/jdcolor-12.c src/wrapper/jdcolor-16.c
+  src/wrapper/jddctmgr-8.c src/wrapper/jddctmgr-12.c
+  src/wrapper/jddiffct-8.c src/wrapper/jddiffct-12.c src/wrapper/jddiffct-16.c
+  src/jdhuff.c src/jdicc.c src/jdinput.c src/jdlhuff.c
+  src/wrapper/jdlossls-8.c src/wrapper/jdlossls-12.c src/wrapper/jdlossls-16.c
+  src/wrapper/jdmainct-8.c src/wrapper/jdmainct-12.c src/wrapper/jdmainct-16.c
+  src/jdmarker.c src/jdmaster.c
+  src/wrapper/jdmerge-8.c src/wrapper/jdmerge-12.c
+  src/jdphuff.c
+  src/wrapper/jdpostct-8.c src/wrapper/jdpostct-12.c src/wrapper/jdpostct-16.c
+  src/wrapper/jdsample-8.c src/wrapper/jdsample-12.c src/wrapper/jdsample-16.c
+  src/jdtrans.c src/jerror.c src/jfdctflt.c
+  src/wrapper/jfdctfst-8.c src/wrapper/jfdctfst-12.c
+  src/wrapper/jfdctint-8.c src/wrapper/jfdctint-12.c
+  src/wrapper/jidctflt-8.c src/wrapper/jidctflt-12.c
+  src/wrapper/jidctfst-8.c src/wrapper/jidctfst-12.c
+  src/wrapper/jidctint-8.c src/wrapper/jidctint-12.c
+  src/wrapper/jidctred-8.c src/wrapper/jidctred-12.c
+  src/jmemmgr.c src/jmemnobs.c src/jpeg_nbits.c
+  src/wrapper/jquant1-8.c src/wrapper/jquant1-12.c
+  src/wrapper/jquant2-8.c src/wrapper/jquant2-12.c
+  src/wrapper/jutils-8.c src/wrapper/jutils-12.c src/wrapper/jutils-16.c)
+if(WITH_PROFILE)
+  set(JPEG_SOURCES ${JPEG_SOURCES} src/tjutil.c)
+endif()
 
 if(WITH_ARITH_ENC OR WITH_ARITH_DEC)
   set(JPEG_SOURCES ${JPEG_SOURCES} src/jaricom.c)
@@ -631,11 +699,9 @@ endif()
 
 if(WITH_SIMD)
   add_subdirectory(simd)
-  if(NEON_INTRINSICS)
-    add_definitions(-DNEON_INTRINSICS)
-  endif()
 else()
   message(STATUS "SIMD extensions: None (WITH_SIMD = ${WITH_SIMD})")
+  set(SIMD_ARCHITECTURE NONE)
 endif()
 
 # We have to generate these here, because if the build system tries and fails
@@ -644,76 +710,106 @@ configure_file(src/jconfig.h.in jconfig.h)
 configure_file(src/jconfigint.h.in jconfigint.h)
 
 if(WITH_SIMD)
-  message(STATUS "SIMD extensions: ${CPU_TYPE} (WITH_SIMD = ${WITH_SIMD})")
+  message(STATUS "SIMD extensions: ${SIMD_ARCHITECTURE} (WITH_SIMD = ${WITH_SIMD})")
   if(MSVC_IDE OR XCODE)
     set_source_files_properties(${SIMD_OBJS} PROPERTIES GENERATED 1)
   endif()
   set(SIMD_TARGET_OBJECTS $<TARGET_OBJECTS:simd>)
 endif()
 
-if(WITH_JAVA)
-  add_subdirectory(java)
+if(WITH_JNA)
+  add_subdirectory(jna)
+endif()
+
+if(WITH_TURBOJPEG OR WITH_TOOLS OR WITH_TESTS)
+  # Only the in-tree version of libspng is thoroughly tested by our project
+  # (including fuzz testing) and is subject to our quality control and version
+  # control processes.  Few operating systems and packaging environments
+  # provide libspng, and the version they provide may or may not have the same
+  # bug fixes as our in-tree version.  This option should only be enabled by
+  # those who are willing to assume the quality control, version control, and
+  # support burden of the combined solution.
+  option(WITH_SYSTEM_SPNG
+    "Build ${CMAKE_PROJECT_NAME} against the system-supplied libspng implementation rather than the implementation in the ${CMAKE_PROJECT_NAME} source tree (Experimental)"
+    OFF)
+  boolean_number(WITH_SYSTEM_SPNG)
+  report_option(WITH_SYSTEM_SPNG "System-supplied libspng")
+  if(WITH_SYSTEM_SPNG)
+    find_package(SPNG CONFIG QUIET)
+    if(SPNG_FOUND)
+      if(TARGET spng::spng)
+        set(SPNG_TARGET_DEFAULT spng::spng)
+      elseif(TARGET spng::spng_static)
+        set(SPNG_TARGET_DEFAULT spng::spng_static)
+      endif()
+    else()
+      include(FindPkgConfig)
+      pkg_check_modules(spng REQUIRED spng IMPORTED_TARGET)
+      set(SPNG_TARGET_DEFAULT PkgConfig::spng)
+    endif()
+    set(SPNG_TARGET ${SPNG_TARGET_DEFAULT} CACHE STRING
+      "The imported target to use when linking libspng")
+    unset(SPNG_STATIC_SOURCES)
+    set(SPNG_LIBRARY ${SPNG_TARGET})
+  else()
+    option(WITH_SYSTEM_ZLIB
+      "Build ${CMAKE_PROJECT_NAME} against the system-supplied zlib implementation rather than the implementation in the ${CMAKE_PROJECT_NAME} source tree"
+      OFF)
+    boolean_number(WITH_SYSTEM_ZLIB)
+    report_option(WITH_SYSTEM_ZLIB "System-supplied zlib")
+    add_subdirectory(src/spng)
+    set(SPNG_STATIC_SOURCES $<TARGET_OBJECTS:spng-static>)
+    unset(SPNG_LIBRARY)
+  endif()
+  if(WITH_SYSTEM_ZLIB OR WITH_SYSTEM_SPNG)
+    find_package(ZLIB REQUIRED)
+    unset(ZLIB_STATIC_SOURCES)
+    set(ZLIB_LIBRARY ZLIB::ZLIB)
+  else()
+    set(ZLIB_STATIC_SOURCES $<TARGET_OBJECTS:zlib-static>)
+    unset(ZLIB_LIBRARY)
+  endif()
 endif()
 
 if(ENABLE_SHARED)
-  # Compile a separate version of these source files with 12-bit and 16-bit
-  # data precision.
-  add_library(jpeg12 OBJECT ${JPEG12_SOURCES})
-  set_property(TARGET jpeg12 PROPERTY COMPILE_FLAGS "-DBITS_IN_JSAMPLE=12")
-  set_target_properties(jpeg12 PROPERTIES POSITION_INDEPENDENT_CODE 1)
-  add_library(jpeg16 OBJECT ${JPEG16_SOURCES})
-  set_property(TARGET jpeg16 PROPERTY COMPILE_FLAGS "-DBITS_IN_JSAMPLE=16")
-  set_target_properties(jpeg16 PROPERTIES POSITION_INDEPENDENT_CODE 1)
   add_subdirectory(sharedlib)
 endif()
 
 if(ENABLE_STATIC)
-  # Compile a separate version of these source files with 12-bit and 16-bit
-  # data precision.
-  add_library(jpeg12-static OBJECT ${JPEG12_SOURCES})
-  set_property(TARGET jpeg12-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=12")
-  add_library(jpeg16-static OBJECT ${JPEG16_SOURCES})
-  set_property(TARGET jpeg16-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=16")
   add_library(jpeg-static STATIC ${JPEG_SOURCES} ${SIMD_TARGET_OBJECTS}
-    ${SIMD_OBJS} $<TARGET_OBJECTS:jpeg12-static>
-    $<TARGET_OBJECTS:jpeg16-static>)
+    ${SIMD_OBJS})
   if(NOT MSVC_LIKE)
     set_target_properties(jpeg-static PROPERTIES OUTPUT_NAME jpeg)
   endif()
 endif()
 
 if(WITH_TURBOJPEG)
+  set(TURBOJPEG_SOURCES ${JPEG_SOURCES} ${SIMD_TARGET_OBJECTS} ${SIMD_OBJS}
+    src/turbojpeg.c src/transupp.c src/jdatadst-tj.c src/jdatasrc-tj.c
+    src/rdbmp.c
+    src/wrapper/rdpng-8.c src/wrapper/rdpng-12.c src/wrapper/rdpng-16.c
+    ${ZLIB_STATIC_SOURCES} ${SPNG_STATIC_SOURCES}
+    src/wrapper/rdppm-8.c src/wrapper/rdppm-12.c src/wrapper/rdppm-16.c
+    src/wrbmp.c
+    src/wrapper/wrpng-8.c src/wrapper/wrpng-12.c src/wrapper/wrpng-16.c
+    src/wrapper/wrppm-8.c src/wrapper/wrppm-12.c src/wrapper/wrppm-16.c)
   if(ENABLE_SHARED)
-    set(TURBOJPEG_SOURCES ${JPEG_SOURCES} ${SIMD_TARGET_OBJECTS} ${SIMD_OBJS}
-      src/turbojpeg.c src/transupp.c src/jdatadst-tj.c src/jdatasrc-tj.c
-      src/rdbmp.c src/rdppm.c src/wrbmp.c src/wrppm.c $<TARGET_OBJECTS:jpeg12>
-      $<TARGET_OBJECTS:jpeg16>)
     set(TJMAPFILE ${CMAKE_CURRENT_SOURCE_DIR}/src/turbojpeg-mapfile)
-    if(WITH_JAVA)
-      set(TURBOJPEG_SOURCES ${TURBOJPEG_SOURCES} java/turbojpeg-jni.c)
-      include_directories(${JAVA_INCLUDE_PATH} ${JAVA_INCLUDE_PATH2})
-      set(TJMAPFILE ${CMAKE_CURRENT_SOURCE_DIR}/src/turbojpeg-mapfile.jni)
-    endif()
     if(MSVC_LIKE)
       configure_file(${CMAKE_SOURCE_DIR}/win/turbojpeg.rc.in
         ${CMAKE_BINARY_DIR}/win/turbojpeg.rc)
       set(TURBOJPEG_SOURCES ${TURBOJPEG_SOURCES}
         ${CMAKE_BINARY_DIR}/win/turbojpeg.rc)
     endif()
-    add_library(turbojpeg12 OBJECT src/rdppm.c src/wrppm.c)
-    set_property(TARGET turbojpeg12 PROPERTY COMPILE_FLAGS
-      "-DBITS_IN_JSAMPLE=12 -DPPM_SUPPORTED")
-    set_target_properties(turbojpeg12 PROPERTIES POSITION_INDEPENDENT_CODE 1)
-    add_library(turbojpeg16 OBJECT src/rdppm.c src/wrppm.c)
-    set_property(TARGET turbojpeg16 PROPERTY COMPILE_FLAGS
-      "-DBITS_IN_JSAMPLE=16 -DPPM_SUPPORTED")
-    set_target_properties(turbojpeg16 PROPERTIES POSITION_INDEPENDENT_CODE 1)
-    add_library(turbojpeg SHARED ${TURBOJPEG_SOURCES}
-      $<TARGET_OBJECTS:turbojpeg12> $<TARGET_OBJECTS:turbojpeg16>)
+    add_library(turbojpeg SHARED ${TURBOJPEG_SOURCES})
+    if(SPNG_LIBRARY)
+      target_link_libraries(turbojpeg ${SPNG_LIBRARY})
+    endif()
+    if(NOT WITH_SYSTEM_SPNG AND ZLIB_LIBRARY)
+      target_link_libraries(turbojpeg ${ZLIB_LIBRARY})
+    endif()
     set_property(TARGET turbojpeg PROPERTY COMPILE_FLAGS
-      "-DBMP_SUPPORTED -DPPM_SUPPORTED")
+      "-DBMP_SUPPORTED -DPNG_SUPPORTED -DSPNG_STATIC -DPPM_SUPPORTED")
     if(WIN32)
       set_target_properties(turbojpeg PROPERTIES DEFINE_SYMBOL DLLDEFINE)
     endif()
@@ -734,109 +830,152 @@ if(WITH_TURBOJPEG)
         LINK_FLAGS "${TJMAPFLAG}${TJMAPFILE}")
     endif()
 
-    add_executable(tjunittest src/tjunittest.c src/tjutil.c src/md5/md5.c
-      src/md5/md5hl.c)
-    target_link_libraries(tjunittest turbojpeg)
+    if(WITH_TESTS)
+      add_executable(tjunittest src/tjunittest.c src/tjutil.c src/md5/md5.c
+        src/md5/md5hl.c)
+      target_link_libraries(tjunittest turbojpeg)
 
-    add_executable(tjbench src/tjbench.c src/tjutil.c)
-    target_link_libraries(tjbench turbojpeg)
-    if(UNIX)
-      target_link_libraries(tjbench m)
+      add_executable(tjcomp src/tjcomp.c)
+      target_link_libraries(tjcomp turbojpeg)
+
+      add_executable(tjdecomp src/tjdecomp.c)
+      target_link_libraries(tjdecomp turbojpeg)
+
+      add_executable(tjtran src/tjtran.c)
+      target_link_libraries(tjtran turbojpeg)
     endif()
 
-    add_executable(tjcomp src/tjcomp.c)
-    target_link_libraries(tjcomp turbojpeg)
-
-    add_executable(tjdecomp src/tjdecomp.c)
-    target_link_libraries(tjdecomp turbojpeg)
-
-    add_executable(tjtran src/tjtran.c)
-    target_link_libraries(tjtran turbojpeg)
+    if(WITH_TOOLS)
+      add_executable(tjbench src/tjbench.c src/tjutil.c)
+      target_link_libraries(tjbench turbojpeg)
+      if(UNIX)
+        target_link_libraries(tjbench m)
+      endif()
+    endif()
 
     add_custom_target(tjdoc COMMAND doxygen -s ../doc/doxygen.config
       WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/src)
   endif()
 
   if(ENABLE_STATIC)
-    add_library(turbojpeg12-static OBJECT src/rdppm.c src/wrppm.c)
-    set_property(TARGET turbojpeg12-static PROPERTY COMPILE_FLAGS
-      "-DBITS_IN_JSAMPLE=12 -DPPM_SUPPORTED")
-    add_library(turbojpeg16-static OBJECT src/rdppm.c src/wrppm.c)
-    set_property(TARGET turbojpeg16-static PROPERTY COMPILE_FLAGS
-      "-DBITS_IN_JSAMPLE=16 -DPPM_SUPPORTED")
-    add_library(turbojpeg-static STATIC ${JPEG_SOURCES} ${SIMD_TARGET_OBJECTS}
-      ${SIMD_OBJS} src/turbojpeg.c src/transupp.c src/jdatadst-tj.c
-      src/jdatasrc-tj.c src/rdbmp.c src/rdppm.c src/wrbmp.c src/wrppm.c
-      $<TARGET_OBJECTS:jpeg12-static> $<TARGET_OBJECTS:jpeg16-static>
-      $<TARGET_OBJECTS:turbojpeg12-static>
-      $<TARGET_OBJECTS:turbojpeg16-static>)
+    add_library(turbojpeg-static STATIC ${TURBOJPEG_SOURCES})
+    if(SPNG_LIBRARY)
+      target_link_libraries(turbojpeg-static ${SPNG_LIBRARY})
+    endif()
+    if(NOT WITH_SYSTEM_SPNG AND ZLIB_LIBRARY)
+      target_link_libraries(turbojpeg-static ${ZLIB_LIBRARY})
+    endif()
     set_property(TARGET turbojpeg-static PROPERTY COMPILE_FLAGS
-      "-DBMP_SUPPORTED -DPPM_SUPPORTED")
+      "-DBMP_SUPPORTED -DPNG_SUPPORTED -DSPNG_STATIC -DPPM_SUPPORTED")
     if(NOT MSVC_LIKE)
       set_target_properties(turbojpeg-static PROPERTIES OUTPUT_NAME turbojpeg)
     endif()
 
-    add_executable(tjunittest-static src/tjunittest.c src/tjutil.c
-      src/md5/md5.c src/md5/md5hl.c)
-    target_link_libraries(tjunittest-static turbojpeg-static)
+    if(WITH_TESTS)
+      add_executable(tjunittest-static src/tjunittest.c src/tjutil.c
+        src/md5/md5.c src/md5/md5hl.c)
+      target_link_libraries(tjunittest-static turbojpeg-static)
+    endif()
 
-    add_executable(tjbench-static src/tjbench.c src/tjutil.c)
-    target_link_libraries(tjbench-static turbojpeg-static)
-    if(UNIX)
-      target_link_libraries(tjbench-static m)
+    if(WITH_TOOLS)
+      add_executable(tjbench-static src/tjbench.c src/tjutil.c)
+      target_link_libraries(tjbench-static turbojpeg-static)
+      if(UNIX)
+        target_link_libraries(tjbench-static m)
+      endif()
     endif()
   endif()
 endif()
 
-if(WIN32)
-  set(USE_SETMODE "-DUSE_SETMODE")
+if(WITH_TOOLS)
+  if(WIN32)
+    set(USE_SETMODE "-DUSE_SETMODE")
+  endif()
+  set(CDJPEG_COMPILE_FLAGS
+    "-DBMP_SUPPORTED -DGIF_SUPPORTED -DPNG_SUPPORTED -DSPNG_STATIC -DPPM_SUPPORTED -DTARGA_SUPPORTED ${USE_SETMODE}")
 endif()
-set(CDJPEG_COMPILE_FLAGS
-  "-DBMP_SUPPORTED -DGIF_SUPPORTED -DPPM_SUPPORTED -DTARGA_SUPPORTED ${USE_SETMODE}")
 
 if(ENABLE_STATIC)
-  # Compile a separate version of these source files with 12-bit and 16-bit
-  # data precision.
-  add_library(cjpeg12-static OBJECT src/rdppm.c)
-  set_property(TARGET cjpeg12-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=12 -DGIF_SUPPORTED -DPPM_SUPPORTED")
-  add_library(cjpeg16-static OBJECT src/rdppm.c)
-  set_property(TARGET cjpeg16-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=16 -DGIF_SUPPORTED -DPPM_SUPPORTED")
-  add_executable(cjpeg-static src/cjpeg.c src/cdjpeg.c src/rdbmp.c src/rdgif.c
-    src/rdppm.c src/rdswitch.c src/rdtarga.c $<TARGET_OBJECTS:cjpeg12-static>
-    $<TARGET_OBJECTS:cjpeg16-static>)
-  set_property(TARGET cjpeg-static PROPERTY COMPILE_FLAGS
-    ${CDJPEG_COMPILE_FLAGS})
-  target_link_libraries(cjpeg-static jpeg-static)
+  if(WITH_TOOLS)
+    add_executable(cjpeg-static src/cjpeg.c src/cdjpeg.c src/rdbmp.c
+      src/rdgif.c
+      src/wrapper/rdpng-8.c src/wrapper/rdpng-12.c src/wrapper/rdpng-16.c
+      ${ZLIB_STATIC_SOURCES} ${SPNG_STATIC_SOURCES}
+      src/wrapper/rdppm-8.c src/wrapper/rdppm-12.c src/wrapper/rdppm-16.c
+      src/rdswitch.c src/rdtarga.c)
+    set_property(TARGET cjpeg-static PROPERTY COMPILE_FLAGS
+      ${CDJPEG_COMPILE_FLAGS})
+    target_link_libraries(cjpeg-static jpeg-static)
+    if(SPNG_LIBRARY)
+      target_link_libraries(cjpeg-static ${SPNG_LIBRARY})
+    endif()
+    if(NOT WITH_SYSTEM_SPNG AND ZLIB_LIBRARY)
+      target_link_libraries(cjpeg-static ${ZLIB_LIBRARY})
+    endif()
 
-  # Compile a separate version of these source files with 12-bit and 16-bit
-  # data precision.
-  add_library(djpeg12-static OBJECT src/rdcolmap.c src/wrgif.c src/wrppm.c)
-  set_property(TARGET djpeg12-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=12 -DGIF_SUPPORTED -DPPM_SUPPORTED")
-  add_library(djpeg16-static OBJECT src/wrppm.c)
-  set_property(TARGET djpeg16-static PROPERTY COMPILE_FLAGS
-    "-DBITS_IN_JSAMPLE=16 -DPPM_SUPPORTED")
-  add_executable(djpeg-static src/djpeg.c src/cdjpeg.c src/rdcolmap.c
-    src/rdswitch.c src/wrbmp.c src/wrgif.c src/wrppm.c src/wrtarga.c
-    $<TARGET_OBJECTS:djpeg12-static> $<TARGET_OBJECTS:djpeg16-static>)
-  set_property(TARGET djpeg-static PROPERTY COMPILE_FLAGS
-    ${CDJPEG_COMPILE_FLAGS})
-  target_link_libraries(djpeg-static jpeg-static)
+    add_executable(djpeg-static src/djpeg.c src/cdjpeg.c
+      src/wrapper/rdcolmap-8.c src/wrapper/rdcolmap-12.c
+      src/rdswitch.c src/wrbmp.c
+      src/wrapper/wrgif-8.c src/wrapper/wrgif-12.c
+      src/wrapper/wrpng-8.c src/wrapper/wrpng-12.c src/wrapper/wrpng-16.c
+      ${ZLIB_STATIC_SOURCES} ${SPNG_STATIC_SOURCES}
+      src/wrapper/wrppm-8.c src/wrapper/wrppm-12.c src/wrapper/wrppm-16.c
+      src/wrtarga.c)
+    set_property(TARGET djpeg-static PROPERTY COMPILE_FLAGS
+      ${CDJPEG_COMPILE_FLAGS})
+    target_link_libraries(djpeg-static jpeg-static)
+    if(SPNG_LIBRARY)
+      target_link_libraries(djpeg-static ${SPNG_LIBRARY})
+    endif()
+    if(NOT WITH_SYSTEM_SPNG AND ZLIB_LIBRARY)
+      target_link_libraries(djpeg-static ${ZLIB_LIBRARY})
+    endif()
 
-  add_executable(jpegtran-static src/jpegtran.c src/cdjpeg.c src/rdswitch.c
-    src/transupp.c)
-  target_link_libraries(jpegtran-static jpeg-static)
-  set_property(TARGET jpegtran-static PROPERTY COMPILE_FLAGS "${USE_SETMODE}")
+    add_executable(jpegtran-static src/jpegtran.c src/cdjpeg.c src/rdswitch.c
+      src/transupp.c)
+    target_link_libraries(jpegtran-static jpeg-static)
+    set_property(TARGET jpegtran-static PROPERTY COMPILE_FLAGS
+      "${USE_SETMODE}")
+  endif()
 
-  add_executable(example-static src/example.c)
-  target_link_libraries(example-static jpeg-static)
+  if(WITH_TESTS)
+    add_executable(example-static src/example.c)
+    target_link_libraries(example-static jpeg-static)
+
+    include(CheckFunctionExists)
+    check_function_exists(fmemopen HAVE_FMEMOPEN)
+    if(HAVE_FMEMOPEN)
+      add_executable(bmpsizetest-static src/bmpsizetest.c
+        src/rdbmp.c src/wrbmp.c
+        src/rdgif.c src/wrapper/wrgif-8.c src/wrapper/wrgif-12.c
+        ${ZLIB_STATIC_SOURCES} ${SPNG_STATIC_SOURCES}
+        src/wrapper/rdpng-8.c src/wrapper/rdpng-12.c src/wrapper/rdpng-16.c
+        src/wrapper/wrpng-8.c src/wrapper/wrpng-12.c src/wrapper/wrpng-16.c
+        src/wrapper/rdppm-8.c src/wrapper/rdppm-12.c src/wrapper/rdppm-16.c
+        src/wrapper/wrppm-8.c src/wrapper/wrppm-12.c src/wrapper/wrppm-16.c
+        src/rdtarga.c src/wrtarga.c)
+      set_property(TARGET bmpsizetest-static PROPERTY COMPILE_FLAGS
+        ${CDJPEG_COMPILE_FLAGS})
+      target_link_libraries(bmpsizetest-static jpeg-static)
+      if(SPNG_LIBRARY)
+        target_link_libraries(bmpsizetest-static ${SPNG_LIBRARY})
+      endif()
+      if(ZLIB_LIBRARY)
+        target_link_libraries(bmpsizetest-static ${ZLIB_LIBRARY})
+      else()
+        target_include_directories(bmpsizetest-static PRIVATE
+          ${CMAKE_SOURCE_DIR}/src/spng/zlib)
+        target_compile_definitions(bmpsizetest-static PRIVATE Z_PREFIX)
+      endif()
+    endif()
+  endif()
 endif()
 
-add_executable(rdjpgcom src/rdjpgcom.c)
+if(WITH_TOOLS)
+  add_executable(rdjpgcom src/rdjpgcom.c)
 
-add_executable(wrjpgcom src/wrjpgcom.c)
+  add_executable(wrjpgcom src/wrjpgcom.c)
+endif()
 
 
 ###############################################################################
@@ -844,8 +983,11 @@ add_executable(wrjpgcom src/wrjpgcom.c)
 ###############################################################################
 
 if(WITH_FUZZ)
+  add_definitions(-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION)
   add_subdirectory(fuzz)
 endif()
+
+if(WITH_TESTS)
 
 add_executable(strtest src/strtest.c)
 
@@ -859,159 +1001,69 @@ endif()
 
 enable_testing()
 
-if(WITH_JAVA)
-  add_test(TJUnitTest
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest)
-  add_test(TJUnitTest-yuv
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -yuv)
-  add_test(TJUnitTest-yuv-nopad
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -yuv -noyuvpad)
-  add_test(TJUnitTest-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -lossless)
-  add_test(TJUnitTest-bi
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -bi)
-  add_test(TJUnitTest-bi-yuv
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -bi -yuv)
-  add_test(TJUnitTest-bi-yuv-nopad
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -bi -yuv -noyuvpad)
-  add_test(TJUnitTest-bi-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -bi -lossless)
-  add_test(TJUnitTest-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -bmp)
-  add_test(TJUnitTest12
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 12)
-  add_test(TJUnitTest12-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 12 -lossless)
-  add_test(TJUnitTest12-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 12 -bmp)
-  add_test(TJUnitTest2-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 2)
-  add_test(TJUnitTest2-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 2 -bmp)
-  add_test(TJUnitTest3-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 3)
-  add_test(TJUnitTest3-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 3 -bmp)
-  add_test(TJUnitTest4-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 4)
-  add_test(TJUnitTest4-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 4 -bmp)
-  add_test(TJUnitTest5-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 5)
-  add_test(TJUnitTest5-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 5 -bmp)
-  add_test(TJUnitTest6-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 6)
-  add_test(TJUnitTest6-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 6 -bmp)
-  add_test(TJUnitTest7-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 7)
-  add_test(TJUnitTest7-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 7 -bmp)
-  add_test(TJUnitTest9-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 9)
-  add_test(TJUnitTest9-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 9 -bmp)
-  add_test(TJUnitTest10-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 10)
-  add_test(TJUnitTest10-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 10 -bmp)
-  add_test(TJUnitTest11-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 11)
-  add_test(TJUnitTest11-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 11 -bmp)
-  add_test(TJUnitTest13-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 13)
-  add_test(TJUnitTest13-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 13 -bmp)
-  add_test(TJUnitTest14-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 14)
-  add_test(TJUnitTest14-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 14 -bmp)
-  add_test(TJUnitTest15-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 15)
-  add_test(TJUnitTest15-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 15 -bmp)
-  add_test(TJUnitTest16-lossless
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 16)
-  add_test(TJUnitTest16-bmp
-    ${Java_JAVA_EXECUTABLE} ${JAVAARGS} -cp java/turbojpeg.jar
-      -Djava.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
-      TJUnitTest -precision 16 -bmp)
+if(WITH_JNA)
+  if(WIN32)
+    set(CLASSPATH "jna/turbojpeg-jna.jar\\;${WITH_JNA}")
+  else()
+    set(CLASSPATH "jna/turbojpeg-jna.jar:${WITH_JNA}")
+  endif()
+  add_test(NAME TJUnitTest
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest)
+  add_test(NAME TJUnitTest-alloc
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -alloc)
+  add_test(NAME TJUnitTest-yuv
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -yuv)
+  add_test(NAME TJUnitTest-yuv-alloc
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -yuv -alloc)
+  add_test(NAME TJUnitTest-yuv-nopad
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -yuv -noyuvpad)
+  add_test(NAME TJUnitTest-lossless
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -lossless)
+  add_test(NAME TJUnitTest-lossless-alloc
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -lossless -alloc)
+  add_test(NAME TJUnitTest-bmp
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -bmp)
+  add_test(NAME TJUnitTest12
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -precision 12)
+  add_test(NAME TJUnitTest12-alloc
+    COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+      -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+      -cp ${CLASSPATH} TJUnitTest -precision 12 -alloc)
+  foreach(sample_bits 2 3 4 5 6 7 9 10 11 12 13 14 15 16)
+    add_test(NAME TJUnitTest${sample_bits}-lossless
+      COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+        -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+        -cp ${CLASSPATH}
+        TJUnitTest -precision ${sample_bits} -lossless)
+    add_test(NAME TJUnitTest${sample_bits}-lossless-alloc
+      COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+        -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+        -cp ${CLASSPATH}
+        TJUnitTest -precision ${sample_bits} -lossless -alloc)
+    add_test(NAME TJUnitTest${sample_bits}-bmp
+      COMMAND ${Java_JAVA_EXECUTABLE} ${JAVAARGS}
+        -Djna.library.path=${CMAKE_CURRENT_BINARY_DIR}/${OBJDIR}
+        -cp ${CLASSPATH}
+        TJUnitTest -precision ${sample_bits} -bmp)
+  endforeach()
 endif()
 
 set(TEST_LIBTYPES "")
@@ -1048,7 +1100,8 @@ endif()
 #       is being used for floating point math (which is generally the default
 #       with x86 compilers)
 # msvc = validate against the expected results from the C code when compiled
-#        with a 32-bit version of Visual C++
+#        with a 32-bit version of Visual C++ and /arch:IA32 (which was the
+#        default in Visual C++ 2010 and earlier)
 
 if(CPU_TYPE STREQUAL "x86_64" OR CPU_TYPE STREQUAL "i386")
   if(WITH_SIMD)
@@ -1086,7 +1139,7 @@ if(DEFINED WITH_SIMD_INT AND NOT WITH_SIMD EQUAL WITH_SIMD_INT)
 endif()
 set(WITH_SIMD_INT ${WITH_SIMD} CACHE INTERNAL "")
 set(FLOATTEST8 ${DEFAULT_FLOATTEST8} CACHE STRING
-  "The type of floating point math used by the 8-bit-per-sample floating point DCT/IDCT algorithms.  This tells the testing system which numerical results it should expect from those tests.  [sse = libjpeg-turbo x86/x86-64 SIMD extensions, no-fp-contract = generic FPU with floating point expression contraction disabled, fp-contract = generic FPU with floating point expression contraction enabled, 387 = 387 FPU, msvc = 32-bit Visual Studio] (default = ${DEFAULT_FLOATTEST8})"
+  "The type of floating point math used by the 8-bit-per-sample floating point DCT/IDCT algorithms.  This tells the testing system which numerical results it should expect from those tests.  [sse = ${CMAKE_PROJECT_NAME} x86/x86-64 SIMD extensions, no-fp-contract = generic FPU with floating point expression contraction disabled, fp-contract = generic FPU with floating point expression contraction enabled, 387 = 387 FPU, msvc = 32-bit Visual Studio + 387 FPU] (default = ${DEFAULT_FLOATTEST8})"
   ${FORCE_FLOATTEST8})
 message(STATUS "FLOATTEST8 = ${FLOATTEST8}")
 
@@ -1128,7 +1181,7 @@ elseif(CPU_TYPE STREQUAL "powerpc" OR CPU_TYPE STREQUAL "arm64")
 endif()
 
 set(FLOATTEST12 ${DEFAULT_FLOATTEST12} CACHE STRING
-  "The type of floating point math used by the 12-bit-per-sample floating point DCT/IDCT algorithms.  This tells the testing system which numerical results it should expect from those tests.  [sse = libjpeg-turbo x86/x86-64 SIMD extensions, no-fp-contract = generic FPU with floating point expression contraction disabled, fp-contract = generic FPU with floating point expression contraction enabled, 387 = 387 FPU, msvc = 32-bit Visual Studio] (default = ${DEFAULT_FLOATTEST12})")
+  "The type of floating point math used by the 12-bit-per-sample floating point DCT/IDCT algorithms.  This tells the testing system which numerical results it should expect from those tests.  [sse = ${CMAKE_PROJECT_NAME} x86/x86-64 SIMD extensions, no-fp-contract = generic FPU with floating point expression contraction disabled, fp-contract = generic FPU with floating point expression contraction enabled, 387 = 387 FPU, msvc = 32-bit Visual Studio + 387 FPU] (default = ${DEFAULT_FLOATTEST12})")
 message(STATUS "FLOATTEST12 = ${FLOATTEST12}")
 
 if(FLOATTEST12)
@@ -1169,116 +1222,46 @@ foreach(libtype ${TEST_LIBTYPES})
       COMMAND tjunittest${suffix} -precision 12)
     add_test(NAME tjunittest12-${libtype}-alloc
       COMMAND tjunittest${suffix} -precision 12 -alloc)
-    add_test(NAME tjunittest12-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 12 -lossless)
-    add_test(NAME tjunittest12-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 12 -lossless -alloc)
-    add_test(NAME tjunittest12-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 12 -bmp)
-    add_test(NAME tjunittest2-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 2)
-    add_test(NAME tjunittest2-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 2 -alloc)
-    add_test(NAME tjunittest2-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 2 -bmp)
-    add_test(NAME tjunittest3-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 3)
-    add_test(NAME tjunittest3-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 3 -alloc)
-    add_test(NAME tjunittest3-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 3 -bmp)
-    add_test(NAME tjunittest4-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 4)
-    add_test(NAME tjunittest4-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 4 -alloc)
-    add_test(NAME tjunittest4-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 4 -bmp)
-    add_test(NAME tjunittest5-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 5)
-    add_test(NAME tjunittest5-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 5 -alloc)
-    add_test(NAME tjunittest5-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 5 -bmp)
-    add_test(NAME tjunittest6-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 6)
-    add_test(NAME tjunittest6-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 6 -alloc)
-    add_test(NAME tjunittest6-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 6 -bmp)
-    add_test(NAME tjunittest7-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 7)
-    add_test(NAME tjunittest7-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 7 -alloc)
-    add_test(NAME tjunittest7-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 7 -bmp)
-    add_test(NAME tjunittest9-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 9)
-    add_test(NAME tjunittest9-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 9 -alloc)
-    add_test(NAME tjunittest9-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 9 -bmp)
-    add_test(NAME tjunittest10-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 10)
-    add_test(NAME tjunittest10-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 10 -alloc)
-    add_test(NAME tjunittest10-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 10 -bmp)
-    add_test(NAME tjunittest11-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 11)
-    add_test(NAME tjunittest11-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 11 -alloc)
-    add_test(NAME tjunittest11-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 11 -bmp)
-    add_test(NAME tjunittest13-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 13)
-    add_test(NAME tjunittest13-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 13 -alloc)
-    add_test(NAME tjunittest13-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 13 -bmp)
-    add_test(NAME tjunittest14-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 14)
-    add_test(NAME tjunittest14-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 14 -alloc)
-    add_test(NAME tjunittest14-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 14 -bmp)
-    add_test(NAME tjunittest15-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 15)
-    add_test(NAME tjunittest15-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 15 -alloc)
-    add_test(NAME tjunittest15-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 15 -bmp)
-    add_test(NAME tjunittest16-${libtype}-lossless
-      COMMAND tjunittest${suffix} -precision 16)
-    add_test(NAME tjunittest16-${libtype}-lossless-alloc
-      COMMAND tjunittest${suffix} -precision 16 -alloc)
-    add_test(NAME tjunittest16-${libtype}-bmp
-      COMMAND tjunittest${suffix} -precision 16 -bmp)
+    foreach(sample_bits 2 3 4 5 6 7 9 10 11 12 13 14 15 16)
+      add_test(NAME tjunittest${sample_bits}-${libtype}-lossless
+        COMMAND tjunittest${suffix} -precision ${sample_bits} -lossless)
+      add_test(NAME tjunittest${sample_bits}-${libtype}-lossless-alloc
+        COMMAND tjunittest${suffix} -precision ${sample_bits} -lossless -alloc)
+      add_test(NAME tjunittest${sample_bits}-${libtype}-bmp
+        COMMAND tjunittest${suffix} -precision ${sample_bits} -bmp)
+    endforeach()
 
     foreach(sample_bits 8 12)
 
       if(sample_bits EQUAL 12)
         set(tjbench tjbench12)
         set(testout testout12${suffix})
+        set(SRCIMG ${TESTIMAGES}/monkey16.png)
+        set(ext png)
+        set(EXT PNG)
 
-        set(MD5_PPM_GRAY_TILE 2f799249148b1a9d0e61fa4408f6c397)
-        set(MD5_PPM_420_8x8_TILE b25684e1af37be504ee3fd137757353f)
-        set(MD5_PPM_420_16x16_TILE 2c1af444a63d19167eb3f4c1fa7f1b67)
-        set(MD5_PPM_420_32x32_TILE cce091fe18688f39bc0b5ba29238e1e2)
-        set(MD5_PPM_420_64x64_TILE f770ec8f710a014606dee662bc88606d)
-        set(MD5_PPM_420_128x128_TILE a841bc82e9eda34cbdefe53f808b339c)
-        set(MD5_PPM_420M_8x8_TILE 9de845a8d805affb9ae3a7b2712eaa46)
-        set(MD5_PPM_420M_TILE 455d273be0e229b9c8aabb16481bce5b)
-        set(MD5_PPM_422_8x8_TILE 5e9f784a98a7eae2789ea1458ed43748)
-        set(MD5_PPM_422_16x16_TILE c8df65a792d371a30c8fb7352f320314)
-        set(MD5_PPM_422_32x32_TILE b523b630237e3305a5c4d353ff4ee19b)
-        set(MD5_PPM_422_64x64_TILE eb30bdd20337079745b039e24e613bfd)
-        set(MD5_PPM_422_128x128_TILE 7997458635973b004da46863e2da55ea)
-        set(MD5_PPM_422M_8x8_TILE f8443fffd32cce7681dd36010ce43c07)
-        set(MD5_PPM_422M_TILE a0d45368343a63ca2c8ee87cc4ef9ded)
-        set(MD5_PPM_444_TILE 2f571a032e4dbc8ef40f75219d336b0b)
+        set(MD5_PNG_GRAY_TILE 999a5fd03e8bb1e0b32c9ccb29cec846)
+        set(MD5_PNG_420_8x8_TILE 0c921be3a229b3376f5e671928c741ff)
+        set(MD5_PNG_420_16x16_TILE 5e0d2e2e69ca0d1ad97797791ff1a30b)
+        set(MD5_PNG_420_32x32_TILE 4949016568cf8aecc08b1af5be822bd1)
+        set(MD5_PNG_420_64x64_TILE 6df139058c430b34e44b346bc5899706)
+        set(MD5_PNG_420_128x128_TILE 0b42e6aca0bd21b2c5846d34e652b2b6)
+        set(MD5_PNG_420M_8x8_TILE 540bea1d82d6964dab66003ca12823e0)
+        set(MD5_PNG_420M_TILE 825368d2d974eed4111f25b0854643d8)
+        set(MD5_PNG_422_8x8_TILE f39d59bae49dd10a8532f4ab943f3e5a)
+        set(MD5_PNG_422_16x16_TILE f4cc229c2ceefa33052d0ca98ff79855)
+        set(MD5_PNG_422_32x32_TILE 2d25e57eff9e316409523740def79876)
+        set(MD5_PNG_422_64x64_TILE a6b531c0899653baff5e20a2484a8bfa)
+        set(MD5_PNG_422_128x128_TILE 579ead8169a4e7144d5c3b624f4d1cc3)
+        set(MD5_PNG_422M_8x8_TILE 70920ea8f550524fb684cefb23dfeb4d)
+        set(MD5_PNG_422M_TILE ba85405622ea0449f33ddb5d1892853f)
+        set(MD5_PNG_444_TILE 0dffd24a3a64c945139960cc0f553272)
       else()
         set(tjbench tjbench)
         set(testout testout${suffix})
+        set(SRCIMG ${TESTIMAGES}/testorig.ppm)
+        set(ext ppm)
+        set(EXT PPM)
 
         set(MD5_PPM_GRAY_TILE 2c3b567086e6ca0c5e6d34ad8d6f6fe8)
         set(MD5_PPM_420_8x8_TILE efca1bdf0226df01777137778cf986ec)
@@ -1302,9 +1285,9 @@ foreach(libtype ${TEST_LIBTYPES})
       # larger image buffer
       add_test(NAME ${tjbench}-${libtype}-tile-cp
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${TESTIMAGES}/testorig.ppm ${testout}_tile.ppm)
+          ${SRCIMG} ${testout}_tile.${ext})
       add_test(NAME ${tjbench}-${libtype}-tile
-        COMMAND tjbench${suffix} ${testout}_tile.ppm 95
+        COMMAND tjbench${suffix} ${testout}_tile.${ext} 95
           -precision ${sample_bits} -rgb -quiet -tile -benchtime 0.01
           -warmup 0)
       set_tests_properties(${tjbench}-${libtype}-tile
@@ -1312,16 +1295,16 @@ foreach(libtype ${TEST_LIBTYPES})
 
       foreach(tile 8 16 32 64 128)
         add_test(NAME ${tjbench}-${libtype}-tile-gray-${tile}x${tile}-cmp
-          COMMAND md5cmp ${MD5_PPM_GRAY_TILE}
-            ${testout}_tile_GRAY_Q95_${tile}x${tile}.ppm)
+          COMMAND md5cmp ${MD5_${EXT}_GRAY_TILE}
+            ${testout}_tile_GRAY_Q95_${tile}x${tile}.${ext})
         foreach(subsamp 420 422)
           add_test(NAME ${tjbench}-${libtype}-tile-${subsamp}-${tile}x${tile}-cmp
-            COMMAND md5cmp ${MD5_PPM_${subsamp}_${tile}x${tile}_TILE}
-              ${testout}_tile_${subsamp}_Q95_${tile}x${tile}.ppm)
+            COMMAND md5cmp ${MD5_${EXT}_${subsamp}_${tile}x${tile}_TILE}
+              ${testout}_tile_${subsamp}_Q95_${tile}x${tile}.${ext})
         endforeach()
         add_test(NAME ${tjbench}-${libtype}-tile-444-${tile}x${tile}-cmp
-          COMMAND md5cmp ${MD5_PPM_444_TILE}
-            ${testout}_tile_444_Q95_${tile}x${tile}.ppm)
+          COMMAND md5cmp ${MD5_${EXT}_444_TILE}
+            ${testout}_tile_444_Q95_${tile}x${tile}.${ext})
         foreach(subsamp gray 420 422 444)
           set_tests_properties(
             ${tjbench}-${libtype}-tile-${subsamp}-${tile}x${tile}-cmp
@@ -1331,25 +1314,25 @@ foreach(libtype ${TEST_LIBTYPES})
 
       add_test(NAME ${tjbench}-${libtype}-tilem-cp
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${TESTIMAGES}/testorig.ppm ${testout}_tilem.ppm)
+          ${SRCIMG} ${testout}_tilem.${ext})
       add_test(NAME ${tjbench}-${libtype}-tilem
-        COMMAND tjbench${suffix} ${testout}_tilem.ppm 95
+        COMMAND tjbench${suffix} ${testout}_tilem.${ext} 95
           -precision ${sample_bits} -rgb -fastupsample -quiet -tile
           -benchtime 0.01 -warmup 0)
       set_tests_properties(${tjbench}-${libtype}-tilem
         PROPERTIES DEPENDS ${tjbench}-${libtype}-tilem-cp)
 
       add_test(NAME ${tjbench}-${libtype}-tile-420m-8x8-cmp
-        COMMAND md5cmp ${MD5_PPM_420M_8x8_TILE}
-          ${testout}_tilem_420_Q95_8x8.ppm)
+        COMMAND md5cmp ${MD5_${EXT}_420M_8x8_TILE}
+          ${testout}_tilem_420_Q95_8x8.${ext})
       add_test(NAME ${tjbench}-${libtype}-tile-422m-8x8-cmp
-        COMMAND md5cmp ${MD5_PPM_422M_8x8_TILE}
-          ${testout}_tilem_422_Q95_8x8.ppm)
+        COMMAND md5cmp ${MD5_${EXT}_422M_8x8_TILE}
+          ${testout}_tilem_422_Q95_8x8.${ext})
       foreach(tile 16 32 64 128)
         foreach(subsamp 420 422)
           add_test(NAME ${tjbench}-${libtype}-tile-${subsamp}m-${tile}x${tile}-cmp
-            COMMAND md5cmp ${MD5_PPM_${subsamp}M_TILE}
-              ${testout}_tilem_${subsamp}_Q95_${tile}x${tile}.ppm)
+            COMMAND md5cmp ${MD5_${EXT}_${subsamp}M_TILE}
+              ${testout}_tilem_${subsamp}_Q95_${tile}x${tile}.${ext})
         endforeach()
       endforeach()
       foreach(tile 8 16 32 64 128)
@@ -1362,6 +1345,10 @@ foreach(libtype ${TEST_LIBTYPES})
 
     endforeach()
 
+  endif()
+
+  if(UNIX)
+    add_test(NAME bmpsizetest-${libtype} COMMAND bmpsizetest${suffix})
   endif()
 
   # These tests are carefully crafted to provide full coverage of as many of
@@ -1392,19 +1379,18 @@ foreach(libtype ${TEST_LIBTYPES})
     endif()
   endmacro()
 
-  set(MD5_JPEG_LOSSLESS fe99437df4e9976fe5e841969242b208)
-  set(MD5_PPM_LOSSLESS 01d9642a2b8723fefebbe9cb074ccd02)
+  set(MD5_JPEG_LOSSLESS fdf975c44ddcbc86f144eb58f2417c97)
+  set(MD5_PNG_LOSSLESS ae6de70fa4537456317631df3dab37c8)
 
   # Lossless (all arguments other than -lossless and -restart should have no
   # effect)
   add_bittest(cjpeg16 lossless
     "-lossless;4;-restart;1;-quality;1;-grayscale;-optimize;-dct;float;-smooth;100;-baseline;-qslots;1,0,0;-sample;1x2,3x4,2x1"
-    testout16_lossless.jpg ${TESTIMAGES}/testorig.ppm
-    ${MD5_JPEG_LOSSLESS})
+    testout16_lossless.jpg ${TESTIMAGES}/monkey16.png ${MD5_JPEG_LOSSLESS})
   add_bittest(djpeg16 lossless
-    "-fast;-scale;1/8;-dct;float;-dither;none;-nosmooth;-onepass"
-    testout16_lossless.ppm testout16_lossless.jpg
-    ${MD5_PPM_LOSSLESS} cjpeg16-${libtype}-lossless)
+    "-fast;-scale;1/8;-dct;float;-dither;none;-nosmooth;-onepass;-png"
+    testout16_lossless.png testout16_lossless.jpg
+    ${MD5_PNG_LOSSLESS} cjpeg16-${libtype}-lossless)
 
   foreach(sample_bits 8 12)
 
@@ -1413,85 +1399,90 @@ foreach(libtype ${TEST_LIBTYPES})
       set(djpeg djpeg12)
       set(jpegtran jpegtran12)
       set(testout testout12${suffix})
+      set(SRCIMG ${TESTIMAGES}/monkey16.png)
+      set(ext png)
+      set(EXT PNG)
+      set(JPEGIMG ${TESTIMAGES}/monkey12.jpg)
 
-      set(TESTORIG testorig12.jpg)
-      set(MD5_JPEG_RGB_ISLOW 9d7369207c520d37f2c1cbfcb82b2964)
-      set(MD5_JPEG_RGB_ISLOW2 e619791332a99813bdca9f56fd60f9f9)
-      set(MD5_PPM_RGB_ISLOW f3301d2219783b8b3d942b7239fa50c0)
-      set(MD5_JPEG_422_IFAST_OPT 7322e3bd2f127f7de4b40d4480ce60e4)
-      set(MD5_PPM_422_IFAST 79807fa552899e66a04708f533e16950)
-      set(MD5_JPEG_440_ISLOW e25c1912e38367be505a89c410c1c2d2)
-      set(MD5_PPM_440_ISLOW e7d2e26288870cfcb30f3114ad01e380)
-      set(MD5_PPM_422M_IFAST 07737bfe8a7c1c87aaa393a0098d16b0)
-      set(MD5_JPEG_420_IFAST_Q100_PROG 9447cef4803d9b0f74bcf333cc710a29)
-      set(MD5_PPM_420_Q100_IFAST 1b3730122709f53d007255e8dfd3305e)
-      set(MD5_PPM_420M_Q100_IFAST 980a1a3c5bf9510022869d30b7d26566)
-      set(MD5_JPEG_GRAY_ISLOW 235c90707b16e2e069f37c888b2636d9)
-      set(MD5_PPM_GRAY_ISLOW 7213c10af507ad467da5578ca5ee1fca)
-      set(MD5_PPM_GRAY_ISLOW_RGB e96ee81c30a6ed422d466338bd3de65d)
-      set(MD5_JPEG_420S_IFAST_OPT 7af8e60be4d9c227ec63ac9b6630855e)
+      set(MD5_JPEG_RGB_ISLOW 412da084cd06bece1822dc7b92f01e1a)
+      set(MD5_JPEG_RGB_ISLOW2 47d05e783674661f1c2c749e230d98b7)
+      set(MD5_PNG_RGB_ISLOW ae3a3285a63b15f905951f1c6a8de6c2)
+      set(MD5_JPEG_422_IFAST_OPT fd9d6d81531e33661de10495a0069001)
+      set(MD5_PNG_422_IFAST 310d2ac448193a3d13b31832cee87b11)
+      set(MD5_JPEG_440_ISLOW 3f8c31d8fef17c4ad92e5603116211c9)
+      set(MD5_PNG_440_ISLOW 3e849499bbe903c0352ea4316ef9e136)
+      set(MD5_PNG_422M_IFAST e41b8710266ef758d1b8c30ba322608d)
+      set(MD5_JPEG_420_IFAST_Q100_PROG dafebba3616229772fcb157cc90efbc1)
+      set(MD5_PNG_420_Q100_IFAST 4c4502a15a96bb3b8275b6d628475e66)
+      set(MD5_PNG_420M_Q100_IFAST f63b8b627bc5e3df7fdee6c44824affe)
+      set(MD5_JPEG_GRAY_ISLOW 4bd46c0943f1ba911437700b0a98bd56)
+      set(MD5_PNG_GRAY_ISLOW 3d5c96b48535dcc5123bae2ec7ece092)
+      set(MD5_PNG_GRAY_ISLOW_RGB 512ffa30491bdf5a58ae0204caee55c4)
+      set(MD5_JPEG_420S_ISLOW_OPT 2b7de3331421c2e41cf6cd9b5ddcf8e0)
 
-      set(MD5_JPEG_3x2_FLOAT_PROG_SSE a8c17daf77b457725ec929e215b603f8)
-      set(MD5_PPM_3x2_FLOAT_SSE 42876ab9e5c2f76a87d08db5fbd57956)
+      set(MD5_JPEG_3x2_FLOAT_PROG_SSE 2fe2ef00578fd4d5f7c105e37090780c)
+      set(MD5_PNG_3x2_FLOAT_SSE 68a9b2522b8d30bed42c2104028957cd)
       set(MD5_JPEG_3x2_FLOAT_PROG_NO_FP_CONTRACT
-        a8c17daf77b457725ec929e215b603f8)
-      set(MD5_PPM_3x2_FLOAT_NO_FP_CONTRACT ${MD5_PPM_3x2_FLOAT_SSE})
-      set(MD5_JPEG_3x2_FLOAT_PROG_FP_CONTRACT
-        ${MD5_JPEG_3x2_FLOAT_PROG_NO_FP_CONTRACT})
+        ${MD5_JPEG_3x2_FLOAT_PROG_SSE})
+      set(MD5_PNG_3x2_FLOAT_NO_FP_CONTRACT ${MD5_PNG_3x2_FLOAT_SSE})
+      set(MD5_JPEG_3x2_FLOAT_PROG_FP_CONTRACT ${MD5_JPEG_3x2_FLOAT_PROG_SSE})
       if(CMAKE_C_COMPILER_ID MATCHES "Clang")
-        set(MD5_PPM_3x2_FLOAT_FP_CONTRACT 2da9de6ae869e88b8372de815d366b03)
+        set(MD5_PNG_3x2_FLOAT_FP_CONTRACT ${MD5_PNG_3x2_FLOAT_SSE})
       else()
-        set(MD5_PPM_3x2_FLOAT_FP_CONTRACT ${MD5_PPM_3x2_FLOAT_SSE})
+        set(MD5_PNG_3x2_FLOAT_FP_CONTRACT 824f3b074f5166e20313615e5b0a3b9c)
       endif()
-      set(MD5_JPEG_3x2_FLOAT_PROG_387 bc6dbbefac2872f6b9d6c4a0ae60c3c0)
-      set(MD5_PPM_3x2_FLOAT_387 bcc5723c61560463ac60f772e742d092)
-      set(MD5_JPEG_3x2_FLOAT_PROG_MSVC e27840755870fa849872e58aa0cd1400)
-      set(MD5_PPM_3x2_FLOAT_MSVC 6c2880b83bb1aa41dfe330e7a9768690)
+      set(MD5_JPEG_3x2_FLOAT_PROG_387 5d203a595f448cf19ce86c9bb2c52dfe)
+      set(MD5_PNG_3x2_FLOAT_387 05e50fa2fb929d335a144813cd97cd82)
+      set(MD5_JPEG_3x2_FLOAT_PROG_MSVC af7f873ea14136271cc21ddbc4bee46c)
+      set(MD5_PNG_3x2_FLOAT_MSVC 1790c395e3fbc8c60dbe503a8db3ffe7)
 
-      set(MD5_JPEG_3x2_IFAST_PROG 1396cc2b7185cfe943d408c9d305339e)
-      set(MD5_PPM_3x2_IFAST 3975985ef6eeb0a2cdc58daa651ccc00)
-      set(MD5_PPM_420M_ISLOW_2_1 4ca6be2a6f326ff9eaab63e70a8259c0)
-      set(MD5_PPM_420M_ISLOW_15_8 12aa9f9534c1b3d7ba047322226365eb)
-      set(MD5_PPM_420M_ISLOW_13_8 f7e22817c7b25e1393e4ec101e9d4e96)
-      set(MD5_PPM_420M_ISLOW_11_8 800a16f9f4dc9b293197bfe11be10a82)
-      set(MD5_PPM_420M_ISLOW_9_8 06b7a92a9bc69f4dc36ec40f1937d55c)
-      set(MD5_PPM_420M_ISLOW_7_8 3ec444a14a4ab4eab88ffc49c48eca43)
-      set(MD5_PPM_420M_ISLOW_3_4 3e726b7ea872445b19437d1c1d4f0d93)
-      set(MD5_PPM_420M_ISLOW_5_8 a8a771abdc94301d20ffac119b2caccd)
-      set(MD5_PPM_420M_ISLOW_1_2 b419124dd5568b085787234866102866)
-      set(MD5_PPM_420M_ISLOW_3_8 343d19015531b7bbe746124127244fa8)
-      set(MD5_PPM_420M_ISLOW_1_4 35fd59d866e44659edfa3c18db2a3edb)
-      set(MD5_PPM_420M_ISLOW_1_8 ccaed48ac0aedefda5d4abe4013f4ad7)
-      set(MD5_JPEG_LOSSLESS 8473501f5bb7c826524472c858bf4fcd)
-      set(MD5_PPM_LOSSLESS 1da3fb2620e5a4e258e0fcb891bc67e8)
-      set(MD5_PPM_420_ISLOW_SKIP15_31 86664cd9dc956536409e44e244d20a97)
-      set(MD5_PPM_420_ISLOW_PROG_CROP62x62_71_71
-        452a21656115a163029cfba5c04fa76a)
-      set(MD5_PPM_444_ISLOW_SKIP1_6 ef63901f71ef7a75cd78253fc0914f84)
-      set(MD5_PPM_444_ISLOW_PROG_CROP98x98_13_13
-        15b173fb5872d9575572fbcc1b05956f)
-      set(MD5_JPEG_CROP cdb35ff4b4519392690ea040c56ea99c)
+      set(MD5_JPEG_3x2_IFAST_PROG eb1ba1cb5656025dc2ba13d81bcd5a2d)
+      set(MD5_PNG_3x2_IFAST def6c47bbfa0e6b797f8f326f6ef82c5)
+      set(MD5_PNG_420M_ISLOW_2_1 9812e72849d2b18a25c3d0ee4a718cd6)
+      set(MD5_PNG_420M_ISLOW_15_8 7b1bcb4ff1b3e123d98bde20d2bac816)
+      set(MD5_PNG_420M_ISLOW_13_8 583f6d5a240ae7abdaae07a03c0de506)
+      set(MD5_PNG_420M_ISLOW_11_8 b812cd1f78757b062582c7ddb5d4f5e2)
+      set(MD5_PNG_420M_ISLOW_9_8 050747dff00afd2779f595ddd883ccbc)
+      set(MD5_PNG_420M_ISLOW_7_8 66dce85a76a034f472e9e33c8cbad349)
+      set(MD5_PNG_420M_ISLOW_3_4 a3c324540ef157fc43937516975af91c)
+      set(MD5_PNG_420M_ISLOW_5_8 5edcf6ec475809766a639c02ace4323e)
+      set(MD5_PNG_420M_ISLOW_1_2 131d3fe37905472aed58a2a73a146e3b)
+      set(MD5_PNG_420M_ISLOW_3_8 75080741e2d9c33ebdaa73f1554b024b)
+      set(MD5_PNG_420M_ISLOW_1_4 d76d67d6663df0aad9b9c839491ea64d)
+      set(MD5_PNG_420M_ISLOW_1_8 37f958113630dce326d6bc26d7cd00fe)
+      set(MD5_JPEG_LOSSLESS dacb841a16cc2e1140042d989bf6457e)
+      set(MD5_PNG_LOSSLESS 60811cac46a04912c30ff1cad74c9f23)
+      set(MD5_PNG_420_ISLOW_SKIP15_31 1c1737561a26e0104248654931b88307)
+      set(MD5_PNG_420_ISLOW_PROG_CROP62x62_71_71
+        5d46774035a03fc00d90fd7b107eca6f)
+      set(MD5_PNG_444_ISLOW_SKIP1_6 f52ca3ef309bdcbab981e13f2b11cb0a)
+      set(MD5_PNG_444_ISLOW_PROG_CROP98x98_13_13
+        24c7a6cf12f7bfa57e12e7b0238add66)
+      set(MD5_JPEG_CROP b816363e572435067ec23bfa390761b4)
 
       set(MD5_JPEG_EXAMPLE_COMPRESS 5e502da0c3c0f957a58c536f31e973dc)
-      set(MD5_PPM_EXAMPLE_DECOMPRESS 70194fdcb73370ee7ba0db868d0c6fc8)
+      set(MD5_PPM_EXAMPLE_DECOMPRESS 49aac0119b87c4deb70e9a7daf151253)
     else()
       set(cjpeg cjpeg)
       set(djpeg djpeg)
       set(jpegtran jpegtran)
       set(testout testout${suffix})
+      set(SRCIMG ${TESTIMAGES}/testorig.ppm)
+      set(ext ppm)
+      set(EXT PPM)
+      set(JPEGIMG ${TESTIMAGES}/testorig.jpg)
 
-      set(TESTORIG testorig.jpg)
       set(MD5_JPEG_RGB_ISLOW 1d44a406f61da743b5fd31c0a9abdca3)
       set(MD5_JPEG_RGB_ISLOW2 b811e5ad807beb9384e51ef6a47f715d)
       set(MD5_PPM_RGB_ISLOW 00a257f5393fef8821f2b88ac7421291)
       set(MD5_BMP_RGB_ISLOW_565 f07d2e75073e4bb10f6c6f4d36e2e3be)
-      set(MD5_BMP_RGB_ISLOW_565D 4cfa0928ef3e6bb626d7728c924cfda4)
+      set(MD5_PPM_RGB_ISLOW_565D cad7899c270831ec79dc110f05df5c80)
       set(MD5_JPEG_422_IFAST_OPT 2540287b79d913f91665e660303ab2c8)
       set(MD5_PPM_422_IFAST 35bd6b3f833bad23de82acea847129fa)
       set(MD5_JPEG_440_ISLOW 538bc02bd4b4658fd85de6ece6cbeda6)
       set(MD5_PPM_440_ISLOW 11e7eab7ef7ef3276934bb7e7b6bb377)
       set(MD5_PPM_422M_IFAST 8dbc65323d62cca7c91ba02dd1cfa81d)
-      set(MD5_BMP_422M_IFAST_565 3294bd4d9a1f2b3d08ea6020d0db7065)
+      set(MD5_PPM_422M_IFAST_565 5c6d88c2dff62622fa29670ec1384368)
       set(MD5_BMP_422M_IFAST_565D da98c9c7b6039511be4a79a878a9abc1)
       set(MD5_JPEG_420_IFAST_Q100_PROG 0ba15f9dab81a703505f835f9dbbac6d)
       set(MD5_PPM_420_Q100_IFAST 5a732542015c278ff43635e473a8a294)
@@ -1500,8 +1491,8 @@ foreach(libtype ${TEST_LIBTYPES})
       set(MD5_PPM_GRAY_ISLOW 8d3596c56eace32f205deccc229aa5ed)
       set(MD5_PPM_GRAY_ISLOW_RGB 116424ac07b79e5e801f00508eab48ec)
       set(MD5_BMP_GRAY_ISLOW_565 12f78118e56a2f48b966f792fedf23cc)
-      set(MD5_BMP_GRAY_ISLOW_565D bdbbd616441a24354c98553df5dc82db)
-      set(MD5_JPEG_420S_IFAST_OPT 388708217ac46273ca33086b22827ed8)
+      set(MD5_PPM_GRAY_ISLOW_565D 0d8df13bfb812bcbd40fd389398d1b2c)
+      set(MD5_JPEG_420S_ISLOW_OPT 388708217ac46273ca33086b22827ed8)
 
       set(MD5_JPEG_3x2_FLOAT_PROG_SSE 343e3f8caf8af5986ebaf0bdc13b5c71)
       set(MD5_PPM_3x2_FLOAT_SSE 1a75f36e5904d6fc3a85a43da9ad89bb)
@@ -1524,7 +1515,7 @@ foreach(libtype ${TEST_LIBTYPES})
       set(MD5_PPM_3x2_IFAST fd283664b3b49127984af0a7f118fccd)
       set(MD5_JPEG_420_ISLOW_ARI e986fb0a637a8d833d96e8a6d6d84ea1)
       set(MD5_JPEG_444_ISLOW_PROGARI 0a8f1c8f66e113c3cf635df0a475a617)
-      set(MD5_PPM_420M_IFAST_ARI 57251da28a35b46eecb7177d82d10e0e)
+      set(MD5_PPM_420M_IFAST_ARI 541b4ac6b8f21c282fb5aa7c7e96f028)
       set(MD5_JPEG_420_ISLOW 9a68f56bc76e466aa7e52f415d0f4a5f)
       set(MD5_PPM_420M_ISLOW_2_1 9f9de8c0612f8d06869b960b05abf9c9)
       set(MD5_PPM_420M_ISLOW_15_8 b6875bc070720b899566cc06459b63b7)
@@ -1539,10 +1530,10 @@ foreach(libtype ${TEST_LIBTYPES})
       set(MD5_PPM_420M_ISLOW_1_4 79cd778f8bf1a117690052cacdd54eca)
       set(MD5_PPM_420M_ISLOW_1_8 391b3d4aca640c8567d6f8745eb2142f)
       set(MD5_BMP_420_ISLOW_256 4980185e3776e89bd931736e1cddeee6)
-      set(MD5_BMP_420_ISLOW_565 bf9d13e16c4923b92e1faa604d7922cb)
+      set(MD5_PPM_420_ISLOW_565 70efe087dd300ed1900fd077755c3f08)
       set(MD5_BMP_420_ISLOW_565D 6bde71526acc44bcff76f696df8638d2)
       set(MD5_BMP_420M_ISLOW_565 8dc0185245353cfa32ad97027342216f)
-      set(MD5_BMP_420M_ISLOW_565D ce034037d212bc403330df6f915c161b)
+      set(MD5_PPM_420M_ISLOW_565D 2077a19977c92ca9e5676af9b08e5b7a)
       set(MD5_JPEG_LOSSLESS fc777b82d42d835ae1282ba1ee87c209)
       set(MD5_PPM_LOSSLESS 64072f1dbdc5b3a187777788604971a5)
       set(MD5_PPM_420_ISLOW_SKIP15_31 c4c65c1e43d7275cd50328a61e6534f0)
@@ -1562,14 +1553,14 @@ foreach(libtype ${TEST_LIBTYPES})
 
     # CC: null  SAMP: fullsize  FDCT: islow  ENT: huff
     add_bittest(${cjpeg} rgb-islow "-rgb;-dct;int;-icc;${TESTIMAGES}/test1.icc"
-      ${testout}_rgb_islow.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_rgb_islow.jpg ${SRCIMG}
       ${MD5_JPEG_RGB_ISLOW})
 
     # CC: null  SAMP: fullsize  IDCT: islow  ENT: huff
     add_bittest(${djpeg} rgb-islow
-      "-dct;int;-ppm;-icc;${testout}_rgb_islow.icc"
-      ${testout}_rgb_islow.ppm ${testout}_rgb_islow.jpg
-      ${MD5_PPM_RGB_ISLOW} ${cjpeg}-${libtype}-rgb-islow)
+      "-dct;int;-${ext};-icc;${testout}_rgb_islow.icc"
+      ${testout}_rgb_islow.${ext} ${testout}_rgb_islow.jpg
+      ${MD5_${EXT}_RGB_ISLOW} ${cjpeg}-${libtype}-rgb-islow)
 
     add_test(NAME ${djpeg}-${libtype}-rgb-islow-icc-cmp
       COMMAND md5cmp b06a39d730129122e85c1363ed1bbc9e ${testout}_rgb_islow.icc)
@@ -1587,42 +1578,42 @@ foreach(libtype ${TEST_LIBTYPES})
         ${MD5_BMP_RGB_ISLOW_565} ${cjpeg}-${libtype}-rgb-islow)
 
       # CC: RGB->RGB565 (dithered)  SAMP: fullsize  IDCT: islow  ENT: huff
-      add_bittest(${djpeg} rgb-islow-565D "-dct;int;-rgb565;-bmp"
-        ${testout}_rgb_islow_565D.bmp ${testout}_rgb_islow.jpg
-        ${MD5_BMP_RGB_ISLOW_565D} ${cjpeg}-${libtype}-rgb-islow)
+      add_bittest(${djpeg} rgb-islow-565D "-dct;int;-rgb565"
+        ${testout}_rgb_islow_565D.ppm ${testout}_rgb_islow.jpg
+        ${MD5_PPM_RGB_ISLOW_565D} ${cjpeg}-${libtype}-rgb-islow)
     endif()
 
     # CC: RGB->YCC  SAMP: fullsize/h2v1  FDCT: ifast  ENT: 2-pass huff
     add_bittest(${cjpeg} 422-ifast-opt "-sample;2x1;-dct;fast;-opt"
-      ${testout}_422_ifast_opt.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_422_ifast_opt.jpg ${SRCIMG}
       ${MD5_JPEG_422_IFAST_OPT})
 
     # CC: YCC->RGB  SAMP: fullsize/h2v1 fancy  IDCT: ifast  ENT: huff
-    add_bittest(${djpeg} 422-ifast "-dct;fast"
-      ${testout}_422_ifast.ppm ${testout}_422_ifast_opt.jpg
-      ${MD5_PPM_422_IFAST} ${cjpeg}-${libtype}-422-ifast-opt)
+    add_bittest(${djpeg} 422-ifast "-dct;fast;-${ext}"
+      ${testout}_422_ifast.${ext} ${testout}_422_ifast_opt.jpg
+      ${MD5_${EXT}_422_IFAST} ${cjpeg}-${libtype}-422-ifast-opt)
 
     # CC: RGB->YCC  SAMP: fullsize/h1v2  FDCT: islow  ENT: huff
     add_bittest(${cjpeg} 440-islow "-sample;1x2;-dct;int"
-      ${testout}_440_islow.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_440_islow.jpg ${SRCIMG}
       ${MD5_JPEG_440_ISLOW})
 
     # CC: YCC->RGB  SAMP: fullsize/h1v2 fancy  IDCT: islow  ENT: huff
-    add_bittest(${djpeg} 440-islow "-dct;int"
-      ${testout}_440_islow.ppm ${testout}_440_islow.jpg
-      ${MD5_PPM_440_ISLOW} ${cjpeg}-${libtype}-440-islow)
+    add_bittest(${djpeg} 440-islow "-dct;int;-${ext}"
+      ${testout}_440_islow.${ext} ${testout}_440_islow.jpg
+      ${MD5_${EXT}_440_ISLOW} ${cjpeg}-${libtype}-440-islow)
 
     # CC: YCC->RGB  SAMP: h2v1 merged  IDCT: ifast  ENT: huff
-    add_bittest(${djpeg} 422m-ifast "-dct;fast;-nosmooth"
-      ${testout}_422m_ifast.ppm ${testout}_422_ifast_opt.jpg
-      ${MD5_PPM_422M_IFAST} ${cjpeg}-${libtype}-422-ifast-opt)
+    add_bittest(${djpeg} 422m-ifast "-dct;fast;-nosmooth;-${ext}"
+      ${testout}_422m_ifast.${ext} ${testout}_422_ifast_opt.jpg
+      ${MD5_${EXT}_422M_IFAST} ${cjpeg}-${libtype}-422-ifast-opt)
 
     if(sample_bits EQUAL 8)
       # CC: YCC->RGB565  SAMP: h2v1 merged  IDCT: ifast  ENT: huff
       add_bittest(${djpeg} 422m-ifast-565
-        "-dct;int;-nosmooth;-rgb565;-dither;none;-bmp"
-        ${testout}_422m_ifast_565.bmp ${testout}_422_ifast_opt.jpg
-        ${MD5_BMP_422M_IFAST_565} ${cjpeg}-${libtype}-422-ifast-opt)
+        "-dct;int;-nosmooth;-rgb565;-dither;none"
+        ${testout}_422m_ifast_565.ppm ${testout}_422_ifast_opt.jpg
+        ${MD5_PPM_422M_IFAST_565} ${cjpeg}-${libtype}-422-ifast-opt)
 
       # CC: YCC->RGB565 (dithered)  SAMP: h2v1 merged  IDCT: ifast  ENT: huff
       add_bittest(${djpeg} 422m-ifast-565D "-dct;int;-nosmooth;-rgb565;-bmp"
@@ -1633,33 +1624,33 @@ foreach(libtype ${TEST_LIBTYPES})
     # CC: RGB->YCC  SAMP: fullsize/h2v2  FDCT: ifast  ENT: prog huff
     add_bittest(${cjpeg} 420-q100-ifast-prog
       "-sample;2x2;-quality;100;-dct;fast;-scans;${TESTIMAGES}/test.scan"
-      ${testout}_420_q100_ifast_prog.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_420_q100_ifast_prog.jpg ${SRCIMG}
       ${MD5_JPEG_420_IFAST_Q100_PROG})
 
     # CC: YCC->RGB  SAMP: fullsize/h2v2 fancy  IDCT: ifast  ENT: prog huff
-    add_bittest(${djpeg} 420-q100-ifast-prog "-dct;fast"
-      ${testout}_420_q100_ifast.ppm ${testout}_420_q100_ifast_prog.jpg
-      ${MD5_PPM_420_Q100_IFAST} ${cjpeg}-${libtype}-420-q100-ifast-prog)
+    add_bittest(${djpeg} 420-q100-ifast-prog "-dct;fast;-${ext}"
+      ${testout}_420_q100_ifast.${ext} ${testout}_420_q100_ifast_prog.jpg
+      ${MD5_${EXT}_420_Q100_IFAST} ${cjpeg}-${libtype}-420-q100-ifast-prog)
 
     # CC: YCC->RGB  SAMP: h2v2 merged  IDCT: ifast  ENT: prog huff
-    add_bittest(${djpeg} 420m-q100-ifast-prog "-dct;fast;-nosmooth"
-      ${testout}_420m_q100_ifast.ppm ${testout}_420_q100_ifast_prog.jpg
-      ${MD5_PPM_420M_Q100_IFAST} ${cjpeg}-${libtype}-420-q100-ifast-prog)
+    add_bittest(${djpeg} 420m-q100-ifast-prog "-dct;fast;-nosmooth;-${ext}"
+      ${testout}_420m_q100_ifast.${ext} ${testout}_420_q100_ifast_prog.jpg
+      ${MD5_${EXT}_420M_Q100_IFAST} ${cjpeg}-${libtype}-420-q100-ifast-prog)
 
     # CC: RGB->Gray  SAMP: fullsize  FDCT: islow  ENT: huff
-    add_bittest(${cjpeg} gray-islow "-gray;-dct;int"
-      ${testout}_gray_islow.jpg ${TESTIMAGES}/testorig.ppm
+    add_bittest(${cjpeg} gray-islow "-gray;-dct;int;-noicc"
+      ${testout}_gray_islow.jpg ${SRCIMG}
       ${MD5_JPEG_GRAY_ISLOW})
 
     # CC: Gray->Gray  SAMP: fullsize  IDCT: islow  ENT: huff
-    add_bittest(${djpeg} gray-islow "-dct;int"
-      ${testout}_gray_islow.ppm ${testout}_gray_islow.jpg
-      ${MD5_PPM_GRAY_ISLOW} ${cjpeg}-${libtype}-gray-islow)
+    add_bittest(${djpeg} gray-islow "-dct;int;-${ext}"
+      ${testout}_gray_islow.${ext} ${testout}_gray_islow.jpg
+      ${MD5_${EXT}_GRAY_ISLOW} ${cjpeg}-${libtype}-gray-islow)
 
     # CC: Gray->RGB  SAMP: fullsize  IDCT: islow  ENT: huff
-    add_bittest(${djpeg} gray-islow-rgb "-dct;int;-rgb"
-      ${testout}_gray_islow_rgb.ppm ${testout}_gray_islow.jpg
-      ${MD5_PPM_GRAY_ISLOW_RGB} ${cjpeg}-${libtype}-gray-islow)
+    add_bittest(${djpeg} gray-islow-rgb "-dct;int;-rgb;-${ext}"
+      ${testout}_gray_islow_rgb.${ext} ${testout}_gray_islow.jpg
+      ${MD5_${EXT}_GRAY_ISLOW_RGB} ${cjpeg}-${libtype}-gray-islow)
 
     if(sample_bits EQUAL 8)
       # CC: Gray->RGB565  SAMP: fullsize  IDCT: islow  ENT: huff
@@ -1668,44 +1659,44 @@ foreach(libtype ${TEST_LIBTYPES})
         ${MD5_BMP_GRAY_ISLOW_565} ${cjpeg}-${libtype}-gray-islow)
 
       # CC: Gray->RGB565 (dithered)  SAMP: fullsize  IDCT: islow  ENT: huff
-      add_bittest(${djpeg} gray-islow-565D "-dct;int;-rgb565;-bmp"
-        ${testout}_gray_islow_565D.bmp ${testout}_gray_islow.jpg
-        ${MD5_BMP_GRAY_ISLOW_565D} ${cjpeg}-${libtype}-gray-islow)
+      add_bittest(${djpeg} gray-islow-565D "-dct;int;-rgb565"
+        ${testout}_gray_islow_565D.ppm ${testout}_gray_islow.jpg
+        ${MD5_PPM_GRAY_ISLOW_565D} ${cjpeg}-${libtype}-gray-islow)
     endif()
 
     # CC: RGB->YCC  SAMP: fullsize smooth/h2v2 smooth  FDCT: islow
     # ENT: 2-pass huff
-    add_bittest(${cjpeg} 420s-ifast-opt "-sample;2x2;-smooth;1;-dct;int;-opt"
-      ${testout}_420s_ifast_opt.jpg ${TESTIMAGES}/testorig.ppm
-      ${MD5_JPEG_420S_IFAST_OPT})
+    add_bittest(${cjpeg} 420s-islow-opt "-sample;2x2;-smooth;1;-dct;int;-opt"
+      ${testout}_420s_islow_opt.jpg ${SRCIMG}
+      ${MD5_JPEG_420S_ISLOW_OPT})
 
     if(FLOATTEST${sample_bits})
       # CC: RGB->YCC  SAMP: fullsize/int  FDCT: float  ENT: prog huff
       add_bittest(${cjpeg} 3x2-float-prog "-sample;3x2;-dct;float;-prog"
-        ${testout}_3x2_float_prog.jpg ${TESTIMAGES}/testorig.ppm
+        ${testout}_3x2_float_prog.jpg ${SRCIMG}
         ${MD5_JPEG_3x2_FLOAT_PROG_${FLOATTEST${sample_bits}_UC}})
 
       # CC: YCC->RGB  SAMP: fullsize/int  IDCT: float  ENT: prog huff
-      add_bittest(${djpeg} 3x2-float-prog "-dct;float"
-        ${testout}_3x2_float.ppm ${testout}_3x2_float_prog.jpg
-        ${MD5_PPM_3x2_FLOAT_${FLOATTEST${sample_bits}_UC}}
+      add_bittest(${djpeg} 3x2-float-prog "-dct;float;-${ext}"
+        ${testout}_3x2_float.${ext} ${testout}_3x2_float_prog.jpg
+        ${MD5_${EXT}_3x2_FLOAT_${FLOATTEST${sample_bits}_UC}}
         ${cjpeg}-${libtype}-3x2-float-prog)
     endif()
 
     # CC: RGB->YCC  SAMP: fullsize/int  FDCT: ifast  ENT: prog huff
     add_bittest(${cjpeg} 3x2-ifast-prog "-sample;3x2;-dct;fast;-prog"
-      ${testout}_3x2_ifast_prog.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_3x2_ifast_prog.jpg ${SRCIMG}
       ${MD5_JPEG_3x2_IFAST_PROG})
 
     # CC: YCC->RGB  SAMP: fullsize/int  IDCT: ifast  ENT: prog huff
-    add_bittest(${djpeg} 3x2-ifast-prog "-dct;fast"
-      ${testout}_3x2_ifast.ppm ${testout}_3x2_ifast_prog.jpg
-      ${MD5_PPM_3x2_IFAST} ${cjpeg}-${libtype}-3x2-ifast-prog)
+    add_bittest(${djpeg} 3x2-ifast-prog "-dct;fast;-${ext}"
+      ${testout}_3x2_ifast.${ext} ${testout}_3x2_ifast_prog.jpg
+      ${MD5_${EXT}_3x2_IFAST} ${cjpeg}-${libtype}-3x2-ifast-prog)
 
     if(WITH_ARITH_ENC AND sample_bits EQUAL 8)
       # CC: YCC->RGB  SAMP: fullsize/h2v2  FDCT: islow  ENT: arith
       add_bittest(${cjpeg} 420-islow-ari "-dct;int;-arithmetic"
-        ${testout}_420_islow_ari.jpg ${TESTIMAGES}/testorig.ppm
+        ${testout}_420_islow_ari.jpg ${SRCIMG}
         ${MD5_JPEG_420_ISLOW_ARI})
 
       add_bittest(${jpegtran} 420-islow-ari "-arithmetic"
@@ -1715,15 +1706,15 @@ foreach(libtype ${TEST_LIBTYPES})
       # CC: YCC->RGB  SAMP: fullsize  FDCT: islow  ENT: prog arith
       add_bittest(${cjpeg} 444-islow-progari
         "-sample;1x1;-dct;int;-prog;-arithmetic"
-        ${testout}_444_islow_progari.jpg ${TESTIMAGES}/testorig.ppm
+        ${testout}_444_islow_progari.jpg ${SRCIMG}
         ${MD5_JPEG_444_ISLOW_PROGARI})
     endif()
 
     if(WITH_ARITH_DEC AND sample_bits EQUAL 8)
       # CC: RGB->YCC  SAMP: h2v2 merged  IDCT: ifast  ENT: arith
-      add_bittest(${djpeg} 420m-ifast-ari "-fast;-skip;1,20;-ppm"
-        ${testout}_420m_ifast_ari.ppm ${TESTIMAGES}/testimgari.jpg
-        ${MD5_PPM_420M_IFAST_ARI})
+      add_bittest(${djpeg} 420m-ifast-ari "-fast;-skip;1,20;-${ext}"
+        ${testout}_420m_ifast_ari.${ext} ${TESTIMAGES}/testimgari.jpg
+        ${MD5_${EXT}_420M_IFAST_ARI})
 
       add_bittest(${jpegtran} 420-islow ""
         ${testout}_420_islow.jpg ${TESTIMAGES}/testimgari.jpg
@@ -1752,105 +1743,107 @@ foreach(libtype ${TEST_LIBTYPES})
     foreach(scale 2_1 15_8 13_8 11_8 9_8 7_8 3_4 5_8 1_2 3_8 1_4 1_8)
       string(REGEX REPLACE "_" "/" scalearg ${scale})
       add_bittest(${djpeg} 420m-islow-${scale}
-        "-dct;int;-scale;${scalearg};-nosmooth;-ppm"
-        ${testout}_420m_islow_${scale}.ppm ${TESTIMAGES}/${TESTORIG}
-        ${MD5_PPM_420M_ISLOW_${scale}})
+        "-dct;int;-scale;${scalearg};-nosmooth;-${ext}"
+        ${testout}_420m_islow_${scale}.${ext} ${JPEGIMG}
+        ${MD5_${EXT}_420M_ISLOW_${scale}})
     endforeach()
 
     if(sample_bits EQUAL 8)
       # CC: YCC->RGB (dithered)  SAMP: h2v2 fancy  IDCT: islow  ENT: huff
       add_bittest(${djpeg} 420-islow-256 "-dct;int;-colors;256;-bmp"
-        ${testout}_420_islow_256.bmp ${TESTIMAGES}/${TESTORIG}
+        ${testout}_420_islow_256.bmp ${JPEGIMG}
         ${MD5_BMP_420_ISLOW_256})
 
       # CC: YCC->RGB565  SAMP: h2v2 fancy  IDCT: islow  ENT: huff
-      add_bittest(${djpeg} 420-islow-565 "-dct;int;-rgb565;-dither;none;-bmp"
-        ${testout}_420_islow_565.bmp ${TESTIMAGES}/${TESTORIG}
-        ${MD5_BMP_420_ISLOW_565})
+      add_bittest(${djpeg} 420-islow-565 "-dct;int;-rgb565;-dither;none"
+        ${testout}_420_islow_565.ppm ${JPEGIMG}
+        ${MD5_PPM_420_ISLOW_565})
 
       # CC: YCC->RGB565 (dithered)  SAMP: h2v2 fancy  IDCT: islow  ENT: huff
       add_bittest(${djpeg} 420-islow-565D "-dct;int;-rgb565;-bmp"
-        ${testout}_420_islow_565D.bmp ${TESTIMAGES}/${TESTORIG}
+        ${testout}_420_islow_565D.bmp ${JPEGIMG}
         ${MD5_BMP_420_ISLOW_565D})
 
       # CC: YCC->RGB565  SAMP: h2v2 merged  IDCT: islow  ENT: huff
       add_bittest(${djpeg} 420m-islow-565
         "-dct;int;-nosmooth;-rgb565;-dither;none;-bmp"
-        ${testout}_420m_islow_565.bmp ${TESTIMAGES}/${TESTORIG}
+        ${testout}_420m_islow_565.bmp ${JPEGIMG}
         ${MD5_BMP_420M_ISLOW_565})
 
       # CC: YCC->RGB565 (dithered)  SAMP: h2v2 merged  IDCT: islow  ENT: huff
-      add_bittest(${djpeg} 420m-islow-565D "-dct;int;-nosmooth;-rgb565;-bmp"
-        ${testout}_420m_islow_565D.bmp ${TESTIMAGES}/${TESTORIG}
-        ${MD5_BMP_420M_ISLOW_565D})
+      add_bittest(${djpeg} 420m-islow-565D "-dct;int;-nosmooth;-rgb565"
+        ${testout}_420m_islow_565D.ppm ${JPEGIMG}
+        ${MD5_PPM_420M_ISLOW_565D})
     endif()
 
     # Lossless (all arguments other than -lossless and -restart should have no
     # effect)
     add_bittest(${cjpeg} lossless
       "-lossless;4;-restart;1;-quality;1;-grayscale;-optimize;-dct;float;-smooth;100;-baseline;-qslots;1,0,0;-sample;1x2,3x4,2x1"
-      ${testout}_lossless.jpg ${TESTIMAGES}/testorig.ppm
+      ${testout}_lossless.jpg ${SRCIMG}
       ${MD5_JPEG_LOSSLESS})
     add_bittest(${djpeg} lossless
-      "-fast;-scale;1/8;-dct;float;-dither;none;-nosmooth;-onepass"
-      ${testout}_lossless.ppm ${testout}_lossless.jpg
-      ${MD5_PPM_LOSSLESS} ${cjpeg}-${libtype}-lossless)
+      "-fast;-scale;1/8;-dct;float;-dither;none;-nosmooth;-onepass;-${ext}"
+      ${testout}_lossless.${ext} ${testout}_lossless.jpg
+      ${MD5_${EXT}_LOSSLESS} ${cjpeg}-${libtype}-lossless)
 
     # Partial decode tests.  These tests are designed to cover all of the
     # possible code paths in jpeg_skip_scanlines().
 
     # Context rows: Yes  Intra-iMCU row: Yes  iMCU row prefetch: No
     # ENT: huff
-    add_bittest(${djpeg} 420-islow-skip15_31 "-dct;int;-skip;15,31;-ppm"
-      ${testout}_420_islow_skip15,31.ppm ${TESTIMAGES}/${TESTORIG}
-      ${MD5_PPM_420_ISLOW_SKIP15_31})
+    add_bittest(${djpeg} 420-islow-skip15_31 "-dct;int;-skip;15,31;-${ext}"
+      ${testout}_420_islow_skip15,31.${ext} ${JPEGIMG}
+      ${MD5_${EXT}_420_ISLOW_SKIP15_31})
 
     # Context rows: Yes  Intra-iMCU row: No   iMCU row prefetch: Yes
     # ENT: arith
     if(WITH_ARITH_DEC AND sample_bits EQUAL 8)
       add_bittest(${djpeg} 420-islow-ari-skip16_139
-        "-dct;int;-skip;16,139;-ppm"
-        ${testout}_420_islow_ari_skip16,139.ppm ${TESTIMAGES}/testimgari.jpg
-        ${MD5_PPM_420_ISLOW_ARI_SKIP16_139})
+        "-dct;int;-skip;16,139;-${ext}"
+        ${testout}_420_islow_ari_skip16,139.${ext} ${TESTIMAGES}/testimgari.jpg
+        ${MD5_${EXT}_420_ISLOW_ARI_SKIP16_139})
     endif()
 
     # Context rows: Yes  Intra-iMCU row: No   iMCU row prefetch: No
     # ENT: prog huff
     add_test(NAME ${cjpeg}-${libtype}-420-islow-prog
       COMMAND cjpeg${suffix} -dct int -prog -precision ${sample_bits}
-        -outfile ${testout}_420_islow_prog.jpg ${TESTIMAGES}/testorig.ppm)
+        -outfile ${testout}_420_islow_prog.jpg ${SRCIMG})
     add_bittest(${djpeg} 420-islow-prog-crop62x62_71_71
-      "-dct;int;-crop;62x62+71+71;-ppm"
-      ${testout}_420_islow_prog_crop62x62,71,71.ppm
-      ${testout}_420_islow_prog.jpg ${MD5_PPM_420_ISLOW_PROG_CROP62x62_71_71}
+      "-dct;int;-crop;62x62+71+71;-${ext}"
+      ${testout}_420_islow_prog_crop62x62,71,71.${ext}
+      ${testout}_420_islow_prog.jpg
+      ${MD5_${EXT}_420_ISLOW_PROG_CROP62x62_71_71}
       ${cjpeg}-${libtype}-420-islow-prog)
 
     # Context rows: Yes  Intra-iMCU row: No   iMCU row prefetch: No
     # ENT: arith
     if(WITH_ARITH_DEC AND sample_bits EQUAL 8)
       add_bittest(${djpeg} 420-islow-ari-crop53x53_4_4
-        "-dct;int;-crop;53x53+4+4;-ppm"
-        ${testout}_420_islow_ari_crop53x53,4,4.ppm ${TESTIMAGES}/testimgari.jpg
-        ${MD5_PPM_420_ISLOW_ARI_CROP53x53_4_4})
+        "-dct;int;-crop;53x53+4+4;-${ext}"
+        ${testout}_420_islow_ari_crop53x53,4,4.${ext}
+        ${TESTIMAGES}/testimgari.jpg
+        ${MD5_${EXT}_420_ISLOW_ARI_CROP53x53_4_4})
     endif()
 
     # Context rows: No   Intra-iMCU row: Yes  ENT: huff
     add_test(NAME ${cjpeg}-${libtype}-444-islow
       COMMAND cjpeg${suffix} -dct int -sample 1x1 -precision ${sample_bits}
-        -outfile ${testout}_444_islow.jpg ${TESTIMAGES}/testorig.ppm)
-    add_bittest(${djpeg} 444-islow-skip1_6 "-dct;int;-skip;1,6;-ppm"
-      ${testout}_444_islow_skip1,6.ppm ${testout}_444_islow.jpg
-      ${MD5_PPM_444_ISLOW_SKIP1_6} ${cjpeg}-${libtype}-444-islow)
+        -outfile ${testout}_444_islow.jpg ${SRCIMG})
+    add_bittest(${djpeg} 444-islow-skip1_6 "-dct;int;-skip;1,6;-${ext}"
+      ${testout}_444_islow_skip1,6.${ext} ${testout}_444_islow.jpg
+      ${MD5_${EXT}_444_ISLOW_SKIP1_6} ${cjpeg}-${libtype}-444-islow)
 
     # Context rows: No   Intra-iMCU row: No   ENT: prog huff
     add_test(NAME ${cjpeg}-${libtype}-444-islow-prog
       COMMAND cjpeg${suffix} -dct int -prog -precision ${sample_bits}
-        -sample 1x1 -outfile ${testout}_444_islow_prog.jpg
-        ${TESTIMAGES}/testorig.ppm)
+        -sample 1x1 -outfile ${testout}_444_islow_prog.jpg ${SRCIMG})
     add_bittest(${djpeg} 444-islow-prog-crop98x98_13_13
-      "-dct;int;-crop;98x98+13+13;-ppm"
-      ${testout}_444_islow_prog_crop98x98,13,13.ppm
-      ${testout}_444_islow_prog.jpg ${MD5_PPM_444_ISLOW_PROG_CROP98x98_13_13}
+      "-dct;int;-crop;98x98+13+13;-${ext}"
+      ${testout}_444_islow_prog_crop98x98,13,13.${ext}
+      ${testout}_444_islow_prog.jpg
+      ${MD5_${EXT}_444_ISLOW_PROG_CROP98x98_13_13}
       ${cjpeg}-${libtype}-444-islow-prog)
 
     # Context rows: No   Intra-iMCU row: No   ENT: arith
@@ -1858,19 +1851,19 @@ foreach(libtype ${TEST_LIBTYPES})
       add_test(NAME ${cjpeg}-${libtype}-444-islow-ari
         COMMAND cjpeg${suffix} -dct int -arithmetic -sample 1x1
           -precision ${sample_bits} -outfile ${testout}_444_islow_ari.jpg
-          ${TESTIMAGES}/testorig.ppm)
+          ${SRCIMG})
       if(WITH_ARITH_DEC)
         add_bittest(${djpeg} 444-islow-ari-crop37x37_0_0
-          "-dct;int;-crop;37x37+0+0;-ppm"
-          ${testout}_444_islow_ari_crop37x37,0,0.ppm
-          ${testout}_444_islow_ari.jpg ${MD5_PPM_444_ISLOW_ARI_CROP37x37_0_0}
+          "-dct;int;-crop;37x37+0+0;-${ext}"
+          ${testout}_444_islow_ari_crop37x37,0,0.${ext}
+          ${testout}_444_islow_ari.jpg
+          ${MD5_${EXT}_444_ISLOW_ARI_CROP37x37_0_0}
           ${cjpeg}-${libtype}-444-islow-ari)
       endif()
     endif()
 
     add_bittest(${jpegtran} crop "-crop;120x90+20+50;-transpose;-perfect"
-      ${testout}_crop.jpg ${TESTIMAGES}/${TESTORIG}
-      ${MD5_JPEG_CROP})
+      ${testout}_crop.jpg ${JPEGIMG} ${MD5_JPEG_CROP})
 
     unset(EXAMPLE_12BIT_ARG)
     if(sample_bits EQUAL 12)
@@ -1887,7 +1880,7 @@ foreach(libtype ${TEST_LIBTYPES})
 
     add_test(NAME example-${sample_bits}bit-${libtype}-decompress
       COMMAND example${suffix} decompress ${EXAMPLE_12BIT_ARG}
-        ${TESTIMAGES}/${TESTORIG} ${testout}-example.ppm)
+        ${JPEGIMG} ${testout}-example.ppm)
     add_test(NAME example-${sample_bits}bit-${libtype}-decompress-cmp
       COMMAND md5cmp ${MD5_PPM_EXAMPLE_DECOMPRESS} ${testout}-example.ppm)
     set_tests_properties(example-${sample_bits}bit-${libtype}-decompress-cmp
@@ -1905,6 +1898,21 @@ add_custom_target(croptest
   COMMAND echo croptest
   COMMAND ${BASH} ${CMAKE_CURRENT_BINARY_DIR}/test/croptest)
 
+configure_file(test/droptest.in test/droptest @ONLY)
+add_custom_target(droptest
+  COMMAND echo droptest
+  COMMAND ${BASH} ${CMAKE_CURRENT_BINARY_DIR}/test/droptest)
+
+configure_file(test/indexedcolortest.in test/indexedcolortest @ONLY)
+add_custom_target(indexedcolortest
+  COMMAND echo indexedcolortest
+  COMMAND ${BASH} ${CMAKE_CURRENT_BINARY_DIR}/test/indexedcolortest)
+
+configure_file(test/rgb565test.in test/rgb565test @ONLY)
+add_custom_target(rgb565test
+  COMMAND echo rgb565test
+  COMMAND ${BASH} ${CMAKE_CURRENT_BINARY_DIR}/test/rgb565test)
+
 if(WITH_TURBOJPEG)
   configure_file(test/tjbenchtest.in test/tjbenchtest @ONLY)
   configure_file(test/tjcomptest.in test/tjcomptest @ONLY)
@@ -1913,50 +1921,52 @@ if(WITH_TURBOJPEG)
   if(WIN32)
     set(BASH bash)
   endif()
-  add_custom_target(tjtest COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+  add_custom_target(tjtest COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=8 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
     DEPENDS ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjbenchtest)
-  add_custom_target(tjtest12 COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+  add_custom_target(tjtest12 COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=12 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
     DEPENDS ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjbenchtest)
-  add_custom_target(tjtest16 COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+  add_custom_target(tjtest16 COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=2 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=3 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=4 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=5 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=6 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=7 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=9 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=10 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=11 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=13 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=14 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=15 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
-    COMMAND ${CMAKE_COMMAND} -DWITH_JAVA=${WITH_JAVA}
+    COMMAND ${CMAKE_COMMAND} -DWITH_JNA=${WITH_JNA}
     -DPRECISION=16 -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
     DEPENDS ${CMAKE_SOURCE_DIR}/cmakescripts/tjbenchtest.cmake
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjbenchtest)
   add_custom_target(tjexampletest COMMAND ${CMAKE_COMMAND}
-    -DWITH_JAVA=${WITH_JAVA}
+    -DWITH_JNA=${WITH_JNA}
     -P ${CMAKE_SOURCE_DIR}/cmakescripts/tjexampletest.cmake
     DEPENDS ${CMAKE_SOURCE_DIR}/cmakescripts/tjexampletest.cmake
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjcomptest
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjdecomptest
       ${CMAKE_CURRENT_BINARY_DIR}/test/tjtrantest)
 endif()
+
+endif() # WITH_TESTS
 
 
 ###############################################################################
@@ -1972,10 +1982,11 @@ if(WITH_TURBOJPEG)
       ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT lib
       LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} COMPONENT lib
       RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin)
-    install(TARGETS tjbench
-      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin)
-    if(NOT CMAKE_VERSION VERSION_LESS "3.1" AND MSVC_LIKE AND
-      CMAKE_C_LINKER_SUPPORTS_PDB)
+    if(WITH_TOOLS)
+      install(TARGETS tjbench
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin)
+    endif()
+    if(MSVC_LIKE AND CMAKE_C_LINKER_SUPPORTS_PDB)
       install(FILES "$<TARGET_PDB_FILE:turbojpeg>"
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin OPTIONAL)
     endif()
@@ -1990,8 +2001,11 @@ if(WITH_TURBOJPEG)
       else()
         set(DIR ${CMAKE_CURRENT_BINARY_DIR})
       endif()
-      install(PROGRAMS ${DIR}/tjbench-static${EXE}
-        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME tjbench${EXE})
+      if(WITH_TOOLS)
+        install(PROGRAMS ${DIR}/tjbench-static${EXE}
+          DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin
+          RENAME tjbench${EXE})
+      endif()
     endif()
   endif()
   install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/turbojpeg.h
@@ -2008,44 +2022,55 @@ if(ENABLE_STATIC)
     else()
       set(DIR ${CMAKE_CURRENT_BINARY_DIR})
     endif()
-    install(PROGRAMS ${DIR}/cjpeg-static${EXE}
-      DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME cjpeg${EXE})
-    install(PROGRAMS ${DIR}/djpeg-static${EXE}
-      DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME djpeg${EXE})
-    install(PROGRAMS ${DIR}/jpegtran-static${EXE}
-      DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME jpegtran${EXE})
+    if(WITH_TOOLS)
+      install(PROGRAMS ${DIR}/cjpeg-static${EXE}
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME cjpeg${EXE})
+      install(PROGRAMS ${DIR}/djpeg-static${EXE}
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin RENAME djpeg${EXE})
+      install(PROGRAMS ${DIR}/jpegtran-static${EXE}
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin
+        RENAME jpegtran${EXE})
+    endif()
   endif()
 endif()
 
-install(TARGETS rdjpgcom wrjpgcom
-  RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin)
+if(WITH_TOOLS)
+  install(TARGETS rdjpgcom wrjpgcom
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT bin)
+endif()
 
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/README.ijg
   ${CMAKE_CURRENT_SOURCE_DIR}/README.md
   ${CMAKE_CURRENT_SOURCE_DIR}/src/example.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/tjcomp.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/tjdecomp.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/tjtran.c
   ${CMAKE_CURRENT_SOURCE_DIR}/doc/libjpeg.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/doc/structure.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/doc/usage.txt
   ${CMAKE_CURRENT_SOURCE_DIR}/doc/wizard.txt
-  ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.md DESTINATION ${CMAKE_INSTALL_DOCDIR}
-  COMPONENT doc)
-if(WITH_JAVA)
-  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/java/TJComp.java
-    ${CMAKE_CURRENT_SOURCE_DIR}/java/TJDecomp.java
-    ${CMAKE_CURRENT_SOURCE_DIR}/java/TJTran.java
+  ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE.md
+  DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT doc)
+if(WITH_TURBOJPEG)
+  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/src/tjcomp.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tjdecomp.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tjtran.c
     DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT doc)
+endif()
+if(WITH_JNA)
+  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/jna/TJ.java
+    ${CMAKE_CURRENT_SOURCE_DIR}/jna/TJComp.java
+    ${CMAKE_CURRENT_SOURCE_DIR}/jna/TJDecomp.java
+    ${CMAKE_CURRENT_SOURCE_DIR}/jna/TJTran.java
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/jna COMPONENT doc)
 endif()
 
 if(UNIX OR MINGW)
-  install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/cjpeg.1
-    ${CMAKE_CURRENT_SOURCE_DIR}/doc/djpeg.1
-    ${CMAKE_CURRENT_SOURCE_DIR}/doc/jpegtran.1
-    ${CMAKE_CURRENT_SOURCE_DIR}/doc/rdjpgcom.1
-    ${CMAKE_CURRENT_SOURCE_DIR}/doc/wrjpgcom.1
-    DESTINATION ${CMAKE_INSTALL_MANDIR}/man1 COMPONENT man)
+  if(WITH_TOOLS)
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/doc/cjpeg.1
+      ${CMAKE_CURRENT_SOURCE_DIR}/doc/djpeg.1
+      ${CMAKE_CURRENT_SOURCE_DIR}/doc/jpegtran.1
+      ${CMAKE_CURRENT_SOURCE_DIR}/doc/rdjpgcom.1
+      ${CMAKE_CURRENT_SOURCE_DIR}/doc/wrjpgcom.1
+      DESTINATION ${CMAKE_INSTALL_MANDIR}/man1 COMPONENT man)
+  endif()
 endif()
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/pkgscripts/libjpeg.pc
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig COMPONENT lib)

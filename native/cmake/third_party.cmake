@@ -107,7 +107,7 @@ if(ANDROID OR WIN32)
             ${THIRD_PARTY_DIR}/libjpeg-turbo/src
             ${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-build)
         set(JPEG_LIBRARIES jpeg-static)
-        message(STATUS "Building vendored libjpeg-turbo 3.1.0 (${DNG_JPEG_SIMD_NOTE})")
+        message(STATUS "Building vendored libjpeg-turbo 3.2.1 (${DNG_JPEG_SIMD_NOTE})")
     endif()
     set(DNG_USE_LIBJPEG ON)
 elseif(APPLE)
@@ -200,7 +200,7 @@ elseif(APPLE)
         set(JPEG_LIBRARIES jpeg-static)
         set(DNG_USE_LIBJPEG ON)
         message(STATUS
-            "Building vendored libjpeg-turbo 3.1.0 for ${DNG_JPEG_WANT_ARCHS} (SIMD OFF, cross-arch)")
+            "Building vendored libjpeg-turbo 3.2.1 for ${DNG_JPEG_WANT_ARCHS} (SIMD OFF, cross-arch)")
     else()
         # `return()` is deliberately NOT used to skip this block: this file is
         # include()d at the top level of native/CMakeLists.txt, where return()'s

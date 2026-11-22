@@ -428,7 +428,7 @@ def default_vcpkg_triplet() -> Optional[str]:
 def vcpkg_bootstrap_hint(triplet: str, install_root: Path) -> str:
     return (
         "        git clone https://github.com/microsoft/vcpkg.git <vcpkg-clone-dir>\n"
-        "        git -C <vcpkg-clone-dir> checkout b94b6bdc326c0faea9070b4862e0e0d4e4ac5396\n"
+        "        git -C <vcpkg-clone-dir> checkout 93ad765c7b66ab9ce97469ec23a90b15c3a14ee5\n"
         "        <vcpkg-clone-dir>/bootstrap-vcpkg.sh -disableMetrics\n"
         f"        <vcpkg-clone-dir>/vcpkg install --x-manifest-root=native/vcpkg "
         f"--x-install-root={install_root} --triplet={triplet} --x-no-default-features"

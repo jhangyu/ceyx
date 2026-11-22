@@ -517,7 +517,7 @@ jobs:
   # --------------------------------------------------------------------------
   guards-container:
     name: Repo-static guards (digest-pinned container)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -556,7 +556,7 @@ jobs:
   # --------------------------------------------------------------------------
   all-platforms-green:
     name: All platform legs succeeded
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # `guards-container` joins the four platform legs here (Phase 1). It is
     # not a platform leg and produces no bytes, but this job is the single
@@ -613,7 +613,7 @@ jobs:
   # --------------------------------------------------------------------------
   publish:
     name: Publish release assets
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # The guard is in `needs:` as well as the legs: depending on the legs alone
     # would let a SKIPPED leg satisfy the dependency (see all-platforms-green).
