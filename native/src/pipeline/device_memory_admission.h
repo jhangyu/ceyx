@@ -21,13 +21,13 @@ namespace ceyx {
 // regions kSourceMosaicRegion, kStageThreeInterleavedRgb16Region,
 // kDestinationRgba8Region and kUploadDeviceRegion.
 //
-// Floating-point DNG (layout.float_samples): the source mosaic and the opcode
+// Float32 device Stage 2 (float and 32-bit integer DNG): the source mosaic and the opcode
 // chain slot hold 4 B per sample, Stage3 holds float RGB 12 B, destination
 // 4 B, discrete upload region 4 B. Per pixel:
 // 2 * 4 * samples_per_pixel + 12 + 4 (+ 4 discrete). The default layout is the
 // integer figure above, unchanged.
 struct DecodeSampleLayout {
-  bool float_samples = false;
+  bool stage2_is_float32 = false;
   uint32_t samples_per_pixel = 1;
 };
 uint64_t decode_device_footprint_bytes(uint64_t pixels,

@@ -35,9 +35,10 @@ struct DngPipelineResult {
   uint32_t width = 0;
   uint32_t height = 0;
   // Filled by dng_pipeline_probe_output_size only (header facts the device
-  // memory admission needs): whether the main IFD stores floating-point
-  // samples, and its samples per pixel (1 = Bayer mosaic, 3 = LinearRaw).
-  bool sample_format_is_float = false;
+  // memory admission needs): whether the main IFD has a float32 device Stage 2
+  // (float or 32-bit integer samples), and its samples per pixel (1 = Bayer
+  // mosaic, 3 = LinearRaw).
+  bool stage2_is_float32 = false;
   uint32_t samples_per_pixel = 0;
   double decode_ms = 0.0;
   double process_ms = 0.0;

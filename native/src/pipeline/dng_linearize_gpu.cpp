@@ -130,7 +130,7 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
   }
   const bool mosaic = planes == kMosaicPlanes;
   // The SDK's Stage 2 pixel type (dng_negative.cpp DoBuildStage2).
-  const bool float_output = src_type == ttLong || src_type == ttFloat;
+  const bool float_output = dng_pixel_type_has_float32_stage2(src_type);
   const uint32_t dst_type = float_output ? ttFloat : ttShort;
 
   // The SDK builds every plane's tables before it reads a pixel (dng_linearize_image

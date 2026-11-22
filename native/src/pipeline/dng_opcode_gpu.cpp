@@ -213,6 +213,10 @@ bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage) {
   }
 }
 
+bool dng_pixel_type_has_float32_stage2(uint32_t pixel_type) {
+  return pixel_type == ttLong || pixel_type == ttFloat;
+}
+
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
   // Owned memory, not the lane's upload region: this upload may run while
   // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The

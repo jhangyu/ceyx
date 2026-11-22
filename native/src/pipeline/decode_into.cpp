@@ -164,7 +164,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                : kCeyxErrProbeFailed;
       return;
     }
-    sample_layout.float_samples = header_probe.sample_format_is_float;
+    sample_layout.stage2_is_float32 = header_probe.stage2_is_float32;
     sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
   }
   const ceyx::DeviceMemoryReservation reservation(

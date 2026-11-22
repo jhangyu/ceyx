@@ -1307,7 +1307,7 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     }
     result.width = w;
     result.height = h;
-    result.sample_format_is_float = rawIFD.fSampleFormat[0] == sfFloatingPoint;
+    result.stage2_is_float32 = dng_pixel_type_has_float32_stage2(rawIFD.PixelType());
     result.samples_per_pixel = rawIFD.fSamplesPerPixel;
     result.error_code = kDngSuccess;
     return true;

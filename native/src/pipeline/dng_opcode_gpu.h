@@ -127,6 +127,11 @@ bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &i
 // uint16, ttLong -> uint32, ttFloat -> float32; false for any other type.
 bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage);
 
+// True when the SDK's Stage 2 for a source of this pixel type is float32
+// (ttLong and ttFloat sources; dng_negative.cpp DoBuildStage2). The one rule
+// shared by the device linearize and the device memory admission probe.
+bool dng_pixel_type_has_float32_stage2(uint32_t pixel_type);
+
 // The one staging body of every host dng_image upload (the device Stage 2
 // seed, the OpcodeList3 Stage 3 image, the harness): the full bounds of
 // `image` (interleaved tile, the SDK's dng_simple_image layout) through

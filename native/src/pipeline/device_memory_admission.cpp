@@ -31,7 +31,7 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
                                        const DecodeSampleLayout &layout) {
   const bool discrete = !gpu_capability_record().unified_memory;
   uint64_t bytes_per_pixel = 0;
-  if (layout.float_samples) {
+  if (layout.stage2_is_float32) {
     bytes_per_pixel = kFloatSampleRegionCount * kFloatSampleBytes *
                           layout.samples_per_pixel +
                       kFloatStageThreeBytesPerPixel + kDestinationBytesPerPixel;
