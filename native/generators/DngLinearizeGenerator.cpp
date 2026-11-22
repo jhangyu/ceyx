@@ -147,7 +147,12 @@ public:
             out.bound(c, 0, kInterleavedPlanes).reorder(c, x, y).unroll(c);
         }
         if (get_target().has_gpu_feature()) {
-            out.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+            // Without never_partition_all the GuardWithIf split is partitioned into an
+            // interior and two edge copies of the thread loops, each with the whole
+            // body; one thread runs one copy, so the copies only cost code size and
+            // first-use compile (as d532a272 for the RGBA8 outputs).
+            out.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
+               .never_partition_all();
         } else {
             Var row_block("row_block"), row_in_block("row_in_block");
             out.split(y, row_block, row_in_block, 64, TailStrategy::GuardWithIf)
