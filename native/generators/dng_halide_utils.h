@@ -369,7 +369,8 @@ struct ExactWarpBindings {
 // words; the GPU schedules compute it once per thread, before the channel loop.
 //
 // `tap` is ProcessArea's first tap of (x, y, c): Tuple(a, b) of int32.
-// Its pure definition is the double-f32 fast path (exact_rectilinear_fast_tap):
+// Its pure definition is the fast path (fast_tap: the identity-plane bins,
+// then the double-f32 chain in an update only on the other planes):
 // a = both axes' subsample bins (sInt << 5 | sFct) relative to 32 * the
 // destination coordinate, 16 bits each (kFastTapOffsetLimit), or
 // kFastTapUndecided; b = kFastTapMarker. One value for both axes: Halide
@@ -455,14 +456,57 @@ struct HalideF32Ops {
     F bind(F v) const { return lets->bind_any(v); }
 };
 
-// The double-f32 fast path of the radial branch (df32_fast_position.h): the
-// value `a` of ExactWarpSharedTerms::tap, kFastTapUndecided when the fast path
-// is off for this image (host word kFastAllowedWord) and the plane is not an
-// identity plane, the kernel is not the radial one, an axis' bin is not
-// proved, or a bin offset exceeds
-// kFastTapOffsetLimit.
-inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Halide::Var c,
-                                                const ExactWarpBindings& in) {
+// The value `a` of ExactWarpSharedTerms::tap from both axes' subsample bins
+// (bin >= 0 when proved): kFastTapUndecided when the kernel is not the radial
+// one, an axis' bin is not proved, or a bin offset exceeds kFastTapOffsetLimit.
+inline Halide::Expr exact_warp_fast_tap_from_bins(ceyx_f64::Builder& lets, Halide::Var x, Halide::Var y,
+                                                  const ExactWarpBindings& in, Halide::Expr bin_h,
+                                                  Halide::Expr bin_v) {
+    using Halide::Expr;
+    namespace ew = ceyx_exact_warp;
+    // bin >= 0 when proved, so -1 gives an offset past the limit.
+    static_assert(ew::kSubsamples == 32, "the bin is (sInt << 5) | sFct");
+    const Expr offset_h = lets.ops.bind_any(Halide::select(bin_h >= 0, bin_h - 32 * (x + in.origin_x), INT32_MIN / 2));
+    const Expr offset_v = lets.ops.bind_any(Halide::select(bin_v >= 0, bin_v - 32 * (y + in.origin_y), INT32_MIN / 2));
+    const Expr decided = in.mode == ew::kModeRadial && Halide::abs(offset_h) <= kFastTapOffsetLimit &&
+                         Halide::abs(offset_v) <= kFastTapOffsetLimit;
+    // The clamps change nothing where decided; they keep the other lane's
+    // arithmetic free of signed overflow.
+    auto limited = [](Expr offset) { return Halide::clamp(offset, -kFastTapOffsetLimit, kFastTapOffsetLimit); };
+    return lets.wrap(
+        Halide::select(decided, limited(offset_h) * 65536 + (limited(offset_v) & 0xFFFF), kFastTapUndecided));
+}
+
+// The pure value of ExactWarpSharedTerms::fast_tap. An identity plane (radial
+// coefficients (1, 0, 0, 0)) takes the host's per-column and per-row bins
+// (dng_warp_halide.cpp buildExactWarpInputs), with no bound involved; any
+// other plane gets -1 (kFastTapUndecided) here and the double-f32 value from
+// the update (exact_rectilinear_radial_fast_tap_applies).
+inline Halide::Expr exact_rectilinear_identity_fast_tap(Halide::Var x, Halide::Var y, Halide::Var c,
+                                                         const ExactWarpBindings& in) {
+    namespace ew = ceyx_exact_warp;
+    ceyx_f64::Builder lets;
+    const Halide::Expr identity = in.param(ew::kFastIdentityWord + c) != 0;
+    const Halide::Expr bin_h = Halide::select(identity, Halide::cast<int32_t>(in.col(ew::kColIdentityBinWord, x)), -1);
+    const Halide::Expr bin_v = Halide::select(identity, Halide::cast<int32_t>(in.row(ew::kRowIdentityBinWord, y)), -1);
+    return exact_warp_fast_tap_from_bins(lets, x, y, in, bin_h, bin_v);
+}
+
+// Where fast_tap's update runs: a radial kernel, a plane that is not an
+// identity plane, and the fast path on for this image (host word
+// kFastAllowedWord: the host proved the bound). One value per plane, so the
+// branch is the same for every thread.
+inline Halide::Expr exact_rectilinear_radial_fast_tap_applies(Halide::Var c, const ExactWarpBindings& in) {
+    namespace ew = ceyx_exact_warp;
+    return in.param(ew::kFastIdentityWord + c) == 0 && in.param(ew::kFastAllowedWord) != 0 &&
+           in.mode == ew::kModeRadial;
+}
+
+// The double-f32 fast path of the radial branch (df32_fast_position.h), the
+// value `a` of ExactWarpSharedTerms::tap where
+// exact_rectilinear_radial_fast_tap_applies holds.
+inline Halide::Expr exact_rectilinear_radial_fast_tap(Halide::Var x, Halide::Var y, Halide::Var c,
+                                                       const ExactWarpBindings& in) {
     using Halide::Expr;
     namespace ew = ceyx_exact_warp;
     using DF = ceyx_df32::DoubleF32<HalideF32Ops>;
@@ -486,26 +530,7 @@ inline Halide::Expr exact_rectilinear_fast_tap(Halide::Var x, Halide::Var y, Hal
     const Expr center_bin_v = Halide::cast<int32_t>(in.param(ew::kFastCenterBinWord + 1));
     const DF::Bins fast =
         d.radial_bins(sqr_v, sqr_h, k, center_h, diff_h, center_v, diff_v, center_bin_h, center_bin_v, low, high);
-    // An identity plane (radial coefficients (1, 0, 0, 0)) takes the host's
-    // per-column and per-row bins (dng_warp_halide.cpp buildExactWarpInputs),
-    // with no bound involved; other planes need the bound (kFastAllowedWord).
-    const Expr identity = in.param(ew::kFastIdentityWord + c) != 0;
-    const Expr allowed = in.param(ew::kFastAllowedWord) != 0;
-    const Expr bin_h = Halide::select(identity, Halide::cast<int32_t>(in.col(ew::kColIdentityBinWord, x)),
-                                      allowed, fast.h, -1);
-    const Expr bin_v = Halide::select(identity, Halide::cast<int32_t>(in.row(ew::kRowIdentityBinWord, y)),
-                                      allowed, fast.v, -1);
-    // bin >= 0 when proved, so -1 gives an offset past the limit.
-    static_assert(ew::kSubsamples == 32, "the bin is (sInt << 5) | sFct");
-    const Expr offset_h = lets.ops.bind_any(Halide::select(bin_h >= 0, bin_h - 32 * (x + in.origin_x), INT32_MIN / 2));
-    const Expr offset_v = lets.ops.bind_any(Halide::select(bin_v >= 0, bin_v - 32 * (y + in.origin_y), INT32_MIN / 2));
-    const Expr decided = in.mode == ew::kModeRadial && Halide::abs(offset_h) <= kFastTapOffsetLimit &&
-                         Halide::abs(offset_v) <= kFastTapOffsetLimit;
-    // The clamps change nothing where decided; they keep the other lane's
-    // arithmetic free of signed overflow.
-    auto limited = [](Expr offset) { return Halide::clamp(offset, -kFastTapOffsetLimit, kFastTapOffsetLimit); };
-    return lets.wrap(
-        Halide::select(decided, limited(offset_h) * 65536 + (limited(offset_v) & 0xFFFF), kFastTapUndecided));
+    return exact_warp_fast_tap_from_bins(lets, x, y, in, fast.h, fast.v);
 }
 
 // The SDK clip tile of pixel (x, y): its index per column and row is a host word.
@@ -623,8 +648,15 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
     }
     define_exact_warp_clip_window(terms, x, y, in);
     {
-        // The fast path, then the real64 path where it did not decide.
-        terms.fast_tap(x, y, c) = exact_rectilinear_fast_tap(x, y, c, in);
+        // The fast path, then the real64 path where it did not decide. The
+        // double-f32 chain runs only on the planes that read it: an RDom
+        // `where`, so a real branch, not a select that computes both sides.
+        terms.fast_tap(x, y, c) = exact_rectilinear_identity_fast_tap(x, y, c, in);
+        Halide::RDom radial_plane(0, 1, "exact_warp_radial_plane");
+        radial_plane.where(exact_rectilinear_radial_fast_tap_applies(c, in));
+        // radial_plane.x (= 0) ties the update to the RDom and so to its predicate.
+        terms.fast_tap(x, y, c) = exact_rectilinear_radial_fast_tap(x, y, c, in) + radial_plane.x;
+        terms.fast_tap.update().never_partition_all();
         terms.tap(x, y, c) = Halide::Tuple(terms.fast_tap(x, y, c), kFastTapMarker);
         Halide::RDom fallback(0, 1, "exact_warp_fallback");
         fallback.where(terms.tap(x, y, c)[0] == kFastTapUndecided);
