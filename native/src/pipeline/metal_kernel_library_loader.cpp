@@ -169,8 +169,12 @@ extern "C" size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source
   return (next == std::string_view::npos ? source.size() : next) - start;
 }
 
-extern "C" int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
-                                                 size_t error_capacity) {
+// use_pipeline_cache has nothing to select here: this creation never reads a
+// pipeline archive, so the compiler service always compiles it (or answers
+// from the system's own shader cache).
+extern "C" int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, int use_pipeline_cache,
+                                                 char *error_text, size_t error_capacity) {
+  (void)use_pipeline_cache;
   void *name = new_string(entry_name, std::strlen(entry_name));
   void *function = reinterpret_cast<MsgSendObjectWithObject>(objc_msgSend)(
       module, sel_registerName("newFunctionWithName:"), name);

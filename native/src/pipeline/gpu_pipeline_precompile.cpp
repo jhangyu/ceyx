@@ -543,8 +543,9 @@ struct CompileProgress {
 };
 
 // Takes the next pending line and compiles it. false = no line taken (stop
-// requested or nothing pending).
-bool compile_next_line(Scheduler &current, CompileProgress &progress) {
+// requested or nothing pending). use_pipeline_cache = false for the first
+// compile (gpu_pipeline_precompile.h EXIT), which must reach the driver compiler.
+bool compile_next_line(Scheduler &current, CompileProgress &progress, bool use_pipeline_cache) {
   ListLine line;
   {
     std::lock_guard<std::mutex> lock(current.mutex);
@@ -578,7 +579,8 @@ bool compile_next_line(Scheduler &current, CompileProgress &progress) {
   }
   const std::chrono::steady_clock::time_point compile_start = std::chrono::steady_clock::now();
   char error_text[kErrorCapacity] = {};
-  const int result = ceyx_gpu_precompile_compile_entry(module, line.second.c_str(), error_text, sizeof(error_text));
+  const int result = ceyx_gpu_precompile_compile_entry(module, line.second.c_str(), use_pipeline_cache ? 1 : 0,
+                                                       error_text, sizeof(error_text));
   std::lock_guard<std::mutex> lock(current.mutex);
   current.compiling.reset();
   if (verbose()) {
@@ -631,7 +633,7 @@ bool compile_next_line(Scheduler &current, CompileProgress &progress) {
 
 void run_worker(CompileProgress progress) {
   Scheduler &current = scheduler();
-  while (compile_next_line(current, progress)) {
+  while (compile_next_line(current, progress, true)) {
   }
   if (verbose()) {
     std::lock_guard<std::mutex> lock(current.mutex);
@@ -711,7 +713,7 @@ void gpu_pipeline_precompile_start() {
     std::rotate(current.pending.begin(), least_code, least_code + 1);
   }
   CompileProgress progress;
-  while (!progress.compiler_ran && compile_next_line(current, progress)) {
+  while (!progress.compiler_ran && compile_next_line(current, progress, false)) {
   }
   if (verbose()) {
     std::fprintf(stderr, "[GpuPrecompile] first compile on the selecting thread: taken=%zu compiled=%zu failed=%zu "

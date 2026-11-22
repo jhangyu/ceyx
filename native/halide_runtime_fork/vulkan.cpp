@@ -1811,11 +1811,12 @@ WEAK size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source, size
 // Creates the compute pipeline of one entry point of a compilation-cache entry
 // with exactly the create-info halide_vulkan_run uses for a pipeline without
 // dispatch specialization (vk_create_compute_pipeline, no
-// VkSpecializationInfo), into the persistent pipeline cache, and destroys it
+// VkSpecializationInfo), into the persistent pipeline cache (without it when
+// use_pipeline_cache is 0: the driver compiler then runs), and destroys it
 // again: no lane keeps it, and each lane's first creation is then a cache hit.
 // Return values: CeyxGpuPrecompileCompileResult in gpu_pipeline_precompile.h.
-WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
-                                           size_t error_capacity) {
+WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, int use_pipeline_cache,
+                                           char *error_text, size_t error_capacity) {
     const int compiled = 0, entry_absent = 1, depends_on_dispatch = 2, failed = -1;  // CeyxGpuPrecompileCompileResult
     VulkanCompilationCacheEntry *cache_entry = (VulkanCompilationCacheEntry *)module;
     StackStringStreamPrinter<256> text(nullptr);
@@ -1854,7 +1855,8 @@ WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name,
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (error_code == halide_error_code_success) {
         error_code = vk_create_compute_pipeline(nullptr, ctx.allocator, entry_name, shader_module->shader_module,
-                                                shader_module->pipeline_layout, nullptr, &pipeline);
+                                                shader_module->pipeline_layout, nullptr, &pipeline,
+                                                use_pipeline_cache != 0);
     }
     if (pipeline != VK_NULL_HANDLE) {
         const int destroy_code = vk_destroy_compute_pipeline(nullptr, ctx.allocator, pipeline);

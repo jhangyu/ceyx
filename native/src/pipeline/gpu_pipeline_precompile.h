@@ -71,7 +71,11 @@
 //     listed compile (the line with the least code) runs on the selecting
 //     thread inside gpu_pipeline_precompile_start, before the thread starts:
 //     every background compile then has a stop registered after the driver's
-//     teardown. No thread-end hook joins the thread (a Windows DLL runs
+//     teardown. That compile bypasses the persistent pipeline cache: a cache
+//     hit never reaches the compiler, which then registered its teardown
+//     (Adreno libllvm-qgl: about 80 exit handlers) during a later background
+//     compile, after that compile's stop, and an exit inside that compile
+//     crashed (SIGSEGV in libllvm-qgl). No thread-end hook joins the thread (a Windows DLL runs
 //     thread-storage destructors under the loader lock).
 //   * gpu_pipeline_precompile_stop (first step of the device-object release,
 //     explicit and at exit) stops after the compile in flight and joins the
@@ -128,15 +132,17 @@ void ceyx_gpu_precompile_created(const void *module_source, const char *entry_na
 // Backend side, defined by the linked GPU backend (Vulkan runtime fork,
 // metal_kernel_library_loader.cpp): creates the pipeline of one entry point of
 // a module, the way a decode's first creation does, and destroys it again
-// (the driver keeps the compiled code in its cache). Returns one of:
+// (the driver keeps the compiled code in its cache). use_pipeline_cache = 0
+// creates it without the backend's persistent pipeline cache, so the driver
+// compiler runs even when the cache holds the pipeline (EXIT). Returns one of:
 enum CeyxGpuPrecompileCompileResult {
   kCeyxGpuPrecompileCompiled = 0,
   kCeyxGpuPrecompileEntryAbsent = 1,           // the module has no such entry point (stale list line)
   kCeyxGpuPrecompileDependsOnDispatch = 2,     // pipeline needs the dispatch's constants; left to it
   kCeyxGpuPrecompileFailed = -1,               // error_text receives the failure
 };
-int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
-                                      size_t error_capacity);
+int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, int use_pipeline_cache,
+                                      char *error_text, size_t error_capacity);
 
 // Backend side: copies the backend's effective pipeline cache file path into
 // path (capacity bytes, NUL-terminated). Returns 1 when a path is set, 0 when

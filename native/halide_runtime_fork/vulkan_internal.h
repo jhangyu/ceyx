@@ -227,7 +227,8 @@ int vk_create_compute_pipeline(void *user_context,
                                VkShaderModule shader_module,
                                VkPipelineLayout pipeline_layout,
                                VkSpecializationInfo *specialization_info,
-                               VkPipeline *compute_pipeline);
+                               VkPipeline *compute_pipeline,
+                               bool use_pipeline_cache = true);  // [CEYX-FORK] vulkan_resources.h note 2
 
 int vk_setup_compute_pipeline(void *user_context,
                               VulkanMemoryAllocator *allocator,

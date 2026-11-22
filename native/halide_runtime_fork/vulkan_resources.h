@@ -10,7 +10,9 @@
 //   2. vk_create_compute_pipeline: use the persistent VkPipelineCache instead
 //      of VK_NULL_HANDLE; on failure with a cache, retry cacheless (cache I/O
 //      or driver rejection must never fail a decode); mark cache dirty on
-//      successful creation.
+//      successful creation. use_pipeline_cache = false creates without it, so
+//      the driver compiler runs (the background compile's first compile,
+//      src/pipeline/gpu_pipeline_precompile.h EXIT).
 //   3. Per-lane kernel state. The descriptor pool, descriptor set, compute
 //      pipeline and scalar-argument buffer of each entry point exist once per
 //      decode lane (VulkanShaderBinding::lane_bindings), because halide_vulkan_run
@@ -1027,7 +1029,8 @@ int vk_create_compute_pipeline(void *user_context,
                                VkShaderModule shader_module,
                                VkPipelineLayout pipeline_layout,
                                VkSpecializationInfo *specialization_info,
-                               VkPipeline *compute_pipeline) {
+                               VkPipeline *compute_pipeline,
+                               bool use_pipeline_cache) {
 
 #ifdef DEBUG_RUNTIME
     debug(user_context)
@@ -1064,7 +1067,7 @@ int vk_create_compute_pipeline(void *user_context,
     // [CEYX-FORK] Use the persistent pipeline cache when enabled.
     // dng_vkpc_acquire returns VK_NULL_HANDLE whenever the feature is
     // disabled or unavailable, which reproduces upstream behavior exactly.
-    VkPipelineCache dng_pipeline_cache = dng_vkpc_acquire(user_context, allocator);
+    VkPipelineCache dng_pipeline_cache = use_pipeline_cache ? dng_vkpc_acquire(user_context, allocator) : VK_NULL_HANDLE;
     VkResult result = vkCreateComputePipelines(allocator->current_device(), dng_pipeline_cache, 1, &compute_pipeline_info, allocator->callbacks(), compute_pipeline);
     if ((result != VK_SUCCESS) && (dng_pipeline_cache != VK_NULL_HANDLE)) {
         // [CEYX-FORK] Red line: the cache must never fail a decode —
