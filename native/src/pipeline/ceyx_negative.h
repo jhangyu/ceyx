@@ -32,7 +32,8 @@ class CeyxNegative : public dng_negative {
   // JPEG and float bit depth cleared, upload of the raw Stage 1 (released on
   // the host right after), OpcodeList1 then cleared, linearization info
   // finalized (an empty active area becomes the image bounds after
-  // OpcodeList1, the rule of dng_linearization_info::PostParse), linearize,
+  // OpcodeList1, the rule of dng_linearization_info::PostParse, and an active area
+  // past the image is clipped to it), linearize,
   // linearization info cleared, OpcodeList2 then cleared. The negative keeps
   // no host Stage 2 image: `stage2.chain.current()` is the result. Returns
   // false with a stderr message at the first failing step; SDK exceptions
@@ -52,7 +53,22 @@ class CeyxNegative : public dng_negative {
     fOpcodeList1.Clear();
     NeedLinearizationInfo();
     dng_linearization_info &info = *fLinearizationInfo.Get();
-    if (info.fActiveArea.IsEmpty()) info.fActiveArea = stage2.chain.current().bounds;
+    const dng_rect image_bounds = stage2.chain.current().bounds;
+    if (info.fActiveArea.IsEmpty()) info.fActiveArea = image_bounds;
+    // User ruling 2026-11-22 (INVARIANTS.md): an active area past the image
+    // OpcodeList1 leaves is clipped to the intersection (the SDK would read out
+    // of bounds), so the tables below are built for the clipped area.
+    const dng_rect expected_active_area = info.fActiveArea;
+    info.fActiveArea = expected_active_area & image_bounds;
+    if (info.fActiveArea.IsEmpty()) {
+      std::fprintf(stderr,
+                   "[Stage2Device] expected an active area that intersects the image after "
+                   "OpcodeList1: active area t=%d l=%d b=%d r=%d, image bounds t=%d l=%d b=%d r=%d\n",
+                   expected_active_area.t, expected_active_area.l, expected_active_area.b,
+                   expected_active_area.r, image_bounds.t, image_bounds.l, image_bounds.b,
+                   image_bounds.r);
+      return false;
+    }
     if (!dng_linearize_gpu_apply(host, info, stage2.chain)) return false;
     ClearLinearizationInfo();
     if (!dng_opcode_gpu_apply_list(host, *this, fOpcodeList2, stage2.chain)) return false;
