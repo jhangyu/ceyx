@@ -198,7 +198,7 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 
 ## Rulings 2026-11-22 (Metal float32 linearization: subnormal flush and NaN payload)
 
-Superseded by user ruling main 2f9e0a2a (float32 linearization is bit-exact, subnormals and NaN payloads included), implemented in main d86de8ca (phase21-ol2-f32exact).
+- **Superseded** by the ruling "float32 OpcodeList1 and linearization are bit-exact" below, landed in main d86de8ca (emulated float32 linearization, all 12 float32 value rows differ=0). The entries below record the earlier accepted limit.
 
 - **行為**: GPU Stage 2 linearization of float32 DNG data on Metal may differ from the Adobe DNG SDK in two ways only: (1) a result the SDK produces as a subnormal float becomes +0 or -0 on the GPU; (2) a NaN result keeps NaN-ness but the GPU returns the canonical NaN (0x7fc00000) instead of the SDK payload (e.g. 0x7fc00001). Every other float32 sample and every integer format stays bit-exact (differ=0). These two cases are accepted as a known limit, not a defect.
 - **適用平台**: macOS Metal (measured). Vulkan (Mali, Arc) is not covered by this ruling until measured.
@@ -224,7 +224,7 @@ Superseded by user ruling main 2f9e0a2a (float32 linearization is bit-exact, sub
 
 ## Rulings 2026-11-22 (float32 OpcodeList1 and linearization are bit-exact)
 
-- **行為**: GPU Stage 2 on float32 DNG data is bit-exact with the Adobe DNG SDK (differ=0), subnormal results and NaN payloads included, both for the OpcodeList1 opcodes and for linearization. Kernels whose native float math flushes subnormals compute the result with integer-emulated float32 operations, one implementation on every GPU backend. This ruling replaces the Metal float32 linearization limit above once the emulated float32 linearization lands; until then that limit stays as the measured state.
+- **行為**: GPU Stage 2 on float32 DNG data is bit-exact with the Adobe DNG SDK (differ=0), subnormal results and NaN payloads included, both for the OpcodeList1 opcodes and for linearization. Kernels whose native float math flushes subnormals compute the result with integer-emulated float32 operations, one implementation on every GPU backend. This ruling replaces the Metal float32 linearization limit above; the emulated float32 linearization landed in main d86de8ca.
 - **適用平台**: all GPU backends (Metal, Vulkan).
 - **驗證方式**: dng_opcode_gpu_differ run mode (image after OpcodeList1) and stage2 mode (after linearization) on the synthetic sample manifest give differ=0 for every float32 row.
 - **對應測試名**: float32bayer GainMap map_2x3_covering, DeltaPerColumn small_mixed_sign_deltas, ScalePerRow scale_above_one, ScalePerColumn scale_not_one, FixVignetteRadial centre_middle, WarpRectilinear params_1plane; float32nan ScalePerColumn scale_not_one, WarpRectilinear params_1plane; plus the four Linearization rows of the ruling above (dng_opcode_gpu_differ stage2 mode).
