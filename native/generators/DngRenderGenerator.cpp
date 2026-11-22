@@ -7,6 +7,16 @@
 
 using namespace Halide;
 
+// The one source-type seam of every Stage-4 class: the Stage-3 buffer is
+// uint16 (8/16-bit DNG) or float32 (float or uint32 DNG). One body serves both;
+// the colour header switches its first block on the same parameter. The
+// default (uint16) emits the same archive as the uint16_t-typed Input did.
+template <typename SourceInput>
+static void configure_stage4_source(SourceInput &source, const Type &pixel) {
+    ceyx::require_stage4_source_pixel(pixel);
+    source.set_type(pixel);
+}
+
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
     // Sub-tile tail safety. ON by default: with -no_asserts the
@@ -14,8 +24,11 @@ public:
     // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c
-    Input<float> src_scale{"src_scale"};            // usually 1 / 65535
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src", 3};                  // x, y, c; type: pixel
+    void configure() { configure_stage4_source(src, pixel); }
+    Input<float> src_scale{"src_scale"};            // 1 / 65535 for uint16; 1.0 for float32
     // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
@@ -105,7 +118,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            rendered_rgb);
+            rendered_rgb, pixel);
 
 
         // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
@@ -240,7 +253,10 @@ public:
     // out as one 1D plane of size src_row_stride_px * src_height * 3. The host
     // zero-copy wraps the SDK buffer (no repack_src). Verified bit-exact on
     // Vulkan by an on-device probe (an input-side interleaved gather is safe there).
-    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
+    void configure() { configure_stage4_source(src_rgb, pixel); }
     Input<int32_t> src_width{"src_width"};
     Input<int32_t> src_height{"src_height"};
     Input<int32_t> src_row_stride_px{"src_row_stride_px"};
@@ -332,7 +348,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            out8_r, out8_g, out8_b);
+            out8_r, out8_g, out8_b, pixel);
         finalize(x, y);
     }
 
@@ -476,8 +492,11 @@ public:
     // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
-    Input<float> src_scale{"src_scale"};            // usually 1 / 65535
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src", 3};                  // x, y, c (Stage3 output); type: pixel
+    void configure() { configure_stage4_source(src, pixel); }
+    Input<float> src_scale{"src_scale"};            // 1 / 65535 for uint16; 1.0 for float32
     // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
@@ -579,7 +598,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            rendered_rgb);
+            rendered_rgb, pixel);
 
         // The GPU-staged producer is 32-bit (RawBayerDemosaicGenerator.cpp
         // rule 2); the uint8 values widen and narrow back losslessly.
@@ -666,7 +685,10 @@ class DngRenderStage4Yuv420 : public Halide::Generator<DngRenderStage4Yuv420> {
 public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src", 3};                  // x, y, c; type: pixel
+    void configure() { configure_stage4_source(src, pixel); }
     Input<float> src_scale{"src_scale"};
     Input<int32_t> orient_a_x{"orient_a_x"};
     Input<int32_t> orient_b_x{"orient_b_x"};
@@ -760,7 +782,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            rendered_rgb);
+            rendered_rgb, pixel);
 
         // build_dng_render_stage4_rgb produces this family's usual 3-Tuple
         // Func; split it into three single-value Funcs here, because the plane
@@ -795,7 +817,10 @@ class DngRenderStage4SplitYuv420
 public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
+    void configure() { configure_stage4_source(src_rgb, pixel); }
     Input<int32_t> src_width{"src_width"};
     Input<int32_t> src_height{"src_height"};
     Input<int32_t> src_row_stride_px{"src_row_stride_px"};
@@ -892,7 +917,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            out8_r, out8_g, out8_b);
+            out8_r, out8_g, out8_b, pixel);
 
         Func rgb8_r("rgb8_r"), rgb8_g("rgb8_g"), rgb8_b("rgb8_b");
         rgb8_r(x, y) = out8_r;
@@ -953,7 +978,10 @@ class DngRenderStage4SplitScaled
 public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
+    void configure() { configure_stage4_source(src_rgb, pixel); }
     Input<int32_t> source_crop_width{"source_crop_width"};
     Input<int32_t> source_crop_height{"source_crop_height"};
     Input<int32_t> src_row_stride_px{"src_row_stride_px"};
@@ -1071,7 +1099,7 @@ public:
             g.look_table, g.look_encode, g.look_decode,
             g.look_hue_div, g.look_sat_div, g.look_val_div,
             g.look_has_table, g.look_has_encoding,
-            red, green, blue);
+            red, green, blue, g.pixel);
         return cell_sum;
     }
 
@@ -1111,7 +1139,10 @@ public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Same inputs, same order, same meaning as dng_render_stage4_split_scaled.
-    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
+    void configure() { configure_stage4_source(src_rgb, pixel); }
     Input<int32_t> source_crop_width{"source_crop_width"};
     Input<int32_t> source_crop_height{"source_crop_height"};
     Input<int32_t> src_row_stride_px{"src_row_stride_px"};
@@ -1286,7 +1317,10 @@ class DngRenderStage4ScaledPreAvgYuv420
 public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
-    Input<Buffer<uint16_t>> src{"src", 3};          // x, y, c (Stage3 output)
+    // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src", 3};                  // x, y, c (Stage3 output); type: pixel
+    void configure() { configure_stage4_source(src, pixel); }
     Input<float> src_scale{"src_scale"};
     Input<int32_t> orient_a_x{"orient_a_x"};
     Input<int32_t> orient_b_x{"orient_b_x"};
@@ -1407,7 +1441,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            enc_r, enc_g, enc_b);
+            enc_r, enc_g, enc_b, pixel);
 
         // Type rule (a): born int32. See the class comment; this is
         // character-for-character the shape the fused yuv420 arm uses

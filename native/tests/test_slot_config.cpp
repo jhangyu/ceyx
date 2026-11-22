@@ -129,10 +129,10 @@ int main() {
               PipelineConfig::decodeRecommendedSlotsForPixels(
                   PipelineConfig::kDecodePixels108MP));
 
-  // The published per-slot figures: pixels x resident bytes per pixel, rounded
-  // up to the recommendation granularity (derived here from the constants).
+  // The published per-slot figures: the admission footprint of the sizing
+  // frame, rounded up to the recommendation granularity.
   const auto expectedPerSlot = [](size_t pixels) {
-    const size_t raw = pixels * PipelineConfig::kDecodeResidentBytesPerPixel;
+    const size_t raw = static_cast<size_t>(ceyx::decode_sizing_frame_footprint_bytes(pixels));
     const size_t rounding = PipelineConfig::kDecodeResidentRoundingBytes;
     return (raw + rounding - 1) / rounding * rounding;
   };
@@ -141,7 +141,7 @@ int main() {
         PipelineConfig::kDecodePixels108MP}) {
     check(PipelineConfig::residentBytesPerSlotForPixels(pixels) ==
               expectedPerSlot(pixels),
-          "per-slot resident == rounded pixels x bytes per pixel",
+          "per-slot resident == rounded admission footprint",
           static_cast<long long>(
               PipelineConfig::residentBytesPerSlotForPixels(pixels)),
           static_cast<long long>(expectedPerSlot(pixels)));

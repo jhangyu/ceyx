@@ -81,12 +81,32 @@ bool pointInside(const dng_point &pt, const dng_rect &r) {
   return pt.v >= r.t && pt.h >= r.l && pt.v < r.b && pt.h < r.r;
 }
 
+// The records of a parameter array of `values` elements, `fields` per
+// record: at least one, so the device buffer is never empty.
+int parameterRecords(size_t values, int fields) {
+  return std::max<int>(1, static_cast<int>(values) / fields);
+}
+
+// The rectangle kernel's `scratch` (compute_root, 16-bit) on a tile of
+// `tile_width` x `tile_height`: the tile plus its padding read window.
+uint64_t rectangleScratchBytes(int32_t tile_width, int32_t tile_height) {
+  return static_cast<uint64_t>(tile_width + 2 * kRectanglePadding) *
+         static_cast<uint64_t>(tile_height + 2 * kRectanglePadding) * sizeof(uint16_t);
+}
+
+// Device bytes of uploadParameters(values, fields, ...).
+template <typename T>
+uint64_t parameterBytes(const std::vector<T> &values, int fields) {
+  return sizeof(T) * static_cast<uint64_t>(parameterRecords(values.size(), fields)) *
+         static_cast<uint64_t>(fields);
+}
+
 // A host parameter array as a device buffer held by the chain (kernels run
 // asynchronously). nullptr after a stderr message when the upload fails.
 template <typename T>
 std::shared_ptr<Buffer<T>> uploadParameters(const std::vector<T> &values, int fields,
                                             const char *what, DngDeviceOpcodeChain &chain) {
-  const int count = std::max<int>(1, static_cast<int>(values.size()) / fields);
+  const int count = parameterRecords(values.size(), fields);
   auto buffer = fields == 1 ? std::make_shared<Buffer<T>>(count)
                             : std::make_shared<Buffer<T>>(fields, count);
   std::fill(buffer->data(), buffer->data() + buffer->number_of_elements(), T(0));
@@ -101,25 +121,17 @@ std::shared_ptr<Buffer<T>> uploadParameters(const std::vector<T> &values, int fi
   return buffer;
 }
 
-}  // namespace
-
-bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opcode &opcode,
-                                        DngDeviceOpcodeChain &chain) {
-  const DngDeviceImage source = chain.current();
-  // dng_filter_opcode::Apply does nothing on empty bounds; Prepare
-  // (dng_bad_pixels.cpp:832-860) checks the input otherwise. The buffer type
-  // is the image type (dng_opcodes.h:423).
-  if (source.bounds.IsEmpty()) return true;
-  dng_opcode_gpu_require_bad_pixel_input(source);
-
-  // fList and fBayerPhase are private; the opcode's own serialization
-  // (PutData: byte count, phase, point count, rectangle count, points v h,
-  // rectangles t l b r) is the one public reader.
+// The opcode's list and Bayer phase. fList and fBayerPhase are private; the
+// opcode's own serialization (PutData: byte count, phase, point count,
+// rectangle count, points v h, rectangles t l b r) is the one public reader.
+// False with a stderr message when the byte count does not match.
+bool readBadPixelList(dng_host &host, const dng_opcode &opcode, dng_bad_pixel_list &list,
+                      uint32 &phase) {
   dng_memory_stream stream(host.Allocator());
   opcode.PutData(stream);
   stream.SetReadPosition(0);
   const uint32 byte_count = stream.Get_uint32();
-  const uint32 phase = stream.Get_uint32();
+  phase = stream.Get_uint32();
   const uint32 point_count = stream.Get_uint32();
   const uint32 rectangle_count = stream.Get_uint32();
   const uint64 expected_bytes =
@@ -132,7 +144,6 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
                  static_cast<unsigned>(rectangle_count), static_cast<unsigned>(byte_count));
     return false;
   }
-  dng_bad_pixel_list list;
   for (uint32 i = 0; i < point_count; ++i) {
     dng_point pt;
     pt.v = stream.Get_int32();
@@ -148,17 +159,53 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
     list.AddRect(r);
   }
   list.Sort();  // the opcode's list is sorted already; keeps the SDK search order
+  return true;
+}
 
-  const dng_rect &bounds = source.bounds;
+// One SDK tile that a rectangle overlaps: its rectangle items in `items`.
+struct TileWork {
+  int32_t x0, y0, x1, y1;
+  int32_t item_begin, item_count, max_area;
+};
+
+// The step's plan on an image with non-empty `bounds`, read by the builder
+// and by the size function: every kernel parameter array and every buffer
+// extent.
+struct BadPixelListPlan {
+  int32_t width = 0, height = 0;
+  int32_t green_parity = 0;
+  std::vector<int32_t> points;  // kPointFields per point
+  std::vector<int32_t> items;   // kItemFields per rectangle item
+  std::vector<uint16_t> plans;  // the clustered rectangles' pixel codes
+  std::vector<TileWork> tiles;
+  // The scratch output tile and the padded staging tile (16-bit, one plane).
+  int32_t tile_width = 0, tile_height = 0;
+  int32_t staging_width = 0, staging_height = 0;
+};
+
+// False with a stderr message when the list cannot be read or the kernel
+// cannot index its codes.
+bool planBadPixelList(dng_host &host, const dng_opcode &opcode, const dng_rect &bounds,
+                      BadPixelListPlan &plan) {
+  dng_bad_pixel_list list;
+  uint32 phase = 0;
+  if (!readBadPixelList(host, opcode, list, phase)) return false;
+
   const int32_t width = static_cast<int32_t>(bounds.W());
   const int32_t height = static_cast<int32_t>(bounds.H());
-  const int32_t green_parity = static_cast<int32_t>(
+  plan.width = width;
+  plan.height = height;
+  plan.green_parity = static_cast<int32_t>(
       (static_cast<uint32>(bounds.t) + static_cast<uint32>(bounds.l) + phase + (phase >> 1)) & 1u);
+  plan.tile_width = computeSdkTileExtent(width);
+  plan.tile_height = computeSdkTileExtent(height);
+  plan.staging_width = std::min(width, plan.tile_width + 2 * kRectanglePadding);
+  plan.staging_height = std::min(height, plan.tile_height + 2 * kRectanglePadding);
 
   // Points (ProcessArea :1795-1840). Points outside the image only land in the
   // tile padding, which RepeatSubArea overwrites (:1847-1853); duplicates get
   // the same value; a point with no valid neighbour is left as is.
-  std::vector<int32_t> points;
+  std::vector<int32_t> &points = plan.points;
   for (uint32 i = 0; i < list.PointCount(); ++i) {
     const dng_point pt = list.Point(i);
     if (i > 0 && list.Point(i - 1) == pt) continue;
@@ -175,13 +222,9 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
 
   // Rectangles (ProcessArea :1843-1906): the mode of each, the codes of the
   // clustered ones' pixels, and the items of every SDK tile, in list order.
-  struct TileWork {
-    int32_t x0, y0, x1, y1;
-    int32_t item_begin, item_count, max_area;
-  };
-  std::vector<int32_t> items;
-  std::vector<uint16_t> plans;
-  std::vector<TileWork> tiles;
+  std::vector<int32_t> &items = plan.items;
+  std::vector<uint16_t> &plans = plan.plans;
+  std::vector<TileWork> &tiles = plan.tiles;
   if (list.RectCount() != 0) {
     struct Rectangle {
       int32_t mode;
@@ -239,12 +282,10 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       local.r -= bounds.l;
       rectangles.push_back({mode, local, plan_base});
     }
-    const int32_t tile_width = computeSdkTileExtent(width);
-    const int32_t tile_height = computeSdkTileExtent(height);
-    for (int32_t y0 = 0; y0 < height; y0 += tile_height) {
-      for (int32_t x0 = 0; x0 < width; x0 += tile_width) {
-        const dng_rect tile(y0, x0, std::min(height, y0 + tile_height),
-                            std::min(width, x0 + tile_width));
+    for (int32_t y0 = 0; y0 < height; y0 += plan.tile_height) {
+      for (int32_t x0 = 0; x0 < width; x0 += plan.tile_width) {
+        const dng_rect tile(y0, x0, std::min(height, y0 + plan.tile_height),
+                            std::min(width, x0 + plan.tile_width));
         TileWork work{tile.l, tile.t, tile.r, tile.b,
                       static_cast<int32_t>(items.size() / kItemFields), 0, 0};
         for (const Rectangle &rectangle : rectangles) {
@@ -263,6 +304,27 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       }
     }
   }
+  return true;
+}
+
+}  // namespace
+
+bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opcode &opcode,
+                                        DngDeviceOpcodeChain &chain) {
+  const DngDeviceImage source = chain.current();
+  // dng_filter_opcode::Apply does nothing on empty bounds; Prepare
+  // (dng_bad_pixels.cpp:832-860) checks the input otherwise. The buffer type
+  // is the image type (dng_opcodes.h:423).
+  if (source.bounds.IsEmpty()) return true;
+  dng_opcode_gpu_require_bad_pixel_input(source);
+
+  BadPixelListPlan plan;
+  if (!planBadPixelList(host, opcode, source.bounds, plan)) return false;
+  const std::vector<int32_t> &points = plan.points;
+  const std::vector<TileWork> &tiles = plan.tiles;
+  const int32_t width = plan.width;
+  const int32_t height = plan.height;
+  const int32_t green_parity = plan.green_parity;
   if (points.empty() && tiles.empty()) return true;  // the SDK copies the image unchanged
 
   const auto point_buffer = uploadParameters(points, kPointFields, "points", chain);
@@ -305,22 +367,20 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
       if (pass == nullptr || !run_points(pass, kernel_point_count)) return false;
       point_pass = pass;
     }
-    const auto item_buffer = uploadParameters(items, kItemFields, "rectangle items", chain);
-    const auto plan_buffer = uploadParameters(plans, 1, "rectangle codes", chain);
+    const auto item_buffer = uploadParameters(plan.items, kItemFields, "rectangle items", chain);
+    const auto plan_buffer = uploadParameters(plan.plans, 1, "rectangle codes", chain);
     if (item_buffer == nullptr || plan_buffer == nullptr) return false;
 
     // One scratch output tile, reused tile after tile: kernels and copies run
     // in submission order on the one queue.
-    halide_buffer_t *tile_buffer =
-        chain.allocate(computeSdkTileExtent(width), computeSdkTileExtent(height), 1);
+    halide_buffer_t *tile_buffer = chain.allocate(plan.tile_width, plan.tile_height, 1);
     // The padded SDK tile of the point-pass image, copied out of the image so
     // the kernel binds (tile + padding) rows of the tile's own width instead
     // of the image row stride. The whole padded tile is one binding (the
     // replay is serial over the tile), so a binding limit below
     // (256 + 8)^2 * 2 bytes still refuses the largest SDK tiles, loudly.
     halide_buffer_t *staging_buffer =
-        chain.allocate(std::min(width, computeSdkTileExtent(width) + 2 * kRectanglePadding),
-                       std::min(height, computeSdkTileExtent(height) + 2 * kRectanglePadding), 1);
+        chain.allocate(plan.staging_width, plan.staging_height, 1);
     if (tile_buffer == nullptr || staging_buffer == nullptr) return false;
     halide_buffer_t point_pass_view = *point_pass;
     halide_buffer_t result_view = *result;
@@ -380,9 +440,7 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
            [=](const ceyx::GpuRect &) { return padded; }});
       request.fixed.push_back(item_buffer->raw_buffer());
       request.fixed.push_back(plan_buffer->raw_buffer());
-      const uint64_t scratch_bytes = static_cast<uint64_t>(tile_w + 2 * kRectanglePadding) *
-                                     static_cast<uint64_t>(tile_h + 2 * kRectanglePadding) *
-                                     sizeof(uint16_t);
+      const uint64_t scratch_bytes = rectangleScratchBytes(tile_w, tile_h);
       request.internal_bytes = [=](const ceyx::GpuRect &) { return scratch_bytes; };
       const int rc = ceyx::gpu_run_segmented(
           request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
@@ -434,5 +492,33 @@ bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &, dng_opco
   DngDeviceImage next = source;
   next.buf = result;
   chain.replace(next);
+  return true;
+}
+
+bool dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes(dng_host &host, dng_negative &,
+                                                            dng_opcode &opcode,
+                                                            const DngDeviceImage &image,
+                                                            uint32_t &chain_images,
+                                                            std::vector<uint64_t> &sizes) {
+  if (image.bounds.IsEmpty()) return true;  // the step returns first
+  BadPixelListPlan plan;
+  if (!planBadPixelList(host, opcode, image.bounds, plan)) return false;
+  if (plan.points.empty() && plan.tiles.empty()) return true;  // the step returns first
+  sizes.push_back(parameterBytes(plan.points, kPointFields));
+  chain_images = 1;  // `result`
+  if (!plan.tiles.empty()) {
+    if (!plan.points.empty()) chain_images = 2;  // `pass`
+    sizes.push_back(parameterBytes(plan.items, kItemFields));
+    sizes.push_back(parameterBytes(plan.plans, 1));
+    sizes.push_back(dng_opcode_gpu_chain_buffer_bytes(plan.tile_width, plan.tile_height, 1,
+                                                      DngStorageType::kUint16));
+    sizes.push_back(dng_opcode_gpu_chain_buffer_bytes(plan.staging_width, plan.staging_height, 1,
+                                                      DngStorageType::kUint16));
+    // The rectangle kernel's own `scratch` for the largest tile, freed when
+    // the kernel's command buffer completes: measured live at the decode peak
+    // on Metal when that release lands late. ponytail: one in flight; more
+    // tiles in flight at once would each hold one.
+    sizes.push_back(rectangleScratchBytes(plan.tile_width, plan.tile_height));
+  }
   return true;
 }

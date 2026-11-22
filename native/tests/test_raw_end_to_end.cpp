@@ -920,7 +920,8 @@ int test_raw_end_to_end_main(int argc, char** argv) {
 
         // Direct DNG pipeline, and the extent both sides must agree on.
         DngPipelineResult probe;
-        bool ok = dng_pipeline_probe_output_size(kDngPath, 0, probe) &&
+        std::shared_ptr<DngParsedHeader> parsedHeader;
+        bool ok = dng_pipeline_probe_output_size(kDngPath, 0, probe, &parsedHeader) &&
                   probe.error_code == 0 && probe.width != 0 && probe.height != 0;
         int rawW = -1, rawH = -1, dngW = -1, dngH = -1;
         if (ok) {
@@ -932,7 +933,8 @@ int test_raw_end_to_end_main(int argc, char** argv) {
             DngPipelineResult direct;
             const bool dngOk =
                 dng_pipeline_decode_to_rgb_into(kDngPath, 0, dngBuf.ptr(),
-                                                dngBuf.size(), direct) &&
+                                                dngBuf.size(), direct,
+                                                std::move(parsedHeader)) &&
                 direct.error_code == 0 && direct.rgba_ptr == dngBuf.ptr();
             if (dngOk) { dngW = static_cast<int>(direct.width);
                          dngH = static_cast<int>(direct.height); }

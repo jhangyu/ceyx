@@ -103,7 +103,7 @@ public:
     void setInFlightOverrideForTest(size_t n) { inFlightOverride_ = n; }
 
     // Per-decode state, set by
-    // dng_pipeline_decode_to_rgb_sized immediately after construction.
+    // dng_pipeline_decode_to_rgb_into immediately after construction.
     // Non-owning — the context outlives the host within one decode frame.
     void setDecodeContext(DecodeContext* ctx) { decodeContext_ = ctx; }
     DecodeContext* decodeContext() const { return decodeContext_; }

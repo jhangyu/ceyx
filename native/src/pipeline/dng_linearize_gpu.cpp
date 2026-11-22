@@ -133,6 +133,86 @@ bool dng_stage2_seed_upload(const dng_image &stage1, DeviceStage2 &stage2) {
   return true;
 }
 
+namespace {
+
+// Every plane's SDK linearize tables for a `src_type` source (the SDK's Stage 2
+// pixel type follows from it, dng_negative.cpp DoBuildStage2). The SDK builds
+// them all before it reads a pixel (dng_linearize_image constructor), so its
+// table errors (bad white level, int32 overflow of an 8-bit source's scale
+// table) propagate from here first.
+void buildPlaneTables(dng_host &host, const dng_linearization_info &info, uint32_t src_type,
+                      uint32_t planes, dng_linearize_tables (&tables)[kInterleavedPlanes]) {
+  const uint32_t dst_type = dng_pixel_type_has_float32_stage2(src_type) ? ttFloat : ttShort;
+  for (uint32_t plane = 0; plane < planes; ++plane) {
+    info.BuildLinearizeTables(host, src_type, dst_type, plane, tables[plane]);
+  }
+}
+
+// The kernel table extents of `tables`: one black-row count and one pattern
+// size shared by every plane (an absent table is one zero entry, which the
+// kernel indexes modulo 1). False with a stderr message when two planes
+// disagree.
+struct LinearizeTableShape {
+  uint32_t black_rows = 1;
+  uint32_t pattern_rows = 1;
+  uint32_t pattern_cols = 1;
+  int pattern_entries = 1;
+};
+bool linearizeTableShape(const dng_linearize_tables (&tables)[kInterleavedPlanes], uint32_t planes,
+                         LinearizeTableShape &shape) {
+  uint32_t rows_1d[kInterleavedPlanes] = {}, rows_2d[kInterleavedPlanes] = {},
+           cols_2d[kInterleavedPlanes] = {};
+  for (uint32_t plane = 0; plane < planes; ++plane) {
+    rows_1d[plane] = tables[plane].fBlack_1D_rows;
+    rows_2d[plane] = tables[plane].fBlack_2D_rows;
+    cols_2d[plane] = tables[plane].fBlack_2D_cols;
+  }
+  uint32_t black_rows = 0, pattern_rows = 0, pattern_cols = 0;
+  if (!commonRows(rows_1d, planes, black_rows) || !commonRows(rows_2d, planes, pattern_rows) ||
+      !commonRows(cols_2d, planes, pattern_cols)) {
+    std::fprintf(stderr,
+                 "[Linearize] expected one black table size for every plane, got 1D rows "
+                 "%u/%u/%u, 2D %ux%u/%ux%u/%ux%u\n",
+                 rows_1d[0], rows_1d[1], rows_1d[2], rows_2d[0], cols_2d[0], rows_2d[1],
+                 cols_2d[1], rows_2d[2], cols_2d[2]);
+    return false;
+  }
+  shape.black_rows = black_rows == 0 ? 1 : black_rows;
+  shape.pattern_rows = pattern_rows == 0 ? 1 : pattern_rows;
+  shape.pattern_cols = pattern_cols == 0 ? 1 : pattern_cols;
+  shape.pattern_entries = static_cast<int>(shape.pattern_rows * shape.pattern_cols);
+  return true;
+}
+
+}  // namespace
+
+bool dng_linearize_gpu_device_buffer_sizes(dng_host &host, const dng_linearization_info &info,
+                                           uint32_t src_type, uint32_t planes,
+                                           std::vector<uint64_t> &sizes) {
+  if (planes != kMosaicPlanes && planes != kInterleavedPlanes) {
+    std::fprintf(stderr, "[Linearize] table sizes: expected %u or %u planes, got %u\n",
+                 static_cast<unsigned>(kMosaicPlanes), static_cast<unsigned>(kInterleavedPlanes),
+                 static_cast<unsigned>(planes));
+    return false;
+  }
+  dng_linearize_tables tables[kInterleavedPlanes];
+  buildPlaneTables(host, info, src_type, planes, tables);
+  LinearizeTableShape shape;
+  if (!linearizeTableShape(tables, planes, shape)) return false;
+  // The tables dng_linearize_gpu_apply uploads: float32 Stage 2 = rows, pattern
+  // and (3 planes) the per-plane scale; integer Stage 2 = rows, pattern and
+  // the 64 Ki-entry scale table per plane. One element is 4 B either way.
+  const uint64_t element = sizeof(float);
+  sizes.push_back(element * shape.black_rows * planes);
+  sizes.push_back(element * static_cast<uint64_t>(shape.pattern_entries) * planes);
+  if (!dng_pixel_type_has_float32_stage2(src_type)) {
+    sizes.push_back(element * kScaleTableEntries * planes);
+  } else if (planes != kMosaicPlanes) {
+    sizes.push_back(element * planes);
+  }
+  return true;
+}
+
 bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
@@ -156,21 +236,13 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
   }
   const bool mosaic = planes == kMosaicPlanes;
   // The SDK's Stage 2 pixel type (dng_negative.cpp DoBuildStage2).
-  const bool float_output = src_type == ttLong || src_type == ttFloat;
+  const bool float_output = dng_pixel_type_has_float32_stage2(src_type);
   const uint32_t dst_type = float_output ? ttFloat : ttShort;
 
-  // The SDK builds every plane's tables before it reads a pixel (dng_linearize_image
-  // constructor), so its table errors (bad white level, int32 overflow of an 8-bit
-  // source's scale table) come before the active-area check below, as in the SDK.
+  // Tables first, so their errors come before the active-area check below, as
+  // in the SDK.
   dng_linearize_tables tables[kInterleavedPlanes];
-  uint32_t rows_1d[kInterleavedPlanes] = {}, rows_2d[kInterleavedPlanes] = {},
-           cols_2d[kInterleavedPlanes] = {};
-  for (uint32_t plane = 0; plane < planes; ++plane) {
-    info.BuildLinearizeTables(host, src_type, dst_type, plane, tables[plane]);
-    rows_1d[plane] = tables[plane].fBlack_1D_rows;
-    rows_2d[plane] = tables[plane].fBlack_2D_rows;
-    cols_2d[plane] = tables[plane].fBlack_2D_cols;
-  }
+  buildPlaneTables(host, info, src_type, planes, tables);
   if (active.IsEmpty() || (active & source.bounds) != active) {
     std::fprintf(stderr, "[Linearize] expected the active area inside the image after OpcodeList1: ");
     printRect("active area", active);
@@ -179,21 +251,12 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
     std::fprintf(stderr, "\n");
     return false;
   }
-  uint32_t black_rows = 0, pattern_rows = 0, pattern_cols = 0;
-  if (!commonRows(rows_1d, planes, black_rows) || !commonRows(rows_2d, planes, pattern_rows) ||
-      !commonRows(cols_2d, planes, pattern_cols)) {
-    std::fprintf(stderr,
-                 "[Linearize] expected one black table size for every plane, got 1D rows "
-                 "%u/%u/%u, 2D %ux%u/%ux%u/%ux%u\n",
-                 rows_1d[0], rows_1d[1], rows_1d[2], rows_2d[0], cols_2d[0], rows_2d[1],
-                 cols_2d[1], rows_2d[2], cols_2d[2]);
-    return false;
-  }
-  // Absent tables are one zero entry (the kernel indexes them modulo 1).
-  black_rows = black_rows == 0 ? 1 : black_rows;
-  pattern_rows = pattern_rows == 0 ? 1 : pattern_rows;
-  pattern_cols = pattern_cols == 0 ? 1 : pattern_cols;
-  const int pattern_entries = static_cast<int>(pattern_rows * pattern_cols);
+  LinearizeTableShape shape;
+  if (!linearizeTableShape(tables, planes, shape)) return false;
+  const uint32_t black_rows = shape.black_rows;
+  const uint32_t pattern_rows = shape.pattern_rows;
+  const uint32_t pattern_cols = shape.pattern_cols;
+  const int pattern_entries = shape.pattern_entries;
 
   std::shared_ptr<Buffer<void>> rows_table, pattern_table, scale_table;
   float scale_scalar = 0.0f;

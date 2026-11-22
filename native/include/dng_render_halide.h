@@ -28,9 +28,10 @@ struct halide_buffer_t;
 struct Stage4DeviceFrameConsumer;  // dng_render_params.h
 struct FusedMosaicSource;          // dng_render_params.h
 
-// Stage4 from a device-resident Stage3 buffer (interleaved RGB16, origin at
-// the Stage3 image origin; DefaultCropArea is applied here). src_scale is
-// 1 / pixel range of the Stage3 data. out_rgb_ptr is the caller's destination
+// Stage4 from a device-resident Stage3 buffer (interleaved RGB, uint16 or
+// float32 elements as halide_buffer_t::type says, origin at the Stage3 image
+// origin; DefaultCropArea is applied here). src_scale is 1 / pixel range of
+// uint16 Stage3 data and 1 for float32 (the float32 kernels read it unscaled). out_rgb_ptr is the caller's destination
 // of at least ceyx_output_format_byte_count(output_format, w, h) bytes.
 // Returns false on any failure; there is no other route behind it.
 bool render_stage4_halide_from_device_buffer(dng_host& host,

@@ -38,6 +38,14 @@
 //                                      identically.
 //   src_extent_0 / src_extent_1        the unoriented source extents used to
 //                                      clamp the orientation-permuted read.
+//   source_pixel                       uint16 (default) or float32. float32:
+//                                      `sample` returns the float value (or
+//                                      its uint32 bits), read unscaled, and
+//                                      the first block (white clip, camera
+//                                      matrix, pin) is the SDK-form emulated
+//                                      real32 of
+//                                      build_sdk_float_camera_to_rgb_pinned;
+//                                      the rest of the body is shared.
 //
 // Everything else is a straight pass-through of the generator's own Inputs.
 //
@@ -50,10 +58,72 @@
 // layout decision, which is precisely why one header can serve both backend
 // families without a platform branch.
 
+#include <sstream>
+
 #include "Halide.h"
+#include "sdk_f32_exact.h"
+#include "sdk_f64_exact.h"
 #include "stage4_packed_colour_table_layout.h"
 
 namespace ceyx {
+
+// The pixel types a Stage-4 source may have: the uint16 Stage 3 of an
+// 8/16-bit DNG, or the float32 Stage 3 of a float or uint32 DNG (the SDK
+// keeps the Stage 2 type through Stage 3, dng_negative.cpp:4189-4192).
+inline void require_stage4_source_pixel(const Halide::Type &pixel) {
+    if (pixel != Halide::UInt(16) && pixel != Halide::Float(32)) {
+        std::ostringstream message;
+        message << "Stage-4 source pixel must be uint16 or float32, got " << pixel;
+        throw Halide::CompileError(message.str());
+    }
+}
+
+// The first block of the SDK render, RefBaselineABCtoRGB
+// (dng_reference.cpp:1322-1367), on a float32 Stage 3, in the SDK's own form:
+//   A = Min_real32 (A, clipA)                      (and B, C)
+//   r = m00 * A + m01 * B + m02 * C                (and g, b)
+//   r = Pin_real32 (0.0f, r, 1.0f)
+// The SDK reads a float Stage 3 unscaled (render task source type ttFloat,
+// dng_render.cpp:796). Every operation is the integer-emulated real32 of
+// sdk_f32_exact.h, so NaN (Min -> camera white, Pin -> 1), +-inf and
+// subnormals give the SDK's value on every backend: a native GPU min may
+// return either operand for NaN and a native multiply may flush subnormals
+// (Metal does). `sample_bits[i]` are the float bit patterns (uint32) of the
+// three source channels. Returns the pinned [0, 1] triple as native floats,
+// which the shared colour body continues from exactly as the uint16 path does
+// from its clamp. Every emulated value is bound to a Let (rule of
+// f32_to_u16_sdk_store_range): the target is strict_float, and the strict
+// lowering of an unbound emulated DAG expands it.
+template <typename BufferInput1D, typename BufferInput2D>
+void build_sdk_float_camera_to_rgb_pinned(const Halide::Expr sample_bits[3],
+                                          BufferInput1D &camera_white,
+                                          BufferInput2D &camera_to_rgb,
+                                          Halide::Expr pinned[3]) {
+    using Halide::Expr;
+    using Halide::UInt;
+    ceyx_f64::HalideOps ops;
+    auto bits_of = [&](const Expr &value) { return ops.bind(Halide::reinterpret(UInt(32), value)); };
+    Expr clipped[3];
+    for (int channel = 0; channel < 3; ++channel) {
+        clipped[channel] = ops.bind(ceyx_f32::f32_min_sdk(ops.bind(sample_bits[channel]),
+                                                          bits_of(camera_white(channel))));
+    }
+    const Expr zero = ceyx_f32::u32(0);
+    const Expr one = ceyx_f32::u32(ceyx_f32::kOne);
+    for (int row = 0; row < 3; ++row) {
+        // camera_to_rgb is [col, row]: (0, row) multiplies A, (1, row) B, (2, row) C.
+        Expr product_a = ops.bind(ceyx_f32::f32_mul(bits_of(camera_to_rgb(0, row)), clipped[0]));
+        Expr product_b = ops.bind(ceyx_f32::f32_mul(bits_of(camera_to_rgb(1, row)), clipped[1]));
+        Expr product_c = ops.bind(ceyx_f32::f32_mul(bits_of(camera_to_rgb(2, row)), clipped[2]));
+        Expr sum = ops.bind(ceyx_f32::f32_add(ops.bind(ceyx_f32::f32_add(product_a, product_b)), product_c));
+        Expr value = ops.bind(ceyx_f32::f32_pin_sdk(zero, sum, one));
+        Expr wrapped = value;
+        for (auto it = ops.lets.rbegin(); it != ops.lets.rend(); ++it) {
+            wrapped = Halide::Internal::Let::make(it->first, it->second, wrapped);
+        }
+        pinned[row] = Halide::reinterpret(Halide::Float(32), wrapped);
+    }
+}
 
 // numerator - quotient * denominator, exactly, for a quotient within a few
 // ulp of numerator / denominator: the product is split into an exact sum
@@ -193,8 +263,10 @@ void build_dng_render_stage4_rgb8_exprs(
     ScalarInput& look_has_table,
     ScalarInput& look_has_encoding,
     Halide::Expr& out_encoded_r, Halide::Expr& out_encoded_g,
-    Halide::Expr& out_encoded_b) {
+    Halide::Expr& out_encoded_b,
+    const Halide::Type &source_pixel = Halide::UInt(16)) {
     using namespace Halide;
+    require_stage4_source_pixel(source_pixel);
 
     // Every host binds each packed colour table from element 0
     // (dng_render_halide.cpp table_view). Stating that origin removes one
@@ -245,23 +317,40 @@ void build_dng_render_stage4_rgb8_exprs(
         // ---- end fused orientation permutation ----
         Expr sx = clamp(ux, 0, src_extent_0 - 1);
         Expr sy = clamp(uy, 0, src_extent_1 - 1);
-        Expr s_r = cast<float>(sample(sx, sy, 0)) * src_scale;
-        Expr s_g = cast<float>(sample(sx, sy, 1)) * src_scale;
-        Expr s_b = cast<float>(sample(sx, sy, 2)) * src_scale;
+        Expr p_r0, p_g0, p_b0;
+        if (source_pixel == Float(32)) {
+            // The SDK reads a float Stage 3 unscaled, so src_scale is not
+            // applied (the host passes 1.0f, one argument list for both types).
+            // ponytail: a host passing another scale is not detected here.
+            Expr sample_bits[3], pinned[3];
+            for (int channel = 0; channel < 3; ++channel) {
+                Expr value = sample(sx, sy, channel);
+                sample_bits[channel] = value.type().is_float() ? reinterpret(UInt(32), value)
+                                                               : cast<uint32_t>(value);
+            }
+            build_sdk_float_camera_to_rgb_pinned(sample_bits, camera_white, camera_to_rgb, pinned);
+            p_r0 = pinned[0];
+            p_g0 = pinned[1];
+            p_b0 = pinned[2];
+        } else {
+            Expr s_r = cast<float>(sample(sx, sy, 0)) * src_scale;
+            Expr s_g = cast<float>(sample(sx, sy, 1)) * src_scale;
+            Expr s_b = cast<float>(sample(sx, sy, 2)) * src_scale;
 
-        Expr wb_r = min(s_r, camera_white(0));
-        Expr wb_g = min(s_g, camera_white(1));
-        Expr wb_b = min(s_b, camera_white(2));
+            Expr wb_r = min(s_r, camera_white(0));
+            Expr wb_g = min(s_g, camera_white(1));
+            Expr wb_b = min(s_b, camera_white(2));
 
-        Expr p_r0_rg = wb_r * camera_to_rgb(0, 0) + wb_g * camera_to_rgb(1, 0);
-        Expr p_g0_rg = wb_r * camera_to_rgb(0, 1) + wb_g * camera_to_rgb(1, 1);
-        Expr p_b0_rg = wb_r * camera_to_rgb(0, 2) + wb_g * camera_to_rgb(1, 2);
-        Expr p_r0_sum = p_r0_rg + wb_b * camera_to_rgb(2, 0);
-        Expr p_g0_sum = p_g0_rg + wb_b * camera_to_rgb(2, 1);
-        Expr p_b0_sum = p_b0_rg + wb_b * camera_to_rgb(2, 2);
-        Expr p_r0 = clamp(p_r0_sum, 0.0f, 1.0f);
-        Expr p_g0 = clamp(p_g0_sum, 0.0f, 1.0f);
-        Expr p_b0 = clamp(p_b0_sum, 0.0f, 1.0f);
+            Expr p_r0_rg = wb_r * camera_to_rgb(0, 0) + wb_g * camera_to_rgb(1, 0);
+            Expr p_g0_rg = wb_r * camera_to_rgb(0, 1) + wb_g * camera_to_rgb(1, 1);
+            Expr p_b0_rg = wb_r * camera_to_rgb(0, 2) + wb_g * camera_to_rgb(1, 2);
+            Expr p_r0_sum = p_r0_rg + wb_b * camera_to_rgb(2, 0);
+            Expr p_g0_sum = p_g0_rg + wb_b * camera_to_rgb(2, 1);
+            Expr p_b0_sum = p_b0_rg + wb_b * camera_to_rgb(2, 2);
+            p_r0 = clamp(p_r0_sum, 0.0f, 1.0f);
+            p_g0 = clamp(p_g0_sum, 0.0f, 1.0f);
+            p_b0 = clamp(p_b0_sum, 0.0f, 1.0f);
+        }
 
         Expr abc_r = p_r0;
         Expr abc_g = p_g0;
@@ -638,7 +727,8 @@ void build_dng_render_stage4_rgb(
     ScalarInput& look_val_div,
     ScalarInput& look_has_table,
     ScalarInput& look_has_encoding,
-    Halide::Func& rendered_rgb) {
+    Halide::Func& rendered_rgb,
+    const Halide::Type &source_pixel = Halide::UInt(16)) {
     Halide::Expr enc_r, enc_g, enc_b;
     build_dng_render_stage4_rgb8_exprs(
         x, y, sample, src_extent_0, src_extent_1, src_scale,
@@ -652,7 +742,7 @@ void build_dng_render_stage4_rgb(
         look_table, look_encode, look_decode,
         look_hue_div, look_sat_div, look_val_div,
         look_has_table, look_has_encoding,
-        enc_r, enc_g, enc_b);
+        enc_r, enc_g, enc_b, source_pixel);
     // THE RGBA8 BIRTH, and it stays exactly here. This reproduces the emission
     // the Expr builder used to perform internally -- cast<uint8_t> applied to
     // the same clamped-float expression -- so the IR every RGBA8 caller sees is

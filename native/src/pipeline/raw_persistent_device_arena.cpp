@@ -111,8 +111,8 @@ const char *region_name(RawDeviceArenaRegion region) {
   switch (region) {
     case RawDeviceArenaRegion::kSourceMosaicRegion:
       return "source_mosaic";
-    case RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region:
-      return "stage_three_rgb16";
+    case RawDeviceArenaRegion::kStageThreeInterleavedRgbRegion:
+      return "stage_three_rgb";
     case RawDeviceArenaRegion::kDestinationRgba8Region:
       return "destination_rgba8";
     case RawDeviceArenaRegion::kUploadDeviceRegion:
@@ -525,7 +525,7 @@ GpuBufferRole raw_device_arena_region_role(RawDeviceArenaRegion region) {
       return GpuBufferRole::kUpload;
     case RawDeviceArenaRegion::kDestinationRgba8Region:
       return GpuBufferRole::kReadback;
-    case RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region:
+    case RawDeviceArenaRegion::kStageThreeInterleavedRgbRegion:
     case RawDeviceArenaRegion::kUploadDeviceRegion:
     case RawDeviceArenaRegion::kStageThreePingPongRegion:
       break;

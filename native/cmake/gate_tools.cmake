@@ -32,3 +32,17 @@ target_include_directories(dng_opcode_gpu_differ PRIVATE
     ${HALIDE_DIR}/include)
 ceyx_link_pipeline_static(dng_opcode_gpu_differ)
 endif()
+
+# Phase 24 sample tool: 8/16-bit DNG -> float / uint32 DNG converter and SDK render
+# verifier (native/tools/samples/, driven by make_phase24_samples.py). Links the SDK only.
+if(NOT DNG_HOST_GENERATORS_ONLY AND NOT DNG_CROSS_BUILD)
+add_executable(dng_sample_tool tools/samples/dng_sample_tool.cpp)
+target_include_directories(dng_sample_tool PRIVATE ${DNG_SDK_DIR})
+target_link_libraries(dng_sample_tool PRIVATE dng_sdk)
+if(APPLE)
+    target_link_libraries(dng_sample_tool PRIVATE ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY})
+endif()
+if(DNG_LINUX_TEST_LIBS)
+    target_link_libraries(dng_sample_tool PRIVATE ${DNG_LINUX_TEST_LIBS})
+endif()
+endif()

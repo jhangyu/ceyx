@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class dng_negative;
 class dng_opcode_WarpFisheye;
@@ -178,9 +179,9 @@ struct halide_buffer_t;
 // non-null `warp` runs the fused demosaic + WarpRectilinear kernel, whose
 // output equals the DNG SDK's WarpRectilinear Apply on the demosaiced image
 // (SDK bounds origin 0). The output
-// is an interleaved RGB16 buffer that exists only on the device
-// (host == nullptr), owned by the handle. `mosaic` is the 2-D uint16 Stage2
-// mosaic, current on the device (ceyx::DeviceSourceUpload); its extents give
+// is an interleaved 3-channel buffer of the mosaic's element type (uint16 or
+// float32) that exists only on the device (host == nullptr), owned by the
+// handle. `mosaic` is the 2-D uint16 or float32 Stage2 mosaic, current on the device (ceyx::DeviceSourceUpload); its extents give
 // the width and height, and it must stay valid until the kernel has run (the
 // caller keeps it for the handle's life). `red_x` / `red_y` are the CFA phase
 // (see dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
@@ -222,7 +223,7 @@ struct GpuRect;
 struct GpuSegmentRequest;
 }
 
-// Builds the warp inputs for the 2-D uint16 device `mosaic` (the frame the
+// Builds the warp inputs for the 2-D uint16 or float32 device `mosaic` (the frame the
 // colour kernel then reads; the caller keeps it); dispatches nothing, and the
 // handle has no Stage-3 buffer (dng_stage3_device_buffer is an empty view
 // on it). Returns nullptr on failure.
@@ -250,10 +251,17 @@ ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const c
 std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
                                                       const WarpRectilinearParams& params);
 
+// Appends the byte length of each device buffer buildExactWarpInputs binds for
+// the same arguments (tile bounds, parameters, row terms, column terms), for
+// device memory admission.
+void exactWarpDeviceBufferSizes(const dng_rect& bounds, const WarpRectilinearParams& params,
+                                std::vector<uint64_t>& sizes);
+
 // The demosaiced frame a kernel materializes for `taps` (its align_bounds),
-// and that frame's device bytes (6 B/px).
+// and that frame's device bytes: 3 channels of the mosaic's element size
+// (`mosaic_element_bytes`: 2 for uint16, 6 B/px; 4 for float32, 12 B/px).
 ceyx::GpuRect exactWarpDemosaicFrame(const ExactWarpTapRegion& taps);
-uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps);
+uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps, uint32_t mosaic_element_bytes);
 
 // The warp arguments of every exact warp kernel, in their argument order.
 struct ExactWarpKernelArguments {

@@ -23,6 +23,7 @@
 #include <dng_image.h>
 #include <dng_info.h>
 #include <dng_lens_correction.h>
+#include <dng_linearization_info.h>
 #include <dng_mosaic_info.h>
 #include <dng_negative.h>
 #include <dng_opcodes.h>
@@ -40,6 +41,7 @@
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
 #include "dng_opcode_gpu.h"
+#include "dng_linearize_gpu.h"
 #include "dng_opcode_gpu_harness.h"
 #include "dng_render_halide.h"
 #include "dng_render_params.h"
@@ -97,11 +99,13 @@ bool resolveCfaPhase(const dng_negative &negative, int &red_x, int &red_y) {
   return false;
 }
 
+// `pixelType` is the SDK Stage 3 pixel type: ttShort for a uint16 Stage 3,
+// ttFloat for a float32 one.
 AutoPtr<dng_image> allocStage3Image(dng_host &host, uint32_t width,
-                                    uint32_t height, uint32_t planes) {
+                                    uint32_t height, uint32_t planes, uint32_t pixelType) {
   dng_point size(static_cast<int32>(height), static_cast<int32>(width));
   return AutoPtr<dng_image>(
-      host.Make_dng_image(dng_rect(size), planes, ttShort));
+      host.Make_dng_image(dng_rect(size), planes, pixelType));
 }
 
 // The checkout-style RGBA output pool that lived here is DELETED, along
@@ -346,6 +350,19 @@ size_t dng_decode_max_in_flight_observed() {
   return decodeSlotPool().high_water_in_flight();
 }
 
+// The one header parse of a decode (declared in dng_pipeline.h): the SDK
+// dng_info and the parsed negative, plus the three facts every route reads.
+// Made by parseDngHeader; the probe hands it to the decode that follows, and
+// that decode consumes it (ReadStage1Image fills the negative, so a header
+// serves exactly one decode).
+struct DngParsedHeader {
+  dng_info info;
+  AutoPtr<dng_negative> negative;
+  bool isBayer = false;
+  uint32_t inputWidth = 0;
+  uint32_t inputHeight = 0;
+};
+
 namespace {
 
 // ScopedRgbaCheckout is DELETED. Its whole job was to return a
@@ -425,7 +442,7 @@ bool acquireStage4OutputBuffer(uint32_t width, uint32_t height,
     return false;
   }
   // M-8: size check. Within a single decode all calls share the same W/H (from
-  // ParsedDngMetadata); this also covers a device-handoff fallback re-entering
+  // DngParsedHeader); this also covers a device-handoff fallback re-entering
   // with the buffer already set.
   if (size < need) {
     fprintf(stderr, "[Pipeline] acquireStage4OutputBuffer: buffer size %zu < "
@@ -470,16 +487,17 @@ const char *sdkPixelTypeName(uint32_t pixelType) {
   }
 }
 
-// The Stage 3/4 entry: the kernels read a uint16 device Stage 2 only. A float
-// or 32-bit integer DNG has a float32 device Stage 2 (the SDK's ttFloat Stage
-// 2) and stops here, loudly; there is no other route.
-bool requireUint16DeviceStage2(const DngDeviceImage &stage2) {
+// The Stage 3/4 entry: the kernels read a uint16 device Stage 2 with a
+// non-zero pixel range (8/16-bit DNGs) or a float32 one (float and 32-bit
+// integer DNGs, the SDK's ttFloat Stage 2). Any other storage stops here,
+// loudly.
+bool requireStage3Stage2Storage(const DngDeviceImage &stage2) {
+  if (stage2.storage_type == DngStorageType::kFloat32) return true;
   if (stage2.storage_type == DngStorageType::kUint16 && stage2.pixel_range != 0) return true;
   std::cerr << "[Pipeline] Stage 3/4 entry refused: expected a uint16 Stage 2 with a non-zero "
-               "pixel range, got "
+               "pixel range or a float32 Stage 2, got "
             << storageTypeName(stage2.storage_type) << " (pixel range " << stage2.pixel_range
-            << ") from a " << sdkPixelTypeName(stage2.source_pixel_type)
-            << " DNG; Stage 3 and Stage 4 accept 8/16-bit integer DNGs only\n";
+            << ") from a " << sdkPixelTypeName(stage2.source_pixel_type) << " DNG\n";
   return false;
 }
 
@@ -491,7 +509,7 @@ bool requireUint16DeviceStage2(const DngDeviceImage &stage2) {
 // Stage2 mosaic the kernels read belongs to the caller and outlives this.
 struct BayerStage3OnDevice {
   DngStage3DeviceHandle *handle = nullptr;
-  // The Stage2 mosaic on the device (2-D uint16), not owned.
+  // The Stage2 mosaic on the device (2-D uint16 or float32), not owned.
   halide_buffer_t *mosaic = nullptr;
   // True when OpcodeList3 still has opcodes to apply (not fused).
   bool opcodes_pending = false;
@@ -525,7 +543,7 @@ bool dispatchBayerStage3(dng_host &host,
                          BayerStage3OnDevice &stage3,
                          bool host_step_follows,
                          bool stage4_renders_unscaled) {
-  if (!requireGpuBackend("Stage3") || !requireUint16DeviceStage2(stage2)) {
+  if (!requireGpuBackend("Stage3") || !requireStage3Stage2Storage(stage2)) {
     return false;
   }
   // The Stage 3/4 kernels are 3-channel: a CFA of any other colour count (for
@@ -593,9 +611,12 @@ bool dispatchBayerStage3(dng_host &host,
   }
   stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
       stage3.handle, stage3WorkspaceOwner(host));
+  // The Stage3 keeps the Stage 2 pixel type (the SDK's Stage 3 of a ttFloat
+  // Stage 2 is ttFloat), so OpcodeList3 picks the matching opcode kernels.
   stage3.chain = std::make_unique<DngDeviceOpcodeChain>(DngDeviceImage{
       dng_stage3_device_buffer(stage3.handle),
-      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3});
+      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3,
+      stage2.storage_type, stage2.pixel_range, stage2.source_pixel_type});
   return true;
 }
 
@@ -607,19 +628,25 @@ bool copyStage3ToHostImage(dng_host &host, BayerStage3OnDevice &stage3,
   const uint32_t width = static_cast<uint32_t>(device.buf->dim[0].extent);
   const uint32_t height = static_cast<uint32_t>(device.buf->dim[1].extent);
 
-  image.Reset(allocStage3Image(host, width, height, device.planes).Release());
+  const bool isFloat = device.storage_type == DngStorageType::kFloat32;
+  const uint32_t pixelType = isFloat ? ttFloat : ttShort;
+  image.Reset(allocStage3Image(host, width, height, device.planes, pixelType).Release());
   auto *simple = dynamic_cast<dng_simple_image *>(image.Get());
   if (!simple) return false;
   dng_pixel_buffer pixels;
   simple->GetPixelBuffer(pixels);
-  if (pixels.fPixelType != ttShort ||
+  if (pixels.fPixelType != pixelType ||
       pixels.fColStep != static_cast<int32>(device.planes) || pixels.fPlaneStep != 1 ||
       !pixels.fData) {
     return false;
   }
   dngRaceDelay();
-  if (!dng_opcode_gpu_copy_to_host(device, static_cast<uint16_t *>(pixels.fData),
-                                   pixels.fRowStep)) {
+  const bool copied =
+      isFloat ? dng_opcode_gpu_copy_to_host(device, static_cast<float *>(pixels.fData),
+                                            pixels.fRowStep)
+              : dng_opcode_gpu_copy_to_host(device, static_cast<uint16_t *>(pixels.fData),
+                                            pixels.fRowStep);
+  if (!copied) {
     std::cerr << "[Pipeline] Stage3 device-to-host copy failed\n";
     return false;
   }
@@ -649,37 +676,28 @@ bool uploadHostStage2(const dng_negative &negative, ceyx::DeviceSourceUpload &up
   return stage2.buf != nullptr;
 }
 
-struct ParsedDngMetadata {
-  bool isBayer;
-  uint32_t inputWidth;
-  uint32_t inputHeight;
-};
-
-bool parseDngFile(ConcurrentDngHost &host,
-                  dng_file_stream &stream,
-                  dng_info &info,
-                  AutoPtr<dng_negative> &negative,
-                  ParsedDngMetadata &metadata,
-                  Clock::time_point &decodeStart,
-                  DngPipelineResult &result) {
-  info.Parse(host, stream);
-  info.PostParse(host);
-  if (!info.IsValidDNG() || info.fMainIndex >= info.fIFDCount) {
+// The only place a DNG header is parsed (SDK info, then the negative). The
+// probe and the decode both come through here; the decode skips it when the
+// probe's DngParsedHeader is handed along.
+bool parseDngHeader(ConcurrentDngHost &host,
+                    dng_file_stream &stream,
+                    DngParsedHeader &header,
+                    DngPipelineResult &result) {
+  header.info.Parse(host, stream);
+  header.info.PostParse(host);
+  if (!header.info.IsValidDNG() || header.info.fMainIndex >= header.info.fIFDCount) {
     result.error_code = kDngErrParseFailed;
     return false;
   }
 
-  dng_negative *negativeRaw = host.Make_dng_negative();
-  negative.Reset(negativeRaw);
-  negative->Parse(host, stream, info);
-  negative->PostParse(host, stream, info);
+  header.negative.Reset(host.Make_dng_negative());
+  header.negative->Parse(host, stream, header.info);
+  header.negative->PostParse(host, stream, header.info);
 
-  const dng_ifd &rawIFD = *info.fIFD[info.fMainIndex];
-  metadata.isBayer = rawIFD.fPhotometricInterpretation == piCFA;
-  metadata.inputWidth = rawIFD.fImageWidth;
-  metadata.inputHeight = rawIFD.fImageLength;
-  decodeStart = Clock::now();
-  negative->ReadStage1Image(host, stream, info);
+  const dng_ifd &rawIFD = *header.info.fIFD[header.info.fMainIndex];
+  header.isBayer = rawIFD.fPhotometricInterpretation == piCFA;
+  header.inputWidth = rawIFD.fImageWidth;
+  header.inputHeight = rawIFD.fImageLength;
   return true;
 }
 
@@ -694,22 +712,22 @@ bool parseDngFile(ConcurrentDngHost &host,
 //     opcode chain, Stage4 from the chain's last buffer.
 //   Non-Bayer: OpcodeList3 continues the device Stage 2 chain, Stage4 reads
 //     the chain's last buffer.
-// A float32 device Stage 2 (float and 32-bit integer DNGs) stops at the Stage
-// 3/4 entry with an error naming the pixel type. No route copies Stage 2 or
-// Stage3 to the host. A failure on any route is a decode error.
+// A float32 device Stage 2 (float and 32-bit integer DNGs) takes the same
+// routes through the float32 kernels. No route copies Stage 2 or Stage3 to
+// the host. A failure on any route is a decode error.
 bool decodeStages(ConcurrentDngHost &host,
                   const PipelineConfig &config,
                   dng_negative &negative,
-                  const ParsedDngMetadata &metadata,
+                  const DngParsedHeader &header,
                   int32_t maxDim,
                   const Clock::time_point &decodeStart,
                   DngPipelineResult &result,
                   int32_t exif_orientation,
                   int32_t output_format,
                   const Stage4DeviceFrameConsumer *device_frame_consumer) {
-  const bool isBayer = metadata.isBayer;
-  const uint32_t inputWidth = metadata.inputWidth;
-  const uint32_t inputHeight = metadata.inputHeight;
+  const bool isBayer = header.isBayer;
+  const uint32_t inputWidth = header.inputWidth;
+  const uint32_t inputHeight = header.inputHeight;
 
   // R2 sized decode: only the Bayer/CFA route builds a Stage3 image and can
   // reach the scaled Stage4 kernel. Non-Bayer (lossy) input has no Stage3 image
@@ -786,7 +804,8 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.mosaic,
-          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          dng_opcode_gpu_stage4_source_scale(stage2.chain.current()), config, result.rgba_ptr,
+          result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer, &stage3.stage4_source);
     } else {
@@ -795,7 +814,8 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.chain->current().buf,
-          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          dng_opcode_gpu_stage4_source_scale(stage3.chain->current()), config, result.rgba_ptr,
+          result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer);
     }
@@ -803,7 +823,7 @@ bool decodeStages(ConcurrentDngHost &host,
     // OpcodeList3 continues the device Stage 2 chain; Stage 4 reads its last
     // buffer.
     DngDeviceOpcodeChain &chain = stage2.chain;
-    if (!requireUint16DeviceStage2(chain.current())) {
+    if (!requireStage3Stage2Storage(chain.current())) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }
@@ -813,7 +833,7 @@ bool decodeStages(ConcurrentDngHost &host,
       result.error_code = kDngErrStage3Failed;
       return false;
     }
-    const float srcScale = 1.0f / static_cast<float>(chain.current().pixel_range);
+    const float srcScale = dng_opcode_gpu_stage4_source_scale(chain.current());
     const bool ol3Ok =
         dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), chain);
     stage4Ok = ol3Ok &&
@@ -1118,10 +1138,131 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
   return true;
 }
 
+namespace {
+
+// The device buffers the steps of `list` would hold if they ran on `image`
+// (dng_opcode_gpu_device_buffer_sizes): adds their chain images to
+// `chainImages` and appends their other buffers to `sizes`. Every step is
+// sized on the list's input image (a step that shrinks the image only
+// over-counts the later ones). False when a size function refuses a step.
+bool opcodeListDeviceBuffers(dng_host &host, dng_negative &negative, uint32_t listNumber,
+                             dng_opcode_list &list, const DngDeviceImage &image, uint32_t &chainImages,
+                             std::vector<uint64_t> &sizes) {
+  for (uint32_t i = 0; i < list.Count(); ++i) {
+    uint32_t stepChainImages = 0;
+    if (!dng_opcode_gpu_device_buffer_sizes(host, negative, list.Entry(i), image,
+                                            stepChainImages, sizes)) {
+      std::cerr << "[Probe] OpcodeList" << listNumber << " step " << i
+                << " device buffer sizes refused (message above)\n";
+      return false;
+    }
+    chainImages += stepChainImages;
+  }
+  return true;
+}
+
+// One opcode list of the raw IFD, parsed as the SDK's ReadStage1Image parses
+// it (dng_negative.cpp), which the probe skips.
+void parseOpcodeList(dng_host &host, dng_stream &stream, uint32_t count, uint64_t offset,
+                     dng_opcode_list &list) {
+  if (count != 0) list.Parse(host, stream, count, offset);
+}
+
+// What a decode of this file holds on the device besides the fixed pixel
+// buffers (device memory admission, ceyx::DecodeSampleLayout): the Stage 1
+// extent, the opcode steps' chain images (each live until its chain ends) and
+// the table sizes from each table's own builder: the Stage 4 render
+// parameters, the linearize tables, every opcode step's tables and, for a
+// Bayer file whose OpcodeList3 is a sole WarpRectilinear fused into the
+// demosaic, the exact warp inputs. Each opcode list is sized on the image it
+// runs on: OpcodeList1 on the Stage 1 upload, OpcodeList2 on the linearized
+// active area, OpcodeList3 on the Bayer Stage 3 (3 planes) or on the 3-plane
+// Stage 2. False with a stderr message when a size function refuses the file.
+bool probeDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negative,
+                        const dng_render &renderer, const dng_ifd &rawIFD, bool isBayer,
+                        DngPipelineResult &result) {
+  result.stage1_width = rawIFD.fImageWidth;
+  result.stage1_height = rawIFD.fImageLength;
+  std::vector<uint64_t> &sizes = result.table_buffer_sizes;
+  if (!dng_render_params_device_buffer_sizes(host, negative, renderer, sizes)) {
+    std::cerr << "[Probe] Stage 4 parameter table sizes refused (message above)\n";
+    return false;
+  }
+  // A negative without parsed linearization tags gets the SDK's default info
+  // at Stage 2 (NeedLinearizationInfo); its tables are sized the same way.
+  const dng_linearization_info defaultInfo;
+  const dng_linearization_info *parsedInfo = negative.GetLinearizationInfo();
+  const dng_linearization_info &info = parsedInfo != nullptr ? *parsedInfo : defaultInfo;
+  if (!dng_linearize_gpu_device_buffer_sizes(host, info, rawIFD.PixelType(),
+                                             rawIFD.fSamplesPerPixel, sizes)) {
+    std::cerr << "[Probe] linearize table sizes refused (message above)\n";
+    return false;
+  }
+  dng_opcode_list opcodeList1(1), opcodeList2(2), opcodeList3(3);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList1Count, rawIFD.fOpcodeList1Offset, opcodeList1);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList2Count, rawIFD.fOpcodeList2Offset, opcodeList2);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList3Count, rawIFD.fOpcodeList3Offset, opcodeList3);
+
+  // OpcodeList1 runs on the Stage 1 upload (dng_opcode_gpu_upload_into).
+  DngDeviceImage stage1;
+  stage1.bounds = dng_rect(static_cast<int32>(rawIFD.fImageLength),
+                           static_cast<int32>(rawIFD.fImageWidth));
+  stage1.planes = rawIFD.fSamplesPerPixel;
+  stage1.source_pixel_type = rawIFD.PixelType();
+  if (!dng_opcode_gpu_storage_of(stage1.source_pixel_type, stage1.storage_type)) {
+    std::cerr << "[Probe] expected pixel type ttByte, ttShort, ttLong or ttFloat, got "
+              << stage1.source_pixel_type << "\n";
+    return false;
+  }
+  uint32_t sampleChainImages = 0;
+  if (!opcodeListDeviceBuffers(host, negative, 1, opcodeList1, stage1, sampleChainImages, sizes)) {
+    return false;
+  }
+  // OpcodeList2 runs on the linearize output (dng_linearize_gpu_apply): the
+  // active area at origin 0, float32 for a float32 Stage 2, else 16-bit.
+  const dng_rect active =
+      info.fActiveArea.IsEmpty() ? stage1.bounds : info.fActiveArea & stage1.bounds;
+  DngDeviceImage stage2 = stage1;
+  stage2.bounds = dng_rect(active.H(), active.W());
+  stage2.source_pixel_type = result.stage2_is_float32 ? ttFloat : ttShort;
+  stage2.storage_type = result.stage2_is_float32 ? DngStorageType::kFloat32 : DngStorageType::kUint16;
+  if (!opcodeListDeviceBuffers(host, negative, 2, opcodeList2, stage2, sampleChainImages, sizes)) {
+    return false;
+  }
+  bool warpFused = false;
+  if (isBayer && opcodeList3.Count() == 1 &&
+      opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
+    WarpRectilinearParams warpParams;
+    warpFused = extractWarpRectilinearParams(
+        static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)), negative, warpParams);
+    // The warp runs on the Stage 3 image: the active area, origin 0.
+    if (warpFused) exactWarpDeviceBufferSizes(stage2.bounds, warpParams, sizes);
+  }
+  // OpcodeList3 runs on the Bayer Stage 3 chain (3 planes of the Stage 2
+  // storage) or continues the 3-plane Stage 2 chain; a fused warp runs inside
+  // the demosaic and adds no step.
+  uint32_t stage3ChainImages = 0;
+  if (isBayer) {
+    DngDeviceImage stage3 = stage2;
+    stage3.planes = 3;
+    if (!warpFused &&
+        !opcodeListDeviceBuffers(host, negative, 3, opcodeList3, stage3, stage3ChainImages, sizes)) {
+      return false;
+    }
+  } else if (!opcodeListDeviceBuffers(host, negative, 3, opcodeList3, stage2, sampleChainImages,
+                                      sizes)) {
+    return false;
+  }
+  result.opcode_sample_buffers = sampleChainImages;
+  result.opcode_stage3_buffers = stage3ChainImages;
+  return true;
+}
+
+}  // namespace
+
 // Metadata-only output-extent probe.
 //
-// This is a deliberate PARTIAL duplicate of parseDngFile: it runs
-// the same Parse/PostParse pair and stops one line short of
+// This runs parseDngHeader (the Parse/PostParse pair) and stops short of
 // negative->ReadStage1Image. That omission is the entire point — Stage 1 is the
 // expensive step and the output extent does not depend on it, because
 // computeOutputSize (dng_render_halide.cpp) reads only
@@ -1133,7 +1274,8 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
 // future change makes the extent depend on Stage-1 pixels, the probe and the
 // decode will disagree and the probe/decode agreement check goes red — which is what it is for.
 bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
-                                    DngPipelineResult &result) {
+                                    DngPipelineResult &result,
+                                    std::shared_ptr<DngParsedHeader> *parsed_header) {
   result = DngPipelineResult{};
   if (!file_path || !file_path[0]) {
     result.error_code = kDngErrNullPath;
@@ -1153,22 +1295,17 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     host.setDecodeContext(&decodeCtx);
     dng_file_stream stream(file_path);
 
-    dng_info info;
-    info.Parse(host, stream);
-    info.PostParse(host);
-    if (!info.IsValidDNG() || info.fMainIndex >= info.fIFDCount) {
-      result.error_code = kDngErrParseFailed;
+    const std::shared_ptr<DngParsedHeader> header =
+        std::make_shared<DngParsedHeader>();
+    if (!parseDngHeader(host, stream, *header, result)) {
       return false;
     }
-
-    AutoPtr<dng_negative> negative;
-    negative.Reset(host.Make_dng_negative());
-    negative->Parse(host, stream, info);
-    negative->PostParse(host, stream, info);
+    dng_info &info = header->info;
+    dng_negative *negative = header->negative.Get();
     // NOTE: ReadStage1Image is deliberately NOT called. See the header comment.
 
     const dng_ifd &rawIFD = *info.fIFD[info.fMainIndex];
-    const bool isBayer = rawIFD.fPhotometricInterpretation == piCFA;
+    const bool isBayer = header->isBayer;
     const int32_t effectiveMaxDim = effectiveMaxDimFor(isBayer, max_dim);
 
     dng_render renderer(host, *negative);
@@ -1186,7 +1323,16 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     }
     result.width = w;
     result.height = h;
+    result.stage2_is_float32 = dng_pixel_type_has_float32_stage2(rawIFD.PixelType());
+    result.samples_per_pixel = rawIFD.fSamplesPerPixel;
+    if (!probeDeviceBuffers(host, stream, *negative, renderer, rawIFD, isBayer, result)) {
+      result.error_code = kDngErrProbeFailed;
+      return false;
+    }
     result.error_code = kDngSuccess;
+    if (parsed_header != nullptr) {
+      *parsed_header = header;
+    }
     return true;
   } catch (const dng_exception &e) {
     result.error_code = e.ErrorCode();
@@ -1203,21 +1349,13 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
   }
 }
 
-bool dng_pipeline_decode_to_rgb(const char *file_path,
-                                   DngPipelineResult &result) {
-  // R2 sized decode: the old entry is a thin forward. max_dim 0 makes every
-  // downstream cap resolve to the previous expression, so full-resolution
-  // behaviour is unchanged by construction.
-  return dng_pipeline_decode_to_rgb_sized(file_path, 0, result);
-}
-
 namespace {
 // The shared decode body. `dst` is a PARAMETER, bound
 // AFTER the reset below — that is the whole reason it is not a pre-set field on
 // `result`.
 //
 // The reset a few lines down (formerly the first statement of
-// dng_pipeline_decode_to_rgb_sized) would wipe any caller pointer that had been
+// dng_pipeline_decode_to_rgb_into) would wipe any caller pointer that had been
 // pre-set on the struct, SILENTLY, and the decode would then allocate from the
 // RGBA pool while Dart believed it owned the buffer. Correct pixels, wrong
 // owner — a failure mode no assertion catches except pointer identity. Passing
@@ -1228,7 +1366,8 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
                           DngPipelineResult &result,
                           int32_t exif_orientation,
                           int32_t output_format,
-                          const Stage4DeviceFrameConsumer *device_frame_consumer) {
+                          const Stage4DeviceFrameConsumer *device_frame_consumer,
+                          std::shared_ptr<DngParsedHeader> parsed_header) {
   // L-4: signal pending decode so warmup yields between sub-steps.  Counter
   // is incremented before the mutex lock so warmup (which checks the counter
   // after releasing the mutex between steps) detects this decode immediately.
@@ -1309,16 +1448,18 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     host.setDecodeContext(&decodeCtx);
     dng_file_stream stream(file_path);
 
-    dng_info info;
-    AutoPtr<dng_negative> negative;
-    ParsedDngMetadata metadata;
-    Clock::time_point decodeStart;
-    if (!parseDngFile(host, stream, info, negative, metadata, decodeStart,
-                      result)) {
+    if (!parsed_header) {
+      // The probe of this file makes the header; a decode without one is a
+      // caller bug, reported instead of parsing a second time.
+      std::cerr << "[Pipeline] decode of " << file_path
+                << ": expected the probe's parsed header, got none\n";
+      result.error_code = kDngErrParseFailed;
       return false;
     }
+    const Clock::time_point decodeStart = Clock::now();
+    parsed_header->negative->ReadStage1Image(host, stream, parsed_header->info);
     const bool ok =
-        decodeStages(host, config, *negative, metadata, max_dim, decodeStart,
+        decodeStages(host, config, *parsed_header->negative, *parsed_header, max_dim, decodeStart,
                      result, exif_orientation, output_format,
                      device_frame_consumer);
     // decodeStages now writes directly into result.rgba_ptr —
@@ -1340,28 +1481,17 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
 }
 }  // namespace
 
-// The pre-existing public entry forwards with nullptr, so its behaviour is
-// unchanged BY CONSTRUCTION rather than by inspection — the same argument this
-// codebase already makes for the legacy full-res entry forwarding to
-// decodeAndProcessImpl with max_dim = 0 (dng_ffi_api.cpp:153-155), and for
-// dng_pipeline_decode_to_rgb forwarding here with max_dim = 0.
-bool dng_pipeline_decode_to_rgb_sized(const char *file_path, int32_t max_dim,
-                                      DngPipelineResult &result) {
-  return decodeToRgbSizedImpl(file_path, max_dim, nullptr, 0, result,
-                              /*exif_orientation=*/1,
-                              /*output_format=*/0,
-                              /*device_frame_consumer=*/nullptr);
-}
-
 // The caller-owned-buffer sibling. Additive; the two entries share one
 // body, so the caller-buffer path can never drift from the ordinary decode.
 bool dng_pipeline_decode_to_rgb_into(const char *file_path, int32_t max_dim,
                                      uint8_t *dst, size_t dst_capacity,
-                                     DngPipelineResult &result) {
+                                     DngPipelineResult &result,
+                                     std::shared_ptr<DngParsedHeader> parsed_header) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
                               /*exif_orientation=*/1,
                               /*output_format=*/0,
-                              /*device_frame_consumer=*/nullptr);
+                              /*device_frame_consumer=*/nullptr,
+                              std::move(parsed_header));
 }
 
 // The oriented sibling.
@@ -1375,8 +1505,10 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
                                               DngPipelineResult &result,
                                               int32_t output_format,
                                               const Stage4DeviceFrameConsumer
-                                                  *device_frame_consumer) {
+                                                  *device_frame_consumer,
+                                              std::shared_ptr<DngParsedHeader>
+                                                  parsed_header) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
                               exif_orientation, output_format,
-                              device_frame_consumer);
+                              device_frame_consumer, std::move(parsed_header));
 }

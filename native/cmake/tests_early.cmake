@@ -154,7 +154,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
     # dng_ffi_harness_android above but for tests/test_device_handoff.cpp. Uses the
     # Android/Vulkan Stage4 AOT variant (dng_render_stage4_split.a), not the Metal
     # one linked by the macOS-only test_device_handoff target below.
-    # Links the shipped .so, which exports dng_pipeline_decode_to_rgb on Android.
+    # Links the shipped .so, which exports dng_pipeline_decode_to_rgb_into on Android.
     add_executable(test_device_handoff_android tests/test_device_handoff.cpp)
     target_include_directories(test_device_handoff_android PRIVATE
         ${INC_DIR}

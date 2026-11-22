@@ -36,9 +36,10 @@ constexpr int64_t kMaxAbsMaskCoordinate = (int64_t{1} << 17) - 1;  // |(off + 32
 constexpr int64_t kMaxCarrySum = (int64_t{1} << 32) - 1;           // ol + sl * pos + 32768
 
 // Kernel inputs, kept with the chain: the GPU may still be reading them.
+constexpr int kGainTableEntries = 65537;  // dng_opcode_FixVignetteRadial::GainTable16
 struct VignetteInputs {
-  Buffer<uint32_t> u16_to_f32{65536};
-  Buffer<uint16_t> gain_table{65537};
+  Buffer<uint32_t> u16_to_f32{kOpcodeConversionEntries};
+  Buffer<uint16_t> gain_table{kGainTableEntries};
 };
 
 // off = origin + step * pos split as high * 2^16 + low (floor), as the kernel
@@ -86,7 +87,7 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   const bool mosaic = source.planes == kOpcodeMosaicPlanes;
   // A float image (float32 storage) runs the _f32 archives. ponytail: they keep
   // the family's signature and never read the load table; the 16-bit table is bound there.
-  const bool is_float = source.source_pixel_type == ttFloat;
+  const bool is_float = dng_opcode_gpu_runs_float_kernels(source);
   const uint32_t *const u16_to_f32_table =
       is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
                : dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
@@ -122,7 +123,7 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   chain.hold(inputs);
   std::memcpy(inputs->u16_to_f32.data(), u16_to_f32_table,
               kOpcodeConversionEntries * sizeof(uint32_t));
-  std::memcpy(inputs->gain_table.data(), vignette.GainTable16(), 65537 * sizeof(uint16_t));
+  std::memcpy(inputs->gain_table.data(), vignette.GainTable16(), kGainTableEntries * sizeof(uint16_t));
   inputs->u16_to_f32.set_host_dirty();
   inputs->gain_table.set_host_dirty();
 
@@ -145,5 +146,18 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
     std::fprintf(stderr, "[Vignette] kernel dispatch failed rc=%d\n", rc);
     return false;
   }
+  return true;
+}
+
+bool dng_opcode_gpu_vignette_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &,
+                                                 const DngDeviceImage &image, uint32_t &,
+                                                 std::vector<uint64_t> &sizes) {
+  // The VignetteInputs buffers: the gain table, and u16_to_f32, which only the
+  // integer kernels read (a buffer no kernel reads is never copied to the
+  // device).
+  if (!dng_opcode_gpu_runs_float_kernels(image)) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+  }
+  sizes.push_back(sizeof(uint16_t) * kGainTableEntries);
   return true;
 }

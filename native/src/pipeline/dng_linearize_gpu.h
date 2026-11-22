@@ -9,6 +9,9 @@
 #ifndef DNG_LINEARIZE_GPU_H_
 #define DNG_LINEARIZE_GPU_H_
 
+#include <cstdint>
+#include <vector>
+
 #include "device_source_upload.h"
 #include "dng_opcode_gpu.h"
 
@@ -43,5 +46,14 @@ bool dng_stage2_seed_upload(const dng_image &stage1, DeviceStage2 &stage2);
 // table build (bad white level) propagate.
 bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
                              DngDeviceOpcodeChain &chain);
+
+// Appends the byte length of every table dng_linearize_gpu_apply uploads for
+// a `src_type` Stage 1 image of `planes` planes (device memory admission).
+// The tables are built exactly as apply builds them, so SDK table errors
+// propagate. Returns false with a stderr message on a plane count or table
+// shape apply would refuse.
+bool dng_linearize_gpu_device_buffer_sizes(dng_host &host, const dng_linearization_info &info,
+                                           uint32_t src_type, uint32_t planes,
+                                           std::vector<uint64_t> &sizes);
 
 #endif  // DNG_LINEARIZE_GPU_H_

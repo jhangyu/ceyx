@@ -53,7 +53,8 @@ CEYX_FFI_EXPORT int32_t ceyx_probe_output_size(const char *file_path,
                                                int32_t max_dim,
                                                int32_t *out_width,
                                                int32_t *out_height) {
-  return ceyx::probeOutputSize(file_path, max_dim, out_width, out_height);
+  return ceyx::probeOutputSize(file_path, max_dim, out_width, out_height,
+                               /*probed=*/nullptr);
 }
 
 }  // extern "C"
@@ -84,9 +85,10 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
+  ceyx::DngProbedHeader probed;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
                              /*output_format=*/kCeyxOutputFormatRgba8, &route,
-                             result)) {
+                             result, &probed)) {
     return result;
   }
 
@@ -116,7 +118,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented(
   ceyx::gpu_segment_reset_refusal();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
                        exif_orientation,
-                       /*output_format=*/kCeyxOutputFormatRgba8, result);
+                       /*output_format=*/kCeyxOutputFormatRgba8, result, &probed);
   if (result->error_code != 0) {
     // The read below is honest ONLY because of the reset immediately above:
     // many phase-3 failures (bad file, parse, OpcodeList2, the RAW
@@ -202,12 +204,13 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_format(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
+  ceyx::DngProbedHeader probed;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
-                             output_format, &route, result)) {
+                             output_format, &route, result, &probed)) {
     return result;
   }
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       /*exif_orientation=*/1, output_format, result);
+                       /*exif_orientation=*/1, output_format, result, &probed);
   // Descriptor only on SUCCESS: a failed decode wrote no planes, and handing
   // back plane pointers into a buffer nothing filled invites the caller to
   // read uninitialised memory as an image.
@@ -227,8 +230,9 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
+  ceyx::DngProbedHeader probed;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
-                             output_format, &route, result)) {
+                             output_format, &route, result, &probed)) {
     return result;
   }
   // Same B-2 reset as the rgba8 oriented entry above, for the same reason: a
@@ -236,7 +240,7 @@ CEYX_FFI_EXPORT DngResult *ceyx_decode_into_buffer_oriented_format(
   dngRenderStage4ResetFailureReason();
   ceyx::gpu_segment_reset_refusal();
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
-                       exif_orientation, output_format, result);
+                       exif_orientation, output_format, result, &probed);
   if (result->error_code != 0) {
     mapStage4FailureReason(result);
     return result;

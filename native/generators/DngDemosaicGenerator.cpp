@@ -5,7 +5,10 @@ using namespace Halide;
 
 class DngDemosaicBilinear : public Halide::Generator<DngDemosaicBilinear> {
 public:
-    Input<Buffer<uint16_t>> src{"src", 2};  // x, y Bayer CFA
+    // uint16, or float32 for a float Stage 2 (the SDK demosaics its floats
+    // unscaled into a float Stage 3: build_demosaic_expr_float32).
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src"};  // x, y Bayer CFA; type and dimensions: configure()
     // CFA phase: parity of the red site's column / row (see
     // dng_halide_utils.h::build_demosaic_expr). Runtime inputs because the
     // AOT kernel is compiled once but CFAPattern varies per DNG file.
@@ -15,7 +18,11 @@ public:
     // (segmented dispatch), so the CFA edge wrap must not use the crop extent.
     Input<int32_t> mosaic_width{"mosaic_width"};
     Input<int32_t> mosaic_height{"mosaic_height"};
-    Output<Buffer<uint16_t>> dst{"dst", 3}; // x, y, RGB channel
+    Output<Buffer<>> dst{"dst"}; // x, y, RGB channel; the pixel type
+
+    void configure() {
+        configure_stage3_pixel(pixel, src, dst, "dng_demosaic_bilinear");
+    }
 
     void generate() {
         Var x("x"), y("y"), c("c");

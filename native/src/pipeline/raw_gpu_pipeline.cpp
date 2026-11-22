@@ -312,7 +312,7 @@ void makeStage3Buffer(ceyx::RawPersistentDeviceArena* arena,
         static_cast<int>(h), 3);
 
     out_binding.emplace(arena, out_buffer.raw_buffer(),
-                        ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region,
+                        ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgbRegion,
                         required_bytes);
     if (*out_binding) return;  // device-only: the common path.
 

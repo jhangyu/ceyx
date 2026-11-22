@@ -29,6 +29,33 @@
 
 using Halide::Runtime::Buffer;
 
+namespace {
+
+// The step's plan, read by the builder and by the size function.
+struct GainMapPlan {
+  DngAreaSpecArgs area;
+  dng_opcode_GainMap::GainSegments exported;
+  int width = 0, height = 0;  // the image extent (its bounds)
+  int32_t segments = 0;
+  int32_t records = 0;  // {base, step} per (plane, segment)
+};
+
+// False when the step changes no pixel and uploads nothing.
+bool planGainMap(const dng_opcode_GainMap &gain_map, const DngDeviceImage &image,
+                 GainMapPlan &plan) {
+  if (!dng_opcode_gpu_area_args(gain_map.AreaSpec(), image, plan.area)) return false;
+  gain_map.ExportSegments(image.bounds, image.planes, plan.exported);
+  if (plan.exported.fArea.IsEmpty() || plan.exported.fStart.empty()) return false;
+  // Every chain buffer has the extent of its bounds (DngDeviceImage).
+  plan.width = static_cast<int>(image.bounds.W());
+  plan.height = static_cast<int>(image.bounds.H());
+  plan.segments = static_cast<int32_t>(plan.exported.fStart.size());
+  plan.records = plan.segments * 2 * static_cast<int32_t>(plan.exported.fPlanes);
+  return true;
+}
+
+}  // namespace
+
 bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
                             DngDeviceOpcodeChain &chain) {
   const DngDeviceImage image = chain.current();
@@ -38,23 +65,20 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;
   // A float image (float32 storage) runs the _f32 archives. ponytail: they keep
   // the family's signature and never read the load table; the 16-bit table is bound there.
-  const bool is_float = image.source_pixel_type == ttFloat;
+  const bool is_float = dng_opcode_gpu_runs_float_kernels(image);
   const uint32_t *const u16_to_f32_table =
       is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
                : dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kSdkPixelRange8;
-  DngAreaSpecArgs area;
-  if (!dng_opcode_gpu_area_args(gain_map.AreaSpec(), image, area)) return true;  // no pixel changes
-
-  dng_opcode_GainMap::GainSegments exported;
-  gain_map.ExportSegments(image.bounds, image.planes, exported);
-  if (exported.fArea.IsEmpty() || exported.fStart.empty()) return true;
-
-  const int width = image.buf->dim[0].extent;
-  const int height = image.buf->dim[1].extent;
-  const int32_t segments = static_cast<int32_t>(exported.fStart.size());
-  const int32_t records = segments * 2 * static_cast<int32_t>(exported.fPlanes);
+  GainMapPlan plan;
+  if (!planGainMap(gain_map, image, plan)) return true;  // no pixel changes
+  const DngAreaSpecArgs &area = plan.area;
+  const dng_opcode_GainMap::GainSegments &exported = plan.exported;
+  const int width = plan.width;
+  const int height = plan.height;
+  const int32_t segments = plan.segments;
+  const int32_t records = plan.records;
 
   // Kernel inputs live with the chain: the GPU may still be reading them.
   struct Inputs {
@@ -121,6 +145,23 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   if (rc != 0) {
     std::fprintf(stderr, "[OpcodeGpu] GainMap kernel failed rc=%d\n", rc);
     return false;
+  }
+  return true;
+}
+
+bool dng_opcode_gpu_gainmap_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &opcode,
+                                                const DngDeviceImage &image, uint32_t &,
+                                                std::vector<uint64_t> &sizes) {
+  GainMapPlan plan;
+  if (!planGainMap(static_cast<const dng_opcode_GainMap &>(opcode), image, plan)) return true;
+  // The Inputs buffers: column_segment, segment_gain, and u16_to_f32, which
+  // only the integer kernels read (a buffer no kernel reads is never copied to
+  // the device).
+  sizes.push_back(sizeof(int32_t) * 2 * static_cast<uint64_t>(plan.width));
+  sizes.push_back(sizeof(uint32_t) * static_cast<uint64_t>(plan.records) *
+                  static_cast<uint64_t>(plan.height));
+  if (!dng_opcode_gpu_runs_float_kernels(image)) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
   }
   return true;
 }

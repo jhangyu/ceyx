@@ -59,4 +59,5 @@ GATES: dict[str, str] = {
     # Run by hand, outside the test suite.
     "dng_opcode_gpu_differ_android": "manual:native/tests/run_opcode_gpu_differ.py",
     "test_concurrent_decode_android": "manual:native/scripts/throughput_gate.py",
+    "dng_sample_tool": "manual:native/tools/samples/make_phase24_samples.py",
 }

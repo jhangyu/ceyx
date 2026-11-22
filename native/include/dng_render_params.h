@@ -76,6 +76,16 @@ CEYX_FFI_EXPORT bool buildRenderParams(dng_host& host,
                        const PipelineConfig& config,
                        RenderParams& params);
 
+// Appends the byte length of each of the twelve Stage-4 parameter buffers the
+// runner binds for this negative (nine packed colour tables, camera white,
+// two matrices), unrounded. Builds the RenderParams to size them, so the
+// sizes are the bound ones. false (stderr names it) when the negative has no
+// colour spec.
+CEYX_FFI_EXPORT bool dng_render_params_device_buffer_sizes(dng_host& host,
+                                                           dng_negative& negative,
+                                                           const dng_render& renderer,
+                                                           std::vector<uint64_t>& sizes);
+
 // Per-decode state container. Forward declaration
 // only — the definition lives in src/pipeline/decode_context.h, which is not on
 // every consumer's include path. A null ctx means "no decode frame" (the plain

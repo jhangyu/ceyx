@@ -29,6 +29,21 @@
 //                                  The GPU side applies the opcode lists itself. One line per
 //                                  sample (bounds, hashes, differ, device-to-host copies and
 //                                  bytes, seed fields, error codes) and a final SUMMARY line.
+//   stage3 <manifest.json|dng>...  per sample (the list field is ignored, no poke): production GPU
+//                                  Stage 3 against the SDK Stage 3 (BuildStage3Image), both from
+//                                  the same SDK Stage 2 image, raw bit patterns (NaN as bits).
+//                                  GPU side: dng_opcode_gpu_capture_pre_opcode3 (Bayer: the device
+//                                  demosaic, unfused; non-Bayer: Stage 2), then
+//                                  dng_opcode_gpu_run_list_on_image with OpcodeList3. First differing sample printed as x,y,plane.
+//   render <manifest.json|dng>...  per sample (the list field is ignored, no poke): SDK render
+//                                  (BuildStage3Image + dng_render, sRGB, 8-bit, no size cap)
+//                                  against the production decode, full size, unoriented:
+//                                  RGBA8 byte for byte (alpha must be 255), and YUV420 by the
+//                                  rule test_stage4_yuv420_output.cpp:1156-1189 uses: the GPU
+//                                  buffer equals the ceyx_yuv420_oracle.h forward transform of the
+//                                  RGBA8 reference, every byte of the buffer. Here the reference is
+//                                  the SDK RGBA8 (the test uses the GPU RGBA8; equal when rgba8
+//                                  differ=0).
 //   selftest                       built-in red/green checks of the comparison
 //                                  (float sign of zero and NaN payloads).
 //
@@ -39,7 +54,9 @@
 // ttFloat image). Samples are compared as raw bit patterns (uint32), never by
 // value: float signed zero and NaN payloads count as differences.
 //
-// Manifest: a JSON array of objects (or {"samples": [...]}); read per object:
+// Manifest: a JSON array of objects, or an object whose array values are arrays of
+// objects (every one is read in file order: {"samples": [...]}, or
+// phase24_samples.json's "converted" and "edge"); read per object:
 // `file` (relative to the manifest), `list` (1, 2 or 3, default 1),
 // `expect` or `expected` ("ok" | "expected_error" | "skipped"), `poke` (file
 // relative to the manifest: lines `x y plane value`, absolute image coordinates,
@@ -74,9 +91,14 @@
 #include <dng_opcode_list.h>
 #include <dng_opcodes.h>
 #include <dng_pixel_buffer.h>
+#include <dng_render.h>
+#include <dng_color_space.h>
 #include <dng_tag_values.h>
 
+#include "ceyx_output_format_size.h"
+#include "ceyx_yuv420_oracle.h"
 #include "concurrent_dng_host.h"
+#include "dng_pipeline.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_harness.h"
@@ -105,21 +127,65 @@ class ManifestScanner {
  public:
   explicit ManifestScanner(const std::string &text) : text_(text) {}
 
+  // Top level: an array of sample objects, or an object whose array values are each an
+  // array of sample objects (in file order; non-array values are skipped).
   std::vector<Sample> samples() {
-    const size_t array_begin = text_.find('[');
-    if (array_begin == std::string::npos) fail("no '[' array found");
-    position_ = array_begin + 1;
     std::vector<Sample> result;
+    skipSeparators();
+    if (position_ >= text_.size()) fail("empty manifest");
+    if (text_[position_] == '[') {
+      appendSampleArray(result);
+      return result;
+    }
+    if (text_[position_] != '{') fail("expected '[' or '{' at offset " + std::to_string(position_));
+    ++position_;  // '{'
     while (true) {
       skipSeparators();
-      if (position_ >= text_.size()) fail("unterminated array");
-      if (text_[position_] == ']') return result;
-      if (text_[position_] != '{') fail("expected '{' at offset " + std::to_string(position_));
-      result.push_back(object());
+      if (position_ >= text_.size()) fail("unterminated top-level object");
+      if (text_[position_] == '}') return result;
+      if (text_[position_] != '"') fail("expected key at offset " + std::to_string(position_));
+      const std::string key = stringValue();
+      skipSeparators();
+      if (position_ >= text_.size() || text_[position_] != ':') fail("expected ':' after key " + key);
+      ++position_;
+      skipSeparators();
+      if (position_ >= text_.size()) fail("missing value for key " + key);
+      const char first = text_[position_];
+      if (first == '[') {
+        appendSampleArray(result);
+      } else if (first == '{') {
+        skipNested();
+      } else if (first == '"') {
+        stringValue();
+      } else {
+        skipScalar();
+      }
     }
   }
 
  private:
+  void appendSampleArray(std::vector<Sample> &result) {
+    ++position_;  // '['
+    while (true) {
+      skipSeparators();
+      if (position_ >= text_.size()) fail("unterminated array");
+      if (text_[position_] == ']') {
+        ++position_;
+        return;
+      }
+      if (text_[position_] != '{') fail("expected '{' at offset " + std::to_string(position_));
+      const size_t object_offset = position_;
+      result.push_back(object());
+      if (result.back().file.empty()) fail("sample object without \"file\" at offset " + std::to_string(object_offset));
+    }
+  }
+
+  void skipScalar() {
+    while (position_ < text_.size() && text_[position_] != ',' && text_[position_] != '}' &&
+           text_[position_] != ']' && !std::isspace(static_cast<unsigned char>(text_[position_])))
+      ++position_;
+  }
+
   [[noreturn]] void fail(const std::string &what) const {
     std::fprintf(stderr, "manifest: %s\n", what.c_str());
     std::exit(2);
@@ -183,9 +249,7 @@ class ManifestScanner {
         if (key == "poke") sample.poke = value;
       } else {
         const size_t begin = position_;
-        while (position_ < text_.size() && text_[position_] != ',' && text_[position_] != '}' &&
-               !std::isspace(static_cast<unsigned char>(text_[position_])))
-          ++position_;
+        skipScalar();
         if (key == "list") sample.list = static_cast<uint32_t>(std::stoul(text_.substr(begin, position_ - begin)));
       }
     }
@@ -941,6 +1005,330 @@ int stage2Mode(int argc, char **argv) {
   return totals.errors == 0 ? 0 : 1;
 }
 
+// ------------------------------------------------------------------ stage3 --
+
+constexpr int32_t kOutputFormatRgba8 = 0;    // CeyxOutputFormat (raw_ffi_api.h)
+constexpr int32_t kOutputFormatYuv420 = 1;
+constexpr int32_t kIdentityOrientation = 1;  // EXIF orientation 1
+constexpr int32_t kNoSizeCap = 0;            // max_dim <= 0: full resolution
+constexpr uint8_t kOpaqueAlpha = 255;
+
+bool isBayer(dng_negative &negative) {
+  const dng_mosaic_info *mosaic = negative.GetMosaicInfo();
+  return mosaic != nullptr && mosaic->IsColorFilterArray();
+}
+
+SideResult stage3Sdk(const std::string &path) {
+  SideResult result;
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  try {
+    parseNegative(host, path, parsed);
+    parsed.negative->BuildStage2Image(host);
+    parsed.negative->BuildStage3Image(host);
+    result.pixels = readPixels(*parsed.negative->Stage3Image());
+    result.ok = true;
+  } catch (const dng_exception &error) {
+    result.error = errorText(error);
+  }
+  return result;
+}
+
+SideResult stage3Gpu(const std::string &path, const char *&route) {
+  SideResult result;
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  try {
+    parseNegative(host, path, parsed);
+    parsed.negative->BuildStage2Image(host);
+    // Bayer: the device demosaic (unfused), then the OpcodeList3 chain on it. Non-Bayer: the
+    // chain on the Stage 2 image (dng_opcode_gpu_capture_pre_opcode3 returns it).
+    route = isBayer(*parsed.negative) ? "bayer_stage3" : "opcode_list3_chain";
+    AutoPtr<dng_image> preOpcodeList3;
+    AutoPtr<dng_image> output;
+    if (!dng_opcode_gpu_capture_pre_opcode3(host, *parsed.negative, preOpcodeList3) ||
+        !dng_opcode_gpu_run_list_on_image(host, *parsed.negative, parsed.negative->OpcodeList3(),
+                                          *preOpcodeList3, output, nullptr)) {
+      result.error = "gpu_stage3_failed";
+      return result;
+    }
+    result.pixels = readPixels(*output);
+    result.ok = true;
+  } catch (const dng_exception &error) {
+    result.error = errorText(error);
+  }
+  return result;
+}
+
+void stage3Sample(const Sample &sample, Totals &totals) {
+  ++totals.samples;
+  const char *name = sample.file.c_str();
+  if (sample.expect == "skipped") {
+    std::printf("%s stage3 expect=skipped skipped\n", name);
+    ++totals.parsed;
+    return;
+  }
+  if (!sample.poke.empty()) {
+    std::printf("%s stage3 error=poke_unsupported\n", name);
+    ++totals.errors;
+    return;
+  }
+  ++totals.parsed;
+  const char *route = "none";
+  const SideResult sdk = stage3Sdk(sample.file);
+  const SideResult gpu = stage3Gpu(sample.file, route);
+  std::printf("%s stage3 expect=%s route=%s", name, sample.expect.c_str(), route);
+  bool pass = false;
+  if (sdk.ok && gpu.ok) {
+    const Comparison comparison = compare(sdk.pixels, sdk, gpu);
+    const bool types_equal = sdk.pixels.pixel_type == gpu.pixels.pixel_type;
+    pass = sample.expect != "expected_error" && comparison.differ == 0 && types_equal &&
+           sdk.pixels.bounds == gpu.pixels.bounds;
+    std::printf(" planes=%u pixel_type_ref=%u pixel_type_gpu=%u bounds_ref=%s bounds_gpu=%s sdk=%s gpu=%s differ=%llu first=%s",
+                sdk.pixels.planes, sdk.pixels.pixel_type, gpu.pixels.pixel_type,
+                boundsText(sdk.pixels.bounds).c_str(), boundsText(gpu.pixels.bounds).c_str(),
+                hex16(hashPixels(sdk.pixels, sdk.pixels.pixel_type)).c_str(),
+                hex16(hashPixels(gpu.pixels, gpu.pixels.pixel_type)).c_str(),
+                static_cast<unsigned long long>(comparison.differ), comparison.first.c_str());
+  } else {
+    pass = sample.expect == "expected_error" && !sdk.ok && !gpu.ok;
+  }
+  std::printf(" err_sdk=%s err_gpu=%s\n", errorOrNone(sdk).c_str(), errorOrNone(gpu).c_str());
+  if (pass)
+    ++totals.differ0;
+  else
+    ++totals.errors;
+}
+
+int stage3Mode(int argc, char **argv) {
+  const std::vector<Sample> samples = loadSamples(argc, argv, 2);
+  if (samples.empty()) {
+    std::fprintf(stderr, "stage3: no samples given\n");
+    return 2;
+  }
+  Totals totals;
+  for (const Sample &sample : samples) {
+    stage3Sample(sample, totals);
+    std::fflush(stdout);
+  }
+  std::printf("SUMMARY samples=%d parsed=%d errors=%d differ0=%d\n", totals.samples, totals.parsed,
+              totals.errors, totals.differ0);
+  std::fflush(stdout);
+  return totals.errors == 0 ? 0 : 1;
+}
+
+// ------------------------------------------------------------------ render --
+
+struct Rgba8Image {
+  bool ok = false;
+  std::string error;  // empty when ok
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::vector<uint8_t> bytes;  // width * height * 4, alpha 255
+};
+
+Rgba8Image renderSdk(const std::string &path) {
+  Rgba8Image result;
+  ConcurrentDngHost host;
+  ParsedNegative parsed;
+  try {
+    parseNegative(host, path, parsed);
+    parsed.negative->BuildStage2Image(host);
+    parsed.negative->BuildStage3Image(host);
+    const dng_rect stage3 = parsed.negative->Stage3Image()->Bounds();
+    dng_render renderer(host, *parsed.negative);
+    renderer.SetMaximumSize(static_cast<uint32>(std::max(stage3.W(), stage3.H())));
+    renderer.SetFinalPixelType(ttByte);
+    renderer.SetFinalSpace(dng_space_sRGB::Get());
+    AutoPtr<dng_image> final_image(renderer.Render());
+    if (!final_image.Get() || final_image->Planes() != 3) {
+      result.error = "sdk_render_failed";
+      return result;
+    }
+    result.width = final_image->Width();
+    result.height = final_image->Height();
+    const size_t pixel_count = static_cast<size_t>(result.width) * result.height;
+    std::vector<uint8_t> rgb(pixel_count * 3);
+    dng_pixel_buffer buffer = interleavedBuffer(final_image->Bounds(), 3, ttByte, rgb.data());
+    final_image->Get(buffer);
+    result.bytes.resize(pixel_count * 4);
+    for (size_t i = 0; i < pixel_count; ++i) {
+      std::memcpy(&result.bytes[i * 4], &rgb[i * 3], 3);
+      result.bytes[i * 4 + 3] = kOpaqueAlpha;
+    }
+    result.ok = true;
+  } catch (const dng_exception &error) {
+    result.error = errorText(error);
+  }
+  return result;
+}
+
+// One production decode, full size, unoriented, into a zeroed host buffer whose start is
+// kYuv420PlaneAlignmentBytes aligned (the plane layout assumes it). `bytes` is the whole destination.
+bool productionDecode(const std::string &path, int32_t output_format, uint32_t &width, uint32_t &height,
+                      std::vector<uint8_t> &bytes, std::string &error) {
+  DngPipelineResult size;
+  std::shared_ptr<DngParsedHeader> parsedHeader;
+  if (!dng_pipeline_probe_output_size(path.c_str(), kNoSizeCap, size, &parsedHeader)) {
+    error = "probe_error_" + std::to_string(size.error_code);
+    return false;
+  }
+  width = size.width;
+  height = size.height;
+  const int64_t byte_count =
+      ceyx::output_format_byte_count(output_format, static_cast<int32_t>(width), static_cast<int32_t>(height));
+  if (byte_count <= 0) {
+    error = "bad_output_byte_count";
+    return false;
+  }
+  std::vector<uint8_t> storage;
+  storage.assign(static_cast<size_t>(byte_count) + ceyx::kYuv420PlaneAlignmentBytes, 0);
+  const uintptr_t start = reinterpret_cast<uintptr_t>(storage.data());
+  const uintptr_t aligned = (start + ceyx::kYuv420PlaneAlignmentBytes - 1) /
+                            ceyx::kYuv420PlaneAlignmentBytes * ceyx::kYuv420PlaneAlignmentBytes;
+  uint8_t *destination = storage.data() + (aligned - start);
+  DngPipelineResult decoded;
+  if (!dng_pipeline_decode_to_rgb_into_oriented(path.c_str(), kNoSizeCap, destination,
+                                                static_cast<size_t>(byte_count), kIdentityOrientation, decoded,
+                                                output_format, /*device_frame_consumer=*/nullptr,
+                                                std::move(parsedHeader)) ||
+      decoded.error_code != 0) {
+    error = "gpu_decode_error_" + std::to_string(decoded.error_code);
+    return false;
+  }
+  if (decoded.width != width || decoded.height != height) {
+    error = "gpu_extent_" + std::to_string(decoded.width) + "x" + std::to_string(decoded.height);
+    return false;
+  }
+  bytes.assign(destination, destination + byte_count);
+  return true;
+}
+
+// The ceyx_yuv420_oracle.h forward transform (as oracle_forward_yuv420 in
+// test_stage4_yuv420_output.cpp:504) of an RGBA8 image into the plane layout, padding zero.
+std::vector<uint8_t> oracleYuv420(const std::vector<uint8_t> &rgba, int32_t width, int32_t height) {
+  namespace oracle = ceyx::yuv420;
+  const ceyx::Yuv420PlaneLayout layout = ceyx::yuv420_plane_layout(width, height);
+  std::vector<uint8_t> planes(static_cast<size_t>(layout.byte_count), 0);
+  uint8_t *y_plane = planes.data();
+  uint8_t *cb_plane = y_plane + layout.offset[1];
+  uint8_t *cr_plane = y_plane + layout.offset[2];
+  const size_t pixel_count = static_cast<size_t>(width) * height;
+  std::vector<uint8_t> cb_full(pixel_count), cr_full(pixel_count);
+  for (size_t i = 0; i < pixel_count; ++i) {
+    const int32_t r = rgba[i * 4 + 0], g = rgba[i * 4 + 1], b = rgba[i * 4 + 2];
+    y_plane[i] = oracle::luma_from_rgb(r, g, b);
+    cb_full[i] = oracle::cb_from_rgb(r, g, b);  // every pixel to Cb/Cr first, then downsample the chroma
+    cr_full[i] = oracle::cr_from_rgb(r, g, b);
+  }
+  for (int32_t cy = 0; cy < layout.height[1]; ++cy) {
+    const int32_t top = cy * 2;
+    const int32_t bottom = top + 1 < height ? top + 1 : top;
+    for (int32_t cx = 0; cx < layout.width[1]; ++cx) {
+      const int32_t left = cx * 2;
+      const int32_t right = left + 1 < width ? left + 1 : left;
+      const auto at = [&](const std::vector<uint8_t> &plane, int32_t row, int32_t column) -> int32_t {
+        return plane[static_cast<size_t>(row) * width + column];
+      };
+      const size_t index = static_cast<size_t>(cy) * layout.width[1] + cx;
+      cb_plane[index] = oracle::box_average_2x2(at(cb_full, top, left), at(cb_full, top, right),
+                                                at(cb_full, bottom, left), at(cb_full, bottom, right), cx);
+      cr_plane[index] = oracle::box_average_2x2(at(cr_full, top, left), at(cr_full, top, right),
+                                                at(cr_full, bottom, left), at(cr_full, bottom, right), cx);
+    }
+  }
+  return planes;
+}
+
+struct ByteComparison {
+  uint64_t differ = 0;
+  size_t first = 0;  // byte offset of the first difference when differ > 0
+};
+
+ByteComparison compareBytes(const std::vector<uint8_t> &reference, const std::vector<uint8_t> &other) {
+  ByteComparison comparison;
+  if (reference.size() != other.size()) {
+    comparison.differ = std::max<uint64_t>(1, std::max(reference.size(), other.size()));
+    return comparison;
+  }
+  for (size_t i = 0; i < reference.size(); ++i) {
+    if (reference[i] == other[i]) continue;
+    if (comparison.differ++ == 0) comparison.first = i;
+  }
+  return comparison;
+}
+
+void renderSample(const Sample &sample, Totals &totals) {
+  ++totals.samples;
+  const char *name = sample.file.c_str();
+  if (sample.expect == "skipped") {
+    std::printf("%s render expect=skipped skipped\n", name);
+    ++totals.parsed;
+    return;
+  }
+  if (!sample.poke.empty()) {
+    std::printf("%s render error=poke_unsupported\n", name);
+    ++totals.errors;
+    return;
+  }
+  ++totals.parsed;
+  const Rgba8Image sdk = renderSdk(sample.file);
+  Rgba8Image gpu_rgba;
+  std::string yuv_error;
+  uint32_t yuv_width = 0, yuv_height = 0;
+  std::vector<uint8_t> gpu_yuv;
+  gpu_rgba.ok = productionDecode(sample.file, kOutputFormatRgba8, gpu_rgba.width, gpu_rgba.height,
+                                 gpu_rgba.bytes, gpu_rgba.error);
+  const bool yuv_ok =
+      productionDecode(sample.file, kOutputFormatYuv420, yuv_width, yuv_height, gpu_yuv, yuv_error);
+  std::printf("%s render expect=%s", name, sample.expect.c_str());
+  bool pass = false;
+  if (sdk.ok && gpu_rgba.ok && yuv_ok) {
+    const bool extents_equal =
+        sdk.width == gpu_rgba.width && sdk.height == gpu_rgba.height && sdk.width == yuv_width &&
+        sdk.height == yuv_height;
+    const ByteComparison rgba = compareBytes(sdk.bytes, gpu_rgba.bytes);
+    const ByteComparison yuv =
+        extents_equal ? compareBytes(oracleYuv420(sdk.bytes, static_cast<int32_t>(sdk.width),
+                                                  static_cast<int32_t>(sdk.height)),
+                                     gpu_yuv)
+                      : ByteComparison{1, 0};
+    pass = sample.expect != "expected_error" && extents_equal && rgba.differ == 0 && yuv.differ == 0;
+    const size_t first_pixel = rgba.first / 4;
+    const uint32_t width = std::max<uint32_t>(sdk.width, 1);
+    std::printf(" extent_sdk=%ux%u extent_gpu=%ux%u rgba8_differ=%llu rgba8_first=%u,%u,%zu yuv420_differ=%llu yuv420_first_byte=%zu",
+                sdk.width, sdk.height, gpu_rgba.width, gpu_rgba.height,
+                static_cast<unsigned long long>(rgba.differ), static_cast<unsigned>(first_pixel % width),
+                static_cast<unsigned>(first_pixel / width), rgba.first % 4,
+                static_cast<unsigned long long>(yuv.differ), yuv.first);
+  } else {
+    pass = sample.expect == "expected_error" && !sdk.ok && !(gpu_rgba.ok && yuv_ok);
+  }
+  std::printf(" err_sdk=%s err_gpu_rgba8=%s err_gpu_yuv420=%s\n", sdk.ok ? "none" : sdk.error.c_str(),
+              gpu_rgba.ok ? "none" : gpu_rgba.error.c_str(), yuv_ok ? "none" : yuv_error.c_str());
+  if (pass)
+    ++totals.differ0;
+  else
+    ++totals.errors;
+}
+
+int renderMode(int argc, char **argv) {
+  const std::vector<Sample> samples = loadSamples(argc, argv, 2);
+  if (samples.empty()) {
+    std::fprintf(stderr, "render: no samples given\n");
+    return 2;
+  }
+  Totals totals;
+  for (const Sample &sample : samples) {
+    renderSample(sample, totals);
+    std::fflush(stdout);
+  }
+  std::printf("SUMMARY samples=%d parsed=%d errors=%d differ0=%d\n", totals.samples, totals.parsed,
+              totals.errors, totals.differ0);
+  std::fflush(stdout);
+  return totals.errors == 0 ? 0 : 1;
+}
+
 // Red/green check of compare() on raw bit patterns: each pair must differ in exactly one sample.
 int selftestMode() {
   struct Case {
@@ -983,7 +1371,9 @@ int selftestMode() {
 int main(int argc, char **argv) {
   // Line-buffered rows: library diagnostics on stderr land between rows, never inside one.
   // MSVC treats _IOLBF as full buffering, so every row and the usage text are also flushed explicitly.
-  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  // The size must be at least 2: the Windows CRT rejects size 0 for _IOLBF as an invalid parameter and
+  // fast-fails the process with 0xC0000409 before main prints anything.
+  std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
   // Halide #8497: release the GPU while the driver is alive, not in the runtime's exit destructor
   // (0xC0000409 in the Intel Vulkan driver on Windows, commit a9ed6605 for the DLL test hosts).
   std::atexit(dng_halide_release_device);
@@ -995,12 +1385,16 @@ int main(int argc, char **argv) {
   }
   if (argc >= 3 && std::strcmp(argv[1], "run") == 0) return runMode(argc, argv);
   if (argc >= 3 && std::strcmp(argv[1], "stage2") == 0) return stage2Mode(argc, argv);
+  if (argc >= 3 && std::strcmp(argv[1], "stage3") == 0) return stage3Mode(argc, argv);
+  if (argc >= 3 && std::strcmp(argv[1], "render") == 0) return renderMode(argc, argv);
   std::fprintf(stderr,
                "usage: %s parse <dng> [list 1|2|3]\n"
                "       %s run [--thread-check] <manifest.json|dng>...\n"
                "       %s stage2 <manifest.json|dng>...\n"
+               "       %s stage3 <manifest.json|dng>...\n"
+               "       %s render <manifest.json|dng>...\n"
                "       %s selftest\n",
-               argv[0], argv[0], argv[0], argv[0]);
+               argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
   std::fflush(stderr);
   return 2;
 }

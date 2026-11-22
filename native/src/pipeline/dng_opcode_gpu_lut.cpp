@@ -146,7 +146,7 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
   const char *const name = dng_opcode_gpu_name(opcode.OpcodeID());
   const bool eight_bit = image.source_pixel_type == ttByte;
   const bool is_long = image.source_pixel_type == ttLong;
-  const bool is_float = image.source_pixel_type == ttFloat;
+  const bool is_float = dng_opcode_gpu_runs_float_kernels(image);
   if (!is_table) {
     // MapPolynomial is a float-buffer opcode: refused for ttByte at Stage 1, for ttLong always.
     const auto &map = static_cast<const dng_opcode_MapPolynomial &>(opcode);
@@ -232,6 +232,18 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
     std::fprintf(stderr, "[OpcodeGpu] %s kernel failed rc=%d\n",
                  dng_opcode_gpu_name(opcode.OpcodeID()), rc);
     return false;
+  }
+  return true;
+}
+
+bool dng_opcode_gpu_lut_device_buffer_sizes(dng_host &, dng_negative &, dng_opcode &,
+                                            const DngDeviceImage &image, uint32_t &,
+                                            std::vector<uint64_t> &sizes) {
+  // The table, and for the float kernels the FloatInputs buffers.
+  sizes.push_back(sizeof(uint16_t) * kLutEntries);
+  if (dng_opcode_gpu_runs_float_kernels(image)) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+    sizes.push_back(sizeof(uint32_t) * kCoefficientCount);
   }
   return true;
 }

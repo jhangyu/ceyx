@@ -58,7 +58,9 @@ DngResult *decodeIntoDisplaySurface(const char *file_path,
   }
   int32_t width = 0;
   int32_t height = 0;
-  const int32_t probe_rc = probeOutputSize(file_path, /*max_dim=*/0, &width, &height);
+  DngProbedHeader probed;
+  const int32_t probe_rc =
+      probeOutputSize(file_path, /*max_dim=*/0, &width, &height, &probed);
   if (probe_rc != 0) {
     result->error_code = probe_rc;
     return result;
@@ -79,7 +81,7 @@ DngResult *decodeIntoDisplaySurface(const char *file_path,
   consumer.take_frame = takeFrameIntoDisplaySurface;
   decodeIntoPhase3(file_path, /*max_dim=*/0, route, /*dst=*/nullptr,
                    /*dst_capacity=*/0, exif_orientation, kCeyxOutputFormatRgba8, result,
-                   &consumer);
+                   &probed, &consumer);
   result->rgba_data = nullptr;
   return result;
 }

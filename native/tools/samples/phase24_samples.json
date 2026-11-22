@@ -1,0 +1,566 @@
+{
+ "note": "Phase 24 sample set. converted = full-size files made by dng_sample_tool convert from sources (cfa = 16-bit Bayer, lin = 8-bit 3-plane LinearRaw), edge = files from make_edge_samples.py. covers = value classes present in the Stage-1 bits (the SDK widens float16/float24 NaN to +0 and Inf to the largest finite value, so only float32nan carries NaN and Inf to Stage 3).",
+ "sources": {
+  "cfa": "image_samples/lossless_dng_sample.dng",
+  "lin": "image_samples/lossy_dng_sample.dng"
+ },
+ "mapping": {
+  "float": "value / WhiteLevel, BlackLevel / WhiteLevel, WhiteLevel 1, RawFloatBitDepth 16/24/32",
+  "u32": "value << (32 - source bits), BlackLevel and WhiteLevel shifted the same"
+ },
+ "converted": [
+  {
+   "file": "cfa_f16_none.dng",
+   "source": "cfa",
+   "format": "f16",
+   "compression": "none",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f16_deflate.dng",
+   "source": "cfa",
+   "format": "f16",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f24_none.dng",
+   "source": "cfa",
+   "format": "f24",
+   "compression": "none",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f24_deflate.dng",
+   "source": "cfa",
+   "format": "f24",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f32_none.dng",
+   "source": "cfa",
+   "format": "f32",
+   "compression": "none",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f32_deflate.dng",
+   "source": "cfa",
+   "format": "f32",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_u32_none.dng",
+   "source": "cfa",
+   "format": "u32",
+   "compression": "none",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_u32_deflate.dng",
+   "source": "cfa",
+   "format": "u32",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "cfa_f32_none_nowarp.dng",
+   "source": "cfa",
+   "format": "f32",
+   "compression": "none",
+   "drop_opcodelist3": true
+  },
+  {
+   "file": "cfa_u32_none_nowarp.dng",
+   "source": "cfa",
+   "format": "u32",
+   "compression": "none",
+   "drop_opcodelist3": true
+  },
+  {
+   "file": "lin_f16_deflate.dng",
+   "source": "lin",
+   "format": "f16",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "lin_f24_deflate.dng",
+   "source": "lin",
+   "format": "f24",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "lin_f32_deflate.dng",
+   "source": "lin",
+   "format": "f32",
+   "compression": "deflate",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "lin_f32_none.dng",
+   "source": "lin",
+   "format": "f32",
+   "compression": "none",
+   "drop_opcodelist3": false
+  },
+  {
+   "file": "lin_u32_none.dng",
+   "source": "lin",
+   "format": "u32",
+   "compression": "none",
+   "drop_opcodelist3": false
+  }
+ ],
+ "edge": [
+  {
+   "file": "float16linear__TrimBounds__interior.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__MapTable__shift_plus_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__MapPolynomial__degree1.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__GainMap__map_2x3_covering.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__DeltaPerRow__small_positive_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__DeltaPerColumn__small_mixed_sign_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__ScalePerRow__scale_above_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__ScalePerColumn__scale_not_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__FixVignetteRadial__centre_middle.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__WarpRectilinear__params_3plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__WarpFisheye__params_3plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__TrimBounds__interior.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__MapTable__shift_plus_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__MapPolynomial__degree1.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__GainMap__map_2x3_covering.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__DeltaPerRow__small_positive_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__DeltaPerColumn__small_mixed_sign_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__ScalePerRow__scale_above_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__ScalePerColumn__scale_not_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__FixVignetteRadial__centre_middle.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__WarpRectilinear__params_1plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__WarpFisheye__params_1plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__TrimBounds__interior.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__MapTable__shift_plus_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__MapPolynomial__degree1.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__GainMap__map_2x3_covering.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__DeltaPerRow__small_positive_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__DeltaPerColumn__small_mixed_sign_deltas.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__ScalePerRow__scale_above_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__ScalePerColumn__scale_not_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__FixVignetteRadial__centre_middle.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__WarpRectilinear__params_1plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__WarpFisheye__params_1plane.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "uint32bayer__TrimBounds__interior.dng",
+   "covers": [
+    "u32_above_2p31",
+    "u32_max"
+   ]
+  },
+  {
+   "file": "float32nan__TrimBounds__interior.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32nan__MapTable__shift_plus_one.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32nan__MapPolynomial__degree1.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32nan__ScalePerColumn__scale_not_one.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32nan__WarpRectilinear__params_1plane.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__Linearization__black_rational_per_cfa_phase.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__Linearization__black_with_delta_h_v.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__Linearization__white_level_above_one.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__Linearization__active_area_odd_offset.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32bayer__Linearization__default_crop_fractional_rational.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float32nan__Linearization__black_rational.dng",
+   "covers": [
+    "nan",
+    "pos_inf",
+    "neg_inf",
+    "subnormal",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__Linearization__black_rational_per_cfa_phase.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float24bayer__Linearization__active_area_odd_offset.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__Linearization__white_level_per_sample.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__Linearization__black_rational_per_sample.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "float16linear__Linearization__black_delta_h_v.dng",
+   "covers": [
+    "subnormal",
+    "negative",
+    "above_one"
+   ]
+  },
+  {
+   "file": "uint32bayer__Linearization__black_repeat_2x2_with_delta_h_v.dng",
+   "covers": [
+    "u32_above_2p31",
+    "u32_max"
+   ]
+  },
+  {
+   "file": "uint32bayer__Linearization__white_level_below_max.dng",
+   "covers": [
+    "u32_above_2p31",
+    "u32_max"
+   ]
+  },
+  {
+   "file": "uint32bayer__Linearization__active_area_odd_offset.dng",
+   "covers": [
+    "u32_above_2p31",
+    "u32_max"
+   ]
+  },
+  {
+   "file": "uint32bayer2p24p1__Linearization__u32_2p24p1.dng",
+   "covers": [
+    "u32_above_2p31",
+    "u32_max",
+    "u32_2p24p1"
+   ]
+  }
+ ],
+ "excluded": {
+  "rule": "generated by make_edge_samples.py but not in the set; reason per group",
+  "FixBadPixelsConstant/FixBadPixelsList rows (not generated)": "SDK refuses float and uint32 data (dng_bad_pixels.cpp:128)",
+  "uint32bayer DeltaPerColumn DeltaPerRow FixVignetteRadial GainMap MapPolynomial ScalePerColumn ScalePerRow WarpFisheye WarpRectilinear": "SDK stops with dng_error 100001 (not yet implemented, ttLong to float buffer)",
+  "uint32bayer__MapTable__shift_plus_one.dng": "SDK render is black (0 % non-zero bytes): MapTable keeps the low 16 bits of a uint32 sample"
+ }
+}
