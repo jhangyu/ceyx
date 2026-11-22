@@ -21,6 +21,7 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_pixel_range.h"
 #include "gpu_transfer_counters.h"
+#include "raw_persistent_device_arena.h"
 
 using Halide::Runtime::Buffer;
 
@@ -54,6 +55,16 @@ halide_type_t storageHalideType(DngStorageType type) {
 
 }  // namespace
 
+DngDeviceOpcodeChain::~DngDeviceOpcodeChain() {
+  // Detach, never device-free (the arena's invariant I-D): a Buffer destructor
+  // would otherwise device_free the slot's memory. Reuse by the next chain on
+  // this lane is safe: the lane's GPU work runs in order on one queue, and
+  // a completed decode has already waited for its Stage 4 kernel
+  // (dng_render_halide.cpp, the retire sync before delivery).
+  if (arena_ == nullptr) return;
+  for (Buffer<void> &buffer : owned_) arena_->detach_region(buffer.raw_buffer());
+}
+
 halide_buffer_t *DngDeviceOpcodeChain::allocate(int width, int height, int planes,
                                                 DngStorageType storage_type) {
   const halide_device_interface_t *device_interface = dng_halide_gpu_device_interface();
@@ -62,6 +73,21 @@ halide_buffer_t *DngDeviceOpcodeChain::allocate(int width, int height, int plane
       planes == 1 ? Buffer<void>(type, static_cast<void *>(nullptr), width, height)
                   : Buffer<void>::make_interleaved(type, static_cast<void *>(nullptr), width,
                                                    height, planes));
+  if (!arena_queried_) {
+    arena_ = ceyx::raw_persistent_device_arena_for_current_lane();
+    arena_queried_ = true;
+  }
+  if (arena_ != nullptr) {
+    if (!arena_->bind_opcode_chain_slot(buffer.raw_buffer(), buffer.size_in_bytes())) {
+      std::fprintf(stderr,
+                   "[OpcodeGpu] arena opcode chain slot of %dx%dx%d (%zu-byte elements, %zu "
+                   "bytes) failed to bind (arena message above)\n",
+                   width, height, planes, dng_opcode_gpu_storage_bytes(storage_type),
+                   buffer.size_in_bytes());
+      return nullptr;
+    }
+    return buffer.raw_buffer();
+  }
   if (device_interface == nullptr || buffer.device_malloc(device_interface) != 0) {
     std::fprintf(stderr, "[OpcodeGpu] device allocation of %dx%dx%d (%zu-byte elements) failed\n",
                  width, height, planes, dng_opcode_gpu_storage_bytes(storage_type));

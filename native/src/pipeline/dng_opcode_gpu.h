@@ -50,19 +50,33 @@ struct DngDeviceImage {
   uint32_t source_pixel_type = ttShort;
 };
 
+namespace ceyx {
+struct DeviceSourceUpload;
+class RawPersistentDeviceArena;
+}  // namespace ceyx
+
 // The current device image of an opcode list run, and every buffer its steps
-// allocated (never moved, freed with the chain). The seed buffer is not owned:
-// it must outlive the chain.
+// allocated (never moved, live until the chain ends). The seed buffer is not
+// owned: it must outlive the chain. A chain is created, used and destroyed on
+// one decode lane (thread).
 class DngDeviceOpcodeChain {
  public:
   explicit DngDeviceOpcodeChain(const DngDeviceImage &seed) : current_(seed) {}
+  // Detaches every buffer bound to an arena opcode chain slot, so the next
+  // chain on this lane reuses the slot's device memory.
+  ~DngDeviceOpcodeChain();
   DngDeviceOpcodeChain(const DngDeviceOpcodeChain &) = delete;
   DngDeviceOpcodeChain &operator=(const DngDeviceOpcodeChain &) = delete;
 
   const DngDeviceImage &current() const { return current_; }
   // A new device-only buffer owned by the chain (2-D for one plane, else
-  // interleaved 3-D); nullptr (with a stderr message) when the device
-  // allocation fails.
+  // interleaved 3-D). Its device memory is an opcode chain slot of the lane's
+  // persistent device arena (RawPersistentDeviceArena::bind_opcode_chain_slot),
+  // reused by later decodes on the lane: a steady-state decode allocates no
+  // new device memory. Only a lane the arena serves no arena to (its
+  // documented no-arena answer: no GPU device, a lane over the lane budget)
+  // gets a device_malloc of its own. nullptr (with a stderr message naming
+  // the size) when the slot bind or the allocation fails.
   halide_buffer_t *allocate(int width, int height, int planes,
                             DngStorageType storage_type = DngStorageType::kUint16);
   // `next.buf` must be the seed, or a buffer from allocate().
@@ -74,6 +88,10 @@ class DngDeviceOpcodeChain {
 
  private:
   DngDeviceImage current_;
+  // The lane's arena, taken at the first allocate (nullptr until then, or
+  // when the arena gives the lane none).
+  ceyx::RawPersistentDeviceArena *arena_ = nullptr;
+  bool arena_queried_ = false;
   std::list<Halide::Runtime::Buffer<void>> owned_;
   std::list<std::shared_ptr<void>> held_;
 };
@@ -119,10 +137,6 @@ bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage);
 // DeviceSourceUpload counts them. Returns the device image (buf =
 // upload.kernel_buffer()), or one with buf == nullptr on failure (stderr
 // message naming the expected and actual value).
-namespace ceyx {
-struct DeviceSourceUpload;
-class RawPersistentDeviceArena;
-}  // namespace ceyx
 class dng_image;
 DngDeviceImage dng_opcode_gpu_upload_into(const dng_image &image, ceyx::DeviceSourceUpload &upload,
                                           ceyx::RawPersistentDeviceArena *lane_arena);
