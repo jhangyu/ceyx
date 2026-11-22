@@ -6,9 +6,9 @@ plugins {
 
 android {
     namespace = "com.example.ceyx_example"
-    compileSdk = 37
+    compileSdk = providers.gradleProperty("ceyxCompileSdk").get().toInt()
     ndkVersion = providers.gradleProperty("ceyxNdkVersion").get()
-    buildToolsVersion = "37.0.0"
+    buildToolsVersion = providers.gradleProperty("ceyxBuildToolsVersion").get()
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -54,7 +54,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("../../../native/CMakeLists.txt")
-            version = "4.1.2"
+            version = providers.gradleProperty("ceyxCmakeVersion").get()
         }
     }
 
