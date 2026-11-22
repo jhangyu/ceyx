@@ -39,7 +39,8 @@ Halide::Expr split_interleaved_source_sample(SrcInput1D& src_rgb,
 
 // The shared colour body on the split family's inputs. `sample(column, row,
 // channel)` receives the unoriented coordinate clamped to [0, sample_extent);
-// the caller adds any crop offset. The three results are the channel values,
+// the caller adds any crop offset. `source_pixel` is the source element type
+// (uint16 or float32, see build_dng_render_stage4_rgb8_exprs). The three results are the channel values,
 // born int32 in [0, 255]; consumers that need bytes narrow at their own store.
 template <typename SampleFn, typename BufferInput1D, typename PackedInput1D,
           typename IntScalar, typename FloatScalar>
@@ -73,7 +74,8 @@ void build_dng_render_stage4_split_rgb8(
     IntScalar& look_val_div,
     IntScalar& look_has_table,
     IntScalar& look_has_encoding,
-    Halide::Expr& out8_r, Halide::Expr& out8_g, Halide::Expr& out8_b) {
+    Halide::Expr& out8_r, Halide::Expr& out8_g, Halide::Expr& out8_b,
+    const Halide::Type &source_pixel = Halide::UInt(16)) {
     using namespace Halide;
     Var column("matrix_column"), row("matrix_row");
     Func camera_to_rgb_2d("camera_to_rgb_2d"), rgb_to_final_2d("rgb_to_final_2d");
@@ -93,7 +95,7 @@ void build_dng_render_stage4_split_rgb8(
         look_table, look_encode, look_decode,
         look_hue_div, look_sat_div, look_val_div,
         look_has_table, look_has_encoding,
-        encoded_r, encoded_g, encoded_b);
+        encoded_r, encoded_g, encoded_b, source_pixel);
     // The encoded values are clamped to [0.0f, 255.0f], so cast<int32_t>
     // yields the same integer cast<uint8_t> would (dng_render_stage4_expr.h).
     out8_r = cast<int32_t>(encoded_r);
