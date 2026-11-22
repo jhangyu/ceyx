@@ -381,6 +381,10 @@ def _run_fetch(argv: list) -> int:
     """Handler for ``build_deps.py fetch <name> ...``."""
     args = fetch_subcommand_parser().parse_args(argv)
     dest = Path(args.dest).resolve() if args.dest else _shared_fetch_dest(args.name, args.arch)
+    if dest is not None:
+        import worktree_guard  # noqa: PLC0415
+
+        worktree_guard.require_under_main_third_party(dest)
     print(f"[build_deps] fetch name={args.name!r} dest={dest}", file=sys.stderr)
 
     # --arch and --force are documented above as "libjxl only" / "halide/libjxl
