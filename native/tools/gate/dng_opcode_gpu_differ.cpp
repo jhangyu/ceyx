@@ -54,7 +54,9 @@
 // ttFloat image). Samples are compared as raw bit patterns (uint32), never by
 // value: float signed zero and NaN payloads count as differences.
 //
-// Manifest: a JSON array of objects (or {"samples": [...]}); read per object:
+// Manifest: a JSON array of objects, or an object whose array values are arrays of
+// objects (every one is read in file order: {"samples": [...]}, or
+// phase24_samples.json's "converted" and "edge"); read per object:
 // `file` (relative to the manifest), `list` (1, 2 or 3, default 1),
 // `expect` or `expected` ("ok" | "expected_error" | "skipped"), `poke` (file
 // relative to the manifest: lines `x y plane value`, absolute image coordinates,
@@ -125,21 +127,65 @@ class ManifestScanner {
  public:
   explicit ManifestScanner(const std::string &text) : text_(text) {}
 
+  // Top level: an array of sample objects, or an object whose array values are each an
+  // array of sample objects (in file order; non-array values are skipped).
   std::vector<Sample> samples() {
-    const size_t array_begin = text_.find('[');
-    if (array_begin == std::string::npos) fail("no '[' array found");
-    position_ = array_begin + 1;
     std::vector<Sample> result;
+    skipSeparators();
+    if (position_ >= text_.size()) fail("empty manifest");
+    if (text_[position_] == '[') {
+      appendSampleArray(result);
+      return result;
+    }
+    if (text_[position_] != '{') fail("expected '[' or '{' at offset " + std::to_string(position_));
+    ++position_;  // '{'
     while (true) {
       skipSeparators();
-      if (position_ >= text_.size()) fail("unterminated array");
-      if (text_[position_] == ']') return result;
-      if (text_[position_] != '{') fail("expected '{' at offset " + std::to_string(position_));
-      result.push_back(object());
+      if (position_ >= text_.size()) fail("unterminated top-level object");
+      if (text_[position_] == '}') return result;
+      if (text_[position_] != '"') fail("expected key at offset " + std::to_string(position_));
+      const std::string key = stringValue();
+      skipSeparators();
+      if (position_ >= text_.size() || text_[position_] != ':') fail("expected ':' after key " + key);
+      ++position_;
+      skipSeparators();
+      if (position_ >= text_.size()) fail("missing value for key " + key);
+      const char first = text_[position_];
+      if (first == '[') {
+        appendSampleArray(result);
+      } else if (first == '{') {
+        skipNested();
+      } else if (first == '"') {
+        stringValue();
+      } else {
+        skipScalar();
+      }
     }
   }
 
  private:
+  void appendSampleArray(std::vector<Sample> &result) {
+    ++position_;  // '['
+    while (true) {
+      skipSeparators();
+      if (position_ >= text_.size()) fail("unterminated array");
+      if (text_[position_] == ']') {
+        ++position_;
+        return;
+      }
+      if (text_[position_] != '{') fail("expected '{' at offset " + std::to_string(position_));
+      const size_t object_offset = position_;
+      result.push_back(object());
+      if (result.back().file.empty()) fail("sample object without \"file\" at offset " + std::to_string(object_offset));
+    }
+  }
+
+  void skipScalar() {
+    while (position_ < text_.size() && text_[position_] != ',' && text_[position_] != '}' &&
+           text_[position_] != ']' && !std::isspace(static_cast<unsigned char>(text_[position_])))
+      ++position_;
+  }
+
   [[noreturn]] void fail(const std::string &what) const {
     std::fprintf(stderr, "manifest: %s\n", what.c_str());
     std::exit(2);
@@ -203,9 +249,7 @@ class ManifestScanner {
         if (key == "poke") sample.poke = value;
       } else {
         const size_t begin = position_;
-        while (position_ < text_.size() && text_[position_] != ',' && text_[position_] != '}' &&
-               !std::isspace(static_cast<unsigned char>(text_[position_])))
-          ++position_;
+        skipScalar();
         if (key == "list") sample.list = static_cast<uint32_t>(std::stoul(text_.substr(begin, position_ - begin)));
       }
     }
@@ -1327,7 +1371,9 @@ int selftestMode() {
 int main(int argc, char **argv) {
   // Line-buffered rows: library diagnostics on stderr land between rows, never inside one.
   // MSVC treats _IOLBF as full buffering, so every row and the usage text are also flushed explicitly.
-  std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  // The size must be at least 2: the Windows CRT rejects size 0 for _IOLBF as an invalid parameter and
+  // fast-fails the process with 0xC0000409 before main prints anything.
+  std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
   // Halide #8497: release the GPU while the driver is alive, not in the runtime's exit destructor
   // (0xC0000409 in the Intel Vulkan driver on Windows, commit a9ed6605 for the DLL test hosts).
   std::atexit(dng_halide_release_device);
