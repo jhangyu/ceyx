@@ -81,8 +81,19 @@ public:
         sample(sample_x, sample_y) = mosaic(sample_x, sample_y);
 
         shape = cfa_table_shape(period_size, x, y, pattern_columns, pattern_rows, width, height);
+        // uint16 period 2 on a GPU: each thread computes one 2x2 block, so every
+        // unrolled pixel has one phase for the whole launch, its table scalars
+        // are uniform and the block reads one shared sample window. Not
+        // float32: 12 emulated chains per thread spill registers (measured
+        // 5.4x on Mali).
+        block = get_target().has_gpu_feature() && period_size == 2 && pixel == UInt(16);
+        if (block) {
+            window = cfa_table_window(sample, shape, width, height);
+            window_fits = cfa_table_window_fits(scalars, slot_count, output.dim(2).extent());
+        }
         output(x, y, c) = build_cfa_table_demosaic_expr(x, y, c, sample, taps, counts, scalars, shape, width,
-                                                        height, slot_count, pixel, float_accumulator);
+                                                        height, slot_count, pixel, window, window_fits,
+                                                        float_accumulator);
     }
 
     void schedule() {
@@ -95,7 +106,17 @@ public:
         output.reorder(c, x, y).never_partition_all();
         const bool gpu = get_target().has_gpu_feature();
         auto apply = [&](Stage stage) {
-            if (gpu) {
+            if (block) {
+                const int block_size = period;
+                Var xb("xb"), yb("yb"), xi("xi"), yi("yi"), xo("xo"), yo("yo"), xt("xt"), yt("yt");
+                stage.split(x, xb, xi, block_size, TailStrategy::GuardWithIf)
+                    .split(y, yb, yi, block_size, TailStrategy::GuardWithIf)
+                    .reorder(c, xi, yi, xb, yb)
+                    .gpu_tile(xb, yb, xo, yo, xt, yt, 16 / block_size, 16 / block_size)
+                    .unroll(xi)
+                    .unroll(yi)
+                    .unroll(c);
+            } else if (gpu) {
                 Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
                 stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16).unroll(c);
             } else {
@@ -110,6 +131,9 @@ public:
         // Each schedule goes on the Stage specialize() returns, never on the
         // base after it (the specialized branch would keep no GPU loops).
         for (int specialized_planes : {3, 4}) {
+            if (block) {
+                apply(output.specialize(planes == specialized_planes && shape.edge_fast && window_fits));
+            }
             apply(output.specialize(planes == specialized_planes && shape.edge_fast));
             apply(output.specialize(planes == specialized_planes));
         }
@@ -119,11 +143,21 @@ public:
             // the emulated tap update is a per-thread branch.
             float_accumulator.compute_at(output, c);
         }
+        if (block) {
+            // The 4x4 window of one block in registers, read once per thread.
+            window.compute_at(output, Var("xt"))
+                .store_in(MemoryType::Register)
+                .unroll(window.args()[0])
+                .unroll(window.args()[1]);
+        }
     }
 
 private:
     ceyx_cfa_table::CfaTableShape shape;
     Func float_accumulator{"float_accumulator"};
+    bool block = false;
+    Func window;
+    Expr window_fits;
 };
 
 HALIDE_REGISTER_GENERATOR(DngCfaDemosaic, dng_cfa_demosaic)

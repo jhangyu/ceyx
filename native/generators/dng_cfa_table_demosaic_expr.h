@@ -105,6 +105,49 @@ inline CfaTableShape cfa_table_shape(int period, Halide::Expr x, Halide::Expr y,
     return shape;
 }
 
+// SDK edge repeat of one tap coordinate: division-free where shape.edge_fast
+// holds (|offset| <= period), map_repeat_coord_period otherwise.
+inline Halide::Expr map_tap_coord(const CfaTableShape& shape, Halide::Expr coord, Halide::Expr size,
+                                  Halide::Expr period) {
+    Halide::Expr fast = Halide::select(coord < 0, coord + period, coord >= size, coord - period, coord);
+    return Halide::select(shape.edge_fast, fast, map_repeat_coord_period(coord, size, period));
+}
+
+// Shared sample window (uint16, period 2, one 2x2 block per GPU thread): each
+// window position (x + i, y + j), |i|, |j| <= kWindowReach, is read once for
+// every plane of the block's pixels, with per-plane weights summed over the
+// taps that hit it. Integer sums, so the result equals the per-tap form.
+constexpr int kWindowReach = 1;
+constexpr int kOffsetsMask = (1 << (2 * kVerticalOffsetShift)) - 1;
+constexpr int kMinimumPlanes = 3;
+
+inline Halide::Func cfa_table_window(Halide::Func sample, const CfaTableShape& shape, Halide::Expr width,
+                                     Halide::Expr height) {
+    Halide::Func window("window");
+    Halide::Var window_x("window_x"), window_y("window_y");
+    window(window_x, window_y) = sample(map_tap_coord(shape, window_x, width, shape.columns),
+                                        map_tap_coord(shape, window_y, height, shape.rows));
+    return window;
+}
+
+// True when every tap word of the planes in use has |dx|, |dy| <= kWindowReach
+// (every 2x2 table the SDK builder makes: reach 1). Uses only kernel scalars,
+// so the generator specializes on it.
+inline Halide::Expr cfa_table_window_fits(const std::vector<Halide::Expr>& table_scalars, int slots,
+                                          Halide::Expr planes) {
+    Halide::Expr fits = Halide::Internal::const_true();
+    for (size_t index = 0; index < table_scalars.size(); ++index) {
+        const int plane = static_cast<int>(index / slots) % kScalarPlanes;
+        Halide::Expr horizontal = table_scalars[index] & kOffsetFieldMask;
+        Halide::Expr vertical = (table_scalars[index] >> kVerticalOffsetShift) & kOffsetFieldMask;
+        Halide::Expr inside = horizontal >= kOffsetBias - kWindowReach && horizontal <= kOffsetBias + kWindowReach &&
+                              vertical >= kOffsetBias - kWindowReach && vertical <= kOffsetBias + kWindowReach;
+        // Planes 0..2 are always in use; plane 3 only in a four-colour table.
+        fits = fits && (plane < kMinimumPlanes ? inside : (inside || planes <= plane));
+    }
+    return fits;
+}
+
 }  // namespace ceyx_cfa_table
 
 // taps: int32 Func (word, tap, plane, phase); counts: int32 Func (plane, phase);
@@ -118,20 +161,20 @@ inline CfaTableShape cfa_table_shape(int period, Halide::Expr x, Halide::Expr y,
 // weight16 = 0 (and weight bits 0), as the host table does. float_accumulator
 // (float32 only): the per-tap Tuple Func of define_sdk_f32_tap, defined here;
 // the generator schedules it per output point.
+// window (uint16 only, may be undefined): cfa_table_window, used where
+// window_fits holds.
 inline Halide::Expr build_cfa_table_demosaic_expr(Halide::Var x, Halide::Var y, Halide::Var c,
                                                   Halide::Func sample, Halide::Func taps, Halide::Func counts,
                                                   const std::vector<Halide::Expr>& table_scalars,
                                                   const ceyx_cfa_table::CfaTableShape& shape,
                                                   Halide::Expr width, Halide::Expr height, int slots,
-                                                  Halide::Type pixel_type, Halide::Func float_accumulator) {
+                                                  Halide::Type pixel_type, Halide::Func window,
+                                                  Halide::Expr window_fits, Halide::Func float_accumulator) {
     using Halide::Expr;
     using namespace ceyx_cfa_table;
     const Expr& phase = shape.phase;
 
-    auto map = [&](Expr coord, Expr size, Expr period) {
-        Expr fast = Halide::select(coord < 0, coord + period, coord >= size, coord - period, coord);
-        return Halide::select(shape.edge_fast, fast, map_repeat_coord_period(coord, size, period));
-    };
+    auto map = [&](Expr coord, Expr size, Expr period) { return map_tap_coord(shape, coord, size, period); };
     // The packed word of `tap` for this pixel's phase and plane c.
     auto tap_word = [&](int tap) -> Expr {
         if (table_scalars.empty()) {
@@ -161,10 +204,28 @@ inline Halide::Expr build_cfa_table_demosaic_expr(Halide::Var x, Halide::Var y, 
     if (pixel_type == Halide::UInt(16)) {
         // Every slot: a slot at index >= count has weight 0 and adds 0.
         Expr total = ceyx_f32::u32(kUint16RoundingOffset);
+        std::vector<Expr> words, weights16;
         for (int tap = 0; tap < slots; ++tap) {
-            Expr word = tap_word(tap);
-            Expr weight16 = (word >> kWeight16Shift) & kWeight16Mask;
-            total += Halide::cast<uint32_t>(tap_sample(word)) * Halide::cast<uint32_t>(weight16);
+            words.push_back(tap_word(tap));
+            weights16.push_back(Halide::cast<uint32_t>((words.back() >> kWeight16Shift) & kWeight16Mask));
+            total += Halide::cast<uint32_t>(tap_sample(words.back())) * weights16.back();
+        }
+        if (window.defined()) {
+            // Per window position, the weight16 sum of the taps that read it
+            // (kernel scalars only: lifted out of the GPU loops).
+            Expr shared = ceyx_f32::u32(kUint16RoundingOffset);
+            for (int j = -kWindowReach; j <= kWindowReach; ++j) {
+                for (int i = -kWindowReach; i <= kWindowReach; ++i) {
+                    const int offsets = (i + kOffsetBias) | (j + kOffsetBias) << kVerticalOffsetShift;
+                    Expr weight = ceyx_f32::u32(0);
+                    for (int tap = 0; tap < slots; ++tap) {
+                        weight += Halide::select((words[tap] & kOffsetsMask) == offsets, weights16[tap],
+                                                 ceyx_f32::u32(0));
+                    }
+                    shared += Halide::cast<uint32_t>(window(x + i, y + j)) * weight;
+                }
+            }
+            total = Halide::select(window_fits, shared, total);
         }
         return Halide::cast<uint16_t>(total >> ceyx_f32::u32(kUint16WeightShift));
     }
