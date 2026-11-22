@@ -1,7 +1,8 @@
 // GPU opcode family kernel: TrimBounds (OL3_GPU_DESIGN.md 3.11).
 // The SDK's Trim moves no pixel; the chain's image is a device buffer starting
 // at its bounds' top-left, so a trim is a copy of the trim rectangle into a new
-// origin-0 buffer: dst(x, y, c) = src(x + dx, y + dy, c). No arithmetic.
+// origin-0 buffer: dst(x, y, c) = src(x + dx, y + dy, c). No arithmetic, so
+// every pixel type (pixel=uint16|float32|uint32) is the same copy.
 // planes = 3: x, y, c interleaved; planes = 1: 2-D x, y (dng_opcode_planes.h).
 #include "Halide.h"
 #include "dng_halide_utils.h"
@@ -12,12 +13,13 @@ using namespace Halide;
 class DngOpcodeTrimCopyGenerator : public Generator<DngOpcodeTrimCopyGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};
-    Input<Buffer<uint16_t>> src{"src"};
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};  // uint16 | float32 | uint32 (dng_opcode_planes.h)
+    Input<Buffer<>> src{"src"};
     Input<int32_t> dx{"dx"};                // trim.l - bounds.l
     Input<int32_t> dy{"dy"};                // trim.t - bounds.t
-    Output<Buffer<uint16_t>> dst{"dst"};
+    Output<Buffer<>> dst{"dst"};
 
-    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
+    void configure() { ceyx_planes::set_layout(planes, pixel, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -34,14 +36,13 @@ public:
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (get_target().has_gpu_feature()) {
-            if (planes == ceyx_planes::kRgbPlanes) {
-                dst.reorder(c, x, y).unroll(c);
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            } else {
-                // The default ShiftInwards cannot shift a tile into an output
-                // narrower than 16 px: it would write before the allocation.
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
-            }
+            // The default ShiftInwards cannot shift a tile into an output
+            // narrower than 16 px: it would write before the allocation. The
+            // 3-plane uint16 archive predates that rule and keeps its schedule.
+            const bool rgb16 = planes == ceyx_planes::kRgbPlanes && pixel == UInt(16);
+            if (planes == ceyx_planes::kRgbPlanes) dst.reorder(c, x, y).unroll(c);
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                         rgb16 ? TailStrategy::Auto : TailStrategy::GuardWithIf);
         }
     }
 };

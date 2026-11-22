@@ -44,25 +44,6 @@ void printRect(const char *name, const dng_rect &rect) {
                static_cast<int>(rect.l), static_cast<int>(rect.b), static_cast<int>(rect.r));
 }
 
-// Storage of a Stage 1 pixel type on the device; false for a type the SDK's
-// Linearize does not accept.
-bool seedStorage(uint32_t pixel_type, DngStorageType &storage) {
-  switch (pixel_type) {
-    case ttByte:
-    case ttShort:
-      storage = DngStorageType::kUint16;
-      return true;
-    case ttLong:
-      storage = DngStorageType::kUint32;
-      return true;
-    case ttFloat:
-      storage = DngStorageType::kFloat32;
-      return true;
-    default:
-      return false;
-  }
-}
-
 // The common row count of a per-plane table (0 = absent on that plane; the
 // SDK drops all-zero tables and collapses constant black per plane, the
 // other planes keep the shared size). Returns false when two planes disagree.
@@ -115,74 +96,13 @@ bool uploadAndHold(const std::shared_ptr<Buffer<void>> &table, DngDeviceOpcodeCh
 }  // namespace
 
 bool dng_stage2_seed_upload(const dng_image &stage1, DeviceStage2 &stage2) {
-  const dng_rect bounds = stage1.Bounds();
-  const uint32_t pixel_type = stage1.PixelType();
-  DngStorageType storage;
-  if (!seedStorage(pixel_type, storage)) {
-    std::fprintf(stderr,
-                 "[Linearize] Stage 1 seed: expected pixel type ttByte, ttShort, ttLong or "
-                 "ttFloat (%u, %u, %u, %u), got %u\n",
-                 static_cast<unsigned>(ttByte), static_cast<unsigned>(ttShort),
-                 static_cast<unsigned>(ttLong), static_cast<unsigned>(ttFloat),
-                 static_cast<unsigned>(pixel_type));
+  // The lane's upload region (lane-region mode), as every decode upload.
+  stage2.seed_image = dng_opcode_gpu_upload_into(
+      stage1, stage2.seed, ceyx::raw_persistent_device_arena_for_current_lane());
+  if (stage2.seed_image.buf == nullptr) {
+    std::fprintf(stderr, "[Linearize] Stage 1 seed upload failed (message above)\n");
     return false;
   }
-  const uint32_t planes = stage1.Planes();
-  if (bounds.IsEmpty() || planes == 0) {
-    std::fprintf(stderr, "[Linearize] Stage 1 seed: expected a non-empty image, got ");
-    printRect("bounds", bounds);
-    std::fprintf(stderr, " with %u planes\n", static_cast<unsigned>(planes));
-    return false;
-  }
-  const int width = static_cast<int>(bounds.W());
-  const int height = static_cast<int>(bounds.H());
-  const size_t row_elements = static_cast<size_t>(width) * planes;
-  // The tile stays acquired until upload() has read it (no-arena path).
-  const dng_const_tile_buffer tile(stage1, bounds);
-  if (tile.fPlanes != planes || tile.fColStep != static_cast<int32>(planes) ||
-      tile.fPlaneStep != 1 || tile.fRowStep < static_cast<int32>(row_elements)) {
-    std::fprintf(stderr,
-                 "[Linearize] Stage 1 seed: expected interleaved rows (col step %u, plane step 1, "
-                 "row step >= %zu), got col step %d, plane step %d, row step %d\n",
-                 static_cast<unsigned>(planes), row_elements, static_cast<int>(tile.fColStep),
-                 static_cast<int>(tile.fPlaneStep), static_cast<int>(tile.fRowStep));
-    return false;
-  }
-  const void *data = tile.ConstPixel(bounds.t, bounds.l, 0);
-  const int dimensions = planes == kMosaicPlanes ? 2 : 3;
-  ceyx::RawPersistentDeviceArena *arena = ceyx::raw_persistent_device_arena_for_current_lane();
-  if (pixel_type == ttByte) {
-    const halide_dimension_t shape[3] = {{0, width, static_cast<int32_t>(planes), 0},
-                                         {0, height, static_cast<int32_t>(row_elements), 0},
-                                         {0, static_cast<int32_t>(planes), 1, 0}};
-    stage2.seed.stage_widened(arena, static_cast<const uint8_t *>(data),
-                              static_cast<size_t>(tile.fRowStep), row_elements,
-                              static_cast<uint32_t>(height), dimensions, shape);
-  } else {
-    const size_t element_bytes = dng_opcode_gpu_storage_bytes(storage);
-    const halide_type_t type = storage == DngStorageType::kUint16   ? halide_type_of<uint16_t>()
-                               : storage == DngStorageType::kUint32 ? halide_type_of<uint32_t>()
-                                                                    : halide_type_of<float>();
-    const halide_dimension_t shape[3] = {{0, width, static_cast<int32_t>(planes), 0},
-                                         {0, height, tile.fRowStep, 0},
-                                         {0, static_cast<int32_t>(planes), 1, 0}};
-    const size_t row_stride_bytes = static_cast<size_t>(tile.fRowStep) * element_bytes;
-    const size_t pixel_bytes =
-        row_stride_bytes * static_cast<size_t>(height - 1) + row_elements * element_bytes;
-    stage2.seed.stage(arena, data, row_stride_bytes, static_cast<uint32_t>(height), dimensions,
-                      shape, pixel_bytes, type);
-  }
-  const int rc = stage2.seed.upload();
-  if (rc != 0) {
-    std::fprintf(stderr,
-                 "[Linearize] Stage 1 seed upload of %dx%dx%u (pixel type %u) failed: Halide "
-                 "rc=%d (expected 0)\n",
-                 width, height, static_cast<unsigned>(planes), static_cast<unsigned>(pixel_type),
-                 rc);
-    return false;
-  }
-  stage2.seed_image = DngDeviceImage{stage2.seed.kernel_buffer().raw_buffer(), bounds, planes,
-                                     storage, stage1.PixelRange(), pixel_type};
   stage2.chain.replace(stage2.seed_image);
   return true;
 }
@@ -193,7 +113,8 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
   const dng_rect active = info.fActiveArea;
   const uint32_t src_type = source.source_pixel_type;
   DngStorageType expected_storage;
-  if (!seedStorage(src_type, expected_storage) || source.storage_type != expected_storage) {
+  if (!dng_opcode_gpu_storage_of(src_type, expected_storage) ||
+      source.storage_type != expected_storage) {
     std::fprintf(stderr,
                  "[Linearize] source pixel type %u with storage type %u: expected ttByte/ttShort "
                  "in uint16, ttLong in uint32 or ttFloat in float32 storage\n",

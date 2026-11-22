@@ -11,10 +11,13 @@
 
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_pixel_range.h"
 #include "dng_warp_halide.h"
 #include "rectilinear_warp.h"
+#include "rectilinear_warp_f32.h"
 #include "rectilinear_warp_p1.h"
+#include "rectilinear_warp_p1_f32.h"
 #include "rectilinear_warp_p1_r255.h"
 #include "rectilinear_warp_r255.h"
 #include "stage3_segment_request.h"
@@ -31,20 +34,18 @@ namespace ew = ceyx_exact_warp;
 bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opcode& opcode,
                                      DngDeviceOpcodeChain& chain) {
     const DngDeviceImage source = chain.current();
+    // SDK: a ttLong Stage 1 image raises not_yet_implemented (warp is float-only for it); bytes are accepted.
+    dng_opcode_gpu_check_float_buffer_type(source.source_pixel_type, false);
     const bool one_plane = source.planes == 1;
     if (!one_plane && source.planes != ew::kChannels) {
         std::fprintf(stderr, "[Warp] WarpRectilinear needs a 1- or 3-plane image, got %u planes\n",
                      static_cast<unsigned>(source.planes));
         return false;
     }
-    // ponytail: uint16 storage only; a float image is refused until the warp has float instances.
-    if (source.storage_type != DngStorageType::kUint16) {
-        std::fprintf(stderr, "[Warp] WarpRectilinear needs uint16 storage, got storage type %u\n",
-                     static_cast<unsigned>(source.storage_type));
-        return false;
-    }
+    // A float image (float32 storage) runs the _f32 archives: no pixel range.
+    const bool is_float = source.source_pixel_type == ttFloat;
     const bool eight_bit = source.pixel_range == kSdkPixelRange8;
-    if (!eight_bit && source.pixel_range != kSdkPixelRange16) {
+    if (!is_float && !eight_bit && source.pixel_range != kSdkPixelRange16) {
         std::fprintf(stderr, "[Warp] WarpRectilinear needs pixel range %u or %u, got %u\n",
                      kSdkPixelRange8, kSdkPixelRange16, source.pixel_range);
         return false;
@@ -80,7 +81,8 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     }
     chain.hold(inputs);
     ExactWarpInputs& in = *inputs;
-    halide_buffer_t* output = chain.allocate(width, height, static_cast<int>(source.planes));
+    halide_buffer_t* output =
+        chain.allocate(width, height, static_cast<int>(source.planes), source.storage_type);
     if (output == nullptr) {
         return false;
     }
@@ -95,9 +97,10 @@ bool dng_opcode_gpu_warp_rectilinear(dng_host&, dng_negative& negative, dng_opco
     addExactWarpFixedBindings(request, in);
     const ExactWarpKernelArguments warp = exactWarpKernelArguments(in);
     // One archive per plane count and pixel range (the SDK loads with
-    // 1.0f / range and stores with the range).
-    const auto kernel = one_plane ? (eight_bit ? rectilinear_warp_p1_r255 : rectilinear_warp_p1)
-                                  : (eight_bit ? rectilinear_warp_r255 : rectilinear_warp);
+    // 1.0f / range and stores with the range), and per plane count for float.
+    const auto kernel = is_float ? (one_plane ? rectilinear_warp_p1_f32 : rectilinear_warp_f32)
+                        : one_plane ? (eight_bit ? rectilinear_warp_p1_r255 : rectilinear_warp_p1)
+                                    : (eight_bit ? rectilinear_warp_r255 : rectilinear_warp);
     const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                         halide_buffer_t* const* crops) {
         return kernel(crops[1], warp.params, warp.mode,

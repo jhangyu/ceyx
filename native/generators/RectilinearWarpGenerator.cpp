@@ -16,7 +16,10 @@ public:
     // The image's pixel range: 65535, or 255 for an 8-bit image widened into
     // the chain's uint16 storage (the SDK loads and stores with the range).
     GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
-    Input<Buffer<uint16_t>> src{"src"};         // dimensions: configure()
+    // uint16, or float32 for a float image (the SDK warps its floats as they
+    // are and stores the pinned result unchanged; pixel_range is then unused).
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src"};                 // type and dimensions: configure()
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     Input<Buffer<uint32_t>> params{"params", 1};
     Input<int32_t> warp_mode{"warp_mode"};
@@ -26,7 +29,7 @@ public:
     Input<Buffer<uint32_t>> col_terms{"col_terms", 2};  // word, buffer column
     Input<Buffer<int32_t>> tile_bounds{"tile_bounds", 3};  // bound(4), tile_x, tile_y
 
-    Output<Buffer<uint16_t>> dst{"dst"};
+    Output<Buffer<>> dst{"dst"};
     Func src_clamped{"src_clamped"};
     Func one_plane_warp{"one_plane_warp"};  // planes == 1: the warp of plane 0
     ExactWarpSharedTerms shared_terms;
@@ -42,9 +45,17 @@ public:
                                " or " + std::to_string(kSdkPixelRange16) + ", got " +
                                std::to_string(static_cast<int>(pixel_range)));
         }
+        const Type type = pixel;
+        if (type != UInt(16) && type != Float(32)) {
+            std::ostringstream message;
+            message << "rectilinear_warp pixel must be uint16 or float32, got " << type;
+            throw CompileError(message.str());
+        }
         const int dimensions = planes == 1 ? 2 : 3;
         src.set_dimensions(dimensions);
         dst.set_dimensions(dimensions);
+        src.set_type(type);
+        dst.set_type(type);
     }
 
     void generate() {
@@ -71,10 +82,15 @@ public:
         // wherever a tap does, so the clamp is exact.
         Expr clamped_x = clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1);
         Expr clamped_y = clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1);
+        const Type type = pixel;
+        // uint16 samples widen to int32; float samples are carried as their bits.
+        auto widen = [&](Expr sample) {
+            return type == Float(32) ? reinterpret(UInt(32), sample) : cast<int32_t>(sample);
+        };
         if (rgb) {
-            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y, clamp(c, 0, src.dim(2).extent() - 1)));
+            src_clamped(x, y, c) = widen(src(clamped_x, clamped_y, clamp(c, 0, src.dim(2).extent() - 1)));
         } else {
-            src_clamped(x, y, c) = cast<int32_t>(src(clamped_x, clamped_y));
+            src_clamped(x, y, c) = widen(src(clamped_x, clamped_y));
         }
 
         ExactWarpBindings in;
@@ -91,6 +107,7 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.pixel_range = static_cast<uint32_t>(static_cast<int>(pixel_range));
+        in.pixel = type;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
         if (rgb) {
             define_exact_warp(dst, x, y, c, in, shared_terms);
@@ -110,9 +127,12 @@ public:
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             if (rgb) {
+                // The 3-plane uint16 archive predates the tail-strategy rule
+                // and keeps its schedule; the float archive guards its tail.
+                const TailStrategy tail = pixel == UInt(16) ? TailStrategy::Auto : TailStrategy::GuardWithIf;
                 dst.bound(c, 0, 3)
                    .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, tail)
                    .unroll(c);
             } else {
                 // GuardWithIf: a one-plane image may be smaller than one tile

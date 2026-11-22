@@ -13,7 +13,8 @@
 // and t*t is split as hi*2^16 + lo with 32-bit limbs (t < 2^17, host-checked).
 // Then y = Min_real32(s * fl(mask * 2^-bits), 1) in integer binary32
 // (generators/sdk_f32_exact.h), stored through the SDK's float -> uint16
-// store (f32_to_u16_sdk_store).
+// store (f32_to_u16_sdk_store). pixel=float32 (float image, RefVignette32 on
+// the image's own floats): s is the sample itself and y is stored unchanged.
 #include "Halide.h"
 #include "dng_halide_utils.h"
 #include "dng_opcode_planes.h"
@@ -32,7 +33,8 @@ public:
 
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
     GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
-    Input<Buffer<uint16_t>> src{"src"};
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};  // uint16 | float32 (dng_opcode_planes.h)
+    Input<Buffer<>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
     Input<Buffer<uint16_t, 1>> gain_table{"gain_table"};
     // Q32 origin and step, horizontal and vertical, as (high, low 16 bits).
@@ -45,9 +47,9 @@ public:
     Input<int32_t> step_v_hi{"step_v_hi"};
     Input<int32_t> step_v_lo{"step_v_lo"};
     Input<uint32_t> norm_bits{"norm_bits"};  // float bits of 2^-tableOutputBits
-    Output<Buffer<uint16_t>> dst{"dst"};
+    Output<Buffer<>> dst{"dst"};
 
-    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
+    void configure() { ceyx_planes::set_layout(planes, pixel, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -76,10 +78,11 @@ public:
 
         Expr mask = cast<uint32_t>(gain_table(index));
         Expr scale = f32_mul(f32_from_small_uint(mask), norm_bits);
-        Expr pixel = ceyx_planes::pixel_at(src, planes, x, y, c);
-        Expr value = f32_min_sdk(f32_mul(u16_to_f32(cast<int32_t>(pixel)), scale), u32(kOne));
-        ceyx_planes::define_pixel(dst, planes, x, y, c, f32_to_u16_sdk_store_range(
-                                                           value, ceyx_planes::checked_pixel_range(pixel_range)));
+        Expr sample = ceyx_planes::pixel_at(src, planes, x, y, c);
+        Expr value = f32_min_sdk(f32_mul(ceyx_planes::load_float_bits(pixel, u16_to_f32, sample), scale),
+                                 u32(kOne));
+        ceyx_planes::define_pixel(dst, planes, x, y, c, ceyx_planes::store_float_bits(
+                                                           pixel, value, ceyx_planes::checked_pixel_range(pixel_range)));
     }
 
     void schedule() {

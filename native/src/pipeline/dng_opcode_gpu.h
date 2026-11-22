@@ -105,11 +105,31 @@ struct DngAreaSpecArgs {
 bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &image,
                               DngAreaSpecArgs &args);
 
-// One host-to-device upload of a host 8- or 16-bit image into a new chain-owned
-// uint16 buffer (an 8-bit image is widened unscaled, pixel_range 255,
-// source_pixel_type ttByte; counted as a host-to-device transfer). Returns the device image, or
-// one with buf == nullptr on failure (stderr message).
+// Device storage of an SDK pixel type: ttByte (widened) and ttShort ->
+// uint16, ttLong -> uint32, ttFloat -> float32; false for any other type.
+bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage);
+
+// The one staging body of every host dng_image upload (the device Stage 2
+// seed, the OpcodeList3 Stage 3 image, the harness): the full bounds of
+// `image` (interleaved tile, the SDK's dng_simple_image layout) through
+// `upload`, whose memory mode picks the lane's region (`lane_arena`) or owned
+// memory (`lane_arena` unused). Storage per dng_opcode_gpu_storage_of (an
+// 8-bit image is widened unscaled), values unconverted; pixel_range is the
+// image's SDK PixelRange() and source_pixel_type its pixel type. Transfers as
+// DeviceSourceUpload counts them. Returns the device image (buf =
+// upload.kernel_buffer()), or one with buf == nullptr on failure (stderr
+// message naming the expected and actual value).
+namespace ceyx {
+struct DeviceSourceUpload;
+class RawPersistentDeviceArena;
+}  // namespace ceyx
 class dng_image;
+DngDeviceImage dng_opcode_gpu_upload_into(const dng_image &image, ceyx::DeviceSourceUpload &upload,
+                                          ceyx::RawPersistentDeviceArena *lane_arena);
+
+// dng_opcode_gpu_upload_into through an owning-mode upload that the chain
+// `owner` holds (owned memory: the upload may run while Stage 3 holds the
+// lane's upload region).
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner);
 
 // One device-to-host copy of `image` into rows `row_step_elements` apart
