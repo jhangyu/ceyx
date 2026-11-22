@@ -75,13 +75,6 @@ struct PipelineConfig {
   // cores never over-provision std::async workers per decode.
   static constexpr uint32_t kDefaultAreaThreads = 20;
 
-  // Per-slot scratch that multiplies with the slot count, in the
-  // recommendation arithmetic below. The value is the size of the two Stage 2
-  // buffers the device Stage 2 replaced; the measured device Stage 2 chain
-  // bytes per slot replace it.
-  static constexpr size_t kDecodePerSlotScratchBytes =
-      static_cast<size_t>(192) * 1024 * 1024;
-
   // --- Slot-count derivation ------------------------------------------------
   //
   // THE USER SETTING IS THE ONLY AUTHORITY. The user ruling is explicit: no code
@@ -107,11 +100,20 @@ struct PipelineConfig {
   // Bytes of RESIDENT working set a single decode touches, per pixel of the frame:
   //   Stage-3 workspace  W*H*3 uint16 = 6 B/px
   //   Stage-4 RGBA strip W*H*4 uint8  = 4 B/px
-  static constexpr size_t kDecodeResidentBytesPerPixel = 10;
+  static constexpr size_t kDecodeStage3AndStage4BytesPerPixel = 10;
+  // Device regions the OpcodeList chain adds per lane, sized to the worst case
+  // (3-plane uint16 = 6 B/px). Measured on a fresh decode (arena events): the
+  // opcode_chain_slot and source_mosaic regions are 144015360 B for 6000x4000
+  // (lossy and batch samples, 6 B/px) and 25165824 B for 4080x3056 (Bayer, 2 B/px).
+  static constexpr size_t kDecodeOpcodeChainBytesPerPixel = 6;
+  static constexpr size_t kDecodeSourceMosaicBytesPerPixel = 6;
+  static constexpr size_t kDecodeResidentBytesPerPixel =
+      kDecodeStage3AndStage4BytesPerPixel + kDecodeOpcodeChainBytesPerPixel +
+      kDecodeSourceMosaicBytesPerPixel;
 
   // Recommendation granularity. Per-slot budgets are rounded UP to a multiple
   // of this so the three published resolution classes land on round figures
-  // (256 / 640 / 1152 MiB) rather than on arbitrary byte counts.
+  // (512 / 1280 / 2304 MiB) rather than on arbitrary byte counts.
   static constexpr size_t kDecodeResidentRoundingBytes =
       static_cast<size_t>(128) * 1024 * 1024;
 
@@ -131,16 +133,15 @@ struct PipelineConfig {
   static constexpr size_t kDecodeDefaultSizingPixels = kDecodePixels61MP;
 
   // Resident bytes one slot occupies while decoding a frame of `pixels`:
-  // the rounded-up working set plus the per-slot scratch.
-  //   24 MP  ->  256 MiB + 192 MiB =  448 MiB
-  //   61 MP  ->  640 MiB + 192 MiB =  832 MiB   (the default)
-  //  108 MP  -> 1152 MiB + 192 MiB = 1344 MiB
+  // the rounded-up working set (22 B/px).
+  //   24 MP  ->  512 MiB
+  //   61 MP  -> 1280 MiB   (the default)
+  //  108 MP  -> 2304 MiB
   static constexpr size_t residentBytesPerSlotForPixels(size_t pixels) {
     return (((pixels * kDecodeResidentBytesPerPixel +
               kDecodeResidentRoundingBytes - 1) /
              kDecodeResidentRoundingBytes) *
-            kDecodeResidentRoundingBytes) +
-           kDecodePerSlotScratchBytes;
+            kDecodeResidentRoundingBytes);
   }
 
   // Total physical RAM in bytes, or 0 when it cannot be read.

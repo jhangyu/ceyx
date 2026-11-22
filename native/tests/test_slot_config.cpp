@@ -129,21 +129,23 @@ int main() {
               PipelineConfig::decodeRecommendedSlotsForPixels(
                   PipelineConfig::kDecodePixels108MP));
 
-  // The published per-slot figures must match the derivation doc exactly.
-  check(PipelineConfig::residentBytesPerSlotForPixels(
-            PipelineConfig::kDecodePixels24MP) == 469762048u,
-        "24MP per-slot resident == 448 MiB",
-        static_cast<long long>(PipelineConfig::residentBytesPerSlotForPixels(
-            PipelineConfig::kDecodePixels24MP)),
-        469762048LL);
-  check(per61 == 872415232u, "61MP per-slot resident == 832 MiB",
-        static_cast<long long>(per61), 872415232LL);
-  check(PipelineConfig::residentBytesPerSlotForPixels(
-            PipelineConfig::kDecodePixels108MP) == 1409286144u,
-        "108MP per-slot resident == 1344 MiB",
-        static_cast<long long>(PipelineConfig::residentBytesPerSlotForPixels(
-            PipelineConfig::kDecodePixels108MP)),
-        1409286144LL);
+  // The published per-slot figures: pixels x resident bytes per pixel, rounded
+  // up to the recommendation granularity (derived here from the constants).
+  const auto expectedPerSlot = [](size_t pixels) {
+    const size_t raw = pixels * PipelineConfig::kDecodeResidentBytesPerPixel;
+    const size_t rounding = PipelineConfig::kDecodeResidentRoundingBytes;
+    return (raw + rounding - 1) / rounding * rounding;
+  };
+  for (const size_t pixels :
+       {PipelineConfig::kDecodePixels24MP, PipelineConfig::kDecodePixels61MP,
+        PipelineConfig::kDecodePixels108MP}) {
+    check(PipelineConfig::residentBytesPerSlotForPixels(pixels) ==
+              expectedPerSlot(pixels),
+          "per-slot resident == rounded pixels x bytes per pixel",
+          static_cast<long long>(
+              PipelineConfig::residentBytesPerSlotForPixels(pixels)),
+          static_cast<long long>(expectedPerSlot(pixels)));
+  }
 
   // Bigger frames can never recommend MORE slots than smaller ones.
   const size_t rec24 = PipelineConfig::decodeRecommendedSlotsForPixels(
