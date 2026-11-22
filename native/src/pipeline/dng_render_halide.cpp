@@ -63,6 +63,9 @@
 // render (FusedMosaicSource::exact_warp), every backend.
 #include "dng_bayer_warp_fused_render.h"
 #include "dng_bayer_warp_fused_render_yuv420.h"
+// Their float32 twins (pixel=float32): same arguments, float32 mosaic.
+#include "dng_bayer_warp_fused_render_f32.h"
+#include "dng_bayer_warp_fused_render_yuv420_f32.h"
 #include "dng_warp_halide.h"
 // Zeroes the yuv420 plane gaps on the device (Stage4Destination).
 #include "ceyx_device_zero_fill.h"
@@ -73,6 +76,8 @@
 #if !defined(DNG_STAGE4_SPLIT_KERNEL)
 #include "dng_render_stage4.h"
 #include "dng_render_stage4_yuv420.h"
+#include "dng_render_stage4_f32.h"
+#include "dng_render_stage4_yuv420_f32.h"
 #endif
 // THE sizing arithmetic for CeyxOutputFormat (raw_ffi_api.h's frozen contract).
 // Open-coding the yuv420 layout byte count here would be a defect by contract.
@@ -82,9 +87,13 @@
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
 #include "dng_render_stage4_split.h"
 #include "dng_render_stage4_split_yuv420.h"
+#include "dng_render_stage4_split_f32.h"
+#include "dng_render_stage4_split_yuv420_f32.h"
 // The split family's sized-decode pair (see runRenderStage4HalideAotFromDevice).
 #include "dng_render_stage4_split_scaled.h"
 #include "dng_render_stage4_split_scaled_yuv420.h"
+#include "dng_render_stage4_split_scaled_f32.h"
+#include "dng_render_stage4_split_scaled_yuv420_f32.h"
 #else
 // R2 sized decode: pre-average (Variant A) scaled Stage4 kernel of the
 // non-split family; the split family's counterpart is included above.
@@ -92,6 +101,8 @@
 // And its yuv420 output variant, linked under the same condition by
 // cmake/ffi.cmake. Same geometry, same colour body, different destination.
 #include "dng_render_stage4_scaled_preavg_yuv420.h"
+#include "dng_render_stage4_scaled_preavg_f32.h"
+#include "dng_render_stage4_scaled_preavg_yuv420_f32.h"
 #endif
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu.h"
@@ -282,41 +293,6 @@ void extractStage3Interleaved(dng_image* image,
     buffer.fColStep = static_cast<int32>(p);
     buffer.fPlaneStep = 1;
     image->Get(buffer);
-}
-
-void packBorrowedStage3Interleaved16(const uint16_t* srcBase,
-                                     uint32_t w,
-                                     uint32_t h,
-                                     uint32_t p,
-                                     int32_t rowStep,
-                                     int32_t colStep,
-                                     int32_t planeStep,
-                                     std::vector<uint16_t>& out) {
-    out.resize(static_cast<size_t>(w) * h * p);
-    if (!srcBase) {
-        return;
-    }
-
-    const size_t rowElements = static_cast<size_t>(w) * p;
-    if (colStep == static_cast<int32>(p) && planeStep == 1) {
-        for (uint32_t y = 0; y < h; ++y) {
-            const uint16_t* srcRow = srcBase + static_cast<int64_t>(y) * rowStep;
-            uint16_t* dstRow = out.data() + static_cast<size_t>(y) * rowElements;
-            std::memcpy(dstRow, srcRow, rowElements * sizeof(uint16_t));
-        }
-        return;
-    }
-
-    for (uint32_t y = 0; y < h; ++y) {
-        for (uint32_t x = 0; x < w; ++x) {
-            const size_t dstBase = (static_cast<size_t>(y) * w + x) * p;
-            const int64_t srcBaseIdx = static_cast<int64_t>(y) * rowStep +
-                                       static_cast<int64_t>(x) * colStep;
-            for (uint32_t c = 0; c < p; ++c) {
-                out[dstBase + c] = srcBase[srcBaseIdx + static_cast<int64_t>(c) * planeStep];
-            }
-        }
-    }
 }
 
 bool borrowImageInterleaved8(dng_image* image,
@@ -1210,6 +1186,23 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
          fused_linear_rgb_source->src_row_stride_elements <= 0)) {
         return false;
     }
+    // The source element type picks each DNG kernel's twin, on both kernel
+    // families: uint16 (scaled by src_scale) or float32 (a float or uint32
+    // DNG's Stage 3 or Stage 2 mosaic, read unscaled; the _f32 kernels ignore
+    // src_scale). Under no_asserts a kernel never checks its source type, so
+    // any other type, or float32 on a RAW fused route (uint16 kernels only),
+    // is refused here by name.
+    const bool float_source = stage3_device_buf->type == halide_type_of<float>();
+    if (!float_source && stage3_device_buf->type != halide_type_of<uint16_t>()) {
+        fprintf(stderr, "[Stage4] source element type code %d bits %d: expected uint16 or float32\n",
+                static_cast<int>(stage3_device_buf->type.code),
+                static_cast<int>(stage3_device_buf->type.bits));
+        return false;
+    }
+    if (float_source && any_fused_source && !fused_exact_warp) {
+        fprintf(stderr, "[Stage4] float32 source on a RAW fused route: expected uint16 (only the DNG kernels read float32)\n");
+        return false;
+    }
 
     // The output-format decision, made ONCE here and read by the
     // destination, dispatch and copy-back blocks below.
@@ -1413,7 +1406,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         fprintf(stderr, "[Stage4-Diag] non-split-kernel interleaved path ACTIVE (runRenderStage4HalideAotFromDevice)\n");
     }
     // Non-owning wrapper — do NOT call set_host_dirty; data is on the GPU.
-    Buffer<uint16_t> src_buf(*stage3_device_buf);
+    // Untyped: uint16 or float32, checked above.
+    Buffer<> src_buf(*stage3_device_buf);
     // Every kernel of this family reads its source WHOLE at absolute
     // coordinates, the crop travelling as the crop_l/crop_t/src_w/src_h
     // scalars (the fused kernels: see FusedMosaicSource's comment — cropping
@@ -1654,7 +1648,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             addExactWarpFixedBindings(request, *fused_mosaic_source->exact_warp);
             // The demosaic frame the kernel allocates (compute_root) per tile.
             request.internal_bytes = [&](const ceyx::GpuRect& tile) {
-                return exactWarpDemosaicFrameBytes(exact_warp_taps(tile));
+                return exactWarpDemosaicFrameBytes(exact_warp_taps(tile),
+                                                   static_cast<uint32_t>(stage3_device_buf->type.bytes()));
             };
         }
         return ceyx::gpu_run_segmented(
@@ -1690,7 +1685,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                              const ExactWarpTapRegion& taps) -> int {
         const ExactWarpKernelArguments warp = exactWarpKernelArguments(*fused_mosaic_source->exact_warp);
         if (yuv420_output) {
-            return dng_bayer_warp_fused_render_yuv420(
+            const auto fused_yuv420_entry = float_source ? dng_bayer_warp_fused_render_yuv420_f32
+                                                         : dng_bayer_warp_fused_render_yuv420;
+            return fused_yuv420_entry(
                 stage4_src, fused_mosaic_source->red_x, fused_mosaic_source->red_y,
                 warp.params, warp.mode, warp.row_terms, warp.column_terms, warp.tile_bounds,
                 taps.x_min, taps.x_max, taps.y_min, taps.y_max,
@@ -1709,7 +1706,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                 stage4_tile_x0, stage4_tile_y0,
                 stage4_y_plane, stage4_cb_plane, stage4_cr_plane);
         }
-        return dng_bayer_warp_fused_render(
+        const auto fused_entry = float_source ? dng_bayer_warp_fused_render_f32
+                                              : dng_bayer_warp_fused_render;
+        return fused_entry(
             stage4_src, fused_mosaic_source->red_x, fused_mosaic_source->red_y,
             warp.params, warp.mode, warp.row_terms, warp.column_terms, warp.tile_bounds,
             taps.x_min, taps.x_max, taps.y_min, taps.y_max,
@@ -1781,6 +1780,15 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // the single interleaved destination replaced by the three plane views, and
     // both entries come from one generator file sharing one colour body and one
     // plane-write body.
+    // Each DNG Stage-4 kernel and its float32 twin share every argument;
+    // the source element type picks one (float_source above).
+    const auto stage4_split_scaled_yuv420_entry =
+        float_source ? dng_render_stage4_split_scaled_yuv420_f32 : dng_render_stage4_split_scaled_yuv420;
+    const auto stage4_split_yuv420_entry =
+        float_source ? dng_render_stage4_split_yuv420_f32 : dng_render_stage4_split_yuv420;
+    const auto stage4_split_scaled_entry =
+        float_source ? dng_render_stage4_split_scaled_f32 : dng_render_stage4_split_scaled;
+    const auto stage4_split_entry = float_source ? dng_render_stage4_split_f32 : dng_render_stage4_split;
     const auto stage4_kernel = [&](halide_buffer_t* const stage4_src,
                                    halide_buffer_t* const stage4_rgba,
                                    halide_buffer_t* const stage4_y_plane,
@@ -1911,7 +1919,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // extent here and dst_w/dst_h the UNORIENTED output size, the same
         // geometry dng_render_stage4_scaled_preavg_yuv420 receives.
         : (yuv420_output && scaled)
-        ? dng_render_stage4_split_scaled_yuv420(
+        ? stage4_split_scaled_yuv420_entry(
               stage4_src,
               sw,
               sh,
@@ -1950,7 +1958,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               stage4_cb_plane,
               stage4_cr_plane)
         : yuv420_output
-        ? dng_render_stage4_split_yuv420(
+        ? stage4_split_yuv420_entry(
               stage4_src,
               sw,
               sh,
@@ -2092,7 +2100,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                  output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         // Scaled RGBA8: same geometry as the scaled yuv420 arm above.
         : scaled
-        ? dng_render_stage4_split_scaled(
+        ? stage4_split_scaled_entry(
               stage4_src,
               sw,
               sh,
@@ -2127,7 +2135,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
               params.look_has_table,
               params.look_has_encoding,
               output_blue_first, stage4_rgba)
-        : dng_render_stage4_split(
+        : stage4_split_entry(
         stage4_src,
         sw,
         sh,
@@ -2165,18 +2173,19 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     };
     // The kernel the chain above selects, for the segmentation log only.
     const char* const stage4_kernel_name =
-        (yuv420_output && fused_exact_warp) ? "dng_bayer_warp_fused_render_yuv420"
-        : fused_exact_warp ? "dng_bayer_warp_fused_render"
+        (yuv420_output && fused_exact_warp)
+            ? (float_source ? "dng_bayer_warp_fused_render_yuv420_f32" : "dng_bayer_warp_fused_render_yuv420")
+        : fused_exact_warp ? (float_source ? "dng_bayer_warp_fused_render_f32" : "dng_bayer_warp_fused_render")
         : (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
         : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
         : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
-        : (yuv420_output && scaled) ? "dng_render_stage4_split_scaled_yuv420"
-        : yuv420_output ? "dng_render_stage4_split_yuv420"
+        : (yuv420_output && scaled) ? (float_source ? "dng_render_stage4_split_scaled_yuv420_f32" : "dng_render_stage4_split_scaled_yuv420")
+        : yuv420_output ? (float_source ? "dng_render_stage4_split_yuv420_f32" : "dng_render_stage4_split_yuv420")
         : fused_xtrans ? "raw_xtrans_fused_render"
         : fused_linear_rgb_source ? "raw_linear_rgb_fused_render"
         : fused_mosaic_source ? "raw_bayer_fused_render"
-        : scaled ? "dng_render_stage4_split_scaled"
-        : "dng_render_stage4_split";
+        : scaled ? (float_source ? "dng_render_stage4_split_scaled_f32" : "dng_render_stage4_split_scaled")
+        : float_source ? "dng_render_stage4_split_f32" : "dng_render_stage4_split";
     const int result = run_stage4_segmented(
         stage4_kernel_name, &src_flat,
         fused_linear_rgb_source ? int64_t{fused_linear_rgb_source->src_row_stride_elements}
@@ -2235,6 +2244,15 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // arm's new branch above -- same selector, same order, same argument list
     // modulo this family's source buffer. Neither is a platform guard: both
     // branches exist on both families and are chosen by format alone.
+    // Each DNG Stage-4 kernel and its float32 twin share every argument;
+    // the source element type picks one (float_source above).
+    const auto stage4_scaled_yuv420_entry =
+        float_source ? dng_render_stage4_scaled_preavg_yuv420_f32 : dng_render_stage4_scaled_preavg_yuv420;
+    const auto stage4_yuv420_entry =
+        float_source ? dng_render_stage4_yuv420_f32 : dng_render_stage4_yuv420;
+    const auto stage4_scaled_entry =
+        float_source ? dng_render_stage4_scaled_preavg_f32 : dng_render_stage4_scaled_preavg;
+    const auto stage4_entry = float_source ? dng_render_stage4_f32 : dng_render_stage4;
     const auto stage4_kernel = [&](halide_buffer_t* const stage4_src,
                                    halide_buffer_t* const stage4_rgba,
                                    halide_buffer_t* const stage4_y_plane,
@@ -2367,7 +2385,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
         // src_buf has already been cropped to the SOURCE extent by the `scaled`
         // branch of the crop block above, shared with the RGBA8 sized path.
         : (yuv420_output && scaled)
-        ? dng_render_stage4_scaled_preavg_yuv420(
+        ? stage4_scaled_yuv420_entry(
                                    stage4_src,
                                    src_scale,
                                    orient_coeffs[0], orient_coeffs[1],
@@ -2402,7 +2420,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                    stage4_cb_plane,
                                    stage4_cr_plane)
         : yuv420_output
-        ? dng_render_stage4_yuv420(stage4_src,
+        ? stage4_yuv420_entry(stage4_src,
                                    src_scale,
                                    orient_coeffs[0], orient_coeffs[1],
                                    orient_coeffs[2], orient_coeffs[3],
@@ -2538,7 +2556,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_has_encoding,
                                          output_blue_first, mosaic_width, mosaic_height, stage4_rgba)
         : scaled
-        ? dng_render_stage4_scaled_preavg(stage4_src,
+        ? stage4_scaled_entry(stage4_src,
                                          src_scale,
                                          // Six affine coefficients
                                          // immediately after src_scale.
@@ -2573,7 +2591,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
                                          params.look_has_table,
                                          params.look_has_encoding,
                                          output_blue_first, crop_l, crop_t, src_w, src_h, stage4_rgba)
-        : dng_render_stage4(stage4_src,
+        : stage4_entry(stage4_src,
                                          src_scale,
                                          // Six affine coefficients
                                          // immediately after src_scale.
@@ -2606,18 +2624,19 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     };
     // The kernel the chain above selects, for the segmentation log only.
     const char* const stage4_kernel_name =
-        (yuv420_output && fused_exact_warp) ? "dng_bayer_warp_fused_render_yuv420"
-        : fused_exact_warp ? "dng_bayer_warp_fused_render"
+        (yuv420_output && fused_exact_warp)
+            ? (float_source ? "dng_bayer_warp_fused_render_yuv420_f32" : "dng_bayer_warp_fused_render_yuv420")
+        : fused_exact_warp ? (float_source ? "dng_bayer_warp_fused_render_f32" : "dng_bayer_warp_fused_render")
         : (yuv420_output && fused_xtrans) ? "raw_xtrans_fused_render_yuv420"
         : (yuv420_output && fused_linear_rgb_source) ? "raw_linear_rgb_fused_render_yuv420"
         : (yuv420_output && fused_mosaic_source) ? "raw_bayer_fused_render_yuv420"
-        : (yuv420_output && scaled) ? "dng_render_stage4_scaled_preavg_yuv420"
-        : yuv420_output ? "dng_render_stage4_yuv420"
+        : (yuv420_output && scaled) ? (float_source ? "dng_render_stage4_scaled_preavg_yuv420_f32" : "dng_render_stage4_scaled_preavg_yuv420")
+        : yuv420_output ? (float_source ? "dng_render_stage4_yuv420_f32" : "dng_render_stage4_yuv420")
         : fused_xtrans ? "raw_xtrans_fused_render"
         : fused_linear_rgb_source ? "raw_linear_rgb_fused_render"
         : fused_mosaic_source ? "raw_bayer_fused_render"
-        : scaled ? "dng_render_stage4_scaled_preavg"
-        : "dng_render_stage4";
+        : scaled ? (float_source ? "dng_render_stage4_scaled_preavg_f32" : "dng_render_stage4_scaled_preavg")
+        : float_source ? "dng_render_stage4_f32" : "dng_render_stage4";
     const int result = run_stage4_segmented(
         stage4_kernel_name, src_buf.raw_buffer(),
         fused_linear_rgb_source ? int64_t{fused_linear_rgb_source->src_row_stride_elements} : 0,
@@ -2633,7 +2652,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             ? -32700  // arbitrary nonzero; the reason code reported is kKernel
             : result;
     if (pipelineVerbose()) {
-        fprintf(stderr, "[Stage4-Diag] kernel result=%d (runRenderStage4HalideAotFromDevice)\n", injected_result);
+        fprintf(stderr, "[Stage4-Diag] kernel=%s result=%d (runRenderStage4HalideAotFromDevice)\n",
+                stage4_kernel_name, injected_result);
     }
     if (injected_result != 0) {
         // Plan section 1.6: the FFI layer reads this to report -403.
@@ -2852,8 +2872,12 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
                                             const Stage4DeviceFrameConsumer* device_frame_consumer) {
     dng_image* stage3 = const_cast<dng_image*>(negative.Stage3Image());
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
-    if (!stage3 || stage3->Planes() < 3 || stage3->PixelType() != ttShort ||
-        stage3->PixelRange() == 0 || device_interface == nullptr) {
+    // A uint16 Stage 3 (ranged) or the float32 Stage 3 of a float or uint32
+    // DNG, which Stage 4 reads unscaled (src_scale 1).
+    const bool float_stage3 = stage3 != nullptr && stage3->PixelType() == ttFloat;
+    if (!stage3 || stage3->Planes() < 3 ||
+        (!float_stage3 && (stage3->PixelType() != ttShort || stage3->PixelRange() == 0)) ||
+        device_interface == nullptr) {
         return false;
     }
 
@@ -2867,7 +2891,7 @@ bool render_stage4_halide_from_stage3_image(dng_host& host,
     }
     return render_stage4_halide_from_device_buffer(
         host, negative, renderer, source.buf,
-        1.0f / static_cast<float>(stage3->PixelRange()), config,
+        float_stage3 ? 1.0f : 1.0f / static_cast<float>(stage3->PixelRange()), config,
         out_rgb_ptr, out_rgb_size, out_w, out_h, exif_orientation, output_format,
         device_frame_consumer);
 }
