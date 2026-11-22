@@ -82,10 +82,10 @@ public:
         // wherever a tap does, so the clamp is exact.
         Expr clamped_x = clamp(x, src.dim(0).min(), src.dim(0).min() + src.dim(0).extent() - 1);
         Expr clamped_y = clamp(y, src.dim(1).min(), src.dim(1).min() + src.dim(1).extent() - 1);
-        const bool float_samples = pixel == Float(32);
+        const Type type = pixel;
         // uint16 samples widen to int32; float samples are carried as their bits.
         auto widen = [&](Expr sample) {
-            return float_samples ? reinterpret(UInt(32), sample) : cast<int32_t>(sample);
+            return type == Float(32) ? reinterpret(UInt(32), sample) : cast<int32_t>(sample);
         };
         if (rgb) {
             src_clamped(x, y, c) = widen(src(clamped_x, clamped_y, clamp(c, 0, src.dim(2).extent() - 1)));
@@ -107,7 +107,7 @@ public:
         in.origin_x = origin_x;
         in.origin_y = origin_y;
         in.pixel_range = static_cast<uint32_t>(static_cast<int>(pixel_range));
-        in.float_samples = float_samples;
+        in.pixel = type;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
         if (rgb) {
             define_exact_warp(dst, x, y, c, in, shared_terms);
