@@ -11,20 +11,24 @@
 //
 // Guard (each operand checked on its bit pattern):
 //   pixel  +-0, or biased exponent field in [32, 253]  (2^-95 <= |p| < 2^127)
-//   weight +0, or 2^-8 <= weight <= 1                   (the SDK's k / 256)
+//   weight +0, or a power of two 2^-8 <= weight <= 1    (the SDK's k / 256 with
+//          k a power of two: every 2x2 Bayer weight 1, 1/2, 1/4)
 //   total  +-0, or biased exponent field in [24, 253]  (2^-103 <= |t| < 2^127)
-// Proof. A nonzero product has 2^-103 <= |p * w| <= |p| < 2^127, so its
-// rounded value is normal, finite and a multiple of 2^-126 (its ulp is at
-// least 2^(-103-23)). A nonzero guarded total is a multiple of its ulp
+// Proof. A nonzero product is p with its exponent lowered by 0..8, so it is
+// exact (no rounding), normal, finite, 2^-103 <= |p * w| <= |p| < 2^127, and a
+// multiple of 2^-126 (its ulp is at least 2^(-103-23)). Because the product is
+// exact, a backend that fuses the multiply and add into one FMA (Mali Vulkan
+// does, despite strict_float) rounds once, at the add, exactly as the separate
+// operations do. A nonzero guarded total is a multiple of its ulp
 // 2^(24-150) = 2^-126. The exact sum is then a multiple of 2^-126: zero (+0
 // under round to nearest, as f32_add), or of magnitude >= 2^-126 (normal) and
 // at most 2 * (2 - 2^-23) * 2^126, the largest finite float. No operand and no
 // result is subnormal, infinite or NaN, so flush-to-zero, denormal modes and
-// NaN payload rules have no effect; signed zeros follow IEEE in both. One
-// correctly rounded (round to nearest even), uncontracted add and multiply give
-// the SDK's bits: the backend assumption of f32_to_u16_sdk_store_range
-// (strict_float; on Vulkan the runtime fork adds NoContraction and RTE,
-// halide_runtime_fork/ceyx_spirv_strict_float.h).
+// NaN payload rules have no effect; signed zeros follow IEEE in both. A
+// correctly rounded (round to nearest even) add, fused or not, gives the SDK's
+// bits (on Vulkan the runtime fork declares RTE,
+// halide_runtime_fork/ceyx_spirv_strict_float.h). Other weights (X-Trans,
+// four-colour k / 256 with k not a power of two) take the emulated branch.
 
 #include <vector>
 
@@ -49,7 +53,8 @@ inline Expr native_tap_operand_in_range(Expr bits, uint32_t field_minimum) {
 inline Expr sdk_f32_native_tap_guard(Expr total, Expr pixel, Expr weight) {
     return native_tap_operand_in_range(total, kNativeTapTotalFieldMinimum) &&
            native_tap_operand_in_range(pixel, kNativeTapPixelFieldMinimum) &&
-           (weight == u32(0) || (weight >= u32(kNativeTapWeightMinimum) && weight <= u32(kOne)));
+           (weight == u32(0) || ((weight & u32(kMantissaMask)) == u32(0) && weight >= u32(kNativeTapWeightMinimum) &&
+                                 weight <= u32(kOne)));
 }
 
 inline Expr sdk_f32_native_tap_value(Expr total, Expr pixel, Expr weight) {
