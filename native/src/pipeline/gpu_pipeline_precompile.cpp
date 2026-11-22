@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -229,10 +230,10 @@ void identify_pipelines(Scheduler &current) {
 }
 
 // Writes the header and every group's lines (group n = groups[n - 1]) to
-// <path>.tmp, then renames it over the list. Caller holds current.mutex.
+// <path>.tmp in binary mode (LF line ends on every platform), then renames it over the list. Caller holds current.mutex.
 void rewrite_list_locked(const Scheduler &current) {
   const std::string temporary_path = current.list_path + ".tmp";
-  FILE *file = std::fopen(temporary_path.c_str(), "w");
+  FILE *file = std::fopen(temporary_path.c_str(), "wb");
   bool written = file != nullptr && std::fprintf(file, "%s\n", kListHeader) > 0;
   for (size_t group = 0; group < current.groups.size(); ++group) {
     for (const ListLine &line : current.groups[group]) {
@@ -241,9 +242,13 @@ void rewrite_list_locked(const Scheduler &current) {
     }
   }
   if (file != nullptr) written = (std::fclose(file) == 0) && written;
-  if (!written || std::rename(temporary_path.c_str(), current.list_path.c_str()) != 0) {
+  const int write_errno = errno;
+  std::error_code rename_error;
+  // std::filesystem::rename replaces an existing target on every platform (std::rename does not on Windows).
+  if (written) std::filesystem::rename(temporary_path, current.list_path, rename_error);
+  if (!written || rename_error) {
     std::fprintf(stderr, "[GpuPrecompile] writing the used-pipeline list %s failed: %s\n",
-                 current.list_path.c_str(), std::strerror(errno));
+                 current.list_path.c_str(), written ? rename_error.message().c_str() : std::strerror(write_errno));
     std::remove(temporary_path.c_str());
   }
 }
@@ -473,7 +478,7 @@ void prioritize_used_together_locked(Scheduler &current, const ListLine &line) {
 
 // Appends one line under this process's group. Caller holds current.mutex.
 void append_list_line_locked(const Scheduler &current, const ListLine &line) {
-  FILE *file = std::fopen(current.list_path.c_str(), "a");
+  FILE *file = std::fopen(current.list_path.c_str(), "ab");
   const bool written = file != nullptr && std::fprintf(file, "%zu\t%s\t%s\n", current.groups.size(),
                                                        line.first.c_str(), line.second.c_str()) > 0;
   const bool closed = file != nullptr && std::fclose(file) == 0;
