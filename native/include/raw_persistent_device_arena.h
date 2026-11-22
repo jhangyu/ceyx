@@ -219,6 +219,7 @@ class CEYX_FFI_EXPORT RawPersistentDeviceArena {
   // Hands a retired arena (its thread exited, no live binding) to a new lane,
   // with its regions still allocated. Called under the lane map lock only.
   void adopt_lane(RawDecodeLaneIdentifier lane_identifier) { lane_identifier_ = lane_identifier; }
+  RawDecodeLaneIdentifier lane_identifier() const { return lane_identifier_; }
 
   RawPersistentDeviceArena(const RawPersistentDeviceArena &) = delete;
   RawPersistentDeviceArena &operator=(const RawPersistentDeviceArena &) = delete;
@@ -383,7 +384,8 @@ void raw_persistent_device_arena_register_current_thread();
 // (nullptr: none retired). Called by render_parameter_cache_for_current_lane()
 // only, with its own lane map lock held.
 class RenderParameterUploadCache;
-RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache();
+RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache(
+    RawDecodeLaneIdentifier lane_identifier);
 
 // What one shrink pass did. Reported rather than logged-only because the Dart
 // idle path logs the byte figure and the gate asserts on the lane

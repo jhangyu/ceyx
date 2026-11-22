@@ -243,7 +243,7 @@ RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   // lock while holding its own (its thread-exit hook takes them one after the
   // other).
   RenderParameterUploadCache *created =
-      raw_persistent_device_arena_take_retired_render_parameter_cache();
+      raw_persistent_device_arena_take_retired_render_parameter_cache(lane);
   if (created == nullptr) created = new (std::nothrow) RenderParameterUploadCache();
   if (!created) return nullptr;
   map[lane] = created;

@@ -768,9 +768,14 @@ std::unordered_map<RawDecodeLaneIdentifier, LaneRegistryEntry> &lane_map() {
 // (see ThreadExitHook). Guarded by lane_map_lock(). Each object is in exactly
 // one place, the registry or this list, and moves between them under that lock,
 // so no object is freed twice.
+struct RetiredRenderParameterCache {
+  RawDecodeLaneIdentifier lane_identifier = 0;  // the exited thread's
+  RenderParameterUploadCache *cache = nullptr;
+};
+
 struct RetiredLaneObjects {
   std::vector<RawPersistentDeviceArena *> arenas;
-  std::vector<RenderParameterUploadCache *> render_parameter_caches;
+  std::vector<RetiredRenderParameterCache> render_parameter_caches;
 };
 
 RetiredLaneObjects &retired_lane_objects() {
@@ -795,8 +800,8 @@ uint64_t release_retired_lane_objects(RetiredLaneObjects &objects) {
     delete arena;  // destructor releases every region
     g_arena_count.fetch_sub(1, std::memory_order_relaxed);
   }
-  for (RenderParameterUploadCache *cache : objects.render_parameter_caches) {
-    delete cache;  // destructor releases every cached buffer
+  for (const RetiredRenderParameterCache &retired : objects.render_parameter_caches) {
+    delete retired.cache;  // destructor releases every cached buffer
   }
   objects = RetiredLaneObjects{};
   return bytes_released;
@@ -807,7 +812,9 @@ void retire_exited_lane(RawDecodeLaneIdentifier lane_identifier) {
   // locks are taken one after the other, never nested.
   RenderParameterUploadCache *cache = render_parameter_cache_detach_lane(lane_identifier);
   std::lock_guard<std::mutex> guard(lane_map_lock());
-  if (cache != nullptr) retired_lane_objects().render_parameter_caches.push_back(cache);
+  if (cache != nullptr) {
+    retired_lane_objects().render_parameter_caches.push_back({lane_identifier, cache});
+  }
   auto &map = lane_map();
   auto found = map.find(lane_identifier);
   // No entry: device teardown (release_all_lanes) already released this lane,
@@ -852,12 +859,23 @@ void raw_persistent_device_arena_register_current_thread() {
   t_thread_exit_hook.armed = true;
 }
 
-RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache() {
+RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache(
+    RawDecodeLaneIdentifier lane_identifier) {
   std::lock_guard<std::mutex> guard(lane_map_lock());
   auto &caches = retired_lane_objects().render_parameter_caches;
   if (caches.empty()) return nullptr;
-  RenderParameterUploadCache *cache = caches.back();
-  caches.pop_back();
+  // Same choice rule as for arenas: the cache last used under this thread
+  // identifier (its entries most likely match this thread's parameters), else
+  // the most recently retired one. Entries are content-keyed, so any is correct.
+  auto chosen = caches.end() - 1;
+  for (auto candidate = caches.begin(); candidate != caches.end(); ++candidate) {
+    if (candidate->lane_identifier == lane_identifier) {
+      chosen = candidate;
+      break;
+    }
+  }
+  RenderParameterUploadCache *cache = chosen->cache;
+  caches.erase(chosen);
   return cache;
 }
 
@@ -1140,8 +1158,24 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
       auto &retired_arenas = retired_lane_objects().arenas;
       RawPersistentDeviceArena *created = nullptr;
       if (!retired_arenas.empty()) {
-        created = retired_arenas.back();
-        retired_arenas.pop_back();
+        // Which retired arena: the one last used under this same thread
+        // identifier (an OS that reuses thread identifiers usually reuses
+        // them for the same kind of work, so its regions already fit), else
+        // the one holding the most bytes (most likely to fit without a growth
+        // reallocation). A sizing choice only; any retired arena is correct.
+        auto chosen = retired_arenas.begin();
+        for (auto candidate = retired_arenas.begin(); candidate != retired_arenas.end();
+             ++candidate) {
+          if ((*candidate)->lane_identifier() == lane) {
+            chosen = candidate;
+            break;
+          }
+          if ((*candidate)->resident_device_bytes() > (*chosen)->resident_device_bytes()) {
+            chosen = candidate;
+          }
+        }
+        created = *chosen;
+        retired_arenas.erase(chosen);
         created->adopt_lane(lane);
       } else {
         created = new (std::nothrow) RawPersistentDeviceArena(lane);
