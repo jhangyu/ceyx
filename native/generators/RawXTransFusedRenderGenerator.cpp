@@ -22,7 +22,6 @@ using namespace Halide;
 
 class RawXTransFusedRender : public Halide::Generator<RawXTransFusedRender> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // --- demosaic side, matching RawXTransDemosaicGenerator's inputs ---
     Input<Buffer<uint16_t>> src{"src", 2};      // x, y CFA mosaic (FULL plane)
@@ -126,7 +125,7 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         // Nothing staged: see the header and RawBayerFusedRenderGenerator.cpp.
         // No loop partitioning on GPU: schedule_rgba8_output.
-        schedule_rgba8_output(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), dst);
     }
 };
 
@@ -139,7 +138,6 @@ public:
 class RawXTransFusedRenderYuv420
     : public Halide::Generator<RawXTransFusedRenderYuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Input list is RawXTransFusedRender's verbatim.
     Input<Buffer<uint16_t>> src{"src", 2};
@@ -261,7 +259,7 @@ public:
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule (same as the Bayer sibling).
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };

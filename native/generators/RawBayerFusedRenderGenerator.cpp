@@ -276,10 +276,6 @@ public:
     // Members of the dependent base, named so the body reads as a plain generator.
     using Halide::Generator<BayerFusedRender<BayerSource>>::get_pipeline;
     using Halide::Generator<BayerFusedRender<BayerSource>>::get_target;
-    // Sub-tile tail safety, same default and same reason as DngRenderStage4:
-    // with -no_asserts the default tail strategy writes a full
-    // tile into a smaller buffer.
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // --- demosaic side, matching RawBayerDemosaicGenerator's inputs ---
     GeneratorInput<Buffer<>> src{"src", 2};      // x, y CFA mosaic; type: source.mosaic_pixel()
@@ -398,7 +394,7 @@ public:
         // faster there but was never validated against threadgroup-memory
         // and occupancy limits on smaller Apple GPUs, so changing it is a
         // separate, measured decision.
-        schedule_rgba8_output(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), dst);
         source.schedule_rgba8(get_target(), dst);
     }
 };
@@ -459,7 +455,6 @@ class BayerFusedRenderYuv420
 public:
     using Halide::Generator<BayerFusedRenderYuv420<BayerSource>>::get_pipeline;
     using Halide::Generator<BayerFusedRenderYuv420<BayerSource>>::get_target;
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Input list is BayerFusedRender's verbatim -- same order, same names,
     // same shapes -- so the host's argument list differs between the two
@@ -618,7 +613,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
         source.schedule_yuv420(get_target(), colour_block, {y_plane, cb_plane, cr_plane});
     }

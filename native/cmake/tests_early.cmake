@@ -137,8 +137,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
         ${HALIDE_OUTPUT_DIR}
         ${HALIDE_DIR}/include)
     target_link_libraries(test_decode_android PRIVATE
-        dng_decoder_native
-        ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
+        dng_decoder_native)
 
     # Measurement: Android cross-build of the production C ABI harness.
     # Drives dng_decoder_warmup_for_size, ceyx_probe_output_size and

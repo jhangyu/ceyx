@@ -616,17 +616,6 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     add_custom_target(dng_render_android_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT})
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split${DNG_AOT_LIB_EXT})
 
-    # P14-W4-4 GO/NO-GO probe: isolated interleaved flat-1D src-read AOT.
-    # Separate kernel/signature; does not touch the production Stage4 kernel.
-    add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe.h
-        COMMAND dng_render_generator -g dng_render_stage4_split_probe -f dng_render_stage4_split_probe -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET}
-        DEPENDS dng_render_generator
-        COMMENT "Generating Halide AOT Stage4 Render PROBE (Android interleaved-src go/no-go)..."
-    )
-    add_custom_target(dng_render_android_probe_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
-    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
-
     # The yuv420 output variant of the split Stage-4 kernel
     # (Vulkan family). Same colour header and the SAME plane-write
     # helper as the non-split variant above; the two differ only in where the

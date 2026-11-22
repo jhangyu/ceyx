@@ -1321,18 +1321,14 @@ inline Halide::Func define_box_downscale_average(Halide::Func &box_average,
 // per-thread stack). One guarded copy computes the same values.
 template <typename OutputT>
 inline void schedule_rgba8_output(const Halide::Target &target,
-                                  bool guard_tail, OutputT &dst) {
+                                  OutputT &dst) {
     Halide::Var x("x"), y("y"), c("c");
     if (target.has_gpu_feature()) {
         Halide::Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         dst.bound(c, 0, 4)
            .reorder(c, x, y);
-        if (guard_tail) {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                         Halide::TailStrategy::GuardWithIf);
-        } else {
-            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-        }
+        dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                     Halide::TailStrategy::GuardWithIf);
         dst.vectorize(c);
         dst.never_partition_all();
     } else {
