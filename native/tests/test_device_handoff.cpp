@@ -280,8 +280,7 @@ static bool testSample(
     const char* label,
     const char* path,
     const char* handoffEnvKey,      // e.g. "DNG_STAGE3_STAGE4_DEVICE_HANDOFF"
-    double psnrThreshold,           // required ≥ this value
-    bool requireEngagement          // M3: assert the deferred path was taken
+    double psnrThreshold            // required ≥ this value
 ) {
     cout << "\n[" << label << "] path=" << path << "\n";
     cout << "  handoff_env=" << handoffEnvKey << "\n";
@@ -289,35 +288,7 @@ static bool testSample(
     // --- Run with handoff ENABLED ---
     test_env::set(handoffEnvKey, "1");
     cout << "  [Run] device-handoff ON\n";
-    StderrCapture capture;
-    bool captureOk = false;
-    if (requireEngagement) {
-        captureOk = capture.begin("test_device_handoff_engage.log");
-    }
     DecodeOutput handoffOut = runDecode(path);
-    string capturedStderr;
-    if (requireEngagement) {
-        capturedStderr = capture.end();
-    }
-    if (requireEngagement) {
-        const size_t engaged = countOccurrences(capturedStderr, kStage2OnDeviceMarker);
-        cout << "  [Engagement] \"" << kStage2OnDeviceMarker << "\" lines=" << engaged
-             << "  (required: exactly 1)"
-             << (captureOk ? "" : "  [capture-setup FAILED]") << "\n";
-        if (!captureOk || engaged != 1) {
-            cerr << "  [Engagement] FAIL: expected exactly one Stage2 on device "
-                    "line, saw " << engaged
-                 << (captureOk ? "" : " (stderr capture could not be set up)")
-                 << ".\n"
-                    "  A silent restoreHostStage2() fallback produces output "
-                    "byte-identical to handoff OFF, so the PSNR gate below "
-                    "would still read 999 dB. This assertion is what makes "
-                    "that observable.\n";
-            test_env::unset(handoffEnvKey);
-            return false;
-        }
-        cout << "  [Engagement] PASS\n";
-    }
     if (!handoffOut.ok) {
         cerr << "  [FAIL] device-handoff ON decode failed\n";
         test_env::unset(handoffEnvKey);
@@ -368,6 +339,40 @@ static bool testSample(
 }
 
 // ---------------------------------------------------------------------------
+// Lossy sample: engagement only. The Stage 2 device route has no host
+// alternative to compare with (the decode builds no host Stage 2), so the gate
+// is the one-decode engagement count; the decode matrix checks the lossy
+// image against its reference.
+// ---------------------------------------------------------------------------
+
+static bool testLossyEngagement(const char* label, const char* path) {
+    cout << "\n[" << label << "] path=" << path << "\n";
+    StderrCapture capture;
+    const bool captureOk = capture.begin("test_device_handoff_engage.log");
+    DecodeOutput decoded = runDecode(path);
+    const string capturedStderr = capture.end();
+    const size_t engaged = countOccurrences(capturedStderr, kStage2OnDeviceMarker);
+    cout << "  [Engagement] \"" << kStage2OnDeviceMarker << "\" lines=" << engaged
+         << "  (required: exactly 1)"
+         << (captureOk ? "" : "  [capture-setup FAILED]") << "\n";
+    if (!captureOk || engaged != 1) {
+        cerr << "  [Engagement] FAIL: expected exactly one Stage2 on device "
+                "line, saw " << engaged
+             << (captureOk ? "" : " (stderr capture could not be set up)") << ".\n";
+        return false;
+    }
+    if (!decoded.ok) {
+        cerr << "  [FAIL] " << label << " decode failed\n";
+        return false;
+    }
+    cout << "    dimensions: " << decoded.width << "x" << decoded.height
+         << "  rgb_bytes=" << decoded.rgb.size() << "\n";
+    cout << "  Engagement(Stage2 on device): PASS lines=" << engaged << "\n";
+    test_report::reportDuration("DeviceHandoff", (string(label) + " decode").c_str());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
@@ -407,14 +412,11 @@ int main(int argc, char** argv) {
     constexpr double kPsnrThreshold = 99.0;
 
     // Test 1: lossless — Stage3→Stage4 device handoff
-    // M3 note: requireEngagement=false here; the engagement witness is the
-    // lossy sample below.
     ++test_report::executed;
     if (!testSample("Lossless / Stage3-Stage4 handoff",
                     lossless,
                     "DNG_STAGE3_STAGE4_DEVICE_HANDOFF",
-                    kPsnrThreshold,
-                    /*requireEngagement=*/false)) {
+                    kPsnrThreshold)) {
         ++test_report::failures;
     }
 
@@ -426,17 +428,12 @@ int main(int argc, char** argv) {
 #if defined(qDNGUseLibJPEG) && qDNGUseLibJPEG == 0
     (void)lossy;
     cout << "\n[Lossy / Stage2-Stage4 handoff] [SKIP] qDNGUseLibJPEG=0 (JPEG decode unavailable)\n";
-    cout << "  [Contract] SKIP reason=libjpeg-unavailable\n";
-    cout << "  PSNR(handoff ON vs OFF): SKIP reason=libjpeg-unavailable\n";
+    cout << "  Engagement(Stage2 on device): SKIP reason=libjpeg-unavailable\n";
     cout.flush();
     test_report::reportSkip("DeviceHandoff", "lossy", "libjpeg-unavailable");
 #else
     ++test_report::executed;
-    if (!testSample("Lossy / Stage2-Stage4 handoff",
-                    lossy,
-                    "DNG_STAGE3_STAGE4_DEVICE_HANDOFF",
-                    kPsnrThreshold,
-                    /*requireEngagement=*/true)) {
+    if (!testLossyEngagement("Lossy / Stage2-Stage4 handoff", lossy)) {
         ++test_report::failures;
     }
 #endif
