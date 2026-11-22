@@ -14,7 +14,7 @@
 //
 // The two malformed fixtures are the manifest entries malformed_truncated
 // and malformed_cfa (generated from raw_sample.arw, a LibRaw
-// route sample, by tests/verify_raw_corpus.py --generate-malformed).
+// route sample, by tests/verify_raw_corpus.py).
 #include <chrono>
 #include <cstdint>
 #include <cstdio>

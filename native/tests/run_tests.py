@@ -308,10 +308,21 @@ def built(name: str) -> Callable:
 # ---------------------------------------------------------------------------
 # host
 # ---------------------------------------------------------------------------
-def setup_host(ctx):
+def prepare_corpus(ctx) -> bool:
+    """Writes the derived corpus fixtures that are absent, then verifies the manifest hashes.
+
+    Once per run, before the lanes start: host (CPU lane) and gpu-decode (GPU lane) both read the
+    fixtures and run concurrently, so generating them inside either group would race the other."""
     rc, text = ctx.run([ctx.python, TESTS / "verify_raw_corpus.py", "--manifest", MANIFEST])
     last = text.strip().splitlines()[-1] if text.strip() else ""
-    return (0 if rc == 0 else 1), f"corpus manifest {MANIFEST}: {last}" + ("" if rc == 0 else "\n" + text)
+    ctx.emit(f"[TESTS CORPUS] {'ready' if rc == 0 else 'FAILED'}: {MANIFEST}: {last}")
+    if rc != 0:
+        ctx.emit(text)
+    return rc == 0
+
+
+def setup_host(ctx):
+    return 0, "corpus manifest verified before the lanes started"
 
 
 def host_cases(ctx):
@@ -472,7 +483,7 @@ def gpu_decode_cases(ctx):
             # One sample per class (a missing class fails the case), then the
             # fixture that fails before Stage4.
             "test_ceyx_decode_into": [LOSSLESS, LOSSY, RAW_SAMPLE, XTRANS_SAMPLE, LINEAR_RGB_SAMPLE,
-                                      "image_samples/raw_corpus/raw_sample.arw.trunc.raw"],
+                                      "image_samples/raw_sample.arw.trunc.raw"],
             "test_raw_end_to_end": ["--manifest", MANIFEST],
             "test_raw_hardening": ["--manifest", MANIFEST],
             # One sample per layout class (Bayer, X-Trans, linear RGB); a missing file fails the case.
@@ -801,7 +812,7 @@ def run_groups(ctx, names) -> int:
         with lock:
             emit_unlocked(line)
     ctx.emit = emit
-    if not preflight(ctx):
+    if not preflight(ctx) or ({"host", "gpu-decode"} & set(names) and not prepare_corpus(ctx)):
         ctx.emit("[TESTS SUMMARY] executed=0 skipped=0 failed=1 over_limit=0")
         return 1
     # One cache file per run: every child process of the run reuses the pipelines compiled before it.

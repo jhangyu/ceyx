@@ -573,7 +573,7 @@ int test_ceyx_decode_into_main(int argc, char** argv) {
   // argv[1] (DNG) and argv[3] (.arw, RAW) cover the staleness/reset halves
   // on both routes (case c, case e); argv[6], if given, is the composed B-2
   // closure fixture for case (d) — reviewer-recommended:
-  // image_samples/raw_corpus/raw_sample.arw.trunc.raw (passes the metadata
+  // image_samples/raw_sample.arw.trunc.raw (passes the metadata
   // probe, then fails before Stage4 with the stale kOverlap still set).
   // Optional: without argv[6] this one case is documented-not-exercised
   // rather than skipped silently.

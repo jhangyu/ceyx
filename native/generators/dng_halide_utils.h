@@ -35,6 +35,7 @@
 #include "Halide.h"
 #include "../include/dng_warp_halide.h"
 #include "df32_fast_position.h"
+#include "dng_render_stage4_expr.h"
 #include "sdk_f32_exact.h"
 #include "sdk_f64_exact.h"
 #include <cstring>
@@ -338,6 +339,8 @@ inline Halide::Expr build_demosaic_expr(
 //
 // Returns the u16-ROUNDED value on purpose: the fused render's Stage-4 input is
 // then bit-identical to the two-stage Stage-3 intermediate by construction.
+// The interpolation division is correctly rounded on every backend (the hardware
+// division is only a seed), so Metal and every Vulkan device produce the same bytes.
 // Normalize stays an unquantized float feeding the float mean -- do NOT switch
 // to the Bayer kernel's quantized normalized Func; that changes bytes.
 //
@@ -408,7 +411,7 @@ inline Halide::Expr build_xtrans_demosaic_expr(
             weight_sum += w;
         }
     }
-    Expr interpolated = weighted_sum / Halide::max(weight_sum, 1e-6f);
+    Expr interpolated = ceyx::divide_by_positive_correctly_rounded(weighted_sum, Halide::max(weight_sum, 1e-6f));
 
     Expr value = Halide::select(own == c, center, interpolated);
     return Halide::cast<uint16_t>(Halide::clamp(Halide::floor(value + 0.5f), 0.0f, 65535.0f));
