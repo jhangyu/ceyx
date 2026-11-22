@@ -178,3 +178,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: ubuntu:22.04 amd64 container: full `cmake --build` RC=0 with zero undefined references; `run_tests.py --group host` passes; GPU groups stop at `[RawPipeline] GPU capability gate FAILED: backend=vulkan`. Evidence: `docs/logs/2026-11-21/linux-zlib-link/ACCEPT-LINUX-GATE.md` (gitignored, working tree only).
 - **對應測試名**: host group (CPU); no Linux GPU case runs.
 - **裁決出處**: user ruling 2026-11-21 (SOP refresh, Phase 17 closes on build pass; Linux GPU decode not verified for lack of hardware).
+
+## Rulings 2026-11-22 (device verification for the Mali phone and the Intel Arc box)
+
+- **行為**: When a gate asks for a run on the Mali phone (Android, Mali-G925) or on the Intel Arc box (Windows, Arc 140V), a pass on the local Mac counts as passing that gate. The phone or Arc run is not required for acceptance. This relaxes, for these two devices, the rule in `.claude/CLAUDE.md` "多平台實作鐵律" that each platform must be run and verified before landing; the rule that every platform uses the same implementation stays.
+- **適用平台**: Android (Mali phone), Windows (Intel Arc box). Mac Metal remains the verifying run.
+- **驗證方式**: the gate's Mac run artifact (command, self-captured RC, commit hash) stands in for the phone or Arc run; phone or Arc runs, when made, are extra evidence.
+- **對應測試名**: run_tests.py phone group (not required for acceptance under this ruling); OpcodeList1 contract criteria that name Mali or Arc (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md criteria 2, 3, 4(b), 5, 7).
+- **裁決出處**: user ruling 2026-11-22 "手機或是Arc就在本地驗證通過就好，請計入invariants.md".
