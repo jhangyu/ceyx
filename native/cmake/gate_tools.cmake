@@ -33,12 +33,14 @@ target_include_directories(dng_opcode_gpu_differ PRIVATE
 ceyx_link_pipeline_static(dng_opcode_gpu_differ)
 endif()
 
-# Phase 24 sample tool: 8/16-bit DNG -> float / uint32 DNG converter and SDK render
-# verifier (native/tools/samples/, driven by make_phase24_samples.py). Links the SDK only.
+# Phase 24 sample tool: 8/16-bit DNG or X-Trans RAF -> uint16 / float / uint32 DNG converter
+# and SDK render verifier (native/tools/samples/, driven by make_phase24_samples.py).
+# Links the SDK and the LibRaw frontend (dng_decoder_native) for the RAF input.
 if(NOT DNG_HOST_GENERATORS_ONLY AND NOT DNG_CROSS_BUILD)
 add_executable(dng_sample_tool tools/samples/dng_sample_tool.cpp)
-target_include_directories(dng_sample_tool PRIVATE ${DNG_SDK_DIR})
-target_link_libraries(dng_sample_tool PRIVATE dng_sdk)
+target_include_directories(dng_sample_tool PRIVATE ${INC_DIR} ${DNG_SDK_DIR})
+target_link_libraries(dng_sample_tool PRIVATE dng_decoder_native libraw_vendored dng_sdk)
+add_dependencies(dng_sample_tool dng_decoder_native)
 if(APPLE)
     target_link_libraries(dng_sample_tool PRIVATE ${COREFOUNDATION_LIBRARY} ${CORESERVICES_LIBRARY})
 endif()
