@@ -36,6 +36,7 @@
 #include "ceyx_output_format_size.h"
 #include "concurrent_dng_host.h"
 #include "decode_context.h"
+#include "device_source_upload.h"
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
 #include "dng_opcode_gpu.h"
@@ -564,8 +565,9 @@ class ScopedStage2DeviceHandoff {
 };
 
 // Zero-copy Stage2 borrow for contiguous dng_simple_image.
-// Bayer Stage2 images produced by Adobe DNG SDK are row-major contiguous uint16,
-// so we can borrow the pointer directly and skip the 48MB memcpy (84ms).
+// Stage2 images produced by Adobe DNG SDK are row-major contiguous interleaved
+// uint16 (Bayer: one plane), so we can borrow the pointer directly and skip
+// the 48MB memcpy (84ms).
 bool borrowStage2Bayer16(dng_image *stage2,
                          uint16_t *&src,
                          uint32_t &width,
@@ -579,24 +581,24 @@ bool borrowStage2Bayer16(dng_image *stage2,
   simple->GetPixelBuffer(pb);
   if (pb.fPixelType != ttShort || pb.fPixelSize != sizeof(uint16_t))
     return false;
-  if (pb.fPlanes != 1) return false;
+  if (pb.fPlanes < 1) return false;
   if (pb.fPlaneStep != 1) return false;
   const int32 W = static_cast<int32>(pb.fArea.W());
   const int32 H = static_cast<int32>(pb.fArea.H());
   if (W <= 0 || H <= 0) return false;
-  if (pb.fRowStep != W) return false;
-  if (pb.fColStep != 1) return false;
+  if (pb.fRowStep != W * static_cast<int32>(pb.fPlanes)) return false;
+  if (pb.fColStep != static_cast<int32>(pb.fPlanes)) return false;
   if (!pb.fData) return false;
   src = static_cast<uint16_t *>(pb.fData);
   width = static_cast<uint32_t>(W);
   height = static_cast<uint32_t>(H);
-  planes = 1;
+  planes = pb.fPlanes;
   return true;
 }
 
-// Stage2 as one contiguous uint16 plane: borrowed when the SDK image already
-// has that layout, otherwise copied into `stage2FallbackData` (caller-owned,
-// must outlive the Stage3 dispatch that reads it).
+// Stage2 as one contiguous interleaved uint16 image: borrowed when the SDK
+// image already has that layout, otherwise copied into `stage2FallbackData`
+// (caller-owned, must outlive the upload that reads it).
 bool extractStage2Bayer16(dng_image *stage2,
                           uint16_t *&stage2Ptr,
                           std::vector<uint16_t> &stage2FallbackData,
@@ -608,13 +610,10 @@ bool extractStage2Bayer16(dng_image *stage2,
   bool borrowed = borrowStage2Bayer16(stage2, stage2Ptr, width, height, planes);
   if (!borrowed) {
     if (!copyImageToInterleaved16(stage2, stage2FallbackData, width, height,
-                                  planes) ||
-        planes != 1) {
+                                  planes)) {
       return false;
     }
     stage2Ptr = stage2FallbackData.data();
-  } else if (planes != 1) {
-    return false;
   }
   const auto extractEnd = Clock::now();
   if (timing) {
@@ -625,19 +624,43 @@ bool extractStage2Bayer16(dng_image *stage2,
   return true;
 }
 
+// The one upload of the host Stage2 (`pixels`, dense interleaved, from
+// extractStage2Bayer16) for the device stages that read it: a 2-D buffer for
+// one plane (the Stage3 mosaic), 3-D interleaved otherwise (the LinearRaw
+// opcode chain seed). The host pixels are not read after this returns.
+bool uploadHostStage2(const uint16_t *pixels, uint32_t width, uint32_t height,
+                      uint32_t planes, ceyx::DeviceSourceUpload &upload) {
+  const int w = static_cast<int>(width);
+  const int p = static_cast<int>(planes);
+  const halide_dimension_t shape[3] = {
+      {0, w, p, 0}, {0, static_cast<int>(height), w * p, 0}, {0, p, 1, 0}};
+  const size_t row_bytes = static_cast<size_t>(width) * planes * sizeof(uint16_t);
+  upload.stage(ceyx::raw_persistent_device_arena_for_current_lane(), pixels, row_bytes,
+               height, planes == 1 ? 2 : 3, shape, row_bytes * height);
+  const int rc = upload.upload();
+  if (rc != 0) {
+    std::cerr << "[Pipeline] Stage2 upload of " << width << "x" << height << "x"
+              << planes << " uint16 failed: Halide rc=" << rc << " (expected 0)\n";
+    return false;
+  }
+  return true;
+}
+
 // Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
 // OpcodeList3 is fused into the demosaic kernel, or, when Stage 4 renders
 // unscaled from the device, into the Stage-4 colour kernel (no Stage 3 is
 // dispatched at all); any other OpcodeList3 runs on the GPU opcode chain
-// seeded with the demosaic output. Owns the device allocation and the Stage2
-// copy the kernel reads.
+// seeded with the demosaic output. Owns the device allocation and the device
+// Stage2 mosaic the kernels read.
 struct BayerStage3OnDevice {
   DngStage3DeviceHandle *handle = nullptr;
   std::vector<uint16_t> stage2_copy;
+  // The Stage2 mosaic on the device (2-D uint16); outlives the handle.
+  ceyx::DeviceSourceUpload mosaic;
   // True when OpcodeList3 still has opcodes to apply (not fused).
   bool opcodes_pending = false;
-  // Non-null exact_warp: the warp is fused into Stage 4, which renders the
-  // handle's mosaic (dng_stage3_device_mosaic) with this source; no chain.
+  // Non-null exact_warp: the warp is fused into Stage 4, which renders
+  // `mosaic` with this source; no chain.
   FusedMosaicSource stage4_source;
   // Registered for the handle's whole life; released BEFORE the handle so a
   // later decode can never see a stale entry for a freed allocation.
@@ -655,6 +678,9 @@ struct BayerStage3OnDevice {
   }
 };
 
+// Colour count of the CFA the Bayer Stage 3 kernels demosaic (R, G, B).
+constexpr uint32_t kStage3CfaColorCount = 3;
+
 bool dispatchBayerStage3(dng_host &host,
                          dng_negative &negative,
                          const PipelineConfig &config,
@@ -665,6 +691,18 @@ bool dispatchBayerStage3(dng_host &host,
   if (!requireGpuBackend("Stage3")) {
     return false;
   }
+  // The Stage 3/4 kernels are 3-channel: a CFA of any other colour count (for
+  // example a 4-colour RGBE pattern, which resolveCfaPhase accepts) would
+  // render wrong colours with no error.
+  const dng_mosaic_info *mosaicInfo = negative.GetMosaicInfo();
+  if (!mosaicInfo || mosaicInfo->fColorPlanes != kStage3CfaColorCount) {
+    std::cerr << "[Pipeline] Stage3 refused: expected a CFA with "
+              << kStage3CfaColorCount << " colours, got "
+              << (mosaicInfo ? std::to_string(mosaicInfo->fColorPlanes)
+                             : std::string("no mosaic info"))
+              << "\n";
+    return false;
+  }
   dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
   uint32_t width = 0;
   uint32_t height = 0;
@@ -672,6 +710,11 @@ bool dispatchBayerStage3(dng_host &host,
   uint16_t *stage2Ptr = nullptr;
   if (!extractStage2Bayer16(stage2, stage2Ptr, stage3.stage2_copy, width,
                             height, planes, timing)) {
+    return false;
+  }
+  if (planes != 1) {
+    std::cerr << "[Pipeline] Stage3 needs a 1-plane Bayer Stage2, got " << planes
+              << " planes\n";
     return false;
   }
 
@@ -701,14 +744,16 @@ bool dispatchBayerStage3(dng_host &host,
       !host_step_follows && config.route.stage3_stage4_device_handoff;
 
   const auto dispatchStart = Clock::now();
+  if (!uploadHostStage2(stage2Ptr, width, height, planes, stage3.mosaic)) {
+    return false;
+  }
+  const halide_buffer_t *mosaic = stage3.mosaic.kernel_source().raw_buffer();
   if (fuseWarp && stage3_stays_on_device && stage4_renders_unscaled) {
-    // The warp is evaluated inside the Stage-4 colour kernel: upload the
+    // The warp is evaluated inside the Stage-4 colour kernel: the uploaded
     // mosaic and the warp inputs, dispatch nothing here.
-    stage3.handle = dng_stage3_device_prepare_warp_render(
-        stage2Ptr, static_cast<int>(width), static_cast<int>(height), warpParams,
-        ceyx::raw_persistent_device_arena_for_current_lane());
+    stage3.handle = dng_stage3_device_prepare_warp_render(mosaic, warpParams);
     if (!stage3.handle) {
-      std::cerr << "[Pipeline] Stage3 mosaic upload for the fused warp render failed\n";
+      std::cerr << "[Pipeline] Stage3 warp inputs for the fused warp render failed\n";
       return false;
     }
     stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
@@ -719,8 +764,7 @@ bool dispatchBayerStage3(dng_host &host,
     return true;
   }
   stage3.handle = dng_stage3_device_dispatch(
-      stage2Ptr, static_cast<int>(width), static_cast<int>(height),
-      fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
+      mosaic, fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
       ceyx::raw_persistent_device_arena_for_current_lane(),
       stage3_stays_on_device);
   if (timing) {
@@ -1003,7 +1047,7 @@ bool decodeStages(ConcurrentDngHost &host,
       // The mosaic upload is complete from here on (same race window).
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
-          host, negative, renderer, dng_stage3_device_mosaic(stage3.handle),
+          host, negative, renderer, stage3.mosaic.kernel_source().raw_buffer(),
           1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer, &stage3.stage4_source);
@@ -1020,6 +1064,9 @@ bool decodeStages(ConcurrentDngHost &host,
   } else {
     // The chain's seed: the OpcodeList2 device result, or one upload of the
     // host Stage2 (no OpcodeList2 device result, or its selector is off).
+    // The upload is the chain's seed, so it outlives the chain.
+    ceyx::DeviceSourceUpload stage2Upload;
+    std::vector<uint16_t> stage2Copy;
     DngDeviceOpcodeChain chain{DngDeviceImage{}};
     Stage2Opcode2DeviceHandoff handoff;
     float srcScale = 0.0f;
@@ -1040,14 +1087,20 @@ bool decodeStages(ConcurrentDngHost &host,
           handoff.planes});
       srcScale = 1.0f / static_cast<float>(handoff.pixel_range);
     } else {
-      const dng_image *stage2 = negative.Stage2Image();
-      const DngDeviceImage uploaded =
-          stage2 ? dng_opcode_gpu_upload(*stage2, chain) : DngDeviceImage{};
-      if (!uploaded.buf || stage2->PixelRange() == 0) {
+      dng_image *stage2 = const_cast<dng_image *>(negative.Stage2Image());
+      uint16_t *pixels = nullptr;
+      uint32_t width = 0, height = 0, planes = 0;
+      if (!stage2 || stage2->PixelRange() == 0 ||
+          !extractStage2Bayer16(stage2, pixels, stage2Copy, width, height, planes,
+                                /*timing=*/nullptr) ||
+          !uploadHostStage2(pixels, width, height, planes, stage2Upload)) {
+        std::cerr << "[Pipeline] Stage2 device seed failed: expected a non-empty 16-bit "
+                     "Stage2 with a non-zero pixel range\n";
         result.error_code = kDngErrStage3Failed;
         return false;
       }
-      chain.replace(uploaded);
+      chain.replace(DngDeviceImage{stage2Upload.kernel_source().raw_buffer(), stage2->Bounds(),
+                                   planes});
       srcScale = 1.0f / static_cast<float>(stage2->PixelRange());
     }
     if (chain.current().planes < 3) {
@@ -1179,9 +1232,19 @@ static void prewarmDecodeKernelsForSize(int32_t width, int32_t height) {
   // A pool slot, so the prewarm takes the production destination arm.
   ceyx::GpuHostAllocation scratch{};
   if (!mosaic || !ceyx::gpu_host_memory_allocate(pixels * 4, &scratch)) return;
+  // No lane arena: Halide uploads the mosaic itself.
+  ceyx::DeviceSourceUpload upload;
+  const halide_dimension_t shape[2] = {{0, width, 1, 0}, {0, height, width, 0}};
+  upload.stage(/*lane_arena=*/nullptr, mosaic.get(), static_cast<size_t>(width) * sizeof(uint16_t),
+               static_cast<uint32_t>(height), 2, shape, pixels * sizeof(uint16_t));
+  if (upload.upload() != 0) {
+    ceyx::gpu_host_memory_free(scratch.host);
+    return;
+  }
+  const halide_buffer_t *device_mosaic = upload.kernel_source().raw_buffer();
   const WarpRectilinearParams identity = identityWarpRectilinearParams();
   DngStage3DeviceHandle *stage3 = dng_stage3_device_dispatch(
-      mosaic.get(), width, height, &identity, /*red_x=*/0, /*red_y=*/0,
+      device_mosaic, &identity, /*red_x=*/0, /*red_y=*/0,
       /*arena=*/nullptr, /*stage3_stays_on_device=*/true);
   if (stage3 != nullptr) {
     dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3),
@@ -1189,12 +1252,12 @@ static void prewarmDecodeKernelsForSize(int32_t width, int32_t height) {
                                        static_cast<uint8_t *>(scratch.host), pixels * 4);
     dng_stage3_device_release(stage3);
   }
-  DngStage3DeviceHandle *warp_render = dng_stage3_device_prepare_warp_render(
-      mosaic.get(), width, height, identity, /*arena=*/nullptr);
+  DngStage3DeviceHandle *warp_render =
+      dng_stage3_device_prepare_warp_render(device_mosaic, identity);
   if (warp_render != nullptr) {
     FusedMosaicSource source;
     source.exact_warp = dng_stage3_device_warp_inputs(warp_render);
-    dng_render_stage4_prewarm_for_size(dng_stage3_device_mosaic(warp_render), &source, width,
+    dng_render_stage4_prewarm_for_size(upload.kernel_source().raw_buffer(), &source, width,
                                        height, static_cast<uint8_t *>(scratch.host), pixels * 4);
     dng_stage3_device_release(warp_render);
   }

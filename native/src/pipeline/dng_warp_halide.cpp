@@ -15,7 +15,6 @@
 #include "HalideBuffer.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_warp.h"
-#include "device_source_upload.h"
 #include "dng_halide_device.h"
 #include "dng_sdk_tile_extent.h"
 #include "dng_warp_position_bound.h"
@@ -558,7 +557,6 @@ ExactWarpKernelArguments exactWarpKernelArguments(ExactWarpInputs& inputs) {
 // which frees a consumed source; the Buffer then sees device == 0).
 struct DngStage3DeviceHandle {
     std::shared_ptr<ExactWarpInputs> warp_inputs;
-    ceyx::DeviceSourceUpload source;
     // Declared before its binding, so the binding detaches first.
     Buffer<uint16_t> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
@@ -566,19 +564,27 @@ struct DngStage3DeviceHandle {
 
 namespace {
 
-// A handle holding the dense mosaic, staged and uploaded the same way as the
-// RAW route; nullptr when the upload fails.
-std::unique_ptr<DngStage3DeviceHandle> uploadMosaic(const uint16_t* src_bayer, int width, int height,
-                                                    ceyx::RawPersistentDeviceArena* arena) {
-    auto handle = std::make_unique<DngStage3DeviceHandle>();
-    const size_t row_bytes = static_cast<size_t>(width) * sizeof(uint16_t);
-    const halide_dimension_t source_shape[2] = {{0, width, 1, 0}, {0, height, width, 0}};
-    handle->source.stage(arena, src_bayer, row_bytes, static_cast<uint32_t>(height), 2,
-                         source_shape, row_bytes * static_cast<size_t>(height));
-    if (handle->source.upload() != 0) {
-        return nullptr;
+// True when `mosaic` is what the Stage3 kernels read: a non-empty 2-D uint16
+// buffer with a device allocation; otherwise a stderr line names what it is.
+bool isDeviceMosaic16(const halide_buffer_t* mosaic, const char* entry) {
+    if (mosaic == nullptr) {
+        std::fprintf(stderr, "[Stage3] %s: expected a 2-D uint16 device mosaic, got null\n", entry);
+        return false;
     }
-    return handle;
+    if (mosaic->dimensions == 2 && mosaic->type.code == halide_type_uint &&
+        mosaic->type.bits == 16 && mosaic->type.lanes == 1 && mosaic->dim[0].extent > 0 &&
+        mosaic->dim[1].extent > 0 && mosaic->device != 0) {
+        return true;
+    }
+    std::fprintf(stderr,
+                 "[Stage3] %s: expected a 2-D uint16 device mosaic with non-empty extents, got "
+                 "dimensions=%d type code=%d bits=%d lanes=%d extents=%dx%d device=%s\n",
+                 entry, mosaic->dimensions, static_cast<int>(mosaic->type.code),
+                 static_cast<int>(mosaic->type.bits), static_cast<int>(mosaic->type.lanes),
+                 mosaic->dimensions > 0 ? mosaic->dim[0].extent : 0,
+                 mosaic->dimensions > 1 ? mosaic->dim[1].extent : 0,
+                 mosaic->device != 0 ? "yes" : "none");
+    return false;
 }
 
 }  // namespace
@@ -624,23 +630,20 @@ WarpRectilinearParams identityWarpRectilinearParams() {
     return params;
 }
 
-DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
-                                                  int width,
-                                                  int height,
+DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   const WarpRectilinearParams* warp,
                                                   int red_x,
                                                   int red_y,
                                                   ceyx::RawPersistentDeviceArena* arena,
                                                   bool stage3_stays_on_device) {
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
-    if (!src_bayer || width <= 0 || height <= 0 || device_interface == nullptr) {
+    if (!isDeviceMosaic16(mosaic, "dng_stage3_device_dispatch") || device_interface == nullptr) {
         return nullptr;
     }
+    const int width = mosaic->dim[0].extent;
+    const int height = mosaic->dim[1].extent;
 
-    std::unique_ptr<DngStage3DeviceHandle> handle = uploadMosaic(src_bayer, width, height, arena);
-    if (handle == nullptr) {
-        return nullptr;
-    }
+    auto handle = std::make_unique<DngStage3DeviceHandle>();
     // Interleaved RGB16 with no host allocation. A pipeline output with
     // host == nullptr AND device == 0 is a bounds query, so the device side is
     // bound (lane arena region) or allocated before the kernel runs. The arena
@@ -658,7 +661,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
         return nullptr;
     }
 
-    const halide_buffer_t* source = handle->source.kernel_source().raw_buffer();
+    const halide_buffer_t* source = mosaic;
     int result = 0;
     if (warp == nullptr) {
         ceyx::GpuSegmentRequest request =
@@ -715,28 +718,20 @@ halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
     return handle ? handle->dst_buf.raw_buffer() : nullptr;
 }
 
-DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const uint16_t* src_bayer,
-                                                             int width,
-                                                             int height,
-                                                             const WarpRectilinearParams& warp,
-                                                             ceyx::RawPersistentDeviceArena* arena) {
-    if (!src_bayer || width <= 0 || height <= 0 || dng_halide_gpu_device_interface() == nullptr) {
+DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const halide_buffer_t* mosaic,
+                                                             const WarpRectilinearParams& warp) {
+    if (!isDeviceMosaic16(mosaic, "dng_stage3_device_prepare_warp_render") ||
+        dng_halide_gpu_device_interface() == nullptr) {
         return nullptr;
     }
-    std::unique_ptr<DngStage3DeviceHandle> handle = uploadMosaic(src_bayer, width, height, arena);
-    if (handle == nullptr) {
-        return nullptr;
-    }
+    auto handle = std::make_unique<DngStage3DeviceHandle>();
     // The demosaiced image the SDK would warp has bounds (0, 0, height, width).
-    handle->warp_inputs = buildExactWarpInputs(dng_rect(height, width), warp);
+    handle->warp_inputs =
+        buildExactWarpInputs(dng_rect(mosaic->dim[1].extent, mosaic->dim[0].extent), warp);
     if (handle->warp_inputs == nullptr) {
         return nullptr;
     }
     return handle.release();
-}
-
-halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle) {
-    return handle ? handle->source.kernel_source().raw_buffer() : nullptr;
 }
 
 ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle) {
