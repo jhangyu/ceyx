@@ -73,6 +73,12 @@
 //      size, the compile cost key) and ceyx_gpu_pipeline_cache_path (the
 //      cache file path, next to which the used-pipeline list lives). The shared per-module layouts
 //      are created by vk_ensure_shared_module_layouts, used by both.
+//  14. Shader modules on first use (vulkan_resources.h note 10): halide_vulkan_run
+//      and ceyx_gpu_precompile_compile_entry find their entry point through
+//      vk_find_entry_point, which creates the kernel's shader module the first
+//      time any caller asks for it. Upstream creates every kernel's module
+//      when the pipeline's kernels are initialized, also the ones the process
+//      never runs.
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -102,6 +108,10 @@ namespace Vulkan {
 // [CEYX-FORK] Guards one-time creation of shared per-module objects in
 // halide_vulkan_run (descriptor set layouts, pipeline layout).
 WEAK halide_mutex shader_setup_lock;
+// [CEYX-FORK] note 14. Guards the first-use creation of a kernel's shader
+// module (vk_find_entry_point); separate from shader_setup_lock so a module
+// creation never holds up the layout check every dispatch makes.
+WEAK halide_mutex shader_module_create_lock;
 
 // [CEYX-FORK] notes 3 and 13. The module's shared objects (every entry point's
 // descriptor set layout, the pipeline layout), created once under
@@ -133,6 +143,44 @@ WEAK int vk_ensure_shared_module_layouts(void *user_context, VulkanMemoryAllocat
         error(user_context) << "Vulkan: Failed to create pipeline layout!\n";
     }
     return error_code;
+}
+
+// [CEYX-FORK] note 14. Finds the entry point entry_name: the kernel of that
+// name in the module header, whose shader module is created here at its first
+// use (double-checked under shader_module_create_lock; the module pointer is
+// published with release order, so a reader that sees it sees the finished
+// module).
+// Success with *shader_module == nullptr: no kernel or entry point of that name.
+WEAK int vk_find_entry_point(void *user_context, VulkanCompilationCacheEntry *cache_entry, const char *entry_name,
+                             VulkanCompiledShaderModule **shader_module, uint32_t *entry_point_index) {
+    *shader_module = nullptr;
+    for (uint32_t m = 0; m < cache_entry->module_count; m++) {
+        const VulkanKernelSource *kernel = cache_entry->kernel_sources + m;
+        if (strncmp(kernel->name, entry_name, kernel->name_bytes) != 0) {
+            continue;
+        }
+        VulkanCompiledShaderModule *compiled = __atomic_load_n(cache_entry->compiled_modules + m, __ATOMIC_ACQUIRE);
+        if (compiled == nullptr) {
+            ScopedMutexLock lock(&shader_module_create_lock);
+            compiled = cache_entry->compiled_modules[m];
+            if (compiled == nullptr) {
+                compiled = vk_compile_shader_module(user_context, cache_entry->allocator, kernel->binary, (int)kernel->binary_size);
+                if (compiled == nullptr) {
+                    error(user_context) << "Vulkan: Failed to compile the shader module of kernel '" << entry_name << "'!\n";
+                    return halide_error_code_generic_error;
+                }
+                __atomic_store_n(cache_entry->compiled_modules + m, compiled, __ATOMIC_RELEASE);
+            }
+        }
+        for (uint32_t n = 0; n < compiled->shader_count; ++n) {
+            if (strcmp(compiled->shader_bindings[n].entry_point_name, entry_name) == 0) {
+                *shader_module = compiled;
+                *entry_point_index = n;
+                return halide_error_code_success;
+            }
+        }
+    }
+    return halide_error_code_success;
 }
 }  // namespace Vulkan
 }  // namespace Internal
@@ -1322,23 +1370,17 @@ WEAK int halide_vulkan_run(void *user_context,
         return halide_error_code_internal_error;
     }
 
-    // 1a. Locate the correct entry point from the cache
-    bool found_entry_point = false;
+    // 1a. Locate the correct entry point from the cache ([CEYX-FORK] note 14:
+    // creates its shader module at the first use)
     uint32_t entry_point_index = 0;
     VulkanCompiledShaderModule *shader_module = nullptr;
-    for (uint32_t m = 0; m < cache_entry->module_count; m++) {
-        VulkanCompiledShaderModule *compiled_shader = cache_entry->compiled_modules[m];
-        for (uint32_t n = 0; (n < compiled_shader->shader_count) && !found_entry_point; ++n) {
-            if (strcmp(compiled_shader->shader_bindings[n].entry_point_name, entry_name) == 0) {
-                shader_module = compiled_shader;
-                entry_point_index = n;
-                found_entry_point = true;
-            }
-        }
+    int error_code = vk_find_entry_point(user_context, cache_entry, entry_name, &shader_module, &entry_point_index);
+    if (error_code != halide_error_code_success) {
+        return error_code;
     }
 
-    if (!found_entry_point || (entry_point_index >= shader_module->shader_count) || (shader_module == nullptr)) {
-        error(user_context) << "Vulkan: Failed to locate shader entry point! Unable to proceed!\n";
+    if (shader_module == nullptr) {
+        error(user_context) << "Vulkan: Failed to locate shader entry point '" << entry_name << "'! Unable to proceed!\n";
         return halide_error_code_internal_error;
     }
 
@@ -1348,7 +1390,7 @@ WEAK int halide_vulkan_run(void *user_context,
 
     // 2. Create objects for execution
     // 2a/2b. Descriptor set layouts and the pipeline layout ([CEYX-FORK] note 13).
-    int error_code = vk_ensure_shared_module_layouts(user_context, ctx.allocator, shader_module);
+    error_code = vk_ensure_shared_module_layouts(user_context, ctx.allocator, shader_module);
     if (error_code != halide_error_code_success) {
         return error_code;
     }
@@ -1781,29 +1823,6 @@ WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name,
                                            size_t error_capacity) {
     const int compiled = 0, entry_absent = 1, depends_on_dispatch = 2, failed = -1;  // CeyxGpuPrecompileCompileResult
     VulkanCompilationCacheEntry *cache_entry = (VulkanCompilationCacheEntry *)module;
-    VulkanCompiledShaderModule *shader_module = nullptr;
-    const VulkanShaderBinding *binding = nullptr;
-    for (uint32_t m = 0; (m < cache_entry->module_count) && (binding == nullptr); m++) {
-        for (uint32_t n = 0; n < cache_entry->compiled_modules[m]->shader_count; ++n) {
-            const VulkanShaderBinding *candidate = cache_entry->compiled_modules[m]->shader_bindings + n;
-            if (strcmp(candidate->entry_point_name, entry_name) == 0) {
-                shader_module = cache_entry->compiled_modules[m];
-                binding = candidate;
-                break;
-            }
-        }
-    }
-    if (binding == nullptr) {
-        return entry_absent;
-    }
-    if (binding->dispatch_data.local_size_binding.constant_id[0] != 0) {
-        return depends_on_dispatch;
-    }
-    for (uint32_t sm = 0; sm < binding->shared_memory_allocations_count; sm++) {
-        if (binding->shared_memory_allocations[sm].constant_id != 0) {
-            return depends_on_dispatch;
-        }
-    }
     StackStringStreamPrinter<256> text(nullptr);
     auto report = [&]() {  // the runtime has no snprintf
         size_t length = strlen(text.str());
@@ -1812,6 +1831,25 @@ WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name,
         error_text[length] = '\0';
         return failed;
     };
+    // [CEYX-FORK] note 14: creates the entry's shader module at its first use.
+    VulkanCompiledShaderModule *shader_module = nullptr;
+    uint32_t entry_point_index = 0;
+    if (vk_find_entry_point(nullptr, cache_entry, entry_name, &shader_module, &entry_point_index) != halide_error_code_success) {
+        text << "creating the shader module of " << entry_name << " failed (expected a valid SPIR-V module)";
+        return report();
+    }
+    if (shader_module == nullptr) {
+        return entry_absent;
+    }
+    const VulkanShaderBinding *binding = shader_module->shader_bindings + entry_point_index;
+    if (binding->dispatch_data.local_size_binding.constant_id[0] != 0) {
+        return depends_on_dispatch;
+    }
+    for (uint32_t sm = 0; sm < binding->shared_memory_allocations_count; sm++) {
+        if (binding->shared_memory_allocations[sm].constant_id != 0) {
+            return depends_on_dispatch;
+        }
+    }
     VulkanContext ctx(nullptr);
     if (ctx.error != halide_error_code_success) {
         text << "acquiring the Vulkan context returned Halide error " << ctx.error << " (expected 0)";

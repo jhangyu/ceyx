@@ -76,6 +76,11 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    buffer and passes crops as element index offsets (Halide #8954); the fork
    keeps that kernel interface and passes only the part of the crop offset
    below `minStorageBufferOffsetAlignment`.
+11. **Shader modules on first use** (`vulkan_resources.h` note 10, `vulkan.cpp`
+   note 14). Upstream creates the shader module of every kernel of a pipeline
+   when its kernels are initialized; the fork creates a kernel's module the
+   first time a dispatch or the background compile asks for its entry point,
+   so a process pays only for the kernels it runs.
 
 ## Provenance & layout
 
