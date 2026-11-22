@@ -89,8 +89,10 @@ using namespace Halide;
 
 // =============================================================================
 // THE SOURCES. Each owns its Inputs and defines sample(x, y, channel): the
-// camera-space uint16 at an absolute (uncropped) Stage-3 coordinate, which is
-// what the seam reads. Each also schedules what it stages.
+// camera-space Stage-3 value at an absolute (uncropped) coordinate, which is
+// what the seam reads -- uint16, or the float32 bits (uint32) for a float
+// mosaic. mosaic_pixel() is the element type of `src` and of that value
+// (the colour body's source_pixel). Each also schedules what it stages.
 // =============================================================================
 
 // Generic RAW: the camera mosaic, normalized and demosaiced inline.
@@ -128,6 +130,8 @@ struct NormalizedMosaicSource {
     }
 
     Expr sample(Expr x, Expr y, int channel) { return demosaiced(x, y, channel); }
+    // The generic-RAW mosaic is always uint16 (normalized above).
+    Type mosaic_pixel() const { return UInt(16); }
 
     void schedule_rgba8(const Target& target, Func dst) {
         // On GPU targets normalized is deliberately NOT staged. See the header
@@ -149,8 +153,11 @@ struct NormalizedMosaicSource {
                          std::initializer_list<Func>) {}
 };
 
-// DNG: the Stage-2 mosaic (already linear uint16, no normalization) demosaiced
+// DNG: the Stage-2 mosaic (already linear, no normalization) demosaiced
 // into a frame, then the exact WarpRectilinear evaluated per output pixel.
+// The mosaic is uint16, or float32 for a float or uint32 DNG (`pixel`): the
+// frame and the warp then take their float forms (ExactWarpDemosaicFrame),
+// as dng_demosaic_warp with the same parameter does.
 // The frame and the warp are dng_demosaic_warp's (ExactWarpDemosaicFrame,
 // dng_halide_utils.h), built for the same AOT target
 // (GPU_STRICT_FLOAT_AOT_TARGET): the same demosaic, the same frame schedule,
@@ -164,6 +171,8 @@ struct NormalizedMosaicSource {
 // does not reach it (the same reason it works in dng_demosaic_warp, where the
 // warp's taps are data-dependent too).
 struct ExactWarpDemosaicFrameSource {
+    // Stage-2 element type: uint16, or float32 for a float or uint32 DNG.
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     GeneratorInput<Buffer<uint32_t>> params{"params", 1};
     GeneratorInput<int32_t> warp_mode{"warp_mode"};
@@ -184,6 +193,8 @@ struct ExactWarpDemosaicFrameSource {
     // is evaluated once however often the colour body reads it. int32, not
     // uint16: the value is in [0, 65535] (bit-exact both ways) and a staged
     // Func stays >= 32 bits wide (header note on the Adreno miscompile).
+    // A float warp is staged as its uint32 bits (also 32 bits wide), so the
+    // colour body reads the exact bits the warp produced.
     Func warped{"warped"};
 
     template <typename MosaicInput>
@@ -196,10 +207,16 @@ struct ExactWarpDemosaicFrameSource {
                      {tap_x_min, tap_x_max, tap_y_min, tap_y_max},
                      bind_exact_warp_inputs(params, row_terms, column_terms, tile_bounds,
                                             warp_mode, 0, 0));
-        warped(x, y, c) = cast<int32_t>(exact_warp(x, y, c));
+        Expr warp_value = exact_warp(x, y, c);
+        warped(x, y, c) = warp_value.type() == Float(32) ? reinterpret(UInt(32), warp_value)
+                                                         : cast<int32_t>(warp_value);
     }
 
-    Expr sample(Expr x, Expr y, int channel) { return cast<uint16_t>(warped(x, y, channel)); }
+    Expr sample(Expr x, Expr y, int channel) {
+        Expr value = warped(x, y, channel);
+        return value.type() == UInt(32) ? value : cast<uint16_t>(value);
+    }
+    Type mosaic_pixel() const { return pixel; }
 
     void schedule_rgba8(const Target& target, Func dst) {
         schedule_source(target, dst, Var(target.has_gpu_feature() ? "xi" : "yi"));
@@ -268,7 +285,7 @@ public:
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // --- demosaic side, matching RawBayerDemosaicGenerator's inputs ---
-    GeneratorInput<Buffer<uint16_t>> src{"src", 2};      // x, y CFA mosaic
+    GeneratorInput<Buffer<>> src{"src", 2};      // x, y CFA mosaic; type: source.mosaic_pixel()
     GeneratorInput<int32_t> red_x{"red_x"};
     GeneratorInput<int32_t> red_y{"red_y"};
     // The source's own Inputs, in this position of the argument list.
@@ -291,7 +308,7 @@ public:
     GeneratorInput<int32_t> src_h{"src_h"};
 
     // --- render side, sliced verbatim from DngRenderGenerator.cpp ---
-    GeneratorInput<float> src_scale{"src_scale"};            // usually 1 / 65535
+    GeneratorInput<float> src_scale{"src_scale"};            // 1 / 65535 for uint16; 1.0 for float32
     // Fused EXIF orientation (affine form).
     // RUNTIME scalars, not GeneratorParams: one archive serves all 8 cases.
     // ux = a_x*x + b_x*y + c_x, uy = a_y*x + b_y*y + c_y. The host derives all
@@ -336,6 +353,8 @@ public:
 
     Func rendered_rgb{"rendered_rgb"};
 
+    void configure() { src.set_type(source.mosaic_pixel()); }
+
     void generate() {
         Var x("x"), y("y"), c("c");
 
@@ -369,7 +388,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            rendered_rgb);
+            rendered_rgb, source.mosaic_pixel());
 
         dst(x, y, c) = ceyx::stage4_rgba8_channel(
             c, rendered_rgb(x, y)[0], rendered_rgb(x, y)[1], rendered_rgb(x, y)[2],
@@ -448,7 +467,7 @@ public:
     // Input list is BayerFusedRender's verbatim -- same order, same names,
     // same shapes -- so the host's argument list differs between the two
     // entries only in the destination tail.
-    GeneratorInput<Buffer<uint16_t>> src{"src", 2};
+    GeneratorInput<Buffer<>> src{"src", 2};  // type: source.mosaic_pixel()
     GeneratorInput<int32_t> red_x{"red_x"};
     GeneratorInput<int32_t> red_y{"red_y"};
     BayerSource source;
@@ -508,6 +527,8 @@ public:
     // The colour block every plane reads (ceyx_yuv420_write.h).
     ceyx::Yuv420ColourBlock colour_block;
 
+    void configure() { src.set_type(source.mosaic_pixel()); }
+
     // NOTE: deliberately NO `rendered_rgb` Func member here, unlike the rgba8
     // sibling. This class must never form a Tuple Func -- see the fix note in
     // generate(). Its absence is the structural guarantee; a future edit that
@@ -557,7 +578,7 @@ public:
             look_table, look_encode, look_decode,
             look_hue_div, look_sat_div, look_val_div,
             look_has_table, look_has_encoding,
-            enc_r, enc_g, enc_b);
+            enc_r, enc_g, enc_b, source.mosaic_pixel());
 
         // THE CHANNEL IS BORN int32 HERE, NEVER uint8. This is the
         // root-cause fix and it is a PORT, not an invention -- the split

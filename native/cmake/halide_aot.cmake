@@ -349,6 +349,19 @@ foreach(dng_bayer_warp_fused_entry dng_bayer_warp_fused_render dng_bayer_warp_fu
     add_custom_target(${dng_bayer_warp_fused_entry}_aot_target
         DEPENDS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}${DNG_AOT_LIB_EXT})
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_entry}${DNG_AOT_LIB_EXT})
+    # Float Stage 2 (float and uint32 DNGs): the same generator with
+    # pixel=float32 (ExactWarpDemosaicFrameSource), name + _f32.
+    set(dng_bayer_warp_fused_f32 ${dng_bayer_warp_fused_entry}_f32)
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_f32}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_f32}.h
+        COMMAND raw_bayer_fused_render_generator -g ${dng_bayer_warp_fused_entry} -f ${dng_bayer_warp_fused_f32}
+                -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
+        DEPENDS raw_bayer_fused_render_generator
+        COMMENT "Generating Halide AOT ${dng_bayer_warp_fused_f32} (float32 Stage 2)..."
+    )
+    add_custom_target(${dng_bayer_warp_fused_f32}_aot_target
+        DEPENDS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_f32}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${dng_bayer_warp_fused_f32}${DNG_AOT_LIB_EXT})
 endforeach()
 
 # X-Trans fusion (2026-10-02): fused X-Trans demosaic + Stage-4 render, rgba8
@@ -437,6 +450,8 @@ set(DNG_FUSED_BAYER_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_bayer_fused_render_aot_target
@@ -447,6 +462,8 @@ set(DNG_FUSED_BAYER_AOT_TARGETS
     raw_linear_rgb_fused_render_yuv420_aot_target
     dng_bayer_warp_fused_render_aot_target
     dng_bayer_warp_fused_render_yuv420_aot_target
+    dng_bayer_warp_fused_render_f32_aot_target
+    dng_bayer_warp_fused_render_yuv420_f32_aot_target
     ceyx_device_zero_fill_aot_target)
 
 # Generic-RAW fused normalize + X-Trans demosaic AOT kernel.
@@ -819,6 +836,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_fused_render_yuv420${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_bayer_warp_fused_render_yuv420_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_PIPELINE_AOT_TARGETS
     halide_runtime_target
@@ -842,6 +861,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     raw_linear_rgb_fused_render_yuv420_aot_target
     dng_bayer_warp_fused_render_aot_target
     dng_bayer_warp_fused_render_yuv420_aot_target
+    dng_bayer_warp_fused_render_f32_aot_target
+    dng_bayer_warp_fused_render_yuv420_f32_aot_target
     ceyx_device_zero_fill_aot_target)
 # Stage 2 linearize archives (appended: link order is list order).
 foreach(_dng_linearize_name IN LISTS DNG_LINEARIZE_AOT_NAMES)
