@@ -11,7 +11,8 @@
 //     The SDK's single-LUT case and the Ceyx constant-black collapse are the
 //     same formula with T = T16 << 8 and zero black tables, because
 //     (T16 * 256 + 128) >> 8 == T16.
-//   uint32 input (long Stage 1): Pin_real32(0, ((real32) src) * fScale - b1 - b2, 1).
+//   uint32 input (long Stage 1): Pin_real32(0, ((real32) src) * fScale - b1 - b2, 1),
+//     the same integer-emulated float32 operations (float_linear below).
 //   float32 input: src * fScale - b1 - b2, no clamp, in the integer-emulated
 //     float32 operations of sdk_f32_exact.h (float_linear below).
 //   The host zero-fills absent black tables with +0.0f; y - (+0.0f) == y in
@@ -127,14 +128,11 @@ public:
             if (input_type.value() == Float(32)) {
                 value = float_linear(source, scale, b1, b2);
             } else {
-                // uint32 input. (real32) src: round to nearest even (Metal static_cast; Vulkan RoundingModeRTE).
-                Expr linear = strict_float(cast<float>(source) * scale);
-                linear = strict_float(linear - b1);
-                linear = strict_float(linear - b2);
-                // Pin_real32(0, x, 1) = Max_real32(0, Min_real32(x, 1)) with the SDK's
-                // selects (dng_utils.h), not fmin/fmax: they differ on -0 and NaN.
-                const Expr below_one = strict_float(select(linear < 1.0f, linear, 1.0f));
-                value = strict_float(select(0.0f > below_one, 0.0f, below_one));
+                // uint32 input. (real32) src: round to nearest even (Metal static_cast; Vulkan RoundingModeRTE),
+                // never subnormal, so the native conversion is exact. The arithmetic is the float32 path's.
+                // Pin_real32(0, x, 1) with the SDK's selects (dng_utils.h): a NaN becomes 1 whatever its payload.
+                const Expr linear = reinterpret(UInt(32), float_linear(cast<float>(source), scale, b1, b2));
+                value = reinterpret(Float(32), ceyx_f32::f32_pin_sdk(ceyx_f32::u32(0), linear, ceyx_f32::u32(ceyx_f32::kOne)));
             }
         }
         dst(at({x, y})) = value;
