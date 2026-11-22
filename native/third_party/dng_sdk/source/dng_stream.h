@@ -242,6 +242,14 @@ class dng_stream
 									void *data,
 									uint32 count);
 
+		/// ceyx: a new stream on the same bytes with its own position and
+		/// buffer, owned by the caller, so one thread's reads never
+		/// interleave with reads on this stream or on other readers (the
+		/// threaded tile reader). A file opens its own handle; this base
+		/// stream throws.
+
+		virtual dng_stream * OpenParallelReader () const;
+
 		/// Seek to a new position in stream for writing.
 		
 		void SetWritePosition (uint64 offset);

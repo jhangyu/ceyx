@@ -332,6 +332,15 @@ void dng_stream::GetInParallel (dng_host & /* host */,
 	{
 	Get (data, count);
 	}
+
+/*****************************************************************************/
+
+dng_stream * dng_stream::OpenParallelReader () const
+	{
+	ThrowProgramError ("OpenParallelReader: expected a stream with its own "
+					   "parallel reader (a file), got the base stream");
+	return NULL;
+	}
 		
 /*****************************************************************************/
 

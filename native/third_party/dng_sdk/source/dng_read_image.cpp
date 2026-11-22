@@ -3040,7 +3040,7 @@ class dng_read_tiles_task : public dng_area_task
 			uint64_t tlocal_max_decode_ns = 0;
 			uint64_t tlocal_min_decode_ns = UINT64_MAX;
 
-			// Up to kTileBatch tiles are claimed and read per mutex hold while
+			// Up to kTileBatch tiles are claimed per mutex hold while
 			// at least kTileBatchTail tiles per batch slot remain; near the end
 			// one tile at a time keeps the threads finishing together. Fewer
 			// holds, fewer waits for a contended mutex.
@@ -3064,6 +3064,8 @@ class dng_read_tiles_task : public dng_area_task
 				{
 				uncompressedBuffer.Reset (fHost.Allocate (fUncompressedSize));
 				}
+
+			AutoPtr<dng_stream> tileReader (fStream.OpenParallelReader ());
 
 			while (true)
 				{
@@ -3092,14 +3094,26 @@ class dng_read_tiles_task : public dng_area_task
 					batchCount = Min_uint32 (kTileBatch,
 											 Max_uint32 (1, (tileCount - fNextTileIndex) / kTileBatchTail));
 
-					TempStreamSniffer noSniffer (fStream, NULL);
-
 					for (uint32 slot = 0; slot < batchCount; slot++)
 						{
 
-						const uint32 tileIndex = fNextTileIndex++;
+						batchTileIndex [slot] = fNextTileIndex++;
 
-						fStream.SetReadPosition (fTileOffset [tileIndex]);
+						}
+
+					}
+
+				// ceyx: the claimed tiles are read outside the mutex, each
+				// thread through its own reader (OpenParallelReader), so
+				// the reads of one thread neither wait for nor interleave
+				// with another thread's.
+
+				for (uint32 slot = 0; slot < batchCount; slot++)
+					{
+
+						const uint32 tileIndex = batchTileIndex [slot];
+
+						tileReader->SetReadPosition (fTileOffset [tileIndex]);
 
 						const uint32 byteCount = fTileByteCount [tileIndex];
 
@@ -3118,19 +3132,16 @@ class dng_read_tiles_task : public dng_area_task
 							}
 
 						auto t_read_begin = timing ? clock::now () : clock::time_point{};
-						fStream.Get (fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]->Buffer ()
-												: compressedBuffer [slot]->Buffer (),
-									 byteCount);
+						tileReader->Get (fJPEGImage ? fJPEGImage->fJPEGData [tileIndex]->Buffer ()
+													: compressedBuffer [slot]->Buffer (),
+										 byteCount);
 						auto t_read_end = timing ? clock::now () : clock::time_point{};
 						if (timing) {
 							tlocal_stream_read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
 								t_read_end - t_read_begin).count ();
 						}
 
-						batchTileIndex [slot] = tileIndex;
 						batchByteCount [slot] = byteCount;
-
-						}
 
 					}
 

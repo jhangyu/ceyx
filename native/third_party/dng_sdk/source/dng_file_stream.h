@@ -60,7 +60,11 @@ class dng_file_stream: public dng_stream
 		virtual void GetInParallel (dng_host &host,
 									void *data,
 									uint32 count);
-	
+
+		/// ceyx: a read stream on the same file through its own handle.
+
+		virtual dng_stream * OpenParallelReader () const;
+
 	protected:
 	
 		virtual uint64 DoGetLength ();

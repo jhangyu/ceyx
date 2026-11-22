@@ -119,7 +119,14 @@ void dng_file_stream::GetInParallel (dng_host &host,
 		});
 
 	SetReadPosition (offset + count);
-	
+
+	}
+
+/*****************************************************************************/
+
+dng_stream * dng_file_stream::OpenParallelReader () const
+	{
+	return new dng_file_stream (fFilename.c_str ());
 	}
 		
 /*****************************************************************************/
