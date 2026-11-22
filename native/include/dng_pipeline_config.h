@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ceyx_ffi_export.h"
 #include "process_environment.h"
 #include <cstddef>
 #include <cstdint>
@@ -17,8 +18,9 @@
 
 namespace ceyx {
 // device_memory_admission.cpp (the pipeline layer), declared here for
-// PipelineConfig::residentBytesPerSlotForPixels.
-uint64_t decode_sizing_frame_footprint_bytes(uint64_t pixels);
+// PipelineConfig::residentBytesPerSlotForPixels. Exported because that inline
+// runs in consumers that link dng_decoder_native.
+CEYX_FFI_EXPORT uint64_t decode_sizing_frame_footprint_bytes(uint64_t pixels);
 }  // namespace ceyx
 
 // ---------------------------------------------------------------------------
