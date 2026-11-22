@@ -1,6 +1,6 @@
 """Every Halide generator schedule() must call widen_narrow_scalar_kernel_arguments.
 
-Without it Halide 21 Vulkan passes scalar kernel arguments narrower than 32 bits
+Without it Halide 22 Vulkan passes scalar kernel arguments narrower than 32 bits
 as narrow uniform-block members, which drivers misread: lifted bools on Mali
 (docs/logs/2026-11-20/mainmerge/ROWCOL/ROOT_CAUSE.md) and a uint16 Input on Adreno
 (docs/logs/2026-11-22/ol2-s8/badpixel-debug-opus/ROOT_CAUSE.md).

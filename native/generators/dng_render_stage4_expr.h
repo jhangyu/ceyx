@@ -98,7 +98,8 @@ inline Halide::Expr exact_division_residual(const Halide::Expr &numerator,
 // Dekker terms (c - (c - x) -> x) and the result is no longer exact.
 // The residual test runs with a positive denominator.
 // This form REQUIRES a denominator that is never negative (NaN and +0 are not
-// negative); a caller that proves that skips the sign normalisation of
+// negative) and never -0.0 (divide_correctly_rounded maps -0.0 to +0.0, this
+// form would return the opposite-signed infinity); a caller that proves that skips the sign normalisation of
 // divide_correctly_rounded, which is the same division otherwise.
 inline Halide::Expr divide_by_positive_correctly_rounded(const Halide::Expr &numerator,
                                                          const Halide::Expr &denominator) {
@@ -295,10 +296,10 @@ void build_dng_render_stage4_rgb8_exprs(
                               g == v, 2.0f + hue_quotient,
                                       4.0f + hue_quotient),
                        0.0f);
-            Expr saturation_den = select(gap > 0.0f, v, 1.0f);
+            Expr saturation_denominator = select(gap > 0.0f, v, 1.0f);
             Expr saturation_quotient = inputs_non_negative
-                                           ? divide_by_positive_correctly_rounded(gap, saturation_den)
-                                           : divide_correctly_rounded(gap, saturation_den);
+                                           ? divide_by_positive_correctly_rounded(gap, saturation_denominator)
+                                           : divide_correctly_rounded(gap, saturation_denominator);
             s = select(gap > 0.0f, saturation_quotient, 0.0f);
         };
 
