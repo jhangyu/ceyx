@@ -23,6 +23,7 @@
 #include <dng_image.h>
 #include <dng_info.h>
 #include <dng_lens_correction.h>
+#include <dng_linearization_info.h>
 #include <dng_mosaic_info.h>
 #include <dng_negative.h>
 #include <dng_opcodes.h>
@@ -40,6 +41,7 @@
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
 #include "dng_opcode_gpu.h"
+#include "dng_linearize_gpu.h"
 #include "dng_opcode_gpu_harness.h"
 #include "dng_render_halide.h"
 #include "dng_render_params.h"
@@ -1253,6 +1255,58 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
   return true;
 }
 
+namespace {
+
+// The device buffers a float32 Stage 2 decode of this file holds besides its
+// pixel buffers (device memory admission, ceyx::DecodeSampleLayout): the
+// Stage 1 extent, then the table sizes from each table's own builder — the
+// Stage 4 render parameters, the linearize tables and, for a Bayer file whose
+// OpcodeList3 is a sole WarpRectilinear, the exact warp inputs. False with a
+// stderr message when a size function refuses the file.
+bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negative,
+                             const dng_render &renderer,
+                             const dng_ifd &rawIFD, bool isBayer, DngPipelineResult &result) {
+  result.stage1_width = rawIFD.fImageWidth;
+  result.stage1_height = rawIFD.fImageLength;
+  std::vector<uint64_t> &sizes = result.table_buffer_sizes;
+  if (!dng_render_params_device_buffer_sizes(host, negative, renderer, sizes)) {
+    std::cerr << "[Probe] Stage 4 parameter table sizes refused (message above)\n";
+    return false;
+  }
+  // A negative without parsed linearization tags gets the SDK's default info
+  // at Stage 2 (NeedLinearizationInfo); its tables are sized the same way.
+  const dng_linearization_info defaultInfo;
+  const dng_linearization_info *parsedInfo = negative.GetLinearizationInfo();
+  const dng_linearization_info &info = parsedInfo != nullptr ? *parsedInfo : defaultInfo;
+  if (!dng_linearize_gpu_device_buffer_sizes(host, info, rawIFD.PixelType(),
+                                             rawIFD.fSamplesPerPixel, sizes)) {
+    std::cerr << "[Probe] linearize table sizes refused (message above)\n";
+    return false;
+  }
+  // The SDK parses the opcode lists in ReadStage1Image, which the probe skips:
+  // OpcodeList3 is parsed here the same way (dng_negative.cpp ReadStage1Image).
+  dng_opcode_list opcodeList3(3);
+  if (rawIFD.fOpcodeList3Count != 0) {
+    opcodeList3.Parse(host, stream, rawIFD.fOpcodeList3Count, rawIFD.fOpcodeList3Offset);
+  }
+  if (isBayer && opcodeList3.Count() == 1 &&
+      opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
+    WarpRectilinearParams warpParams;
+    if (extractWarpRectilinearParams(
+            static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)), negative,
+            warpParams)) {
+      // The warp runs on the Stage 3 image: the active area, origin 0.
+      const dng_rect imageBounds(static_cast<int32>(rawIFD.fImageLength),
+                                 static_cast<int32>(rawIFD.fImageWidth));
+      const dng_rect active = info.fActiveArea.IsEmpty() ? imageBounds : info.fActiveArea & imageBounds;
+      exactWarpDeviceBufferSizes(dng_rect(active.H(), active.W()), warpParams, sizes);
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 // Metadata-only output-extent probe.
 //
 // This is a deliberate PARTIAL duplicate of parseDngFile: it runs
@@ -1323,8 +1377,11 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     result.height = h;
     result.stage2_is_float32 = dng_pixel_type_has_float32_stage2(rawIFD.PixelType());
     result.samples_per_pixel = rawIFD.fSamplesPerPixel;
-    result.stage1_pixels =
-        static_cast<uint64_t>(rawIFD.fImageWidth) * static_cast<uint64_t>(rawIFD.fImageLength);
+    if (result.stage2_is_float32 &&
+        !probeFloatDeviceBuffers(host, stream, *negative, renderer, rawIFD, isBayer, result)) {
+      result.error_code = kDngErrProbeFailed;
+      return false;
+    }
     result.error_code = kDngSuccess;
     return true;
   } catch (const dng_exception &e) {

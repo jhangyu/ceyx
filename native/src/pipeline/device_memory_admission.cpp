@@ -7,6 +7,7 @@
 #include "dng_pipeline.h"
 #include "dng_pipeline_config.h"
 #include "gpu_capability.h"
+#include "raw_persistent_device_arena.h"
 
 namespace ceyx {
 
@@ -18,10 +19,24 @@ constexpr uint64_t kDestinationBytesPerPixel = 4;
 constexpr uint64_t kDiscreteUploadDeviceBytesPerPixel = 2;
 
 constexpr uint64_t kFloatSampleBytes = 4;
-// Source mosaic region plus opcode chain slot: both sized per sample.
-constexpr uint64_t kFloatSampleRegionCount = 2;
-constexpr uint64_t kFloatStageThreeBytesPerPixel = 12;
-constexpr uint64_t kFloatDiscreteUploadDeviceBytesPerPixel = 4;
+constexpr uint64_t kStageThreeChannelCount = 3;
+// The kernels reading a demosaiced frame materialize it with
+// align_bounds(x/y, 8, 0) (dng_warp_halide.cpp kDemosaicWarpFrameAlign).
+constexpr uint64_t kStageThreeFrameAlign = 8;
+
+// One device buffer of `bytes` as the allocator holds it: rounded up to the
+// arena / host-memory alignment (raw_persistent_device_arena.h
+// kRawDeviceArenaAlignmentBytes, gpu_host_memory.cpp round_up_to_alignment).
+// Applied to every buffer on every backend; the device-only buffers' rounding
+// was measured on Metal only, and a finer granule elsewhere over-counts.
+uint64_t allocatedBytes(uint64_t bytes) {
+  const uint64_t alignment = kRawDeviceArenaAlignmentBytes;
+  return (bytes + alignment - 1) / alignment * alignment;
+}
+
+uint64_t alignUp(uint64_t value, uint64_t alignment) {
+  return (value + alignment - 1) / alignment * alignment;
+}
 
 std::mutex g_admission_mutex;
 std::condition_variable g_admission_changed;
@@ -34,22 +49,29 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
   const bool discrete = !gpu_capability_record().unified_memory;
   uint64_t bytes_per_pixel = 0;
   if (layout.stage2_is_float32) {
-    // Every float term is counted at the Stage 1 extent, which sizes the
-    // mosaic, the opcode chain slot and the Stage 3 frame; the destination
-    // (output extent, never larger) is counted there too, and that over-count
-    // is the margin for frame alignment, page rounding and parameter tables.
-    if (layout.stage1_pixels == 0) {
+    // Each device buffer on the extent it is allocated on (FLOAT FOOTPRINT,
+    // device_memory_admission.h).
+    if (layout.stage1_width == 0 || layout.stage1_height == 0 || layout.samples_per_pixel == 0) {
       std::fprintf(stderr,
-                   "[Admission] float32 Stage 2 footprint: expected the Stage 1 pixel count "
-                   "from the probe, got 0 (output pixels %llu)\n",
+                   "[Admission] float32 Stage 2 footprint: expected the probe's Stage 1 extent "
+                   "and samples per pixel, got %ux%u, %u samples (output pixels %llu)\n",
+                   layout.stage1_width, layout.stage1_height, layout.samples_per_pixel,
                    static_cast<unsigned long long>(pixels));
       std::abort();
     }
-    bytes_per_pixel = kFloatSampleRegionCount * kFloatSampleBytes *
-                          layout.samples_per_pixel +
-                      kFloatStageThreeBytesPerPixel + kDestinationBytesPerPixel;
-    if (discrete) bytes_per_pixel += kFloatDiscreteUploadDeviceBytesPerPixel;
-    return layout.stage1_pixels * bytes_per_pixel;
+    const uint64_t stage1_pixels = uint64_t{layout.stage1_width} * layout.stage1_height;
+    const uint64_t sample_buffer =
+        allocatedBytes(kFloatSampleBytes * layout.samples_per_pixel * stage1_pixels);
+    const uint64_t stage3_buffer =
+        allocatedBytes(kFloatSampleBytes * kStageThreeChannelCount *
+                       alignUp(layout.stage1_width, kStageThreeFrameAlign) *
+                       alignUp(layout.stage1_height, kStageThreeFrameAlign));
+    // Source mosaic and the linearize output, plus the discrete upload region.
+    const uint64_t sample_buffers = discrete ? 3 : 2;
+    uint64_t bytes = sample_buffer * sample_buffers + stage3_buffer +
+                     allocatedBytes(kDestinationBytesPerPixel * pixels);
+    for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedBytes(table);
+    return bytes;
   } else {
     bytes_per_pixel = kMosaicUploadBytesPerPixel + kStageThreeBytesPerPixel +
                       kDestinationBytesPerPixel;

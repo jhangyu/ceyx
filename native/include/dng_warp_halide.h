@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class dng_negative;
 class dng_opcode_WarpFisheye;
@@ -249,6 +250,12 @@ ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const c
 // nullptr when a bound or clip window is outside the packed tap range.
 std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
                                                       const WarpRectilinearParams& params);
+
+// Appends the byte length of each device buffer buildExactWarpInputs binds for
+// the same arguments (tile bounds, parameters, row terms, column terms), for
+// device memory admission.
+void exactWarpDeviceBufferSizes(const dng_rect& bounds, const WarpRectilinearParams& params,
+                                std::vector<uint64_t>& sizes);
 
 // The demosaiced frame a kernel materializes for `taps` (its align_bounds),
 // and that frame's device bytes: 3 channels of the mosaic's element size

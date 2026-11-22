@@ -484,6 +484,17 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     return in;
 }
 
+void exactWarpDeviceBufferSizes(const dng_rect& bounds, const WarpRectilinearParams& params,
+                                std::vector<uint64_t>& sizes) {
+    // The four buffers buildExactWarpInputs binds, at its extents.
+    const SdkWarpGeometry g = buildSdkWarpGeometry(bounds, params);
+    const TileClippingGrid grid = buildTileClippingGrid(g, params.model, params.planes == 1 ? 1 : ew::kChannels);
+    sizes.push_back(sizeof(int32_t) * 4 * static_cast<uint64_t>(grid.tiles_x) * grid.tiles_y);
+    sizes.push_back(sizeof(uint32_t) * ew::kParamWords);
+    sizes.push_back(sizeof(uint32_t) * ew::kRowWords * static_cast<uint64_t>(bounds.H()));
+    sizes.push_back(sizeof(uint32_t) * ew::kColWords * static_cast<uint64_t>(bounds.W()));
+}
+
 namespace {
 
 // Inclusive source rect the bicubic taps of output tile `tile` read: the union,

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 
 namespace ceyx {
 
@@ -21,17 +22,30 @@ namespace ceyx {
 // regions kSourceMosaicRegion, kStageThreeInterleavedRgbRegion,
 // kDestinationRgba8Region and kUploadDeviceRegion.
 //
-// Float32 device Stage 2 (float and 32-bit integer DNG): the source mosaic and the opcode
-// chain slot hold 4 B per sample, Stage3 holds float RGB 12 B, destination
-// 4 B, discrete upload region 4 B. Per pixel:
-// 2 * 4 * samples_per_pixel + 12 + 4 (+ 4 discrete), times `stage1_pixels`
-// (the Stage 1 extent, which sizes those buffers; `pixels` is not used, and a
-// float layout without stage1_pixels aborts with a message). The default
-// layout is the integer figure above, unchanged.
+// FLOAT FOOTPRINT. Float32 device Stage 2 (float and 32-bit integer DNG):
+// every device buffer the decode holds at its peak, each on the extent it is
+// allocated on and rounded up to kRawDeviceArenaAlignmentBytes:
+//   sample buffers   4 B x samples_per_pixel x Stage 1 pixels, for the source
+//                    mosaic, the opcode chain buffer the linearize step
+//                    writes, and the discrete upload region;
+//   Stage 3 buffer   12 B x the Stage 1 extent aligned to 8 px (the fused
+//                    frame or the Stage 3 output; on 3-plane LinearRaw, which
+//                    has none, it is the allowance for OpcodeList buffers and
+//                    tables);
+//   destination      4 B x `pixels` (output pixels);
+//   tables           each entry of table_buffer_sizes (render parameter,
+//                    linearize and warp tables).
+// Not counted (known limit): OpcodeList tables and extra chain buffers of
+// allocating opcodes on Bayer files; they rely on the rounding allowance.
+// The probe fills the layout from the file. A float layout without the
+// Stage 1 extent aborts with a message. The default layout is the integer
+// figure above, unchanged.
 struct DecodeSampleLayout {
   bool stage2_is_float32 = false;
   uint32_t samples_per_pixel = 1;
-  uint64_t stage1_pixels = 0;
+  uint32_t stage1_width = 0;
+  uint32_t stage1_height = 0;
+  std::vector<uint64_t> table_buffer_sizes;
 };
 uint64_t decode_device_footprint_bytes(uint64_t pixels,
                                        const DecodeSampleLayout &layout = {});
