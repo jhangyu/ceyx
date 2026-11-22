@@ -78,6 +78,7 @@ endif()
 file(GLOB DNG_OPCODE_GPU_HOST_SOURCES CONFIGURE_DEPENDS
     "${SRC_DIR}/pipeline/dng_opcode_gpu*.cpp")
 set_source_files_properties(${DNG_OPCODE_GPU_HOST_SOURCES}
+    "${SRC_DIR}/pipeline/dng_cfa_interpolation_table.cpp"
     "${SRC_DIR}/pipeline/dng_warp_halide.cpp"
     "${SRC_DIR}/pipeline/dng_warp_position_bound.cpp"
     "${SRC_DIR}/pipeline/dng_warp_sdk_geometry.cpp"
