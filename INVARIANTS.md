@@ -198,6 +198,8 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 
 ## Rulings 2026-11-22 (Metal float32 linearization: subnormal flush and NaN payload)
 
+Superseded by user ruling main 2f9e0a2a (float32 linearization is bit-exact, subnormals and NaN payloads included), implemented in main d86de8ca (phase21-ol2-f32exact).
+
 - **行為**: GPU Stage 2 linearization of float32 DNG data on Metal may differ from the Adobe DNG SDK in two ways only: (1) a result the SDK produces as a subnormal float becomes +0 or -0 on the GPU; (2) a NaN result keeps NaN-ness but the GPU returns the canonical NaN (0x7fc00000) instead of the SDK payload (e.g. 0x7fc00001). Every other float32 sample and every integer format stays bit-exact (differ=0). These two cases are accepted as a known limit, not a defect.
 - **適用平台**: macOS Metal (measured). Vulkan (Mali, Arc) is not covered by this ruling until measured.
 - **驗證方式**: the Stage 2 differ run on the float32 sample rows counts every differing sample; each must be either SDK-subnormal with GPU ±0 (probe counter differ_subnormal_flushed_to_zero) or SDK-NaN with GPU canonical NaN. Any other difference fails.
