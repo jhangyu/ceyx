@@ -52,8 +52,7 @@ inline int normalizeCfaPhase(int v) {
 // SDK dng_warp_params_fisheye::EvaluateRatio (with Evaluate), operation by
 // operation.
 real64 sdkFisheyeRatio(const real64* k, real64 rr) {
-    constexpr real64 kEpsilon = 1.0e-12;
-    if (rr < kEpsilon) {
+    if (rr < ew::kFisheyeRatioEpsilon) {
         return 1.0;
     }
     const real64 r = sqrt(rr);

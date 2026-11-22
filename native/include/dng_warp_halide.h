@@ -96,6 +96,8 @@ constexpr int kColWords = kColIdentityBinWord + 1;
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
 constexpr int kModeBoth = 2;
+// dng_warp_params_fisheye::EvaluateRatio's threshold: rSqr below it gives ratio 1.
+constexpr double kFisheyeRatioEpsilon = 1.0e-12;
 // dng_resample_weights_2d of the bicubic kernel (dng_resample.cpp:372-392):
 // the weight of phase (fract.v, fract.h), row i, column j is
 // RN(RN(K[fract.h][j] * K[fract.v][i]) * S[fract.v * 32 + fract.h]) in real32,

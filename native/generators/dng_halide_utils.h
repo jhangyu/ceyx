@@ -406,6 +406,19 @@ inline Halide::Expr pack_exact_warp_position(ceyx_f64::Builder& b, ceyx_f64::Bui
     return pack_exact_warp_tap(Halide::cast<int32_t>(parts.whole), Halide::cast<int32_t>(parts.fraction));
 }
 
+// GetSrcPixelPosition's rr = Min_real64 (diffNormSqr.v + diffNormSqr.h, 1.0) of
+// output pixel (x, y), shared by the rectilinear and fisheye warps (row word
+// pair 3 and column word pair 2 are the two diffNormSqr terms).
+inline ceyx_f64::Builder::F64 exact_warp_radius_squared(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
+                                                         const ExactWarpBindings& in) {
+    using F64 = ceyx_f64::Builder::F64;
+    const F64 one{Halide::Internal::make_const(Halide::UInt(32), 0x3FF00000u),
+                  Halide::Internal::make_const(Halide::UInt(32), 0u)};
+    const F64 vertical_diff_norm_squared = ceyx_f64::Builder::from_bits(in.row(6, y), in.row(7, y));
+    const F64 horizontal_diff_norm_squared = ceyx_f64::Builder::from_bits(in.col(4, x), in.col(5, x));
+    return b.min_sdk(b.add(vertical_diff_norm_squared, horizontal_diff_norm_squared), one);
+}
+
 // ProcessArea's first-tap position of output pixel (x, y) and channel c by
 // the real64 GetSrcPixelPosition, packed: (int32) floor (sPos) and
 // (int32) ((sPos - floor) * 32), per axis.
@@ -559,14 +572,11 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
     namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
     using F64 = Builder::F64;
-    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
     auto row = [&](int i) { return Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y)); };
     auto col = [&](int i) { return Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x)); };
     {
         Builder b;
-        const F64 one{u32(0x3FF00000u), u32(0)};
-        const F64 sqr_v = row(3), sqr_h = col(2);
-        const F64 rr = b.min_sdk(b.add(sqr_v, sqr_h), one);
+        const F64 rr = exact_warp_radius_squared(b, x, y, in);
         terms.radius_squared(x, y) = Halide::Tuple(b.wrap(rr.hi), b.wrap(rr.lo));
     }
     {
@@ -793,20 +803,17 @@ struct ExactFisheyeTerms {
     Halide::Func angle{"exact_fisheye_angle"};    // t = atan (r)
 };
 
-// dng_warp_params_fisheye::EvaluateRatio's threshold: rSqr below it gives ratio 1.
-constexpr double kFisheyeRatioEpsilon = 1.0e-12;
-
 inline void define_exact_fisheye_warp(Halide::Func output, Halide::Var x, Halide::Var y, Halide::Var c,
                                       const ExactWarpBindings& in, ExactWarpSharedTerms& terms,
                                       ExactFisheyeTerms& fisheye) {
     namespace ew = ceyx_exact_warp;
     using Builder = ceyx_f64::Builder;
     using F64 = Builder::F64;
-    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto uint32_constant = [](uint32_t value) { return Halide::Internal::make_const(Halide::UInt(32), value); };
     auto constant64 = [&](double value) {
         uint64_t bits = 0;
         std::memcpy(&bits, &value, sizeof(bits));
-        return F64{u32(static_cast<uint32_t>(bits >> 32)), u32(static_cast<uint32_t>(bits))};
+        return F64{uint32_constant(static_cast<uint32_t>(bits >> 32)), uint32_constant(static_cast<uint32_t>(bits))};
     };
     auto row = [&](int i) { return Builder::from_bits(in.row(2 * i, y), in.row(2 * i + 1, y)); };
     auto col = [&](int i) { return Builder::from_bits(in.col(2 * i, x), in.col(2 * i + 1, x)); };
@@ -819,9 +826,7 @@ inline void define_exact_fisheye_warp(Halide::Func output, Halide::Var x, Halide
         define_exact_warp_clip_window(terms, x, y, in);
         {
             Builder b;
-            // rr: the expression of define_exact_warp_shared_terms' radius_squared.
-            const F64 sqr_v = row(3), sqr_h = col(2);
-            const F64 rr = b.bind(b.min_sdk(b.add(sqr_v, sqr_h), one));
+            const F64 rr = b.bind(exact_warp_radius_squared(b, x, y, in));
             const F64 r = b.sqrt(rr);
             fisheye.radius(x, y) = Halide::Tuple(b.wrap(rr.hi), b.wrap(rr.lo), b.wrap(r.hi), b.wrap(r.lo));
         }
@@ -846,7 +851,7 @@ inline void define_exact_fisheye_warp(Halide::Func output, Halide::Var x, Halide
             sum = b.add(plane(0), b.mul(t2, sum));
             const F64 evaluated = b.mul(t, sum);
             const F64 quotient = b.div(evaluated, r);
-            const Halide::Expr near_centre = b.lt(rr, constant64(kFisheyeRatioEpsilon));
+            const Halide::Expr near_centre = b.lt(rr, constant64(ew::kFisheyeRatioEpsilon));
             const F64 ratio = b.bind(F64{Halide::select(near_centre, one.hi, quotient.hi),
                                          Halide::select(near_centre, one.lo, quotient.lo)});
             // dSrc = diff * ratio; sPos = center + dSrc.
