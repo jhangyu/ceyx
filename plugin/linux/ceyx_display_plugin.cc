@@ -30,13 +30,36 @@ struct CeyxDisplayEngineHandle {
 using EngineHandleFunction = int32_t (*)(void*, CeyxDisplayEngineHandle*);
 
 // Looked up in the decoder library Dart has already loaded (matched by its
-// SONAME); the plugin has no link-time dependency on it.
+// SONAME); the plugin has no link-time dependency on it. A found function is
+// cached. A failed lookup is not cached, so a later call retries once Dart has
+// loaded the library, and it is logged once.
+GMutex g_engine_handle_lock;
+EngineHandleFunction g_engine_handle_function = nullptr;
+bool g_engine_handle_failure_logged = false;
+
 EngineHandleFunction engine_handle_function() {
-  void* library = dlopen("libdng_decoder_native.so", RTLD_NOW | RTLD_NOLOAD);
-  if (library == nullptr) return nullptr;
-  auto function = reinterpret_cast<EngineHandleFunction>(
-      dlsym(library, "ceyx_display_surface_engine_handle"));
-  dlclose(library);  // drops only the reference RTLD_NOLOAD added
+  g_mutex_lock(&g_engine_handle_lock);
+  if (g_engine_handle_function == nullptr) {
+    void* library = dlopen("libdng_decoder_native.so", RTLD_NOW | RTLD_NOLOAD);
+    if (library == nullptr) {
+      if (!g_engine_handle_failure_logged) {
+        g_engine_handle_failure_logged = true;
+        g_warning("ceyx display: expected the loaded library libdng_decoder_native.so, "
+                  "dlopen(RTLD_NOLOAD) failed: %s", dlerror());
+      }
+    } else {
+      g_engine_handle_function = reinterpret_cast<EngineHandleFunction>(
+          dlsym(library, "ceyx_display_surface_engine_handle"));
+      if (g_engine_handle_function == nullptr && !g_engine_handle_failure_logged) {
+        g_engine_handle_failure_logged = true;
+        g_warning("ceyx display: libdng_decoder_native.so has no symbol "
+                  "ceyx_display_surface_engine_handle: %s", dlerror());
+      }
+      dlclose(library);  // drops only the reference RTLD_NOLOAD added
+    }
+  }
+  EngineHandleFunction function = g_engine_handle_function;
+  g_mutex_unlock(&g_engine_handle_lock);
   return function;
 }
 

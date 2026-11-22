@@ -105,7 +105,10 @@ inline CfaTableShape cfa_table_shape(int period, Halide::Expr x, Halide::Expr y,
 // holds (|offset| <= period), map_repeat_coord_period otherwise.
 inline Halide::Expr map_tap_coord(const CfaTableShape& shape, Halide::Expr coord, Halide::Expr size,
                                   Halide::Expr period) {
-    Halide::Expr fast = Halide::select(coord < 0, coord + period, coord >= size, coord - period, coord);
+    // Integer arithmetic, not a select: the Adreno 750 Vulkan compiler mis-evaluates
+    // the nested select of constant offsets this lowers to (the x = width tap reads
+    // outside the buffer).
+    Halide::Expr fast = coord + period * (Halide::cast<int>(coord < 0) - Halide::cast<int>(coord >= size));
     return Halide::select(shape.edge_fast, fast, map_repeat_coord_period(coord, size, period));
 }
 

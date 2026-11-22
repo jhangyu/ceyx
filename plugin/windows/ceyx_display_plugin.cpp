@@ -12,6 +12,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -32,12 +33,41 @@ struct CeyxDisplayEngineHandle {
 using EngineHandleFunction = int32_t (*)(void *, CeyxDisplayEngineHandle *);
 
 // Looked up in the decoder library Dart has already loaded; the plugin has
-// no link-time dependency on it (Libraries/ ships only the DLL).
+// no link-time dependency on it (Libraries/ ships only the DLL). A found
+// function is cached. A failed lookup is not cached, so a later call retries
+// once Dart has loaded the library, and it is logged once.
 EngineHandleFunction engine_handle_function() {
+  static std::mutex lock;
+  static EngineHandleFunction cached = nullptr;
+  static bool failure_logged = false;
+  std::lock_guard<std::mutex> guard(lock);
+  if (cached != nullptr) return cached;
   HMODULE library = GetModuleHandleW(L"dng_decoder_native.dll");
-  if (library == nullptr) return nullptr;
-  return reinterpret_cast<EngineHandleFunction>(
+  if (library == nullptr) {
+    if (!failure_logged) {
+      failure_logged = true;
+      char message[256];
+      snprintf(message, sizeof(message),
+               "ceyx display: expected the loaded library dng_decoder_native.dll, "
+               "GetModuleHandleW failed with error %lu\n", GetLastError());
+      OutputDebugStringA(message);
+      fputs(message, stderr);
+    }
+    return nullptr;
+  }
+  cached = reinterpret_cast<EngineHandleFunction>(
       GetProcAddress(library, "ceyx_display_surface_engine_handle"));
+  if (cached == nullptr && !failure_logged) {
+    failure_logged = true;
+    char message[256];
+    snprintf(message, sizeof(message),
+             "ceyx display: dng_decoder_native.dll has no symbol "
+             "ceyx_display_surface_engine_handle, GetProcAddress failed with error %lu\n",
+             GetLastError());
+    OutputDebugStringA(message);
+    fputs(message, stderr);
+  }
+  return cached;
 }
 
 class DisplayTexture {
