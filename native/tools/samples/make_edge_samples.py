@@ -33,6 +33,16 @@ RATIONAL_DENOMINATOR = 10000
 COLOR_MATRIX_1 = (3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570)
 AS_SHOT_NEUTRAL = (0.5, 1.0, 0.7)
 BAYER_RGGB = (0, 1, 1, 2)
+RGB_COLORS = (0, 1, 2)  # CFAPlaneColor keys: 0 R, 1 G, 2 B, 3 C, 4 M, 5 Y
+COLOR_MATRIX_1_FOUR_PLANES = COLOR_MATRIX_1 + (0.3, 0.4, 0.3)  # fourth matrix row
+AS_SHOT_NEUTRAL_FOUR_PLANES = AS_SHOT_NEUTRAL + (0.8,)
+# 6x6 X-Trans repeat (0 R, 1 G, 2 B): 20 G, 8 R, 8 B. Same table as native/tests/run_opcode_gpu_differ.py.
+XTRANS_PATTERN = (1, 2, 1, 1, 0, 1,
+                  0, 1, 0, 2, 1, 2,
+                  1, 2, 1, 1, 0, 1,
+                  1, 0, 1, 1, 2, 1,
+                  2, 1, 2, 0, 1, 0,
+                  1, 0, 1, 1, 2, 1)
 
 # Float and 32-bit integer Stage-1 images. For float bases low/high are bit patterns: [+0, 1.0], so the
 # seeded content is log-spread and includes subnormals. `specials` are planted at fixed positions.
@@ -68,6 +78,19 @@ BASES = {
                                   0x7FFFFFFF, 0x80000000, 0xFFFFFFFF)),
 }
 # Same content as uint32bayer plus the value 2^24+1, the first integer a float32 cannot represent.
+# float32 6x6 X-Trans and 2x2 CYGM (CFAPlaneColor [C, Y, G, M], pattern C Y / G M) carrying the edge values
+# NaN (quiet, signalling, payload), +Inf, -Inf, subnormals and signed zero; no opcode list, Stage 3 rows.
+CFA_EDGE_SPECIALS = (0x00000000, 0x80000000, 0x00000001, 0x007FFFFF, 0x00800000, 0x3F7FFFFF, 0x3F800000,
+                     0x3F800001, 0x7F7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0xFFC00000,
+                     0x7FC12345, 0x80000001)
+BASES["float32cfa6"] = dict(image_class="xtrans_float32_nan_inf", width=100, height=82, planes=1, bits=32,
+                            sample_format="float", cfa=(6, 6, XTRANS_PATTERN), colors=RGB_COLORS,
+                            active_area=(3, 5, 79, 97), black=0, white=1, low=0, high=0x3F800000, seed=0x0F36,
+                            specials=CFA_EDGE_SPECIALS)
+BASES["float32cfa4"] = dict(image_class="cygm_float32_nan_inf", width=90, height=70, planes=1, bits=32,
+                            sample_format="float", cfa=(2, 2, (3, 5, 1, 4)), colors=(3, 5, 1, 4),
+                            active_area=(3, 1, 67, 85), black=0, white=1, low=0, high=0x3F800000, seed=0x0F34,
+                            specials=CFA_EDGE_SPECIALS)
 BASES["uint32bayer2p24p1"] = dict(BASES["uint32bayer"], specials=BASES["uint32bayer"]["specials"] + (0x01000001,))
 OPCODE_LIST_TAGS = {1: 51008, 2: 51009}  # list 0 = no opcode list (Stage-2 linearization rows)
 SAMPLE_FORMAT_FLOAT = 3
@@ -305,6 +328,12 @@ def catalogue_float_and_long():
     return rows
 
 
+def catalogue_cfa_edge():
+    """Stage 3 rows without an opcode list: the CFA edge-value bases."""
+    note = "NaN/Inf/subnormal in the Stage-1 image, Stage 3 only"
+    return [row(name, "CfaEdge", "stage3", [], list_number=0, note=note) for name in ("float32cfa6", "float32cfa4")]
+
+
 def linearization_tags(table=None, table_rule=None, repeat=None, black=None, black_type=TIFF_LONG,
                        delta_h=None, delta_v=None, white=None):
     """Raw-IFD linearization tags (dng_ifd.cpp:1472-1720) -> (summary, black tag, white tag, extra tags)."""
@@ -399,6 +428,8 @@ def tag_count(tag_type, values):
 def build_dng(base, samples, opcode_blob, active_area, crop, list_number=1, linearization=None):
     width, height, planes, bits = base["width"], base["height"], base["planes"], base["bits"]
     pixel_bytes = pack_pixels(base, samples)
+    colors = base.get("colors", RGB_COLORS)
+    four = len(colors) == 4 if base["cfa"] else planes == 4
     _, black_tag, white_tag, extra_tags = linearization if linearization else (None, None, None, [])
     tags = [
         (254, TIFF_LONG, [0]),
@@ -418,8 +449,8 @@ def build_dng(base, samples, opcode_blob, active_area, crop, list_number=1, line
         (50708, TIFF_ASCII, list(b"Ceyx Synthetic OpcodeList1\0")),
         black_tag or (50714, TIFF_LONG, [base["black"]] * planes),
         white_tag or (50717, TIFF_LONG, [base["white"]] * planes),
-        (50721, TIFF_SRATIONAL, rational_pairs(COLOR_MATRIX_1)),
-        (50728, TIFF_RATIONAL, rational_pairs(AS_SHOT_NEUTRAL)),
+        (50721, TIFF_SRATIONAL, rational_pairs(COLOR_MATRIX_1_FOUR_PLANES if four else COLOR_MATRIX_1)),
+        (50728, TIFF_RATIONAL, rational_pairs(AS_SHOT_NEUTRAL_FOUR_PLANES if four else AS_SHOT_NEUTRAL)),
         (50778, TIFF_SHORT, [ILLUMINANT_D65]),
     ] + list(extra_tags)
     if opcode_blob is not None:
@@ -429,7 +460,7 @@ def build_dng(base, samples, opcode_blob, active_area, crop, list_number=1, line
     if base["cfa"]:
         rows, columns, pattern = base["cfa"]
         tags += [(33421, TIFF_SHORT, [rows, columns]), (33422, TIFF_BYTE, list(pattern)),
-                 (50710, TIFF_BYTE, [0, 1, 2]), (50711, TIFF_SHORT, [1])]
+                 (50710, TIFF_BYTE, list(colors)), (50711, TIFF_SHORT, [1])]
     if active_area:
         tags.append((50829, TIFF_LONG, list(active_area)))
     if crop and all(isinstance(value, int) for value in crop):
@@ -470,7 +501,7 @@ def main():
     output_directory.mkdir(parents=True, exist_ok=True)
     pristine = {name: plant_specials(base, base_samples(base)) for name, base in BASES.items()}
     rows_written = []
-    for entry in catalogue_float_and_long() + catalogue_stage2():
+    for entry in catalogue_float_and_long() + catalogue_stage2() + catalogue_cfa_edge():
         base = BASES[entry["base"]]
         active_area = base["active_area"] if entry["active_area"] == "base" else entry["active_area"]
         blob = opcode_list_bytes(entry["opcodes"]) if entry["list_number"] else None

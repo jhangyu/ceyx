@@ -9,6 +9,7 @@ the dng_stream constructors of each opcode class. Every list is written the way 
 SDK re-spools it. The sample set is ROWS below: each row must stay green on the GPU.
 
 Usage: run_opcode_gpu_differ.py <differ binary> <work directory>
+       run_opcode_gpu_differ.py --stage3-samples <directory>   (writes the Stage 3 manifest of STAGE3_BASES only)
 Exit 0 = every row differ=0, 1 = anything else (missing binary included).
 """
 import json
@@ -30,6 +31,17 @@ RATIONAL_DENOMINATOR = 10000
 COLOR_MATRIX_1 = (3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570)
 AS_SHOT_NEUTRAL = (0.5, 1.0, 0.7)
 BAYER_RGGB = (0, 1, 1, 2)
+RGB_COLORS = (0, 1, 2)  # CFAPlaneColor keys: 0 R, 1 G, 2 B, 3 C, 4 M, 5 Y
+# ColorMatrix1 / AsShotNeutral for 4 colour planes: the 3-colour values plus a fourth matrix row and neutral entry.
+COLOR_MATRIX_1_FOUR_PLANES = COLOR_MATRIX_1 + (0.3, 0.4, 0.3)
+AS_SHOT_NEUTRAL_FOUR_PLANES = AS_SHOT_NEUTRAL + (0.8,)
+# 6x6 X-Trans repeat (0 R, 1 G, 2 B): 20 G, 8 R, 8 B.
+XTRANS_PATTERN = (1, 2, 1, 1, 0, 1,
+                  0, 1, 0, 2, 1, 2,
+                  1, 2, 1, 1, 0, 1,
+                  1, 0, 1, 1, 2, 1,
+                  2, 1, 2, 0, 1, 0,
+                  1, 0, 1, 1, 2, 1)
 # Sizes avoid multiples of the GPU granules; bayer height > 130 so the SDK's 64-row
 # FixBadPixelsConstant band edges (rows 62-65, 126-129) exist.
 BASES = {
@@ -44,7 +56,27 @@ BASES = {
                  black=0, white=65535, low=64, high=65471, seed=0x5EED + 6),
     "linear": dict(bits=16, width=64, height=48, planes=3, cfa=False, active_area=None,
                    black=256, white=4095, low=64, high=4095, seed=0x0A03),
+    # Stage 3 only bases (stage3_rows): 6x6 X-Trans, 2x2 four-colour CFA, four-plane LinearRaw. Sizes and active
+    # areas avoid multiples of the repeat so every CFA phase and a non-zero active-area origin are exercised.
+    # pattern = (rows, columns, entries as colour keys, which the SDK matches against colors); colors = CFAPlaneColor.
+    "cfa6": dict(bits=16, width=100, height=82, planes=1, cfa=True, active_area=(3, 5, 79, 97),
+                 pattern=(6, 6, XTRANS_PATTERN), colors=RGB_COLORS,
+                 black=256, white=4095, low=64, high=4095, seed=0x0C06),
+    "cfa6_odd": dict(bits=16, width=61, height=47, planes=1, cfa=True, active_area=(1, 2, 45, 59),
+                     pattern=(6, 6, XTRANS_PATTERN), colors=RGB_COLORS,
+                     black=256, white=4095, low=64, high=4095, seed=0x0C07),
+    # CYGM: CFAPlaneColor [C, Y, G, M], 2x2 pattern C Y / G M.
+    "cfa4": dict(bits=16, width=90, height=70, planes=1, cfa=True, active_area=(3, 1, 67, 85),
+                 pattern=(2, 2, (3, 5, 1, 4)), colors=(3, 5, 1, 4),
+                 black=256, white=4095, low=64, high=4095, seed=0x0C04),
+    # RGBE: the fourth key is the lowest unused key (3), as dng_mosaic_info.cpp:1440-1445 picks; pattern R G / E B.
+    "cfa4rgbe": dict(bits=16, width=74, height=58, planes=1, cfa=True, active_area=(1, 3, 57, 73),
+                     pattern=(2, 2, (0, 1, 3, 2)), colors=(0, 1, 2, 3),
+                     black=256, white=4095, low=64, high=4095, seed=0x0C05),
+    "lr16x4": dict(bits=16, width=64, height=48, planes=4, cfa=False, active_area=None,
+                   black=256, white=4095, low=64, high=4095, seed=0x0A04),
 }
+STAGE3_BASES = ("bayer16", "c16", "cfa6", "cfa6_odd", "cfa4", "cfa4rgbe", "lr16x4")
 
 
 # ---------------------------------------------------------------- opcode payloads
@@ -229,7 +261,11 @@ def tag_count(tag_type, values):
 
 
 def build_dng(base, samples, opcode_blob, list_number, crop):
+    """opcode_blob None = no opcode list tag."""
     width, height, planes = base["width"], base["height"], base["planes"]
+    colors = base.get("colors", RGB_COLORS)
+    color_planes = len(colors) if base["cfa"] else planes
+    four = color_planes == 4
     pixel_bytes = struct.pack("<%d%s" % (len(samples), {8: "B", 16: "H"}[base["bits"]]), *samples)
     tags = [
         (254, TIFF_LONG, [0]), (256, TIFF_LONG, [width]), (257, TIFF_LONG, [height]),
@@ -241,13 +277,16 @@ def build_dng(base, samples, opcode_blob, list_number, crop):
         (50706, TIFF_BYTE, [1, 4, 0, 0]), (50707, TIFF_BYTE, [1, 3, 0, 0]),
         (50708, TIFF_ASCII, list(b"Ceyx Synthetic OpcodeList\0")),
         (50714, TIFF_LONG, [base["black"]] * planes), (50717, TIFF_LONG, [base["white"]] * planes),
-        (50721, TIFF_SRATIONAL, rational_pairs(COLOR_MATRIX_1)), (50728, TIFF_RATIONAL, rational_pairs(AS_SHOT_NEUTRAL)),
+        (50721, TIFF_SRATIONAL, rational_pairs(COLOR_MATRIX_1_FOUR_PLANES if four else COLOR_MATRIX_1)),
+        (50728, TIFF_RATIONAL, rational_pairs(AS_SHOT_NEUTRAL_FOUR_PLANES if four else AS_SHOT_NEUTRAL)),
         (50778, TIFF_SHORT, [21]),  # CalibrationIlluminant1 = D65
-        (OPCODE_LIST_TAGS[list_number], TIFF_UNDEFINED, list(opcode_blob)),
     ]
+    if opcode_blob is not None:
+        tags.append((OPCODE_LIST_TAGS[list_number], TIFF_UNDEFINED, list(opcode_blob)))
     if base["cfa"]:
-        tags += [(33421, TIFF_SHORT, [2, 2]), (33422, TIFF_BYTE, list(BAYER_RGGB)),
-                 (50710, TIFF_BYTE, [0, 1, 2]), (50711, TIFF_SHORT, [1])]
+        pattern_rows, pattern_columns, pattern = base.get("pattern", (2, 2, BAYER_RGGB))
+        tags += [(33421, TIFF_SHORT, [pattern_rows, pattern_columns]), (33422, TIFF_BYTE, list(pattern)),
+                 (50710, TIFF_BYTE, list(colors)), (50711, TIFF_SHORT, [1])]
     if base["active_area"]:
         tags.append((50829, TIFF_LONG, list(base["active_area"])))
     if crop:
@@ -312,9 +351,28 @@ def write_samples(directory):
     return manifest_path, len(manifest), sum(1 for row in manifest if row["expected"] == "ok")
 
 
+def write_stage3_samples(directory):
+    """Stage 3 manifest (no opcode payload) over STAGE3_BASES: `differ stage3 <manifest>`. Returns (manifest path, rows)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = []
+    for base_name in STAGE3_BASES:
+        base = BASES[base_name]
+        name = "%s.dng" % base_name
+        (directory / name).write_bytes(build_dng(base, base_samples(base), None, 0, None))
+        manifest.append(dict(file=name, expected="ok"))
+    manifest_path = directory / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=1) + "\n")
+    return manifest_path, len(manifest)
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--stage3-samples":
+        manifest_path, row_count = write_stage3_samples(Path(argv[2]))
+        print("manifest=%s rows=%d" % (manifest_path, row_count))
+        return 0
     if len(argv) != 3:
-        print("usage: run_opcode_gpu_differ.py <differ binary> <work directory>")
+        print("usage: run_opcode_gpu_differ.py <differ binary> <work directory>\n"
+              "       run_opcode_gpu_differ.py --stage3-samples <directory>")
         return 1
     differ, directory = Path(argv[1]), Path(argv[2])
     if not differ.is_file():
