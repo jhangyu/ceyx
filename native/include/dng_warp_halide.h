@@ -175,9 +175,9 @@ constexpr int kPackedImageLimit = 1 << 23;
 // Opaque handle forward-declaration needs the Halide C runtime type.
 struct halide_buffer_t;
 
-// Stage3 on the device. `warp` == nullptr runs the bilinear demosaic of the
-// CFA `table` describes (dng_cfa_interpolation_table.h): a 2x2 Bayer table the
-// Bayer kernel, every other table the table-driven dng_cfa_demosaic. A non-null
+// Stage3 on the device. `warp` == nullptr runs the table-driven demosaic
+// (dng_cfa_demosaic, period-2 archive for a 2x2 table) of the CFA `table`
+// describes (dng_cfa_interpolation_table.h), Bayer included. A non-null
 // `warp` (2x2 Bayer only) runs the fused demosaic + WarpRectilinear kernel,
 // whose output equals the DNG SDK's WarpRectilinear Apply on the demosaiced
 // image (SDK bounds origin 0). The output is an interleaved buffer of
@@ -187,7 +187,7 @@ struct halide_buffer_t;
 // the width and height, and it must stay valid until the kernel has run (the
 // caller keeps it for the handle's life). `table` must be non-null.
 // `red_x` / `red_y` are the Bayer CFA phase (see dng_mosaic_halide.h), read
-// only for a Bayer table; they must come from the file's CFAPattern tag.
+// only by the fused warp kernel (`warp` non-null, Bayer table); they must come from the file's CFAPattern tag.
 // `arena` (the calling lane's, may be nullptr) holds a 3-channel output when
 // `stage3_stays_on_device` (Stage4 reads the output on the device, no host
 // step); otherwise Halide allocates it.

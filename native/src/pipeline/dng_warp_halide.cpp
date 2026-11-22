@@ -20,8 +20,6 @@
 #include "dng_cfa_demosaic_period2.h"
 #include "dng_cfa_demosaic_period2_f32.h"
 #include "dng_cfa_interpolation_table.h"
-#include "dng_demosaic_bilinear.h"
-#include "dng_demosaic_bilinear_f32.h"
 #include "dng_demosaic_warp.h"
 #include "dng_demosaic_warp_f32.h"
 #include "../../third_party/fdlibm/ceyx_fdlibm.h"
@@ -776,7 +774,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
 
     const halide_buffer_t* source = mosaic;
     int result = 0;
-    if (warp == nullptr && !bayer) {
+    if (warp == nullptr) {
         // The table as the generator's dense (field, tap, plane, phase) and
         // (plane, phase) inputs; the handle owns both until it is released.
         handle->table = *table;
@@ -819,18 +817,6 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
             const auto kernel = float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic;
             return kernel(crops[1], taps, counts, table->pattern_columns, table->pattern_rows, width, height,
                           crops[0]);
-        });
-    } else if (warp == nullptr) {
-        ceyx::GpuSegmentRequest request =
-            ceyx::stage3_segment_request(float32 ? "dng_demosaic_bilinear_f32" : "dng_demosaic_bilinear",
-                                         handle->dst_buf.raw_buffer());
-        // 3x3 bilinear taps, CFA repeat 2.
-        request.segmented.push_back(ceyx::stage3_cfa_input(source, 1, 2));
-        const auto kernel = float32 ? dng_demosaic_bilinear_f32 : dng_demosaic_bilinear;
-        result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
-                                                      halide_buffer_t* const* crops) {
-            return kernel(crops[1], normalizeCfaPhase(red_x), normalizeCfaPhase(red_y), width,
-                          height, crops[0]);
         });
     } else {
         // The demosaiced Stage3 the SDK would warp has bounds (0, 0, height, width).
