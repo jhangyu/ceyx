@@ -193,29 +193,63 @@ bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &i
   return true;
 }
 
+bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage) {
+  switch (pixel_type) {
+    case ttByte:
+    case ttShort:
+      storage = DngStorageType::kUint16;
+      return true;
+    case ttLong:
+      storage = DngStorageType::kUint32;
+      return true;
+    case ttFloat:
+      storage = DngStorageType::kFloat32;
+      return true;
+    default:
+      return false;
+  }
+}
+
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
+  // Owned memory, not the lane's upload region: this upload may run while
+  // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The
+  // chain holds the upload, so its buffers outlive the chain's kernels.
+  auto upload = std::make_shared<ceyx::DeviceSourceUpload>(ceyx::DeviceSourceMemory::kOwned);
+  owner.hold(upload);
+  return dng_opcode_gpu_upload_into(image, *upload, nullptr);
+}
+
+DngDeviceImage dng_opcode_gpu_upload_into(const dng_image &image, ceyx::DeviceSourceUpload &upload,
+                                          ceyx::RawPersistentDeviceArena *lane_arena) {
   DngDeviceImage result;
   const uint32_t pixel_type = image.PixelType();
   const bool eight_bit = pixel_type == ttByte;
-  // Storage per SDK pixel type: 8/16-bit -> uint16, 32-bit integer -> uint32, float -> float32
-  // (values unconverted; the SDK PixelRange travels as pixel_range).
-  DngStorageType storage = DngStorageType::kUint16;
-  if (pixel_type == ttLong) storage = DngStorageType::kUint32;
-  if (pixel_type == ttFloat) storage = DngStorageType::kFloat32;
-  if ((pixel_type != ttShort && pixel_type != ttLong && pixel_type != ttFloat && !eight_bit) ||
-      image.Bounds().IsEmpty()) {
+  // Values unconverted; the SDK PixelRange travels as pixel_range.
+  DngStorageType storage;
+  if (!dng_opcode_gpu_storage_of(pixel_type, storage)) {
     std::fprintf(stderr,
-                 "[OpcodeGpu] upload needs a non-empty 8-, 16-, 32-bit integer or float image "
-                 "(pixel type %u)\n",
+                 "[OpcodeGpu] upload: expected pixel type ttByte, ttShort, ttLong or ttFloat (%u, "
+                 "%u, %u, %u), got %u\n",
+                 static_cast<unsigned>(ttByte), static_cast<unsigned>(ttShort),
+                 static_cast<unsigned>(ttLong), static_cast<unsigned>(ttFloat),
                  static_cast<unsigned>(pixel_type));
     return result;
   }
-  const int width = static_cast<int>(image.Width());
-  const int height = static_cast<int>(image.Height());
+  const dng_rect bounds = image.Bounds();
   const uint32_t planes = image.Planes();
+  if (bounds.IsEmpty() || planes == 0) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] upload: expected a non-empty image, got bounds (t=%d,l=%d,b=%d,r=%d) "
+                 "with %u planes\n",
+                 static_cast<int>(bounds.t), static_cast<int>(bounds.l), static_cast<int>(bounds.b),
+                 static_cast<int>(bounds.r), static_cast<unsigned>(planes));
+    return result;
+  }
+  const int width = static_cast<int>(bounds.W());
+  const int height = static_cast<int>(bounds.H());
   const size_t row_elements = static_cast<size_t>(width) * planes;
   // The tile stays acquired until upload() has copied it.
-  const dng_const_tile_buffer tile(image, image.Bounds());
+  const dng_const_tile_buffer tile(image, bounds);
   if (tile.fPlanes != planes || tile.fColStep != static_cast<int32>(planes) ||
       tile.fPlaneStep != 1 || tile.fRowStep < static_cast<int32>(row_elements)) {
     std::fprintf(stderr,
@@ -225,19 +259,14 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
                  static_cast<int>(tile.fPlaneStep), static_cast<int>(tile.fRowStep));
     return result;
   }
-  // Owned memory, not the lane's upload region: this upload may run while
-  // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The
-  // chain holds the upload, so its buffers outlive the chain's kernels.
-  auto upload = std::make_shared<ceyx::DeviceSourceUpload>(ceyx::DeviceSourceMemory::kOwned);
-  owner.hold(upload);
-  const void *data = tile.ConstPixel(image.Bounds().t, image.Bounds().l, 0);
+  const void *data = tile.ConstPixel(bounds.t, bounds.l, 0);
   const int dimensions = planes == 1 ? 2 : 3;
   if (eight_bit) {
     // Values 0..255 are widened as they are (pixel_range 255), not scaled to 16 bits.
     const halide_dimension_t shape[3] = {{0, width, static_cast<int32_t>(planes), 0},
                                          {0, height, static_cast<int32_t>(row_elements), 0},
                                          {0, static_cast<int32_t>(planes), 1, 0}};
-    upload->stage_widened(nullptr, static_cast<const uint8_t *>(data),
+    upload.stage_widened(lane_arena, static_cast<const uint8_t *>(data),
                           static_cast<size_t>(tile.fRowStep), row_elements,
                           static_cast<uint32_t>(height), dimensions, shape);
   } else {
@@ -248,10 +277,10 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     const size_t row_stride_bytes = static_cast<size_t>(tile.fRowStep) * element_bytes;
     const size_t pixel_bytes =
         row_stride_bytes * static_cast<size_t>(height - 1) + row_elements * element_bytes;
-    upload->stage(nullptr, data, row_stride_bytes, static_cast<uint32_t>(height), dimensions,
-                  shape, pixel_bytes, storageHalideType(storage));
+    upload.stage(lane_arena, data, row_stride_bytes, static_cast<uint32_t>(height), dimensions,
+                 shape, pixel_bytes, storageHalideType(storage));
   }
-  const int rc = upload->upload();
+  const int rc = upload.upload();
   if (rc != 0) {
     std::fprintf(stderr,
                  "[OpcodeGpu] upload of %dx%dx%u (pixel type %u) failed: Halide rc=%d "
@@ -260,8 +289,8 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
                  rc);
     return result;
   }
-  result.buf = upload->kernel_buffer().raw_buffer();
-  result.bounds = image.Bounds();
+  result.buf = upload.kernel_buffer().raw_buffer();
+  result.bounds = bounds;
   result.planes = planes;
   result.storage_type = storage;
   result.pixel_range = image.PixelRange();  // 255, 65535, 0xFFFFFFFF, or 0 for float
