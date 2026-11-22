@@ -78,9 +78,9 @@ using RenderParameterLaneIdentifier = RawDecodeLaneIdentifier;
 RenderParameterLaneIdentifier render_parameter_cache_current_lane_identifier();
 
 // The cached parameter buffers, in a fixed order: the twelve Stage4 parameter
-// buffers, then the three Stage 2 linearize tables (dng_linearize_gpu.cpp),
-// which are rebuilt with the same bytes every decode of the same file as
-// well. The index a
+// buffers, then the three Stage 2 linearize tables (dng_linearize_gpu.cpp)
+// and the four exact-warp inputs (dng_warp_halide.cpp), which are rebuilt
+// with the same bytes every decode of the same file as well. The index a
 // caller passes to bind_parameter_buffer() is the buffer's
 // identity: it must be stable across decodes, because it is what makes "the
 // previous bytes of THIS buffer" well defined.
@@ -100,6 +100,10 @@ enum class RenderParameterBufferIdentity : size_t {
   kLinearizeBlackRows = 12,
   kLinearizeBlackPattern = 13,
   kLinearizeScaleTable = 14,
+  kExactWarpTileBounds = 15,
+  kExactWarpParams = 16,
+  kExactWarpRowTerms = 17,
+  kExactWarpColumnTerms = 18,
 };
 
 // The Stage4 subset (kExposureRamp .. kLookDecode): the buffers one Stage4
@@ -108,7 +112,7 @@ constexpr size_t kStage4ParameterBufferCount =
     static_cast<size_t>(RenderParameterBufferIdentity::kLookDecode) + 1;
 // Every identity: the cache's entry count.
 constexpr size_t kCachedParameterBufferCount =
-    static_cast<size_t>(RenderParameterBufferIdentity::kLinearizeScaleTable) + 1;
+    static_cast<size_t>(RenderParameterBufferIdentity::kExactWarpColumnTerms) + 1;
 
 class RenderParameterUploadCache {
  public:

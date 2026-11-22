@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "HalideBuffer.h"
@@ -22,6 +23,7 @@
 #include "dng_warp_sdk_geometry.h"
 #include "gpu_transfer_counters.h"
 #include "raw_persistent_device_arena.h"
+#include "render_parameter_upload_cache.h"
 #include "stage3_segment_request.h"
 
 #include <dng_host.h>
@@ -329,6 +331,17 @@ struct ExactWarpInputs {
     Buffer<uint32_t> param_buf;
     Buffer<uint32_t> row_buf;
     Buffer<uint32_t> col_buf;
+    // The buffers bound to the lane parameter cache's device buffers, which
+    // the cache owns: detached (never freed) before the buffers die.
+    std::vector<halide_buffer_t*> cache_bound;
+    ExactWarpInputs() = default;
+    ExactWarpInputs(const ExactWarpInputs&) = delete;
+    ExactWarpInputs& operator=(const ExactWarpInputs&) = delete;
+    ~ExactWarpInputs() {
+        for (halide_buffer_t* bound : cache_bound) {
+            ceyx::gpu_device_allocation_detach(bound);
+        }
+    }
 };
 
 namespace {
@@ -475,10 +488,25 @@ std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
     in->param_buf = Buffer<uint32_t>(in->param_words, ew::kParamWords);
     in->row_buf = Buffer<uint32_t>(in->row_words.data(), ew::kRowWords, height);
     in->col_buf = Buffer<uint32_t>(in->col_words.data(), ew::kColWords, width);
-    for (Buffer<uint32_t>* b : {&in->param_buf, &in->row_buf, &in->col_buf}) {
-        b->set_host_dirty();
+    // The same bytes every decode of the same file: each buffer binds the lane
+    // parameter cache's device buffer (uploaded only when the bytes changed);
+    // without a cache or on a refused bind it stays host-dirty and Halide
+    // uploads it, as the cache header prescribes.
+    using Identity = ceyx::RenderParameterBufferIdentity;
+    ceyx::RenderParameterUploadCache* const cache = ceyx::render_parameter_cache_for_current_lane();
+    const std::pair<Identity, halide_buffer_t*> bindings[] = {
+        {Identity::kExactWarpTileBounds, in->tile_bounds_buf.raw_buffer()},
+        {Identity::kExactWarpParams, in->param_buf.raw_buffer()},
+        {Identity::kExactWarpRowTerms, in->row_buf.raw_buffer()},
+        {Identity::kExactWarpColumnTerms, in->col_buf.raw_buffer()},
+    };
+    for (const auto& [identity, raw] : bindings) {
+        if (cache != nullptr && cache->bind_parameter_buffer(identity, raw->host, raw->size_in_bytes(), raw)) {
+            in->cache_bound.push_back(raw);
+        } else {
+            raw->set_host_dirty(true);
+        }
     }
-    in->tile_bounds_buf.set_host_dirty();
     return in;
 }
 
