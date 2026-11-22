@@ -84,6 +84,8 @@ std::atomic<size_t> g_live_lane_count{0};
 // budget or marked surplus), and bindings an existing arena could not give.
 std::atomic<uint64_t> g_lane_denied_count{0};
 std::atomic<uint64_t> g_binding_unavailable_count{0};
+// Arena objects that exist: live lanes plus retired arenas.
+std::atomic<uint64_t> g_arena_count{0};
 
 // Idle-release counters. Same shape and same reason as the five above.
 std::atomic<uint64_t> g_shrink_call_count{0};
@@ -169,10 +171,14 @@ void retire_exited_lane(RawDecodeLaneIdentifier lane_identifier);
 // library runs at thread detach, under the loader lock. A GPU driver call there
 // can wait on a driver thread that itself needs the loader lock (a deadlock).
 // So the destructor only moves the objects to the retired list (two short
-// mutex sections, no GPU call, nothing that waits for another thread), and
-// release_retired_lane_objects() frees their device memory at the next safe
-// point: the next lane registration on a decoding thread, the idle shrink, or
-// device teardown. Same on every platform.
+// mutex sections, no GPU call, nothing that waits for another thread).
+//
+// REUSE BEFORE RELEASE: a new lane adopts a retired arena (regions still
+// allocated) and a new render-parameter cache adopts a retired one, so a
+// thread that replaces an exited thread pays no fresh allocation. Arenas are
+// created only when none is retired, so live plus retired arenas never exceed
+// the peak number of live lanes. release_retired_lane_objects() frees what is
+// left in the idle shrink and at device teardown. Same on every platform.
 struct ThreadExitHook {
   RawDecodeLaneIdentifier lane_identifier = 0;
   bool armed = false;
@@ -787,6 +793,7 @@ uint64_t release_retired_lane_objects(RetiredLaneObjects &objects) {
   for (RawPersistentDeviceArena *arena : objects.arenas) {
     bytes_released += arena->resident_device_bytes();
     delete arena;  // destructor releases every region
+    g_arena_count.fetch_sub(1, std::memory_order_relaxed);
   }
   for (RenderParameterUploadCache *cache : objects.render_parameter_caches) {
     delete cache;  // destructor releases every cached buffer
@@ -840,21 +847,18 @@ void note_lane_denied(const char *event, bool &logged_for_this_thread,
 }  // namespace
 
 void raw_persistent_device_arena_register_current_thread() {
-  if (!t_thread_exit_hook.armed) {
-    t_thread_exit_hook.lane_identifier = raw_persistent_device_arena_current_lane_identifier();
-    t_thread_exit_hook.armed = true;
-  }
-  // A safe point: a decoding thread, no lock held, before its decode starts.
-  RetiredLaneObjects retired;
-  {
-    std::lock_guard<std::mutex> guard(lane_map_lock());
-    if (retired_lane_objects().arenas.empty() &&
-        retired_lane_objects().render_parameter_caches.empty()) {
-      return;
-    }
-    retired = take_retired_lane_objects();
-  }
-  release_retired_lane_objects(retired);
+  if (t_thread_exit_hook.armed) return;
+  t_thread_exit_hook.lane_identifier = raw_persistent_device_arena_current_lane_identifier();
+  t_thread_exit_hook.armed = true;
+}
+
+RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache() {
+  std::lock_guard<std::mutex> guard(lane_map_lock());
+  auto &caches = retired_lane_objects().render_parameter_caches;
+  if (caches.empty()) return nullptr;
+  RenderParameterUploadCache *cache = caches.back();
+  caches.pop_back();
+  return cache;
 }
 
 RawPersistentDeviceArena::RawPersistentDeviceArena(
@@ -1133,8 +1137,26 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
       }
       // The smallest index an exited thread gave back, else the next one: the
       // live indices are then always 0 .. live lanes - 1 plus the free ones.
-      auto *created = new (std::nothrow) RawPersistentDeviceArena(lane);
-      if (created == nullptr) return nullptr;
+      auto &retired_arenas = retired_lane_objects().arenas;
+      RawPersistentDeviceArena *created = nullptr;
+      if (!retired_arenas.empty()) {
+        created = retired_arenas.back();
+        retired_arenas.pop_back();
+        created->adopt_lane(lane);
+      } else {
+        created = new (std::nothrow) RawPersistentDeviceArena(lane);
+        if (created == nullptr) return nullptr;
+        g_arena_count.fetch_add(1, std::memory_order_relaxed);
+        // Rare by construction (only when no retired arena exists): the arena
+        // count printed here is never above the live lanes printed with it.
+        std::fprintf(stderr,
+                     "[RawPersistentDeviceArena] event=lane_created lane_identifier=0x%llx "
+                     "live_lanes=%zu arena_count=%llu\n",
+                     static_cast<unsigned long long>(lane), map.size() + 1,
+                     static_cast<unsigned long long>(
+                         g_arena_count.load(std::memory_order_relaxed)));
+        std::fflush(stderr);
+      }
       auto &free_indices = free_lane_indices();
       size_t lane_index = map.size();
       if (!free_indices.empty()) {
@@ -1185,6 +1207,7 @@ void raw_persistent_device_arena_release_all_lanes() {
   }
   for (auto &entry : map) {
     delete entry.second.arena;  // destructor releases every region
+    g_arena_count.fetch_sub(1, std::memory_order_relaxed);
   }
   map.clear();
   free_lane_indices().clear();

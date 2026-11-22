@@ -62,9 +62,10 @@
 // its own regions at the start of its next decode. A lane ends with its thread:
 // a thread-exit hook (raw_persistent_device_arena_register_current_thread)
 // takes the lane out of the registry and frees its lane index for the next
-// thread; its device memory is released at the next safe point (another
-// thread's lane registration, the idle shrink or device teardown), never in
-// the thread-exit destructor itself. The registry (map plus mutex) is deliberately leaked at
+// thread. The arena, regions still allocated, goes to a retired list: the next
+// new lane adopts it instead of allocating, so arenas never outnumber the peak
+// live lanes. The idle shrink and device teardown release what is left; the
+// thread-exit destructor itself makes no GPU call. The registry (map plus mutex) is deliberately leaked at
 // teardown, exactly as decodeSlotPool() (dng_pipeline.cpp:236-247) and
 // dng_metal_context.cpp's pool_lock()/bindings()/queues() already are: running
 // arena destructors at static-destruction time would issue GPU release calls
@@ -214,6 +215,10 @@ class CEYX_FFI_EXPORT RawPersistentDeviceArena {
   // raw_persistent_device_arena_release_all_lanes().
   explicit RawPersistentDeviceArena(RawDecodeLaneIdentifier lane_identifier = 0);
   ~RawPersistentDeviceArena();
+
+  // Hands a retired arena (its thread exited, no live binding) to a new lane,
+  // with its regions still allocated. Called under the lane map lock only.
+  void adopt_lane(RawDecodeLaneIdentifier lane_identifier) { lane_identifier_ = lane_identifier; }
 
   RawPersistentDeviceArena(const RawPersistentDeviceArena &) = delete;
   RawPersistentDeviceArena &operator=(const RawPersistentDeviceArena &) = delete;
@@ -369,11 +374,16 @@ void raw_persistent_device_arena_configure_lane_count(size_t lane_count);
 // warmup baseline. Safe to call with no lanes alive.
 CEYX_FFI_EXPORT void raw_persistent_device_arena_release_all_lanes();
 
-// Arms the calling thread's exit hook (once per thread; see LIFETIME above) and
-// releases the device memory of lanes whose threads have exited. Called by
-// raw_persistent_device_arena_for_current_lane() and
+// Arms the calling thread's exit hook (once per thread; see LIFETIME above).
+// Called by raw_persistent_device_arena_for_current_lane() and
 // render_parameter_cache_for_current_lane() after device selection.
 void raw_persistent_device_arena_register_current_thread();
+
+// A render-parameter cache whose thread exited, for a new lane to adopt
+// (nullptr: none retired). Called by render_parameter_cache_for_current_lane()
+// only, with its own lane map lock held.
+class RenderParameterUploadCache;
+RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache();
 
 // What one shrink pass did. Reported rather than logged-only because the Dart
 // idle path logs the byte figure and the gate asserts on the lane

@@ -237,7 +237,14 @@ RenderParameterUploadCache *render_parameter_cache_for_current_lane() {
   auto found = map.find(lane);
   if (found != map.end()) return found->second;
 
-  auto *created = new (std::nothrow) RenderParameterUploadCache();
+  // A retired cache (its thread exited) first; its entries are content-keyed,
+  // so the new lane reuses only bytes that memcmp-match. LOCK ORDER: this
+  // map's lock, then the arena's lane map lock; the arena never takes this
+  // lock while holding its own (its thread-exit hook takes them one after the
+  // other).
+  RenderParameterUploadCache *created =
+      raw_persistent_device_arena_take_retired_render_parameter_cache();
+  if (created == nullptr) created = new (std::nothrow) RenderParameterUploadCache();
   if (!created) return nullptr;
   map[lane] = created;
   return created;

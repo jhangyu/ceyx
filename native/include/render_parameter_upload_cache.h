@@ -176,10 +176,11 @@ class RenderParameterUploadCache {
 //
 // LIFETIME = THREAD LIFETIME: when the thread exits, the arena's thread-exit
 // hook (raw_persistent_device_arena_register_current_thread, called here)
-// takes the cache out of the lane map with render_parameter_cache_detach_lane,
-// and its buffers are released later on another decoding thread, the idle
-// shrink or device teardown — never inside the thread-exit destructor. That
-// release only drops our reference: the thread's decodes have all returned
+// takes the cache out of the lane map with render_parameter_cache_detach_lane
+// into the arena's retired list. A new lane adopts a retired cache before
+// creating one; what is left is released by the idle shrink or device
+// teardown — never inside the thread-exit destructor. That release only drops
+// our reference: the thread's decodes have all returned
 // (a Vulkan entry point waits for its own GPU work; a committed Metal command
 // buffer retains its buffers until it completes).
 RenderParameterUploadCache *render_parameter_cache_for_current_lane();
