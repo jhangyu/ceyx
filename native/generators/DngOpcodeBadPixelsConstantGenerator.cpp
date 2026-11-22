@@ -16,7 +16,10 @@ class DngOpcodeBadPixelsConstantGenerator
     : public Generator<DngOpcodeBadPixelsConstantGenerator> {
 public:
     Input<Buffer<uint16_t, 2>> src{"src"};  // x, y; absolute coordinates (segment crops)
-    Input<uint16_t> bad{"bad"};             // (uint16) fConstant
+    // (uint16) fConstant, carried in 32 bits: a 16-bit scalar becomes a 16-bit
+    // member of the Vulkan argument uniform block, and the Adreno driver reads
+    // it as a different, run-to-run varying value.
+    Input<uint32_t> bad{"bad"};
     // A pixel is green when ((x + y + green_parity) & 1) == 0: the SDK's IsGreen
     // on SDK coordinates, (bounds.t + bounds.l + phase + (phase >> 1)) & 1.
     Input<int32_t> green_parity{"green_parity"};
@@ -48,16 +51,15 @@ public:
         const Expr n1 = select(green, sample(x + 1, y - 1), sample(x, y + 2));
         const Expr n2 = select(green, sample(x - 1, y + 1), sample(x - 2, y));
         const Expr n3 = select(green, sample(x + 1, y + 1), sample(x + 2, y));
-        const Expr bad32 = cast<uint32_t>(bad);
-        auto counted = [&](Expr n) { return select(n != bad32, n, cast<uint32_t>(0)); };
-        auto valid = [&](Expr n) { return select(n != bad32, cast<uint32_t>(1), cast<uint32_t>(0)); };
+        auto counted = [&](Expr n) { return select(n != bad, n, cast<uint32_t>(0)); };
+        auto valid = [&](Expr n) { return select(n != bad, cast<uint32_t>(1), cast<uint32_t>(0)); };
         const Expr t = counted(n0) + counted(n1) + counted(n2) + counted(n3);
         const Expr k = valid(n0) + valid(n1) + valid(n2) + valid(n3);
         // SDK rounding: count 4 (sum + 2) >> 2, else (sum + count / 2) / count.
         // k == 0 keeps the centre below; Halide defines x / 0 = 0, so no trap.
         const Expr fixed = select(k == 4, (t + 2) >> 2, (t + (k >> 1)) / k);
         const Expr centre = src(x, y);
-        dst(x, y) = select(centre == bad && k != 0, cast<uint16_t>(fixed), centre);
+        dst(x, y) = select(cast<uint32_t>(centre) == bad && k != 0, cast<uint16_t>(fixed), centre);
     }
 
     void schedule() {
