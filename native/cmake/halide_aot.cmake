@@ -317,15 +317,13 @@ list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_
 
 # Table-driven Stage 3 demosaic of every rectangular CFA, uint16 and float32
 # (pixel=float32) Stage 2; one generator body, archives differ only by params:
-# period 0 = any pattern up to 8x8, period 2 / 6 = that square pattern size
-# (period 2 takes the table as 64 kernel scalars).
+# period 0 = any pattern up to 8x8, period 2 = 2x2 patterns (table as 64
+# kernel scalars).
 set(DNG_CFA_DEMOSAIC_INSTANCES
     "dng_cfa_demosaic|period=0 table_scalars.size=0"
     "dng_cfa_demosaic_f32|period=0 table_scalars.size=0 pixel=float32"
     "dng_cfa_demosaic_period2|period=2 table_scalars.size=64"
-    "dng_cfa_demosaic_period2_f32|period=2 table_scalars.size=64 pixel=float32"
-    "dng_cfa_demosaic_period6|period=6 table_scalars.size=0"
-    "dng_cfa_demosaic_period6_f32|period=6 table_scalars.size=0 pixel=float32")
+    "dng_cfa_demosaic_period2_f32|period=2 table_scalars.size=64 pixel=float32")
 set(DNG_CFA_DEMOSAIC_ARCHIVES)
 foreach(cfa_demosaic_instance IN LISTS DNG_CFA_DEMOSAIC_INSTANCES)
     string(REPLACE "|" ";" cfa_demosaic_fields "${cfa_demosaic_instance}")
@@ -848,8 +846,6 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2_f32${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period6${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period6_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}

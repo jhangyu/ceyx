@@ -14,7 +14,7 @@
 //            emulated sdk_f32_exact.h branch gives the same bits; no clamp,
 //            no scale.
 // One body for every archive; the generator parameters `period` (0 = runtime
-// pattern size, 2, 6) and `slots` (tap slots evaluated per phase and plane)
+// pattern size, 2) and `slots` (tap slots evaluated per phase and plane)
 // only fold constants.
 
 #include <sstream>
@@ -92,13 +92,9 @@ inline CfaTableShape cfa_table_shape(int period, Halide::Expr x, Halide::Expr y,
         // A power-of-two modulo lowers to a bit mask.
         shape.phase = (y % period) * period + x % period;
         shape.offset_limit = period;
-    } else if (period == 6) {
-        shape.columns = shape.rows = Halide::Expr(period);
-        shape.phase = modulo_six_nonnegative(y) * period + modulo_six_nonnegative(x);
-        shape.offset_limit = period;
     } else {
         std::ostringstream message;
-        message << "cfa_table_shape: period must be 0, 2 or 6, got " << period;
+        message << "cfa_table_shape: period must be 0 or 2, got " << period;
         throw Halide::CompileError(message.str());
     }
     shape.edge_fast = width >= shape.columns && height >= shape.rows;
