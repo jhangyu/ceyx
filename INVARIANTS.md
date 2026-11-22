@@ -186,3 +186,12 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: the gate's Mac run artifact (command, self-captured RC, commit hash) stands in for the phone or Arc run; phone or Arc runs, when made, are extra evidence.
 - **對應測試名**: run_tests.py phone group (not required for acceptance under this ruling); OpcodeList1 contract criteria that name Mali or Arc (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md criteria 2, 3, 4(b), 5, 7).
 - **裁決出處**: user ruling 2026-11-22 "手機或是Arc就在本地驗證通過就好，請計入invariants.md".
+
+## Rulings 2026-11-22 (merged branches are deleted at once)
+
+- **行為**: A local branch whose work is in `main` is deleted as soon as that is confirmed by comparison, whichever session created it. "Work is in main" means: the branch tip is an ancestor of `main` (`git merge-base --is-ancestor <branch> main`), or every branch commit has a patch-equivalent commit in `main` (`git cherry main <branch>` prints no `+` line). A branch with no commits of its own (tip equal to or behind a `main` commit it was just cut from) is new work, not merged work, and is kept. A merged branch that is checked out in a worktree is deleted together with that worktree, after the worktree is checked for a live user (no process with files open in it, owning session asked when it is alive); a worktree is never removed while its member or session still runs.
+- **適用平台**: repository workflow (all platforms).
+- **驗證方式**: `git branch --format='%(refname:short)'` followed by the two comparisons above lists no merged branch other than ones checked out by a live worktree.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-11-22 "以合併的分支比對後立刻刪除，不管是不是自己的session，記入invariants".
+
