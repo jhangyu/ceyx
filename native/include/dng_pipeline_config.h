@@ -113,7 +113,7 @@ struct PipelineConfig {
 
   // Recommendation granularity. Per-slot budgets are rounded UP to a multiple
   // of this so the three published resolution classes land on round figures
-  // (256 / 640 / 1152 MiB) rather than on arbitrary byte counts.
+  // (512 / 1280 / 2304 MiB) rather than on arbitrary byte counts.
   static constexpr size_t kDecodeResidentRoundingBytes =
       static_cast<size_t>(128) * 1024 * 1024;
 
