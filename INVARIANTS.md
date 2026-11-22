@@ -237,3 +237,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: one-off check: a TrimBounds sample whose ActiveArea lies fully outside the trimmed image fails on the GPU path with the `[Stage2]` message naming both rectangles.
 - **對應測試名**: one-off check (not in the suite).
 - **裁決出處**: user ruling 2026-11-22, phase21-lin round 4 (answer "2. 維持報錯").
+
+## Rulings 2026-11-22 (every DNG format and every opcode kind runs on the GPU)
+
+- **行為**: Every DNG format and every opcode kind runs on the GPU. There is no CPU path and no fail-loudly kind. Production decode applies OpcodeList1 (and OpcodeList2) on the device with zero extra device-to-host copies.
+- **適用平台**: all GPU backends (Metal, Vulkan), one implementation.
+- **驗證方式**: the synthetic OpcodeList1 samples give differ=0 against the Adobe DNG SDK, and a DNG with OpcodeList1 decodes with the same transfer counters as a DNG without it (no device-to-host bytes on a unified-memory GPU).
+- **對應測試名**: run_tests gpu-decode case opcode-gpu-differ; run_gpu_gates.py transfer-bytes route dng_opcode_list1 (native/tests/data/opcode_list1_scale_per_row_bayer16.dng); dng_opcode_gpu_differ run mode and stage2 mode over the synthetic sample manifest.
+- **裁決出處**: user ruling 2026-11-22, "every DNG format and every opcode kind runs on the GPU; no CPU path, no fail-loudly kind" (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md, in-scope item 10).

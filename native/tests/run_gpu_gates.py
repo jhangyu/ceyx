@@ -53,7 +53,10 @@ declares a skip (in `all` it is left out).
                 expected > 0 -> |observed - expected| <= 5% of expected (crop
                 margins and row padding). Routes (one file each): dng =
                 image_samples/lossless_dng_sample.dng, raw =
-                image_samples/raw_sample.arw. The lossy DNG route is not gated
+                image_samples/raw_sample.arw, dng_opcode_list1 =
+                native/tests/data/opcode_list1_scale_per_row_bayer16.dng (a
+                16-bit bayer DNG whose OpcodeList1 ScalePerRow runs on the GPU:
+                zero extra device-to-host copies). The lossy DNG route is not gated
                 (its mosaic is not 2 B/px). "down" sums D2H and D2D because the
                 device-to-host-slot copy is counted as either kind depending on
                 how the slot is bound. No threshold is tuned after seeing numbers.
@@ -106,7 +109,8 @@ CORPUS_DEFAULT = [
     "image_samples/bayer_conc_a.dng",
     "image_samples/raw_sample.arw",
 ]
-TRANSFER_ROUTES = {"dng": "image_samples/lossless_dng_sample.dng", "raw": "image_samples/raw_sample.arw"}
+TRANSFER_ROUTES = {"dng": "image_samples/lossless_dng_sample.dng", "raw": "image_samples/raw_sample.arw",
+                   "dng_opcode_list1": "native/tests/data/opcode_list1_scale_per_row_bayer16.dng"}
 TRANSFER_TOLERANCE = 0.05
 KIND_HOST_TO_DEVICE, KIND_DEVICE_TO_HOST, KIND_DEVICE_TO_DEVICE, KIND_CPU_COPY = range(4)
 YUV420 = 1  # kCeyxOutputFormatYuv420
