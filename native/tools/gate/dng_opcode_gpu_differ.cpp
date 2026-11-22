@@ -93,6 +93,7 @@ struct Sample {
   std::string file;
   uint32_t list = 1;
   std::string expect = "ok";
+  std::string expect_stage2;  // empty = the stage2 mode uses `expect`
   std::string poke;  // empty = none
 };
 
@@ -178,6 +179,7 @@ class ManifestScanner {
         const std::string value = stringValue();
         if (key == "file") sample.file = value;
         if (key == "expect" || key == "expected") sample.expect = value;
+        if (key == "expect_stage2") sample.expect_stage2 = value;
         if (key == "poke") sample.poke = value;
       } else {
         const size_t begin = position_;
@@ -875,8 +877,9 @@ SideResult stage2Gpu(const std::string &path, DngStage2DeviceBuildInfo &info) {
 
 void stage2Sample(const Sample &sample, Totals &totals) {
   ++totals.samples;
+  const std::string &expect = sample.expect_stage2.empty() ? sample.expect : sample.expect_stage2;
   const char *name = sample.file.c_str();
-  if (sample.expect == "skipped") {
+  if (expect == "skipped") {
     std::printf("%s stage2 expect=skipped skipped\n", name);
     ++totals.parsed;
     return;
@@ -892,12 +895,12 @@ void stage2Sample(const Sample &sample, Totals &totals) {
   const SideResult gpu = stage2Gpu(sample.file, info);
   const unsigned long long copies = info.transfers.device_to_host_copies;
   totals.d2h_total += info.transfers.device_to_host_copies;
-  std::printf("%s stage2 expect=%s", name, sample.expect.c_str());
+  std::printf("%s stage2 expect=%s", name, expect.c_str());
   bool pass = false;
   if (sdk.ok && gpu.ok) {
     const Comparison comparison = compare(sdk.pixels, sdk, gpu);
     const bool types_equal = sdk.pixels.pixel_type == gpu.pixels.pixel_type;
-    pass = sample.expect != "expected_error" && comparison.differ == 0 && types_equal &&
+    pass = expect != "expected_error" && comparison.differ == 0 && types_equal &&
            sdk.pixels.bounds == gpu.pixels.bounds;
     std::printf(" planes=%u pixel_type_ref=%u pixel_type_gpu=%u bounds_ref=%s bounds_gpu=%s sdk=%s gpu=%s differ=%llu first=%s subnormal_flushed=%llu nan_canonical=%llu unexplained_bits=%s",
                 sdk.pixels.planes, sdk.pixels.pixel_type, gpu.pixels.pixel_type,
@@ -909,7 +912,7 @@ void stage2Sample(const Sample &sample, Totals &totals) {
                 static_cast<unsigned long long>(comparison.nan_canonical),
                 comparison.first_unexplained_bits.c_str());
   } else {
-    pass = sample.expect == "expected_error" && !sdk.ok && !gpu.ok && sdk.error == gpu.error;
+    pass = expect == "expected_error" && !sdk.ok && !gpu.ok && sdk.error == gpu.error;
   }
   std::printf(" d2h=%llu d2h_bytes=%llu seed_range=%u seed_source_type=%u seed_element_bytes=%u err_sdk=%s err_gpu=%s\n",
               copies, static_cast<unsigned long long>(info.transfers.device_to_host_bytes),
