@@ -732,7 +732,7 @@ bool dispatchBayerStage3(dng_host &host,
     const auto setupStart = Clock::now();
     fuseWarp = extractWarpRectilinearParams(
         static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)),
-        negative.PixelAspectRatio(), warpParams);
+        negative, warpParams);
     if (timing) {
       timing->fast_warp_setup_ms =
           std::chrono::duration<double, std::milli>(Clock::now() - setupStart)

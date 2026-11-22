@@ -590,16 +590,18 @@ bool isDeviceMosaic16(const halide_buffer_t* mosaic, const char* entry) {
 }  // namespace
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
-                                  double pixelAspectRatio,
+                                  const dng_negative& negative,
                                   WarpRectilinearParams& params) {
     const dng_warp_params_rectilinear& warp = opcode.WarpParams();
-    // Any plane count the SDK accepts (1 or the negative's colour channels,
-    // up to kMaxColorPlanes); AboutToApply checks it against the negative.
     static_assert(sizeof(params.rad_params64) / sizeof(params.rad_params64[0]) == kMaxColorPlanes,
                   "one parameter block per SDK colour plane");
-    if (warp.fPlanes < 1 || warp.fPlanes > kMaxColorPlanes) {
+    // The SDK rule (1 plane or the negative's colour channels) is checked here
+    // because the fused Stage-3 caller never runs AboutToApply.
+    if (!opcode.IsValidForNegative(negative) || warp.fPlanes < 1 ||
+        warp.fPlanes > kMaxColorPlanes) {
         return false;
     }
+    const double pixelAspectRatio = negative.PixelAspectRatio();
 
     params = WarpRectilinearParams{};
     params.planes = warp.fPlanes;

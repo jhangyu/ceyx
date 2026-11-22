@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 
+class dng_negative;
 class dng_opcode_WarpRectilinear;
 class dng_rect;
 
@@ -18,13 +19,14 @@ struct WarpRectilinearParams {
     bool is_tan_nop_all = false;
 };
 
-// False when the opcode cannot run as a warp exactly like the SDK: plane count
-// outside 1..kMaxColorPlanes, or a no-op (the SDK skips a no-op opcode in
-// AboutToApply). The caller then leaves the opcode to the opcode chain, whose
-// AboutToApply gives the SDK's skip or error. A 3-plane image uses blocks
-// 0..2; a one-plane image uses block 0 (the caller sets planes = 1).
+// False when the opcode cannot run as a warp exactly like the SDK: not valid
+// for the negative (plane count other than 1 or its colour channels), or a
+// no-op (the SDK skips a no-op opcode in AboutToApply). The caller then leaves
+// the opcode to the opcode chain, whose AboutToApply gives the SDK's skip or
+// error. A 3-plane image uses blocks 0..2; a one-plane image uses block 0 (the
+// caller sets planes = 1).
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
-                                  double pixelAspectRatio,
+                                  const dng_negative& negative,
                                   WarpRectilinearParams& params);
 
 // No radial or tangential distortion. Drives the fused kernel at warmup.
