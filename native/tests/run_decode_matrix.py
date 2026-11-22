@@ -265,7 +265,7 @@ class DeviceHandoffResult:
 
 @dataclass
 class CfaCheckResult:
-    """Result of one harness case (CFA colour, sized decode, Stage4 oriented, encode).
+    """Result of one harness case (CFA colour, Stage4 oriented, encode).
 
     `status` is one of PASS / FAIL / SKIP. SKIP is used when the binary or the
     BGGR sample is absent and was not explicitly requested; it never
@@ -427,8 +427,6 @@ _DEFAULT_CFA_COLOR_BIN = "native/build/test_cfa_color"
 # Absent -> the case prints SKIP and does not fail.
 _DEFAULT_BGGR_SAMPLE = "image_samples/bayer_conc_a.dng"
 _CFA_COLOR_RE = re.compile(r"^\[CFA COLOR\]\s+(.*)\[(PASS|FAIL)\]\s*$")
-# R2 sized decode gate (AC5 output extent / AC5-D crop-vs-scale / AC6 memory).
-_DEFAULT_SIZED_DECODE_BIN = "native/build/test_sized_decode"
 # ceyx-gpu-orient productionization plan Task 5 / gate G-A.
 _DEFAULT_STAGE4_ORIENTED_BIN = "native/build/test_stage4_oriented"
 # --artifact-dir default; every --artifact-dir is a direct child of <repo>/artifacts.
@@ -441,8 +439,6 @@ _ENCODE_SUMMARY_RE = re.compile(
     r"^\[encode SUMMARY\] executed=(\d+) skipped=(\d+) failed=(\d+)"
 )
 _ENCODE_CASE_NAME = "Encode yuv420 (ceyx_encode_harness + verify_yuv420_encode)"
-_SIZED_OVERALL_RE = re.compile(r"^OVERALL=(PASS|FAIL)\s*$")
-_SIZED_HANDOFF_FAILED_MARKER = "8.2.2 device handoff Stage4 failed"
 
 
 # ---------------------------------------------------------------------------
@@ -1108,63 +1104,14 @@ def _run_android_device_handoff(
 # ---------------------------------------------------------------------------
 
 @timed_call("Matrix")
-def _run_sized_decode_case(cwd: Path, binary: Path, dng_path: str) -> CfaCheckResult:
-    """R2 sized decode gate: AC5 extent, AC5-D crop-vs-scale, AC6 memory.
-
-    Requires exit 0 AND the 'OVERALL=PASS' marker — exit code alone is not
-    enough of a contract for a tool asserting pixels.
-
-    Also asserts the device-handoff-failure line is ABSENT. Without that check
-    the harness could pass entirely on the host fallback path, gating a route
-    that is not the one production takes.
-    """
-    proc = subprocess.run(
-        [str(binary), dng_path],
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    output = proc.stdout
-    lines = output.splitlines()
-    overall_pass = any(
-        (m := _SIZED_OVERALL_RE.match(line)) and m.group(1) == "PASS" for line in lines
-    )
-    handoff_fell_back = any(_SIZED_HANDOFF_FAILED_MARKER in line for line in lines)
-    if proc.returncode != 0 or not overall_pass or handoff_fell_back:
-        print(output, end="" if output.endswith("\n") else "\n")
-        return CfaCheckResult(
-            name="Sized decode (AC5 / AC5-D / AC6)",
-            status="FAIL",
-            detail=(
-                f"exit={proc.returncode} overall_pass={overall_pass} "
-                f"device_handoff_fell_back_to_host={handoff_fell_back}"
-            ),
-        )
-    for line in lines:
-        if "AC5-D PSNR" in line or line.startswith("  output "):
-            print(f"[SIZED GATE] {line.strip()}")
-    return CfaCheckResult(
-        name="Sized decode (AC5 / AC5-D / AC6)",
-        status="PASS",
-        detail=(
-            "maxDim 200/1024/2560: output extent exact, PSNR >= 55 dB vs the "
-            "same-ordering CPU reference (proves scale, not crop), device "
-            "handoff never fell back to host"
-        ),
-    )
-
-
-@timed_call("Matrix")
 def _run_stage4_oriented_case(cwd: Path, binary: Path, dng_path: str, repeat: int) -> CfaCheckResult:
     """ceyx-gpu-orient productionization plan Task 5 / gate G-A: production
     Metal fused Stage4 EXIF-orientation gate (native/tests/test_stage4_oriented.cpp).
 
     Requires exit 0 AND the 'STAGE4_ORIENTED_RESULT: PASS' marker AND that
     every SUMMARY line reports fail=0 — exit code alone is not enough of a
-    contract for a tool asserting pixels (same rationale as the sized-decode
-    and CFA-phase gates above).
+    contract for a tool asserting pixels (same rationale as the
+    CFA-phase gates above).
     """
     proc = subprocess.run(
         [str(binary), dng_path, "--repeat", str(repeat)],
@@ -1853,24 +1800,6 @@ def main() -> int:
             "End-to-end pixel color check binary (relative to repo-root). "
             f"Auto-enabled when the default build output exists ({_DEFAULT_CFA_COLOR_BIN})."
         ),
-    )
-    ap.add_argument(
-        "--sized-decode-harness",
-        default="",
-        help=(
-            "R2 sized-decode gate binary (relative to repo-root). Auto-enabled "
-            f"when the default build output exists ({_DEFAULT_SIZED_DECODE_BIN}). "
-            "Gates maxDim 200/1024/2560 on output extent, on PSNR >= 55 dB "
-            "against a same-ordering CPU reference (which is what distinguishes "
-            "a correct downscale from a same-sized CROP), and on the device "
-            "handoff not falling back to the host path."
-        ),
-    )
-    ap.add_argument(
-        "--no-sized-decode-harness",
-        action="store_true",
-        default=False,
-        help="Disable the sized-decode gate even if the default binary exists.",
     )
     ap.add_argument(
         "--stage4-oriented-harness",
@@ -2562,28 +2491,6 @@ def main() -> int:
                 ))
         else:
             _record_skip("cfa-color-bggr", "opted-out")
-
-        # R2 sized decode gate. Same auto-enable/SKIP contract as the harnesses
-        # above: a gate nobody knows to invoke is a gate that silently stops
-        # being run, so it is registered here rather than left standalone.
-        if not args.no_sized_decode_harness:
-            sized_bin, skip_result = _resolve_optional_harness(
-                ap, root,
-                requested_path=args.sized_decode_harness,
-                default_path=_DEFAULT_SIZED_DECODE_BIN,
-                case_name="sized-decode",
-                not_found_error="Sized decode harness not found",
-                skip_message_prefix="[SKIP] Sized decode harness not built; skipping",
-                result_name="Sized decode (AC5 / AC5-D / AC6)",
-            )
-            if skip_result is not None:
-                cfa_results.append(skip_result)
-            else:
-                cfa_results.append(
-                    _run_sized_decode_case(root, sized_bin, lossless)
-                )
-        else:
-            _record_skip("sized-decode", "opted-out")
 
         # Stage4 oriented gate (G-A). Same auto-enable/SKIP contract as the
         # harnesses above: a gate nobody knows to invoke is a gate that

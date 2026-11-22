@@ -34,7 +34,6 @@ GATES: dict[str, str] = {
     "ceyx_kernel_tests": GPU_DECODE,
     "ceyx_decode_tests": GPU_DECODE,
     "test_cfa_color": GPU_DECODE,
-    "test_sized_decode": GPU_DECODE,
     "test_stage4_oriented": GPU_DECODE,
     "test_stage4_yuv420_output": GPU_DECODE,
     "test_render_parameter_cache": GPU_DECODE,

@@ -28,8 +28,6 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
 #   test_concurrent_decode sources - literal list kept: its object order puts
 #       dng_metal_context.cpp/dng_copy_lock.cpp third/fourth, and object order
 #       can change static-initializer order. (Its link block uses the helper.)
-#   test_sized_decode - #includes dng_render_halide.cpp instead of compiling
-#       it, and links the pre-average pair at a different position.
 # =============================================================================
 set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/dng_pipeline.cpp
