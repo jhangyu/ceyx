@@ -434,11 +434,11 @@ gets Vulkan.
 
 | Platform | Halide AOT target |
 |---|---|
-| macOS / host | `host-metal-no_asserts-no_bounds_query` |
-| Android | `arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query` |
-| Windows | `x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query` |
+| macOS / host | `host-metal-no_asserts` |
+| Android | `arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts` |
+| Windows | `x86-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts` |
 
-`no_asserts` and `no_bounds_query` strip runtime bounds checks from release kernels; the
+`no_asserts` strips runtime bounds checks from release kernels; the
 `vk_int8` / `vk_int16` / `vk_int64` / `vk_float16` flags are the device contract required by the Vulkan
 compute backend.
 

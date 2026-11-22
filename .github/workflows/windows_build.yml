@@ -299,7 +299,7 @@ jobs:
         if: matrix.two_stage == 'true'
         working-directory: ${{ github.workspace }}
         env:
-          ARM64_AOT_TARGET: arm-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts-no_bounds_query
+          ARM64_AOT_TARGET: arm-64-windows-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts
         run: python3 native/scripts/ci.py cross-stage1-windows --build-dir native/build-windows-hostgen --aot-target "${{ env.ARM64_AOT_TARGET }}"
 
       - name: Restore MSVC developer environment (${{ matrix.msvc_arch }}) for cross stage 2
