@@ -105,6 +105,10 @@ public:
         // to prove (sdk_f64_exact.h compile-time note).
         output.reorder(c, x, y).never_partition_all();
         const bool gpu = get_target().has_gpu_feature();
+        // GPU tiles guard their tail: the default (shift inwards) starts the
+        // last tile at extent - tile, which is negative for an image smaller
+        // than one tile, and without asserts those threads write before the
+        // row they belong to (an 8x8 image overwrote pixel (0, 0)).
         auto apply = [&](Stage stage) {
             if (block) {
                 const int block_size = period;
@@ -112,13 +116,13 @@ public:
                 stage.split(x, xb, xi, block_size, TailStrategy::GuardWithIf)
                     .split(y, yb, yi, block_size, TailStrategy::GuardWithIf)
                     .reorder(c, xi, yi, xb, yb)
-                    .gpu_tile(xb, yb, xo, yo, xt, yt, 16 / block_size, 16 / block_size)
+                    .gpu_tile(xb, yb, xo, yo, xt, yt, 16 / block_size, 16 / block_size, TailStrategy::GuardWithIf)
                     .unroll(xi)
                     .unroll(yi)
                     .unroll(c);
             } else if (gpu) {
                 Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-                stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16).unroll(c);
+                stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf).unroll(c);
             } else {
                 Var yo("yo"), yi("yi");
                 stage.split(y, yo, yi, 32).parallel(yo).unroll(c);
