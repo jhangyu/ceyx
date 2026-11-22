@@ -32,9 +32,9 @@
 //   stage3 <manifest.json|dng>...  per sample (the list field is ignored, no poke): production GPU
 //                                  Stage 3 against the SDK Stage 3 (BuildStage3Image), both from
 //                                  the same SDK Stage 2 image, raw bit patterns (NaN as bits).
-//                                  Bayer: dng_pipeline_run_stage3 (device demosaic + OpcodeList3
-//                                  chain, one copy-back). Non-Bayer: the device OpcodeList3 chain
-//                                  on the Stage 2 image. First differing sample printed as x,y,plane.
+//                                  GPU side: dng_opcode_gpu_capture_pre_opcode3 (Bayer: the device
+//                                  demosaic, unfused; non-Bayer: Stage 2), then
+//                                  dng_opcode_gpu_run_list_on_image with OpcodeList3. First differing sample printed as x,y,plane.
 //   render <manifest.json|dng>...  per sample (the list field is ignored, no poke): SDK render
 //                                  (BuildStage3Image + dng_render, sRGB, 8-bit, no size cap)
 //                                  against the production decode, full size, unoriented:
@@ -997,23 +997,18 @@ SideResult stage3Gpu(const std::string &path, const char *&route) {
   try {
     parseNegative(host, path, parsed);
     parsed.negative->BuildStage2Image(host);
-    if (isBayer(*parsed.negative)) {
-      route = "bayer_stage3";
-      if (!dng_pipeline_run_stage3(host, *parsed.negative, true, nullptr)) {
-        result.error = "gpu_stage3_failed";
-        return result;
-      }
-      result.pixels = readPixels(*parsed.negative->Stage3Image());
-    } else {
-      route = "opcode_list3_chain";
-      AutoPtr<dng_image> output;
-      if (!dng_opcode_gpu_run_list_on_image(host, *parsed.negative, parsed.negative->OpcodeList3(),
-                                            *parsed.negative->Stage2Image(), output, nullptr)) {
-        result.error = "gpu_stage3_failed";
-        return result;
-      }
-      result.pixels = readPixels(*output);
+    // Bayer: the device demosaic (unfused), then the OpcodeList3 chain on it. Non-Bayer: the
+    // chain on the Stage 2 image (dng_opcode_gpu_capture_pre_opcode3 returns it).
+    route = isBayer(*parsed.negative) ? "bayer_stage3" : "opcode_list3_chain";
+    AutoPtr<dng_image> preOpcodeList3;
+    AutoPtr<dng_image> output;
+    if (!dng_opcode_gpu_capture_pre_opcode3(host, *parsed.negative, preOpcodeList3) ||
+        !dng_opcode_gpu_run_list_on_image(host, *parsed.negative, parsed.negative->OpcodeList3(),
+                                          *preOpcodeList3, output, nullptr)) {
+      result.error = "gpu_stage3_failed";
+      return result;
     }
+    result.pixels = readPixels(*output);
     result.ok = true;
   } catch (const dng_exception &error) {
     result.error = errorText(error);
