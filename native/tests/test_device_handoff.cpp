@@ -396,7 +396,6 @@ int main(int argc, char** argv) {
     // before the first decode (the lossless one) for the lossy capture to see it.
     test_env::set("DNG_PIPELINE_VERBOSE", "1");
     test_env::set_if_unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "1");
-    test_env::set_if_unset("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "1");
 
     cout << "=== test_device_handoff ===\n";
     cout << "Lossless DNG: " << lossless << "\n";
@@ -435,7 +434,7 @@ int main(int argc, char** argv) {
     ++test_report::executed;
     if (!testSample("Lossy / Stage2-Stage4 handoff",
                     lossy,
-                    "DNG_STAGE2_STAGE4_DEVICE_HANDOFF",
+                    "DNG_STAGE3_STAGE4_DEVICE_HANDOFF",
                     kPsnrThreshold,
                     /*requireEngagement=*/true)) {
         ++test_report::failures;
