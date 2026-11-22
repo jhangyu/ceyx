@@ -11,7 +11,7 @@
 | `dng_demosaic_warp.a/h` | Stage3 fused（fused demosaic + warp） |
 | `dng_render_stage4.a/h` | Stage4（Camera→sRGB + tone mapping） |
 | `rectilinear_warp.a/h` | Standalone WarpRectilinear for the unfused OpcodeList3 route |
-| `dng_demosaic_bilinear.a/h` | Stage3 bilinear demosaic on the device (OpcodeList3 not a sole WarpRectilinear) |
+| `dng_cfa_demosaic.a/h`, `dng_cfa_demosaic_period2.a/h` (and `_f32`) | Table-driven Stage3 demosaic on the device for every CFA without a fused warp (period-2 archive for 2x2 patterns) |
 
 ### Legacy / Reference AOT
 

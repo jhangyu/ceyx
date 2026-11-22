@@ -115,6 +115,7 @@ add_executable(test_concurrent_decode tests/test_concurrent_decode.cpp
     src/pipeline/dng_copy_lock.cpp
     src/pipeline/metal_command_buffer_status.cpp
     src/pipeline/dng_mosaic_halide.cpp
+    src/pipeline/dng_cfa_interpolation_table.cpp
     src/pipeline/dng_warp_halide.cpp
     src/pipeline/dng_warp_position_bound.cpp
     src/pipeline/dng_warp_sdk_geometry.cpp
@@ -246,13 +247,13 @@ target_link_libraries(ceyx_kernel_tests
     dng_sdk
     Halide::Halide
     halide_runtime
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT})
 add_dependencies(ceyx_kernel_tests
     halide_runtime_target
-    dng_demosaic_aot_target
+    dng_cfa_demosaic_aot_target
     raw_bayer_demosaic_aot_target
     raw_xtrans_demosaic_aot_target
     raw_linear_rgb_normalize_aot_target)

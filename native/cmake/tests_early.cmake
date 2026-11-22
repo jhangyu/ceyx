@@ -36,6 +36,7 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/vulkan_device_selection.cpp
     src/pipeline/gpu_segmented_dispatch.cpp
     src/pipeline/dng_mosaic_halide.cpp
+    src/pipeline/dng_cfa_interpolation_table.cpp
     src/pipeline/dng_warp_halide.cpp
     src/pipeline/dng_warp_position_bound.cpp
     src/pipeline/dng_warp_sdk_geometry.cpp
@@ -68,6 +69,7 @@ set(CEYX_KERNEL_TEST_SOURCES
     tests/test_raw_bayer_kernel.cpp
     tests/test_raw_xtrans_kernel.cpp
     tests/test_raw_linear_rgb_kernel.cpp
+    src/pipeline/dng_cfa_interpolation_table.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/raw_demosaic_reference.cpp
     # The Vulkan runtime fork selects the device through these before its first
@@ -184,7 +186,7 @@ if(ANDROID AND DNG_CROSS_BUILD)
     target_link_libraries(ceyx_kernel_tests_android PRIVATE
         dng_sdk
         halide_runtime
-        ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
+        ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_linear_rgb_normalize${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
         ${HALIDE_OUTPUT_DIR}/raw_xtrans_demosaic${DNG_AOT_LIB_EXT}

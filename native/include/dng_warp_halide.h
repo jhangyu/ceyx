@@ -175,26 +175,31 @@ constexpr int kPackedImageLimit = 1 << 23;
 // Opaque handle forward-declaration needs the Halide C runtime type.
 struct halide_buffer_t;
 
-// Stage3 on the device. `warp` == nullptr runs the bilinear demosaic; a
-// non-null `warp` runs the fused demosaic + WarpRectilinear kernel, whose
-// output equals the DNG SDK's WarpRectilinear Apply on the demosaiced image
-// (SDK bounds origin 0). The output
-// is an interleaved 3-channel buffer of the mosaic's element type (uint16 or
+// Stage3 on the device. `warp` == nullptr runs the table-driven demosaic
+// (dng_cfa_demosaic, period-2 archive for a 2x2 table) of the CFA `table`
+// describes (dng_cfa_interpolation_table.h), Bayer included. A non-null
+// `warp` (2x2 Bayer only) runs the fused demosaic + WarpRectilinear kernel,
+// whose output equals the DNG SDK's WarpRectilinear Apply on the demosaiced
+// image (SDK bounds origin 0). The output is an interleaved buffer of
+// table->planes channels (3 or 4) of the mosaic's element type (uint16 or
 // float32) that exists only on the device (host == nullptr), owned by the
 // handle. `mosaic` is the 2-D uint16 or float32 Stage2 mosaic, current on the device (ceyx::DeviceSourceUpload); its extents give
 // the width and height, and it must stay valid until the kernel has run (the
-// caller keeps it for the handle's life). `red_x` / `red_y` are the CFA phase
-// (see dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
-// `arena` (the calling lane's, may be nullptr) holds the output when
+// caller keeps it for the handle's life). `table` must be non-null.
+// `red_x` / `red_y` are the Bayer CFA phase (see dng_mosaic_halide.h), read
+// only by the fused warp kernel (`warp` non-null, Bayer table); they must come from the file's CFAPattern tag.
+// `arena` (the calling lane's, may be nullptr) holds a 3-channel output when
 // `stage3_stays_on_device` (Stage4 reads the output on the device, no host
 // step); otherwise Halide allocates it.
 // Returns nullptr when the dispatch fails.
 struct DngStage3DeviceHandle;
+struct DngCfaInterpolationTable;
 namespace ceyx {
 class RawPersistentDeviceArena;
 }
 DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   const WarpRectilinearParams* warp,
+                                                  const DngCfaInterpolationTable* table,
                                                   int red_x,
                                                   int red_y,
                                                   ceyx::RawPersistentDeviceArena* arena,

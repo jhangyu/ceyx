@@ -6,12 +6,13 @@
 //
 // Prior to W6 these helpers were duplicated verbatim (or nearly so) at the
 // top of:
-//   - native/generators/DngDemosaicGenerator.cpp
+//   - the standalone Bayer demosaic generator (since replaced by the
+//     table-driven DngCfaDemosaicGenerator.cpp)
 //   - native/generators/DngDemosaicWarpGenerator.cpp
 //   - native/generators/RectilinearWarpGenerator.cpp
 //
 // `map_repeat_coord` had already drifted between copies:
-//   * DngDemosaicGenerator.cpp           used `Expr(kCfaRepeat)` (= 2)
+//   * the standalone Bayer generator    used `Expr(kCfaRepeat)` (= 2)
 //   * DngDemosaicWarpGenerator.cpp       used a bare `Expr(2)` literal
 //   * (RectilinearWarpGenerator.cpp did not need it)
 // The unified helper here keeps the named `kCfaRepeat` constant so the

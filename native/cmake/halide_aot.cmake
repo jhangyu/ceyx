@@ -249,14 +249,14 @@ if(NOT DNG_CROSS_BUILD)
 set(DNG_AOT_DECLARED_OUTPUTS "")
 
 # W6 M-4: Standalone Halide runtime replaces legacy dng_pipeline.a runtime anchor.
-# Any generator binary can emit the runtime via `-r`; we use dng_demosaic_generator.
+# Any generator binary can emit the runtime via `-r`; we use dng_cfa_demosaic_generator.
 # Emitted as an object (DNG_HALIDE_RUNTIME_OBJECT) for the runtime target
 # without its Vulkan module; the `halide_runtime` library below adds the forked
 # Vulkan module (native/halide_runtime_fork/README.md).
 add_custom_command(
     OUTPUT ${DNG_HALIDE_RUNTIME_OBJECT}
-    COMMAND dng_demosaic_generator -r halide_runtime -e object -o ${HALIDE_OUTPUT_DIR} target=${DNG_HALIDE_RUNTIME_AOT_TARGET}
-    DEPENDS dng_demosaic_generator
+    COMMAND dng_cfa_demosaic_generator -r halide_runtime -e object -o ${HALIDE_OUTPUT_DIR} target=${DNG_HALIDE_RUNTIME_AOT_TARGET}
+    DEPENDS dng_cfa_demosaic_generator
     COMMENT "Generating standalone Halide runtime..."
 )
 add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
@@ -297,23 +297,31 @@ endforeach()
 add_custom_target(dng_warp_aot_target DEPENDS ${DNG_EXACT_WARP_ARCHIVES})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_EXACT_WARP_ARCHIVES})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
-    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_demosaic_generator
-    COMMENT "Generating Halide AOT Stage3 Demosaic..."
-)
-add_custom_target(dng_demosaic_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
-# Float Stage 2 (float and uint32 DNGs): the same generator with pixel=float32.
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32.h
-    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear_f32 -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
-    DEPENDS dng_demosaic_generator
-    COMMENT "Generating Halide AOT Stage3 Demosaic (float32)..."
-)
-add_custom_target(dng_demosaic_f32_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
+# Table-driven Stage 3 demosaic of every rectangular CFA, uint16 and float32
+# (pixel=float32) Stage 2; one generator body, archives differ only by params:
+# period 0 = any pattern up to 8x8, period 2 = 2x2 patterns (table as 64
+# kernel scalars).
+set(DNG_CFA_DEMOSAIC_INSTANCES
+    "dng_cfa_demosaic|period=0 table_scalars.size=0"
+    "dng_cfa_demosaic_f32|period=0 table_scalars.size=0 pixel=float32"
+    "dng_cfa_demosaic_period2|period=2 table_scalars.size=64"
+    "dng_cfa_demosaic_period2_f32|period=2 table_scalars.size=64 pixel=float32")
+set(DNG_CFA_DEMOSAIC_ARCHIVES)
+foreach(cfa_demosaic_instance IN LISTS DNG_CFA_DEMOSAIC_INSTANCES)
+    string(REPLACE "|" ";" cfa_demosaic_fields "${cfa_demosaic_instance}")
+    list(GET cfa_demosaic_fields 0 cfa_demosaic_name)
+    list(GET cfa_demosaic_fields 1 cfa_demosaic_params)
+    separate_arguments(cfa_demosaic_params UNIX_COMMAND "${cfa_demosaic_params}")
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${cfa_demosaic_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${cfa_demosaic_name}.h
+        COMMAND dng_cfa_demosaic_generator -g dng_cfa_demosaic -f ${cfa_demosaic_name} -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} slots=4 ${cfa_demosaic_params}
+        DEPENDS dng_cfa_demosaic_generator
+        COMMENT "Generating Halide AOT ${cfa_demosaic_name}..."
+    )
+    list(APPEND DNG_CFA_DEMOSAIC_ARCHIVES ${HALIDE_OUTPUT_DIR}/${cfa_demosaic_name}${DNG_AOT_LIB_EXT})
+endforeach()
+add_custom_target(dng_cfa_demosaic_aot_target DEPENDS ${DNG_CFA_DEMOSAIC_ARCHIVES})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_CFA_DEMOSAIC_ARCHIVES})
 
 # Generic-RAW fused normalize + Bayer demosaic AOT kernel.
 add_custom_command(
@@ -825,10 +833,12 @@ endif()
 
 set(DNG_PIPELINE_AOT_LIBS
     halide_runtime
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_cfa_demosaic_period2_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
@@ -861,10 +871,9 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/ceyx_device_zero_fill${DNG_AOT_LIB_EXT})
 set(DNG_PIPELINE_AOT_TARGETS
     halide_runtime_target
-    dng_demosaic_aot_target
     dng_demosaic_warp_aot_target
-    dng_demosaic_f32_aot_target
     dng_demosaic_warp_f32_aot_target
+    dng_cfa_demosaic_aot_target
     dng_warp_aot_target
     ${DNG_OPCODE_AOT_TARGETS}
     dng_opcode_bad_pixels_constant_aot_target

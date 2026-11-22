@@ -1,9 +1,8 @@
 // Fused normalize + Bayer bilinear demosaic for the generic RAW route.
 //
-// A NEW generator rather than an edit to DngDemosaicGenerator.cpp, for two
-// reasons: dng_demosaic_bilinear's AOT output hashes are pinned regression
-// artifacts, and the DNG route feeds already-linearised Stage2
-// data that must not be normalised a second time.
+// A separate generator from the DNG route's table-driven CFA demosaic
+// (DngCfaDemosaicGenerator.cpp): the DNG route feeds already-linearised
+// Stage2 data that must not be normalised a second time.
 //
 // NORMALIZE MUST NOT BE MATERIALISED AT ROOT. The schedule below contains no
 // root-materialising directive: `normalized` is staged per GPU TILE, which is

@@ -38,6 +38,7 @@
 #include "concurrent_dng_host.h"
 #include "decode_context.h"
 #include "device_source_upload.h"
+#include "dng_cfa_interpolation_table.h"
 #include "dng_cfa_phase.h"
 #include "dng_error_codes.h"  // W5: unified DngErrorCode enum
 #include "dng_opcode_gpu.h"
@@ -372,6 +373,18 @@ namespace {
 // is not replaced by a defensive no-op: a guard that guards nothing invites a
 // future reader to give it something to do.
 
+// True for a 2x2 three-colour Bayer CFA (dng_cfa_interpolation_table_is_bayer
+// on the file's table): the one CFA the fused Bayer arms and the scaled
+// Stage4 accept. Every "is this Bayer" decision outside the Stage 3 dispatch
+// (which tests its own table) asks this.
+bool negativeHasBayerCfa(const dng_negative &negative) {
+  const dng_mosaic_info *mosaicInfo = negative.GetMosaicInfo();
+  DngCfaInterpolationTable table;
+  // A refused table is not Bayer; the Stage 3 dispatch reports the refusal.
+  return mosaicInfo && dng_build_cfa_interpolation_table(*mosaicInfo, table, nullptr) &&
+         dng_cfa_interpolation_table_is_bayer(table);
+}
+
 // Acquire the Stage4 output buffer: an interleaved RGBA8 buffer from the
 // checkout-style output pool. RGB8 output no longer exists.
 // Reuses an already-set ptr (e.g. a device-handoff fallback re-entering
@@ -382,19 +395,19 @@ namespace {
 // unchanged by construction rather than by inspection.
 // The single definition of "what max_dim actually applies".
 //
-// Only the Bayer/CFA route builds a Stage3 image and can reach the scaled
-// Stage4 kernel. Non-Bayer (lossy) input has no Stage3 image at all, so a sized
-// request degrades to full resolution here — once, at the routing point, rather
-// than at each downstream SetMaximumSize. Loud by design: a silently cropped or
-// silently full-size result is the failure mode this whole path exists to
-// avoid.
+// Only a 2x2 three-colour Bayer CFA reaches the scaled Stage4 kernel. Non-CFA
+// (lossy) input has no Stage3 image at all, and X-Trans or 4-colour CFAs have
+// no scaled kernel, so a sized request degrades to full resolution here —
+// once, at the routing point, rather than at each downstream SetMaximumSize.
+// Loud by design: a silently cropped or silently full-size result is the
+// failure mode this whole path exists to avoid.
 //
 // dng_pipeline_probe_output_size and decodeStages MUST both call this. A second
 // copy of this rule is how a lossy DNG gets an under-sized caller buffer: the
 // probe would predict a scaled extent, the decode would produce a full-size
 // one, and the mismatch would surface as a refused decode at best.
-int32_t effectiveMaxDimFor(bool isBayer, int32_t maxDim) {
-  if (maxDim > 0 && !isBayer) {
+int32_t effectiveMaxDimFor(const dng_negative &negative, int32_t maxDim) {
+  if (maxDim > 0 && !negativeHasBayerCfa(negative)) {
     std::cerr << "[Pipeline] sized decode unsupported for this path; "
                  "falling back to full resolution\n";
     return 0;
@@ -532,9 +545,6 @@ struct BayerStage3OnDevice {
   }
 };
 
-// Colour count of the CFA the Bayer Stage 3 kernels demosaic (R, G, B).
-constexpr uint32_t kStage3CfaColorCount = 3;
-
 // `stage2` is the device Stage 2 (the caller keeps it alive until Stage 4 has
 // read it).
 bool dispatchBayerStage3(dng_host &host,
@@ -546,36 +556,42 @@ bool dispatchBayerStage3(dng_host &host,
   if (!requireGpuBackend("Stage3") || !requireStage3Stage2Storage(stage2)) {
     return false;
   }
-  // The Stage 3/4 kernels are 3-channel: a CFA of any other colour count (for
-  // example a 4-colour RGBE pattern, which resolveCfaPhase accepts) would
-  // render wrong colours with no error.
+  // The SDK bilinear taps of the file's CFA (any rectangular pattern up to
+  // 8x8 with 3 or 4 colour planes); the builder refuses every other CFA
+  // (layout, plane count, pattern size) with expected and actual values.
   const dng_mosaic_info *mosaicInfo = negative.GetMosaicInfo();
-  if (!mosaicInfo || mosaicInfo->fColorPlanes != kStage3CfaColorCount) {
-    std::cerr << "[Pipeline] Stage3 refused: expected a CFA with "
-              << kStage3CfaColorCount << " colours, got "
-              << (mosaicInfo ? std::to_string(mosaicInfo->fColorPlanes)
-                             : std::string("no mosaic info"))
-              << "\n";
+  if (!mosaicInfo) {
+    std::cerr << "[Pipeline] Stage3 refused: expected CFA mosaic info, got none\n";
+    return false;
+  }
+  DngCfaInterpolationTable table;
+  std::string tableError;
+  if (!dng_build_cfa_interpolation_table(*mosaicInfo, table, &tableError)) {
+    std::cerr << "[Pipeline] Stage3 refused: " << tableError << "\n";
     return false;
   }
   if (stage2.planes != 1) {
-    std::cerr << "[Pipeline] Stage3 needs a 1-plane Bayer Stage2, got " << stage2.planes
+    std::cerr << "[Pipeline] Stage3 needs a 1-plane CFA Stage2, got " << stage2.planes
               << " planes\n";
     return false;
   }
   const uint32_t width = static_cast<uint32_t>(stage2.bounds.W());
   const uint32_t height = static_cast<uint32_t>(stage2.bounds.H());
 
+  // The fused Bayer arms (demosaic + warp, warp inside Stage 4) know only a
+  // 2x2 three-colour CFA with a red site; every other CFA takes the
+  // table-driven demosaic and runs OpcodeList3 on the GPU opcode chain.
+  const bool bayer = dng_cfa_interpolation_table_is_bayer(table);
   int cfaRedX = 0;
   int cfaRedY = 0;
-  if (!resolveCfaPhase(negative, cfaRedX, cfaRedY)) {
+  if (bayer && !resolveCfaPhase(negative, cfaRedX, cfaRedY)) {
     return false;
   }
 
   const dng_opcode_list &opcodeList3 = negative.OpcodeList3();
   WarpRectilinearParams warpParams;
   bool fuseWarp = false;
-  if (!host_step_follows && opcodeList3.Count() == 1 &&
+  if (bayer && !host_step_follows && opcodeList3.Count() == 1 &&
       opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
     fuseWarp = extractWarpRectilinearParams(
         static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)),
@@ -602,7 +618,7 @@ bool dispatchBayerStage3(dng_host &host,
     return true;
   }
   stage3.handle = dng_stage3_device_dispatch(
-      mosaic, fuseWarp ? &warpParams : nullptr, cfaRedX, cfaRedY,
+      mosaic, fuseWarp ? &warpParams : nullptr, &table, cfaRedX, cfaRedY,
       ceyx::raw_persistent_device_arena_for_current_lane(),
       stage3_stays_on_device);
   if (!stage3.handle) {
@@ -615,8 +631,8 @@ bool dispatchBayerStage3(dng_host &host,
   // Stage 2 is ttFloat), so OpcodeList3 picks the matching opcode kernels.
   stage3.chain = std::make_unique<DngDeviceOpcodeChain>(DngDeviceImage{
       dng_stage3_device_buffer(stage3.handle),
-      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3,
-      stage2.storage_type, stage2.pixel_range, stage2.source_pixel_type});
+      dng_rect(static_cast<int32>(height), static_cast<int32>(width)),
+      static_cast<uint32_t>(table.planes), stage2.storage_type, stage2.pixel_range, stage2.source_pixel_type});
   return true;
 }
 
@@ -729,13 +745,10 @@ bool decodeStages(ConcurrentDngHost &host,
   const uint32_t inputWidth = header.inputWidth;
   const uint32_t inputHeight = header.inputHeight;
 
-  // R2 sized decode: only the Bayer/CFA route builds a Stage3 image and can
-  // reach the scaled Stage4 kernel. Non-Bayer (lossy) input has no Stage3 image
-  // at all, so a sized request degrades to full resolution here — once, at the
-  // routing point, rather than at each downstream SetMaximumSize. Loud by
-  // design: a silently cropped or silently full-size result is the failure mode
-  // this whole path exists to avoid.
-  const int32_t effectiveMaxDim = effectiveMaxDimFor(isBayer, maxDim);
+  // R2 sized decode: only a 2x2 three-colour Bayer CFA reaches the scaled
+  // Stage4 kernel; every other input degrades to full resolution
+  // (effectiveMaxDimFor).
+  const int32_t effectiveMaxDim = effectiveMaxDimFor(negative, maxDim);
 
   // Stage 2 on the device (one upload of the raw Stage 1, OpcodeList1,
   // linearize, OpcodeList2); the host builds no Stage 2. Declared before every
@@ -792,6 +805,14 @@ bool decodeStages(ConcurrentDngHost &host,
     if (!dispatchBayerStage3(host, negative, stage2.chain.current(), stage3,
                              /*host_step_follows=*/false,
                              dng_render_stage4_renders_unscaled(negative, renderer))) {
+      result.error_code = kDngErrStage3Failed;
+      return false;
+    }
+    // The Stage 4 colour kernels are 3-channel; a 4-colour CFA would render
+    // wrong colours with no error.
+    if (stage3.chain && stage3.chain->current().planes != 3) {
+      std::cerr << "[Pipeline] Stage3 has " << stage3.chain->current().planes
+                << " colour planes; the 4-channel Stage 4 is not implemented\n";
       result.error_code = kDngErrStage3Failed;
       return false;
     }
@@ -962,8 +983,17 @@ static void prewarmDecodeKernelsForSize(int32_t width, int32_t height) {
   }
   const halide_buffer_t *device_mosaic = upload.kernel_source().raw_buffer();
   const WarpRectilinearParams identity = identityWarpRectilinearParams();
+  // RGGB: the fused demosaic + warp kernel's table (planes 0 red, 1 green, 2 blue).
+  static const uint8_t kRggbPlanePerSite[4] = {0, 1, 1, 2};
+  DngCfaInterpolationTable rggb;
+  std::string tableError;
+  if (!dng_build_cfa_interpolation_table_from_pattern(2, 2, kRggbPlanePerSite, 3, rggb, &tableError)) {
+    std::cerr << "[Pipeline] prewarm RGGB table refused: " << tableError << "\n";
+    ceyx::gpu_host_memory_free(scratch.host);
+    return;
+  }
   DngStage3DeviceHandle *stage3 = dng_stage3_device_dispatch(
-      device_mosaic, &identity, /*red_x=*/0, /*red_y=*/0,
+      device_mosaic, &identity, &rggb, /*red_x=*/0, /*red_y=*/0,
       /*arena=*/nullptr, /*stage3_stays_on_device=*/true);
   if (stage3 != nullptr) {
     dng_render_stage4_prewarm_for_size(dng_stage3_device_buffer(stage3),
@@ -1230,7 +1260,8 @@ bool probeDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negati
     return false;
   }
   bool warpFused = false;
-  if (isBayer && opcodeList3.Count() == 1 &&
+  // Only a Bayer CFA fuses the warp into the demosaic (dispatchBayerStage3).
+  if (negativeHasBayerCfa(negative) && opcodeList3.Count() == 1 &&
       opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
     WarpRectilinearParams warpParams;
     warpFused = extractWarpRectilinearParams(
@@ -1306,7 +1337,7 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
 
     const dng_ifd &rawIFD = *info.fIFD[info.fMainIndex];
     const bool isBayer = header->isBayer;
-    const int32_t effectiveMaxDim = effectiveMaxDimFor(isBayer, max_dim);
+    const int32_t effectiveMaxDim = effectiveMaxDimFor(*negative, max_dim);
 
     dng_render renderer(host, *negative);
     renderer.SetMaximumSize(stage4MaximumSize(
