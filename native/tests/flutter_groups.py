@@ -115,6 +115,9 @@ def run_group(group: str, ctx) -> int:
             emit(f"[GROUP {group}] FAIL: built library missing: {library}")
             return 1
         env[ENV_BUILD_DIR] = str(ctx.build_dir)
+        # The library's own dependencies (heif, libde265, ...) sit beside it. Windows
+        # LoadLibrary does not search the loaded DLL's directory, so name it on PATH.
+        env["PATH"] = str(ctx.build_dir) + os.pathsep + env.get("PATH", "")
         setup = f"dylib={library} {_library_identity(library)} "
     version = _capture([flutter, "--version", "--machine"])
     try:
@@ -149,7 +152,7 @@ def run_group(group: str, ctx) -> int:
     for t in failing:
         text = f"{t['name']} [{t['result']}] :: " + " | ".join(" ".join(e.split()) for e in t["errors"])
         if ctx.judge(f"{group}::{t['name'][:80]}", 1, text, report) != 0:
-            emit(f"::error::{group}: {t['name']} [{t['result']}]")
+            emit(f"::error::{group}: {t['name']} [{t['result']}] :: " + " | ".join(" ".join(e.split()) for e in t["errors"]))
             judged_bad += 1
     load_error = rc != 0 and not failing
     ok = bool(tests) and not skipped and not judged_bad and not load_error and len(suites) == 1
