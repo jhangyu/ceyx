@@ -40,7 +40,7 @@ void main() {
           DngErrorCode.stage2HandoffRestoreFailed,
       'kDngErrGpuUnavailable': DngErrorCode.gpuUnavailable,
       'kDngErrRgbaAllocFailed': DngErrorCode.rgbaAllocFailed,
-      'kDngErrOl2DispatchFailed': DngErrorCode.ol2DispatchFailed,
+      'kDngErrOpcodeListGpuFailed': DngErrorCode.opcodeListGpuFailed,
       'kDngErrDstTooSmall': DngErrorCode.dstTooSmall,
       'kDngErrProbeFailed': DngErrorCode.probeFailed,
       'kDngErrStdException': DngErrorCode.stdException,

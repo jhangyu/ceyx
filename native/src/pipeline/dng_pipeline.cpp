@@ -732,7 +732,7 @@ bool dispatchBayerStage3(dng_host &host,
     const auto setupStart = Clock::now();
     fuseWarp = extractWarpRectilinearParams(
         static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)),
-        negative.PixelAspectRatio(), warpParams);
+        negative, warpParams);
     if (timing) {
       timing->fast_warp_setup_ms =
           std::chrono::duration<double, std::milli>(Clock::now() - setupStart)
@@ -976,7 +976,7 @@ bool decodeStages(ConcurrentDngHost &host,
     const int prewarmRc = halide_prewarm_polynomial3_for_size(
         host, static_cast<int>(inputWidth), static_cast<int>(inputHeight));
     if (prewarmRc != 0) {
-      result.error_code = kDngErrOl2DispatchFailed;
+      result.error_code = kDngErrOpcodeListGpuFailed;
       std::cerr << "[Pipeline] OL2 prewarm failed rc=" << prewarmRc << "\n";
       return false;
     }
@@ -994,7 +994,7 @@ bool decodeStages(ConcurrentDngHost &host,
     // M-6: check the dispatch-failure flag set by the OL2 bridge (status-return
     // path, replaces the old DngOl2DispatchError throw-as-control-flow).
     if (halide_stage2_ol2_dispatch_failed(host)) {
-      result.error_code = kDngErrOl2DispatchFailed;
+      result.error_code = kDngErrOpcodeListGpuFailed;
       std::cerr << "[Pipeline] OL2 dispatch failed (status-return)\n";
       return false;
     }
