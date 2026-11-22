@@ -346,7 +346,7 @@ at runtime. Generators live in `native/generators/` and are wired up in
 | Generator | Produces | Role |
 |---|---|---|
 | `DngDemosaicWarpGenerator.cpp` | `DngDemosaicWarp` | DNG Stage 3, fused demosaic + warp |
-| `DngDemosaicGenerator.cpp` | `DngDemosaicBilinear` | DNG Stage 3 demosaic when OpcodeList3 is empty |
+| `DngCfaDemosaicGenerator.cpp` | `dng_cfa_demosaic` (and `_f32`, `_period2`) | DNG Stage 3 table-driven CFA demosaic when OpcodeList3 is empty |
 | `RectilinearWarpGenerator.cpp` | `RectilinearWarp` | OpcodeList3 host-step lens warp |
 | `DngOpcode*Generator.cpp` | GPU opcode family kernels | OpcodeList1/2/3 opcodes on GPU (`MapPolynomial` through the `Lut16` table) |
 | `DngRenderGenerator.cpp` | `DngRenderStage4` and Android / scaled variants | Stage 4 render |
