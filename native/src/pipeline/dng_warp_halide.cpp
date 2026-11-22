@@ -13,6 +13,9 @@
 #include <vector>
 
 #include "HalideBuffer.h"
+#include "dng_cfa_demosaic.h"
+#include "dng_cfa_demosaic_f32.h"
+#include "dng_cfa_interpolation_table.h"
 #include "dng_demosaic_bilinear.h"
 #include "dng_demosaic_bilinear_f32.h"
 #include "dng_demosaic_warp.h"
@@ -600,6 +603,11 @@ struct DngStage3DeviceHandle {
     // type = the mosaic's (uint16 or float32).
     Buffer<> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
+    // The table-driven demosaic's inputs: a copy of the caller's table and
+    // the generator buffers over it (taps, counts).
+    DngCfaInterpolationTable table;
+    Buffer<int32_t> taps_buf;
+    Buffer<int32_t> counts_buf;
 };
 
 namespace {
@@ -705,12 +713,25 @@ WarpRectilinearParams identityWarpRectilinearParams() {
 
 DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   const WarpRectilinearParams* warp,
+                                                  const DngCfaInterpolationTable* table,
                                                   int red_x,
                                                   int red_y,
                                                   ceyx::RawPersistentDeviceArena* arena,
                                                   bool stage3_stays_on_device) {
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
     if (!isDeviceMosaic(mosaic, "dng_stage3_device_dispatch") || device_interface == nullptr) {
+        return nullptr;
+    }
+    if (table == nullptr) {
+        std::fprintf(stderr, "[Stage3] dng_stage3_device_dispatch: expected a CFA interpolation table, got null\n");
+        return nullptr;
+    }
+    const bool bayer = dng_cfa_interpolation_table_is_bayer(*table);
+    if (warp != nullptr && !bayer) {
+        std::fprintf(stderr,
+                     "[Stage3] dng_stage3_device_dispatch: the fused demosaic + warp kernel expects a 2x2 "
+                     "three-colour Bayer CFA, got a %dx%d CFA with %d colour planes\n",
+                     table->pattern_rows, table->pattern_columns, table->planes);
         return nullptr;
     }
     const int width = mosaic->dim[0].extent;
@@ -720,14 +741,16 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
     const bool float32 = isFloat32(mosaic->type);
 
     auto handle = std::make_unique<DngStage3DeviceHandle>();
-    // Interleaved RGB of the mosaic's element type with no host allocation. A pipeline output with
+    // Interleaved colour planes of the mosaic's element type with no host allocation. A pipeline output with
     // host == nullptr AND device == 0 is a bounds query, so the device side is
     // bound (lane arena region) or allocated before the kernel runs. The arena
     // region is device-only on a discrete device, so it serves only a Stage3
     // that Stage4 reads on the device; a host Stage3 (harness, host-source
     // Stage4 selector) copies a Halide allocation back instead.
-    handle->dst_buf = Buffer<>::make_interleaved(mosaic->type, nullptr, width, height, kStage3ChannelCount);
-    if (arena != nullptr && stage3_stays_on_device) {
+    handle->dst_buf = Buffer<>::make_interleaved(mosaic->type, nullptr, width, height, table->planes);
+    // The arena region holds 3 channels (raw_persistent_device_arena.h); a
+    // 4-plane Stage3 allocates from Halide.
+    if (arena != nullptr && stage3_stays_on_device && table->planes == kStage3ChannelCount) {
         handle->dst_binding.emplace(arena, handle->dst_buf.raw_buffer(),
                                     ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgbRegion,
                                     handle->dst_buf.size_in_bytes());
@@ -739,7 +762,34 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
 
     const halide_buffer_t* source = mosaic;
     int result = 0;
-    if (warp == nullptr) {
+    if (warp == nullptr && !bayer) {
+        // The table as the generator's dense (field, tap, plane, phase) and
+        // (plane, phase) inputs; the handle owns both until it is released.
+        handle->table = *table;
+        const int phases = table->pattern_rows * table->pattern_columns;
+        handle->taps_buf = Buffer<int32_t>(handle->table.packed.data(), DngCfaInterpolationTable::kFieldsPerTap,
+                                           DngCfaInterpolationTable::kMaximumTaps, table->planes, phases);
+        handle->counts_buf = Buffer<int32_t>(handle->table.counts.data(), table->planes, phases);
+        handle->taps_buf.set_host_dirty();
+        handle->counts_buf.set_host_dirty();
+        ceyx::GpuSegmentRequest request =
+            ceyx::stage3_segment_request(float32 ? "dng_cfa_demosaic_f32" : "dng_cfa_demosaic",
+                                         handle->dst_buf.raw_buffer());
+        // Taps reach table->reach pixels; edge taps wrap by the pattern size.
+        // ponytail: one repeat for both axes (the larger pattern side) reads a
+        // superset of the wrapped rows / columns; per-axis repeat if a
+        // non-square pattern's extra halo ever matters.
+        request.segmented.push_back(ceyx::stage3_cfa_input(
+            source, table->reach, std::max(table->pattern_rows, table->pattern_columns)));
+        request.fixed.push_back(handle->taps_buf.raw_buffer());
+        request.fixed.push_back(handle->counts_buf.raw_buffer());
+        const auto kernel = float32 ? dng_cfa_demosaic_f32 : dng_cfa_demosaic;
+        result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
+                                                      halide_buffer_t* const* crops) {
+            return kernel(crops[1], handle->taps_buf.raw_buffer(), handle->counts_buf.raw_buffer(),
+                          table->pattern_columns, table->pattern_rows, width, height, crops[0]);
+        });
+    } else if (warp == nullptr) {
         ceyx::GpuSegmentRequest request =
             ceyx::stage3_segment_request(float32 ? "dng_demosaic_bilinear_f32" : "dng_demosaic_bilinear",
                                          handle->dst_buf.raw_buffer());
