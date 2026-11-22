@@ -26,6 +26,7 @@ functions:
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -182,51 +183,20 @@ bool writeAndCompareRgb(const DngResult &result, const fs::path &artifactDir,
   const fs::path output = artifactDir / (prefix + "_ffi_render.raw");
   const fs::path expected = artifactDir / (prefix + "_sdk_render.raw");
 
+  std::vector<char> rgb(rgbBytes);
+  for (size_t pixel = 0; pixel < pixelCount; ++pixel) {
+    for (size_t channel = 0; channel < 3; ++channel) {
+      rgb[pixel * 3 + channel] =
+          static_cast<char>(result.rgba_data[pixel * 4 + channel]);
+    }
+  }
   std::ofstream rgbOut(output, std::ios::binary);
   if (!rgbOut) {
     std::cerr << "ERROR: could not write FFI RGB artifact: " << output << "\n";
     return false;
   }
-
-  const bool hasExpected = fs::exists(expected);
-  std::ifstream testRender;
-  if (hasExpected) {
-    if (fs::file_size(expected) != rgbBytes) {
-      std::cout << "[FFI RGB MATCH] render: byte_exact=0 psnr=0.00 dB [FAIL]"
-                << " reason=size_mismatch\n";
-      return false;
-    }
-    testRender.open(expected, std::ios::binary);
-    if (!testRender) {
-      std::cerr << "ERROR: could not read SDK render: " << expected
-                << "\n";
-      return false;
-    }
-  }
-
-  bool byteExact = true;
-  long double squaredError = 0.0;
-  for (size_t pixel = 0; pixel < pixelCount; ++pixel) {
-    const char rgb[3] = {
-        static_cast<char>(result.rgba_data[pixel * 4 + 0]),
-        static_cast<char>(result.rgba_data[pixel * 4 + 1]),
-        static_cast<char>(result.rgba_data[pixel * 4 + 2]),
-    };
-    rgbOut.write(rgb, sizeof(rgb));
-    if (hasExpected) {
-      char reference[3];
-      testRender.read(reference, sizeof(reference));
-      for (size_t channel = 0; channel < 3; ++channel) {
-        const int actual = static_cast<unsigned char>(rgb[channel]);
-        const int expectedValue =
-            static_cast<unsigned char>(reference[channel]);
-        const int difference = actual - expectedValue;
-        squaredError += static_cast<long double>(difference * difference);
-        byteExact = byteExact && difference == 0;
-      }
-    }
-  }
-
+  rgbOut.write(rgb.data(), static_cast<std::streamsize>(rgb.size()));
+  rgbOut.close();
   if (!rgbOut) {
     std::cerr << "ERROR: failed while writing FFI RGB artifact: " << output
               << "\n";
@@ -235,15 +205,38 @@ bool writeAndCompareRgb(const DngResult &result, const fs::path &artifactDir,
   std::cout << "[FFI RGB ARTIFACT] " << output << " bytes=" << rgbBytes
             << "\n";
 
-  if (!hasExpected) {
+  if (!fs::exists(expected)) {
     std::cout << "[FFI RGB MATCH] render: SKIP test_render_missing=" << expected
               << "\n";
     return true;
   }
+  if (fs::file_size(expected) != rgbBytes) {
+    std::cout << "[FFI RGB MATCH] render: byte_exact=0 psnr=0.00 dB [FAIL]"
+              << " reason=size_mismatch\n";
+    return false;
+  }
+  std::vector<char> reference(rgbBytes);
+  std::ifstream testRender(expected, std::ios::binary);
+  testRender.read(reference.data(), static_cast<std::streamsize>(rgbBytes));
+  if (!testRender) {
+    std::cerr << "ERROR: could not read SDK render: " << expected << "\n";
+    return false;
+  }
 
-  const double mse = static_cast<double>(squaredError / rgbBytes);
-  const double psnr =
-      byteExact ? 999.0 : 10.0 * std::log10((255.0 * 255.0) / mse);
+  // Exact frames (the expected outcome) take the memcmp fast path; the
+  // squared-error PSNR is computed only for a frame that differs.
+  const bool byteExact = std::memcmp(rgb.data(), reference.data(), rgbBytes) == 0;
+  double psnr = 999.0;
+  if (!byteExact) {
+    long double squaredError = 0.0;
+    for (size_t index = 0; index < rgbBytes; ++index) {
+      const int difference = static_cast<int>(static_cast<unsigned char>(rgb[index])) -
+                             static_cast<int>(static_cast<unsigned char>(reference[index]));
+      squaredError += static_cast<long double>(difference * difference);
+    }
+    const double mse = static_cast<double>(squaredError / rgbBytes);
+    psnr = 10.0 * std::log10((255.0 * 255.0) / mse);
+  }
   std::cout << "[FFI RGB MATCH] render: byte_exact=" << (byteExact ? 1 : 0)
             << " psnr=" << std::fixed << std::setprecision(2) << psnr
             << " dB [" << (byteExact ? "PASS" : "FAIL") << "]\n";
