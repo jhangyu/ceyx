@@ -69,7 +69,7 @@ bool runDemosaicBilinearAot(const uint16_t* input,
     src_buf.set_host_dirty();
     dst_buf.set_host_dirty(false);
 
-    const int result = callPeriodTwoKernel(dng_cfa_demosaic_period2, kernel_taps.scalars.data(), src_buf.raw_buffer(),
+    const int result = callPeriodTwoKernel(dng_cfa_demosaic_period2, kernel_taps, src_buf.raw_buffer(),
                                            taps_buf.raw_buffer(), counts_buf.raw_buffer(), kPatternSize, kPatternSize,
                                            width, height, dst_buf.raw_buffer(),
                                            std::make_index_sequence<DngCfaKernelTaps::kPeriodTwoScalars>{});

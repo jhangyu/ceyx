@@ -527,6 +527,7 @@ bool dng_pack_cfa_kernel_taps(const DngCfaInterpolationTable& table, DngCfaKerne
     constexpr int32_t slots = DngCfaKernelTaps::kKernelSlots;
     constexpr int32_t words = DngCfaKernelTaps::kWordsPerTap;
     constexpr int32_t kCoordinateBias = 16;
+    constexpr int32_t kCoordinateFieldMask = 31;
     constexpr int32_t kRowShift = 5;
     constexpr int32_t kWeightShift = 10;
     constexpr int32_t kLiveFlagShift = 19;
@@ -538,7 +539,12 @@ bool dng_pack_cfa_kernel_taps(const DngCfaInterpolationTable& table, DngCfaKerne
     packed.taps.assign(static_cast<size_t>(phases * table.planes * slots * words), 0);
     if (period_two) {
         packed.scalars.assign(DngCfaKernelTaps::kPeriodTwoScalars, 0);
+        packed.window_fits = true;
     }
+    const auto field_inside_reach = [&](int32_t field) {
+        return field >= kCoordinateBias - DngCfaKernelTaps::kSharedWindowReach &&
+               field <= kCoordinateBias + DngCfaKernelTaps::kSharedWindowReach;
+    };
     for (int32_t phase = 0; phase < phases; phase++) {
         for (int32_t plane = 0; plane < table.planes; plane++) {
             const int32_t slot = phase * table.planes + plane;
@@ -566,6 +572,12 @@ bool dng_pack_cfa_kernel_taps(const DngCfaInterpolationTable& table, DngCfaKerne
                     const int32_t live = tap < count ? 1 : 0;
                     packed.scalars[static_cast<size_t>((phase * kScalarPlaneSlots + plane) * slots + tap)] =
                         word | (live << kLiveFlagShift);
+                    // Same predicate over the same words as the kernel's former in-generator test: all
+                    // taps of the planes in use, live or not (an unused slot packs dx = dy = 0).
+                    if (!field_inside_reach(word & kCoordinateFieldMask) ||
+                        !field_inside_reach((word >> kRowShift) & kCoordinateFieldMask)) {
+                        packed.window_fits = false;
+                    }
                 }
             }
         }

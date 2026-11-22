@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "Halide.h"
+#include "dng_cfa_interpolation_table.h"
 #include "dng_halide_utils.h"
 #include "sdk_f32_exact.h"
 #include "sdk_f32_native_tap.h"
@@ -116,7 +117,7 @@ inline Halide::Expr map_tap_coord(const CfaTableShape& shape, Halide::Expr coord
 // window position (x + i, y + j), |i|, |j| <= kWindowReach, is read once for
 // every plane of the block's pixels, with per-plane weights summed over the
 // taps that hit it. Integer sums, so the result equals the per-tap form.
-constexpr int kWindowReach = 1;
+constexpr int kWindowReach = DngCfaKernelTaps::kSharedWindowReach;
 constexpr int kOffsetsMask = (1 << (2 * kVerticalOffsetShift)) - 1;
 constexpr int kMinimumPlanes = 3;
 
@@ -127,24 +128,6 @@ inline Halide::Func cfa_table_window(Halide::Func sample, const CfaTableShape& s
     window(window_x, window_y) = sample(map_tap_coord(shape, window_x, width, shape.columns),
                                         map_tap_coord(shape, window_y, height, shape.rows));
     return window;
-}
-
-// True when every tap word of the planes in use has |dx|, |dy| <= kWindowReach
-// (every 2x2 table the SDK builder makes: reach 1). Uses only kernel scalars,
-// so the generator specializes on it.
-inline Halide::Expr cfa_table_window_fits(const std::vector<Halide::Expr>& table_scalars, int slots,
-                                          Halide::Expr planes) {
-    Halide::Expr fits = Halide::Internal::const_true();
-    for (size_t index = 0; index < table_scalars.size(); ++index) {
-        const int plane = static_cast<int>(index / slots) % kScalarPlanes;
-        Halide::Expr horizontal = table_scalars[index] & kOffsetFieldMask;
-        Halide::Expr vertical = (table_scalars[index] >> kVerticalOffsetShift) & kOffsetFieldMask;
-        Halide::Expr inside = horizontal >= kOffsetBias - kWindowReach && horizontal <= kOffsetBias + kWindowReach &&
-                              vertical >= kOffsetBias - kWindowReach && vertical <= kOffsetBias + kWindowReach;
-        // Planes 0..2 are always in use; plane 3 only in a four-colour table.
-        fits = fits && (plane < kMinimumPlanes ? inside : (inside || planes <= plane));
-    }
-    return fits;
 }
 
 }  // namespace ceyx_cfa_table

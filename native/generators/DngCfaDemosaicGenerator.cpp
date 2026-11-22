@@ -40,6 +40,12 @@ public:
 
     void configure() {
         configure_stage3_pixel(pixel, mosaic, output, "dng_cfa_demosaic");
+        if (period == 2) {
+            // Added after the declared inputs. The host computes it (DngCfaKernelTaps::window_fits): every
+            // table scalar of the planes in use has |dx|, |dy| <= kWindowReach. Both period-2 archives take it
+            // so they share one call signature; the float32 archive does not read it.
+            window_fits_input = add_input<bool>("window_fits");
+        }
         const int slot_count = slots;
         if (slot_count < 1 || slot_count > ceyx_cfa_table::kMaximumTaps) {
             std::ostringstream message;
@@ -89,7 +95,7 @@ public:
         block = period_size == 2 && pixel == UInt(16);
         if (block) {
             window = cfa_table_window(sample, shape, width, height);
-            window_fits = cfa_table_window_fits(scalars, slot_count, output.dim(2).extent());
+            window_fits = *window_fits_input;
         }
         output(x, y, c) = build_cfa_table_demosaic_expr(x, y, c, sample, taps, counts, scalars, shape, width,
                                                         height, slot_count, pixel, window, window_fits,
@@ -154,6 +160,7 @@ private:
     bool block = false;
     Func window;
     Expr window_fits;
+    Input<bool>* window_fits_input = nullptr;
 };
 
 HALIDE_REGISTER_GENERATOR(DngCfaDemosaic, dng_cfa_demosaic)

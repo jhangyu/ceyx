@@ -829,7 +829,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
             halide_buffer_t* const counts = handle->counts_buf.raw_buffer();
             if (period_two) {
                 return callPeriodTwoKernel(float32 ? dng_cfa_demosaic_period2_f32 : dng_cfa_demosaic_period2,
-                                           handle->kernel_taps.scalars.data(), crops[1], taps, counts,
+                                           handle->kernel_taps, crops[1], taps, counts,
                                            table->pattern_columns, table->pattern_rows, width, height,
                                            crops[0], std::make_index_sequence<DngCfaKernelTaps::kPeriodTwoScalars>{});
             }

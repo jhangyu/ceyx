@@ -44,12 +44,17 @@ struct DngCfaKernelTaps {
   static constexpr int32_t kKernelSlots = 4;      // generator param `slots`
   static constexpr int32_t kWordsPerTap = 2;      // word 0 = packed tap, word 1 = float32 weight bits
   static constexpr int32_t kPeriodTwoScalars = 64;  // 4 phases x 4 plane slots x 4 taps
+  // Largest |dx|, |dy| of a tap the period-2 shared-window path serves (the generator's kWindowReach).
+  static constexpr int32_t kSharedWindowReach = 1;
   // taps[((phase * planes + plane) * kKernelSlots + tap) * kWordsPerTap + word]
   //   word 0 = (dx + 16) | (dy + 16) << 5 | weight16 << 10
   //   word 1 = bits of float32 (weight16 * (1.0f / 256.0f)), 0 for weight16 0 (the SDK Finalize real32)
   std::vector<int32_t> taps;
   // 2x2 patterns only (else empty): scalars[(phase * 4 + plane) * 4 + tap] = word 0 | (tap < count ? 1 : 0) << 19
   std::vector<int32_t> scalars;
+  // 2x2 patterns only (else false): every scalar of the planes in use has |dx|, |dy| <= kSharedWindowReach;
+  // the period-2 kernel's `window_fits` input.
+  bool window_fits = false;
 };
 
 // false + *error (pattern size, plane, phase, count) when any count > kKernelSlots; never truncates.
