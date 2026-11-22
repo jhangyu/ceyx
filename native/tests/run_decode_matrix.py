@@ -2860,6 +2860,8 @@ def main() -> int:
     sys.path.insert(0, str(root / "native" / "scripts"))
     import worktree_outputs
     worktree_outputs.ensure_worktree_output_links(root)
+    import worktree_guard
+    worktree_guard.require_small_worktree_footprint()
 
     # --- Platform flags ---
     # One platform per run: the host matrix runs from the gpu-decode test

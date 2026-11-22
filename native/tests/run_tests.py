@@ -834,6 +834,7 @@ def context(args, **overrides) -> GroupContext:
     import worktree_guard
     worktree_guard.require_small_worktree_footprint()
     artifact_dir = REPO / args.artifact_dir
+    worktree_guard.require_under_output_root("artifact", artifact_dir)
     if artifact_dir.exists():
         shutil.rmtree(artifact_dir)
     artifact_dir.mkdir(parents=True)
