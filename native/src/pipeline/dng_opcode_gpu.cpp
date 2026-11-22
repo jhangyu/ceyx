@@ -160,16 +160,43 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
 
 }  // namespace
 
-bool dng_opcode_gpu_allocates_chain_image(uint32_t opcode_id) {
-  switch (opcode_id) {
+bool dng_opcode_gpu_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                        dng_opcode &opcode, const DngDeviceImage &image,
+                                        uint32_t &chain_images, std::vector<uint64_t> &sizes) {
+  chain_images = 0;
+  // The skip of applyOne: an in-place step that modifies no pixel runs nothing.
+  if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
+    if (inplace->ModifiedBounds(image.bounds).IsEmpty()) return true;
+  }
+  switch (opcode.OpcodeID()) {
     case dngOpcode_WarpRectilinear:
     case dngOpcode_WarpFisheye:
-    case dngOpcode_TrimBounds:
+      return dng_opcode_gpu_warp_device_buffer_sizes(negative, opcode, image, chain_images, sizes);
+    case dngOpcode_FixVignetteRadial:
+      dng_opcode_gpu_vignette_device_buffer_sizes(image, sizes);
+      return true;
     case dngOpcode_FixBadPixelsConstant:
+    case dngOpcode_TrimBounds:
+      chain_images = 1;
+      return true;
     case dngOpcode_FixBadPixelsList:
+      return dng_opcode_gpu_fix_bad_pixels_list_device_buffer_sizes(host, opcode, image,
+                                                                    chain_images, sizes);
+    case dngOpcode_MapTable:
+    case dngOpcode_MapPolynomial:
+      dng_opcode_gpu_lut_device_buffer_sizes(image, sizes);
+      return true;
+    case dngOpcode_GainMap:
+      dng_opcode_gpu_gainmap_device_buffer_sizes(opcode, image, sizes);
+      return true;
+    case dngOpcode_DeltaPerRow:
+    case dngOpcode_DeltaPerColumn:
+    case dngOpcode_ScalePerRow:
+    case dngOpcode_ScalePerColumn:
+      dng_opcode_gpu_rowcol_device_buffer_sizes(image, sizes);
       return true;
     default:
-      return false;
+      return true;  // applyOne skips it or throws; no device buffer either way
   }
 }
 

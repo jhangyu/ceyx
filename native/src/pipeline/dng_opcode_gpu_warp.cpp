@@ -153,3 +153,23 @@ bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative& negative, dng_opcode& 
     return runExactWarp("dng_warp_fisheye",
                         warpFisheyeParams(static_cast<const dng_opcode_WarpFisheye&>(opcode), negative), chain);
 }
+
+bool dng_opcode_gpu_warp_device_buffer_sizes(dng_negative& negative, const dng_opcode& opcode,
+                                             const DngDeviceImage& image, uint32_t& chain_images,
+                                             std::vector<uint64_t>& sizes) {
+    chain_images = 0;
+    WarpRectilinearParams params;
+    if (opcode.OpcodeID() == dngOpcode_WarpFisheye) {
+        params = warpFisheyeParams(static_cast<const dng_opcode_WarpFisheye&>(opcode), negative);
+    } else if (!extractWarpRectilinearParams(static_cast<const dng_opcode_WarpRectilinear&>(opcode),
+                                             negative, params)) {
+        // Invalid or no-op parameters: AboutToApply skips the step or the
+        // decode fails before the warp allocates.
+        return true;
+    }
+    if (image.planes == 1) params.planes = 1;  // as runExactWarp
+    // The runExactWarp output image and its ExactWarpInputs.
+    chain_images = 1;
+    exactWarpDeviceBufferSizes(image.bounds, params, sizes);
+    return true;
+}

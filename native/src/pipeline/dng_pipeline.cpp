@@ -1140,13 +1140,25 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
 
 namespace {
 
-// Opcodes of `list` whose step allocates a new chain image.
-uint32_t allocatingOpcodeCount(const dng_opcode_list &list) {
-  uint32_t count = 0;
+// The device buffers the steps of `list` would hold if they ran on `image`
+// (dng_opcode_gpu_device_buffer_sizes): adds their chain images to
+// `chainImages` and appends their other buffers to `sizes`. Every step is
+// sized on the list's input image (a step that shrinks the image only
+// over-counts the later ones). False when a size function refuses a step.
+bool opcodeListDeviceBuffers(dng_host &host, dng_negative &negative, uint32_t listNumber,
+                             dng_opcode_list &list, const DngDeviceImage &image, uint32_t &chainImages,
+                             std::vector<uint64_t> &sizes) {
   for (uint32_t i = 0; i < list.Count(); ++i) {
-    if (dng_opcode_gpu_allocates_chain_image(list.Entry(i).OpcodeID())) ++count;
+    uint32_t stepChainImages = 0;
+    if (!dng_opcode_gpu_device_buffer_sizes(host, negative, list.Entry(i), image,
+                                            stepChainImages, sizes)) {
+      std::cerr << "[Probe] OpcodeList" << listNumber << " step " << i
+                << " device buffer sizes refused (message above)\n";
+      return false;
+    }
+    chainImages += stepChainImages;
   }
-  return count;
+  return true;
 }
 
 // One opcode list of the raw IFD, parsed as the SDK's ReadStage1Image parses
@@ -1156,17 +1168,19 @@ void parseOpcodeList(dng_host &host, dng_stream &stream, uint32_t count, uint64_
   if (count != 0) list.Parse(host, stream, count, offset);
 }
 
-// What a float32 Stage 2 decode of this file holds on the device besides the
-// fixed pixel buffers (device memory admission, ceyx::DecodeSampleLayout):
-// the Stage 1 extent, the allocating opcode steps (each a chain image until
-// the chain ends), and the table sizes from each table's own builder — the
-// Stage 4 render parameters, the linearize tables and, for a Bayer file whose
-// OpcodeList3 is a sole WarpRectilinear fused into the demosaic, the exact
-// warp inputs. False with a stderr message when a size function refuses the
-// file.
-bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negative,
-                             const dng_render &renderer,
-                             const dng_ifd &rawIFD, bool isBayer, DngPipelineResult &result) {
+// What a decode of this file holds on the device besides the fixed pixel
+// buffers (device memory admission, ceyx::DecodeSampleLayout): the Stage 1
+// extent, the opcode steps' chain images (each live until its chain ends) and
+// the table sizes from each table's own builder: the Stage 4 render
+// parameters, the linearize tables, every opcode step's tables and, for a
+// Bayer file whose OpcodeList3 is a sole WarpRectilinear fused into the
+// demosaic, the exact warp inputs. Each opcode list is sized on the image it
+// runs on: OpcodeList1 on the Stage 1 upload, OpcodeList2 on the linearized
+// active area, OpcodeList3 on the Bayer Stage 3 (3 planes) or on the 3-plane
+// Stage 2. False with a stderr message when a size function refuses the file.
+bool probeDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negative,
+                        const dng_render &renderer, const dng_ifd &rawIFD, bool isBayer,
+                        DngPipelineResult &result) {
   result.stage1_width = rawIFD.fImageWidth;
   result.stage1_height = rawIFD.fImageLength;
   std::vector<uint64_t> &sizes = result.table_buffer_sizes;
@@ -1188,31 +1202,59 @@ bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &n
   parseOpcodeList(host, stream, rawIFD.fOpcodeList1Count, rawIFD.fOpcodeList1Offset, opcodeList1);
   parseOpcodeList(host, stream, rawIFD.fOpcodeList2Count, rawIFD.fOpcodeList2Offset, opcodeList2);
   parseOpcodeList(host, stream, rawIFD.fOpcodeList3Count, rawIFD.fOpcodeList3Offset, opcodeList3);
-  // OpcodeList1/2 steps run on the Stage 1/2 chain (sample storage).
-  result.opcode_sample_buffers = allocatingOpcodeCount(opcodeList1) + allocatingOpcodeCount(opcodeList2);
+
+  // OpcodeList1 runs on the Stage 1 upload (dng_opcode_gpu_upload_into).
+  DngDeviceImage stage1;
+  stage1.bounds = dng_rect(static_cast<int32>(rawIFD.fImageLength),
+                           static_cast<int32>(rawIFD.fImageWidth));
+  stage1.planes = rawIFD.fSamplesPerPixel;
+  stage1.source_pixel_type = rawIFD.PixelType();
+  if (!dng_opcode_gpu_storage_of(stage1.source_pixel_type, stage1.storage_type)) {
+    std::cerr << "[Probe] expected pixel type ttByte, ttShort, ttLong or ttFloat, got "
+              << stage1.source_pixel_type << "\n";
+    return false;
+  }
+  uint32_t sampleChainImages = 0;
+  if (!opcodeListDeviceBuffers(host, negative, 1, opcodeList1, stage1, sampleChainImages, sizes)) {
+    return false;
+  }
+  // OpcodeList2 runs on the linearize output (dng_linearize_gpu_apply): the
+  // active area at origin 0, float32 for a float32 Stage 2, else 16-bit.
+  const dng_rect active =
+      info.fActiveArea.IsEmpty() ? stage1.bounds : info.fActiveArea & stage1.bounds;
+  DngDeviceImage stage2 = stage1;
+  stage2.bounds = dng_rect(active.H(), active.W());
+  stage2.source_pixel_type = result.stage2_is_float32 ? ttFloat : ttShort;
+  stage2.storage_type = result.stage2_is_float32 ? DngStorageType::kFloat32 : DngStorageType::kUint16;
+  if (!opcodeListDeviceBuffers(host, negative, 2, opcodeList2, stage2, sampleChainImages, sizes)) {
+    return false;
+  }
   bool warpFused = false;
   if (isBayer && opcodeList3.Count() == 1 &&
       opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
     WarpRectilinearParams warpParams;
     warpFused = extractWarpRectilinearParams(
         static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)), negative, warpParams);
-    if (warpFused) {
-      // The warp runs on the Stage 3 image: the active area, origin 0.
-      const dng_rect imageBounds(static_cast<int32>(rawIFD.fImageLength),
-                                 static_cast<int32>(rawIFD.fImageWidth));
-      const dng_rect active = info.fActiveArea.IsEmpty() ? imageBounds : info.fActiveArea & imageBounds;
-      exactWarpDeviceBufferSizes(dng_rect(active.H(), active.W()), warpParams, sizes);
-    }
+    // The warp runs on the Stage 3 image: the active area, origin 0.
+    if (warpFused) exactWarpDeviceBufferSizes(stage2.bounds, warpParams, sizes);
   }
-  // OpcodeList3 steps run on the Bayer Stage 3 chain (Stage 3 storage) or
-  // continue the 3-plane Stage 2 chain (sample storage); a fused warp runs
-  // inside the demosaic and allocates no chain image.
-  const uint32_t opcode3Allocations = warpFused ? 0 : allocatingOpcodeCount(opcodeList3);
+  // OpcodeList3 runs on the Bayer Stage 3 chain (3 planes of the Stage 2
+  // storage) or continues the 3-plane Stage 2 chain; a fused warp runs inside
+  // the demosaic and adds no step.
+  uint32_t stage3ChainImages = 0;
   if (isBayer) {
-    result.opcode_stage3_buffers = opcode3Allocations;
-  } else {
-    result.opcode_sample_buffers += opcode3Allocations;
+    DngDeviceImage stage3 = stage2;
+    stage3.planes = 3;
+    if (!warpFused &&
+        !opcodeListDeviceBuffers(host, negative, 3, opcodeList3, stage3, stage3ChainImages, sizes)) {
+      return false;
+    }
+  } else if (!opcodeListDeviceBuffers(host, negative, 3, opcodeList3, stage2, sampleChainImages,
+                                      sizes)) {
+    return false;
   }
+  result.opcode_sample_buffers = sampleChainImages;
+  result.opcode_stage3_buffers = stage3ChainImages;
   return true;
 }
 
@@ -1283,8 +1325,7 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     result.height = h;
     result.stage2_is_float32 = dng_pixel_type_has_float32_stage2(rawIFD.PixelType());
     result.samples_per_pixel = rawIFD.fSamplesPerPixel;
-    if (result.stage2_is_float32 &&
-        !probeFloatDeviceBuffers(host, stream, *negative, renderer, rawIFD, isBayer, result)) {
+    if (!probeDeviceBuffers(host, stream, *negative, renderer, rawIFD, isBayer, result)) {
       result.error_code = kDngErrProbeFailed;
       return false;
     }

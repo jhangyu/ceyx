@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <vector>
 
 #include "HalideBuffer.h"
 #include "dng_pixel_range.h"
@@ -103,12 +104,19 @@ class DngDeviceOpcodeChain {
 bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
                                const dng_opcode_list &list, DngDeviceOpcodeChain &chain);
 
-// True when the opcode's step (the dispatch in dng_opcode_gpu_apply_list)
-// replaces the chain image with a new DngDeviceOpcodeChain::allocate buffer,
-// which lives until the chain ends: the warps and TrimBounds (one buffer, the
-// current storage, extent <= the current image) and the bad-pixel opcodes
-// (which run on a 16-bit Stage 2 only). False for the in-place families.
-bool dng_opcode_gpu_allocates_chain_image(uint32_t opcode_id);
+// Device memory admission (dng_pipeline_probe_output_size, before any pixel
+// exists): what the step of `opcode` (the dispatch in
+// dng_opcode_gpu_apply_list) would keep on the device until the chain ends if
+// it ran on `image` (image.buf is not read). Sets `chain_images` to the number
+// of DngDeviceOpcodeChain::allocate images at the input's extent, planes and
+// storage (the warps, TrimBounds and the bad-pixel opcodes; a smaller image
+// counts as a full one) and appends the unrounded byte length of every other
+// buffer the step uploads (tables, parameters, scratch tiles) to `sizes`,
+// each from its family's builder extents. A step that would modify no pixel
+// adds nothing. False with a stderr message when a size cannot be computed.
+bool dng_opcode_gpu_device_buffer_sizes(dng_host &host, dng_negative &negative,
+                                        dng_opcode &opcode, const DngDeviceImage &image,
+                                        uint32_t &chain_images, std::vector<uint64_t> &sizes);
 
 // Stderr message "<opcode> has no GPU implementation"; returns false. Body of
 // every family entry point that is not implemented yet.

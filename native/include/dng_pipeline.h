@@ -42,10 +42,10 @@ struct DngPipelineResult {
   // Filled by dng_pipeline_probe_output_size only (header facts the device
   // memory admission needs): whether the main IFD has a float32 device Stage 2
   // (float or 32-bit integer samples), its samples per pixel (1 = Bayer
-  // mosaic, 3 = LinearRaw), and for a float32 Stage 2 the device buffers the
-  // decode will hold (ceyx::DecodeSampleLayout, device_memory_admission.h):
-  // Stage 1 extent, the allocating opcode step counts and the unrounded byte
-  // length of every table buffer.
+  // mosaic, 3 = LinearRaw), and the device buffers the decode will hold
+  // (ceyx::DecodeSampleLayout, device_memory_admission.h): Stage 1 extent,
+  // the opcode steps' chain image counts and the unrounded byte length of
+  // every table buffer.
   bool stage2_is_float32 = false;
   uint32_t samples_per_pixel = 0;
   uint32_t stage1_width = 0;

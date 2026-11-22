@@ -165,3 +165,15 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   }
   return true;
 }
+
+void dng_opcode_gpu_rowcol_device_buffer_sizes(const DngDeviceImage &image,
+                                               std::vector<uint64_t> &sizes) {
+  // KernelInputs: the table with one entry per row / column, and the load
+  // table, which only the integer kernels read (a buffer no kernel reads is
+  // never copied to the device).
+  sizes.push_back(sizeof(uint32_t) *
+                  static_cast<uint64_t>(std::max(image.bounds.W(), image.bounds.H())));
+  if (image.source_pixel_type != ttFloat) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+  }
+}

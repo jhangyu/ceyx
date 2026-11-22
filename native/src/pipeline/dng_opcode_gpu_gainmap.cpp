@@ -124,3 +124,21 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   }
   return true;
 }
+
+void dng_opcode_gpu_gainmap_device_buffer_sizes(const dng_opcode &opcode,
+                                                const DngDeviceImage &image,
+                                                std::vector<uint64_t> &sizes) {
+  dng_opcode_GainMap::GainSegments exported;
+  static_cast<const dng_opcode_GainMap &>(opcode).ExportSegments(image.bounds, image.planes,
+                                                                 exported);
+  if (exported.fArea.IsEmpty() || exported.fStart.empty()) return;  // no upload
+  // The Inputs buffers: column_segment, segment_gain, and u16_to_f32, which
+  // only the integer kernels read (a buffer no kernel reads is never copied to
+  // the device).
+  const uint64_t records = uint64_t{exported.fStart.size()} * 2 * exported.fPlanes;
+  sizes.push_back(sizeof(int32_t) * 2 * uint64_t{image.bounds.W()});
+  sizes.push_back(sizeof(uint32_t) * records * image.bounds.H());
+  if (image.source_pixel_type != ttFloat) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+  }
+}

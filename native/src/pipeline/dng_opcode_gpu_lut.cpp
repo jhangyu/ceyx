@@ -235,3 +235,13 @@ bool dng_opcode_gpu_lut(dng_host &host, dng_negative &negative, dng_opcode &opco
   }
   return true;
 }
+
+void dng_opcode_gpu_lut_device_buffer_sizes(const DngDeviceImage &image,
+                                            std::vector<uint64_t> &sizes) {
+  // The table, and on a float image the FloatInputs buffers.
+  sizes.push_back(sizeof(uint16_t) * kLutEntries);
+  if (image.source_pixel_type == ttFloat) {
+    sizes.push_back(sizeof(uint32_t) * kOpcodeConversionEntries);
+    sizes.push_back(sizeof(uint32_t) * kCoefficientCount);
+  }
+}

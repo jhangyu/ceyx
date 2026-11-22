@@ -160,12 +160,13 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // extent first (waits while the device memory budget is full), then the DNG
   // route takes its decode slot inside dng_pipeline and the RAW route takes
   // one below. Same order everywhere, so the two waits cannot deadlock.
-  // The DNG route sizes the footprint by the file's sample format (float
-  // files hold 4 B per sample, integer files 2 B); the generic RAW route
-  // decodes 16-bit samples only, so it keeps the default integer layout.
+  // The DNG route sizes the footprint from the file's probed device buffers
+  // (DNG FOOTPRINT, device_memory_admission.h); the generic RAW route decodes
+  // 16-bit samples only, so it keeps the default layout.
   ceyx::DecodeSampleLayout sample_layout;
   if (route == kRawRouteDng) {
     DngPipelineResult &header_probe = probed->facts;
+    sample_layout.dng_header_probed = true;
     sample_layout.stage2_is_float32 = header_probe.stage2_is_float32;
     sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
     sample_layout.stage1_width = header_probe.stage1_width;
