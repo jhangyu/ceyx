@@ -7,6 +7,7 @@ and native/third_party stay real directories. In a linked worktree:
   <worktree>/native/build          -> MAIN/worktree-outputs/<id>/native-build
   <worktree>/native/build-android  -> MAIN/worktree-outputs/<id>/native-build-android
   <worktree>/artifacts             -> MAIN/worktree-outputs/<id>/artifacts
+  <worktree>/app/android/app/.cxx  -> MAIN/worktree-outputs/<id>/app-android-cxx
   <worktree>/native/third_party/<fetched dependency entry> -> the same path in MAIN
 
 MAIN is the main tree root and <id> is the worktree's git admin name (the
@@ -43,6 +44,7 @@ OUTPUT_LINKS = {
     "native/build": "native-build",
     "native/build-android": "native-build-android",
     "artifacts": "artifacts",
+    "app/android/app/.cxx": "app-android-cxx",  # Gradle's externalNativeBuild CMake tree
 }
 
 

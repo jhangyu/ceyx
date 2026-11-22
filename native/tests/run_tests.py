@@ -818,7 +818,8 @@ def run_groups(ctx, names) -> int:
 def add_arguments(ap):
     ap.add_argument("--group", action="append", choices=GROUP_NAMES, help="repeatable; default: every group")
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
-    ap.add_argument("--artifact-dir", default="native/scripts/tmp/run_tests", help="repo-relative scratch")
+    ap.add_argument("--artifact-dir", default="artifacts/run_tests",
+                    help="repo-relative scratch (a linked worktree's artifacts/ is shared, see worktree_outputs.py)")
     ap.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
                     help="phone group: the device to use (default: the first authorized one)")
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
