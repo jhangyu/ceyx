@@ -187,9 +187,15 @@ elseif(UNIX AND NOT APPLE)
     # Static C++ runtime (user ruling 2026-11-22): libstdc++/libgcc are linked in
     # so the .so needs no GLIBCXX/CXXABI version from the system, and
     # --exclude-libs,ALL keeps every archive symbol (libstdc++ included) out of
-    # the dynamic symbol table, so nothing leaks into the host process.
+    # the dynamic symbol table, so nothing leaks into the host process. The
+    # version script does the same for the std:: template instantiations that
+    # our own objects compile in (the archive switch cannot reach those).
+    set(CEYX_LINUX_HIDE_CXX_RUNTIME_MAP "${CMAKE_CURRENT_LIST_DIR}/linux_hide_cxx_runtime.map")
     target_link_options(dng_decoder_native PRIVATE
-        -static-libstdc++ -static-libgcc LINKER:--exclude-libs,ALL)
+        -static-libstdc++ -static-libgcc LINKER:--exclude-libs,ALL
+        "LINKER:--version-script=${CEYX_LINUX_HIDE_CXX_RUNTIME_MAP}")
+    set_property(TARGET dng_decoder_native APPEND PROPERTY
+        LINK_DEPENDS "${CEYX_LINUX_HIDE_CXX_RUNTIME_MAP}")
 endif()
 
 # Re-guard (split mechanics): the enclosing `if(NOT DNG_HOST_GENERATORS_ONLY)`
