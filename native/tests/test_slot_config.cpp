@@ -29,6 +29,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -36,6 +37,7 @@
 #include "dng_pipeline_config.h"
 #include "decode_context.h"
 #include "dng_ffi_api.h"
+#include "raw_ffi_api.h"
 
 namespace {
 
@@ -100,6 +102,10 @@ size_t observedPeak(DecodeSlotPool &pool, size_t threads, size_t expected_bound)
 }  // namespace
 
 int main() {
+  // The footprint formula reads the GPU capability record, which selects the
+  // GPU device. Halide #8497: release it while the driver is alive, not in the
+  // DLL-unload destructor (raw_ffi_api.h ceyx_native_release_gpu).
+  std::atexit(ceyx_native_release_gpu);
   // ---- (a) the recommendation arithmetic is self-consistent --------------
   // Recomputed here from the same public inputs, so a typo in the derivation
   // shows up as a mismatch rather than being echoed back at us.
