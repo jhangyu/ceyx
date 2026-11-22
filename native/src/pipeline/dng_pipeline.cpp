@@ -1323,6 +1323,8 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     result.height = h;
     result.stage2_is_float32 = dng_pixel_type_has_float32_stage2(rawIFD.PixelType());
     result.samples_per_pixel = rawIFD.fSamplesPerPixel;
+    result.stage1_pixels =
+        static_cast<uint64_t>(rawIFD.fImageWidth) * static_cast<uint64_t>(rawIFD.fImageLength);
     result.error_code = kDngSuccess;
     return true;
   } catch (const dng_exception &e) {

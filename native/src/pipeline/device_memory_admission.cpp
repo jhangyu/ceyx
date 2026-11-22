@@ -1,6 +1,8 @@
 #include "device_memory_admission.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 
 #include "dng_pipeline.h"
 #include "dng_pipeline_config.h"
@@ -32,10 +34,22 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
   const bool discrete = !gpu_capability_record().unified_memory;
   uint64_t bytes_per_pixel = 0;
   if (layout.stage2_is_float32) {
+    // Every float term is counted at the Stage 1 extent, which sizes the
+    // mosaic, the opcode chain slot and the Stage 3 frame; the destination
+    // (output extent, never larger) is counted there too, and that over-count
+    // is the margin for frame alignment, page rounding and parameter tables.
+    if (layout.stage1_pixels == 0) {
+      std::fprintf(stderr,
+                   "[Admission] float32 Stage 2 footprint: expected the Stage 1 pixel count "
+                   "from the probe, got 0 (output pixels %llu)\n",
+                   static_cast<unsigned long long>(pixels));
+      std::abort();
+    }
     bytes_per_pixel = kFloatSampleRegionCount * kFloatSampleBytes *
                           layout.samples_per_pixel +
                       kFloatStageThreeBytesPerPixel + kDestinationBytesPerPixel;
     if (discrete) bytes_per_pixel += kFloatDiscreteUploadDeviceBytesPerPixel;
+    return layout.stage1_pixels * bytes_per_pixel;
   } else {
     bytes_per_pixel = kMosaicUploadBytesPerPixel + kStageThreeBytesPerPixel +
                       kDestinationBytesPerPixel;

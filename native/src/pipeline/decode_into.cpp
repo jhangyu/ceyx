@@ -166,6 +166,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     }
     sample_layout.stage2_is_float32 = header_probe.stage2_is_float32;
     sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
+    sample_layout.stage1_pixels = header_probe.stage1_pixels;
   }
   const ceyx::DeviceMemoryReservation reservation(
       ceyx::decode_device_footprint_bytes(
