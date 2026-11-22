@@ -60,11 +60,11 @@ public:
         frame.schedule_frame(get_target());
         if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+            // The channel loop is NOT unrolled (schedule_pixel_terms).
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
-               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8)
-               .unroll(c);
-            frame.schedule_pixel_terms(get_target(), dst, xi);
+               .gpu_tile(x, y, xo, yo, xi, yi, 8, 8);
+            frame.schedule_pixel_terms(get_target(), dst, xi, dst);
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)
@@ -72,7 +72,7 @@ public:
                .split(y, yo, yi, 32)
                .parallel(yo)
                .vectorize(x, 4);
-            frame.schedule_pixel_terms(get_target(), dst, yi);
+            frame.schedule_pixel_terms(get_target(), dst, yi, dst);
         }
         ExactWarpDemosaicFrame::schedule_warp_mode_kernels(dst, warp_mode);
     }
