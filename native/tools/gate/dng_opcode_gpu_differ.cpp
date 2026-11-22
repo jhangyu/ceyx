@@ -23,9 +23,10 @@
 //                                  per sample.
 //   stage2 <manifest.json|dng>...  per sample (any list; the list field is ignored, no poke):
 //                                  device Stage 2 (dng_stage2_device_build: seed upload,
-//                                  OpcodeList1, linearize on the GPU) against the SDK Stage 2
-//                                  (BuildStage2Image, OpcodeList2 cleared), bit for bit.
-//                                  The GPU side applies OpcodeList1 itself. One line per
+//                                  OpcodeList1, linearize, OpcodeList2 on the GPU) against the
+//                                  SDK Stage 2 (BuildStage2Image, the file's own OpcodeList2
+//                                  applied by the SDK), bit for bit.
+//                                  The GPU side applies the opcode lists itself. One line per
 //                                  sample (bounds, hashes, differ, device-to-host copies and
 //                                  bytes, seed fields, error codes) and a final SUMMARY line.
 //   selftest                       built-in red/green checks of the comparison
@@ -837,14 +838,13 @@ int runMode(int argc, char **argv) {
 
 // ------------------------------------------------------------------ stage2 --
 
-// SDK Stage 2 before OpcodeList2: OpcodeList1, linearization, active-area crop.
+// SDK Stage 2: OpcodeList1, linearization, active-area crop, OpcodeList2.
 SideResult stage2Sdk(const std::string &path) {
   SideResult result;
   ConcurrentDngHost host;
   ParsedNegative parsed;
   try {
     parseNegative(host, path, parsed);
-    parsed.negative->OpcodeList2().Clear();
     parsed.negative->BuildStage2Image(host);
     result.pixels = readPixels(*parsed.negative->Stage2Image());
     result.ok = true;
