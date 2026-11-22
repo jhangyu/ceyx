@@ -261,8 +261,7 @@ bool decodeRouted(const char *path, DngPipelineResult &r,
   }
   // Probe failure falls through to the DNG path on purpose: the DNG decoder
   // produces the specific error, rather than this harness inventing one.
-  // Was dng_pipeline_decode_to_rgb_sized(path, 0, r), whose rgba_ptr came
-  // from the native RGBA pool. With the pool retired, the DNG branch acquires
+  // The decode's rgba_ptr used to come from the native RGBA pool. With the pool retired, the DNG branch acquires
   // its output the same way the RAW branch above already does: probe, allocate a
   // TEST-OWNED buffer, decode into it. Both routes now return caller-owned
   // memory, so releaseResult has exactly one ownership rule instead of two.

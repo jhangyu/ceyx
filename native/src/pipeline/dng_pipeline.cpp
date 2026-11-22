@@ -1308,21 +1308,13 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
   }
 }
 
-bool dng_pipeline_decode_to_rgb(const char *file_path,
-                                   DngPipelineResult &result) {
-  // R2 sized decode: the old entry is a thin forward. max_dim 0 makes every
-  // downstream cap resolve to the previous expression, so full-resolution
-  // behaviour is unchanged by construction.
-  return dng_pipeline_decode_to_rgb_sized(file_path, 0, result);
-}
-
 namespace {
 // The shared decode body. `dst` is a PARAMETER, bound
 // AFTER the reset below — that is the whole reason it is not a pre-set field on
 // `result`.
 //
 // The reset a few lines down (formerly the first statement of
-// dng_pipeline_decode_to_rgb_sized) would wipe any caller pointer that had been
+// dng_pipeline_decode_to_rgb_into) would wipe any caller pointer that had been
 // pre-set on the struct, SILENTLY, and the decode would then allocate from the
 // RGBA pool while Dart believed it owned the buffer. Correct pixels, wrong
 // owner — a failure mode no assertion catches except pointer identity. Passing
@@ -1416,10 +1408,12 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     dng_file_stream stream(file_path);
 
     if (!parsed_header) {
-      parsed_header = std::make_shared<DngParsedHeader>();
-      if (!parseDngHeader(host, stream, *parsed_header, result)) {
-        return false;
-      }
+      // The probe of this file makes the header; a decode without one is a
+      // caller bug, reported instead of parsing a second time.
+      std::cerr << "[Pipeline] decode of " << file_path
+                << ": expected the probe's parsed header, got none\n";
+      result.error_code = kDngErrParseFailed;
+      return false;
     }
     const Clock::time_point decodeStart = Clock::now();
     parsed_header->negative->ReadStage1Image(host, stream, parsed_header->info);
@@ -1445,20 +1439,6 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
   }
 }
 }  // namespace
-
-// The pre-existing public entry forwards with nullptr, so its behaviour is
-// unchanged BY CONSTRUCTION rather than by inspection — the same argument this
-// codebase already makes for the legacy full-res entry forwarding to
-// decodeAndProcessImpl with max_dim = 0 (dng_ffi_api.cpp:153-155), and for
-// dng_pipeline_decode_to_rgb forwarding here with max_dim = 0.
-bool dng_pipeline_decode_to_rgb_sized(const char *file_path, int32_t max_dim,
-                                      DngPipelineResult &result) {
-  return decodeToRgbSizedImpl(file_path, max_dim, nullptr, 0, result,
-                              /*exif_orientation=*/1,
-                              /*output_format=*/0,
-                              /*device_frame_consumer=*/nullptr,
-                              /*parsed_header=*/nullptr);
-}
 
 // The caller-owned-buffer sibling. Additive; the two entries share one
 // body, so the caller-buffer path can never drift from the ordinary decode.

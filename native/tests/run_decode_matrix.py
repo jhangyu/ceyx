@@ -1310,7 +1310,7 @@ def _build_markdown(
              "validation extraction is not separately timed by `test_decode` and is shown as `N/A`.")
     if ffi_results:
         L.append(">")
-        L.append("> **FFI timing note**: FFI timings are collected from `dng_pipeline_decode_to_rgb()` "
+        L.append("> **FFI timing note**: FFI timings are collected from `dng_pipeline_decode_to_rgb_into()` "
                  "with a separate harness. Output-buffer ownership costs are now amortised by the "
                  "RGB output pool; FFI columns therefore reflect end-to-end decode + process + wall time.")
     L.append("")

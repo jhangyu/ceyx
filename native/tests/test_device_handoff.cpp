@@ -128,8 +128,7 @@ static size_t countOccurrences(const string& haystack, const char* needle) {
 }
 
 static DecodeOutput runDecode(const char* path) {
-    // WP5: was dng_pipeline_decode_to_rgb(path, result), whose rgba_ptr came
-    // from the native RGBA pool and had to be handed back with
+    // WP5: the decode's rgba_ptr used to come from the native RGBA pool and had to be handed back with
     // released back to that pool. The test now owns its destination, which is the
     // production ownership model.
     //
