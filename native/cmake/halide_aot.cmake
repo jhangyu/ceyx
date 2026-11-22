@@ -230,18 +230,26 @@ add_custom_command(
 add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
-# One archive per plane count (3 interleaved, 1 = the 2-D CFA mosaic of a warp
-# in OpcodeList1/2) and pixel range (65535, 255 = a widened 8-bit image), plus
-# the float-image archives (_f32): name|generator params.
-set(DNG_RECTILINEAR_WARP_INSTANCES
+# The standalone warps, one generator for both SDK lens models (WarpRectilinear,
+# WarpFisheye: lens=fisheye). One archive per lens, plane count (3 interleaved,
+# 1 = the 2-D CFA mosaic of a warp in OpcodeList1/2) and pixel range (65535,
+# 255 = a widened 8-bit image), plus the float-image archives (_f32):
+# name|generator params.
+set(DNG_EXACT_WARP_INSTANCES
     "rectilinear_warp|planes=3 pixel_range=65535"
     "rectilinear_warp_p1|planes=1 pixel_range=65535"
     "rectilinear_warp_r255|planes=3 pixel_range=255"
     "rectilinear_warp_p1_r255|planes=1 pixel_range=255"
     "rectilinear_warp_f32|planes=3 pixel=float32"
-    "rectilinear_warp_p1_f32|planes=1 pixel=float32")
-set(DNG_RECTILINEAR_WARP_ARCHIVES)
-foreach(warp_instance IN LISTS DNG_RECTILINEAR_WARP_INSTANCES)
+    "rectilinear_warp_p1_f32|planes=1 pixel=float32"
+    "dng_warp_fisheye|lens=fisheye planes=3 pixel_range=65535"
+    "dng_warp_fisheye_p1|lens=fisheye planes=1 pixel_range=65535"
+    "dng_warp_fisheye_r255|lens=fisheye planes=3 pixel_range=255"
+    "dng_warp_fisheye_p1_r255|lens=fisheye planes=1 pixel_range=255"
+    "dng_warp_fisheye_f32|lens=fisheye planes=3 pixel=float32"
+    "dng_warp_fisheye_p1_f32|lens=fisheye planes=1 pixel=float32")
+set(DNG_EXACT_WARP_ARCHIVES)
+foreach(warp_instance IN LISTS DNG_EXACT_WARP_INSTANCES)
     string(REPLACE "|" ";" warp_instance_fields "${warp_instance}")
     list(GET warp_instance_fields 0 warp_name)
     list(GET warp_instance_fields 1 warp_params)
@@ -252,10 +260,10 @@ foreach(warp_instance IN LISTS DNG_RECTILINEAR_WARP_INSTANCES)
         DEPENDS rectilinear_warp_generator
         COMMENT "Generating Halide AOT ${warp_name}..."
     )
-    list(APPEND DNG_RECTILINEAR_WARP_ARCHIVES ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_EXACT_WARP_ARCHIVES ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT})
 endforeach()
-add_custom_target(dng_warp_aot_target DEPENDS ${DNG_RECTILINEAR_WARP_ARCHIVES})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_RECTILINEAR_WARP_ARCHIVES})
+add_custom_target(dng_warp_aot_target DEPENDS ${DNG_EXACT_WARP_ARCHIVES})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_EXACT_WARP_ARCHIVES})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
@@ -651,30 +659,6 @@ add_custom_command(
 add_custom_target(dng_opcode_bad_pixels_list_rects_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
 
-# WarpFisheye: one archive per plane count and pixel range, on the warp
-# target (strict_float, as rectilinear_warp: the shared exact resample).
-set(DNG_WARP_FISHEYE_INSTANCES
-    "dng_warp_fisheye|planes=3 pixel_range=65535"
-    "dng_warp_fisheye_p1|planes=1 pixel_range=65535"
-    "dng_warp_fisheye_r255|planes=3 pixel_range=255"
-    "dng_warp_fisheye_p1_r255|planes=1 pixel_range=255")
-set(DNG_WARP_FISHEYE_ARCHIVES)
-foreach(fisheye_instance IN LISTS DNG_WARP_FISHEYE_INSTANCES)
-    string(REPLACE "|" ";" fisheye_instance_fields "${fisheye_instance}")
-    list(GET fisheye_instance_fields 0 fisheye_name)
-    list(GET fisheye_instance_fields 1 fisheye_params)
-    separate_arguments(fisheye_params UNIX_COMMAND "${fisheye_params}")
-    add_custom_command(
-        OUTPUT ${HALIDE_OUTPUT_DIR}/${fisheye_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${fisheye_name}.h
-        COMMAND dng_warp_fisheye_generator -g dng_warp_fisheye -f ${fisheye_name} -o ${HALIDE_OUTPUT_DIR} target=${DNG_RENDER_STAGE4_AOT_TARGET} ${fisheye_params}
-        DEPENDS dng_warp_fisheye_generator
-        COMMENT "Generating Halide AOT ${fisheye_name}..."
-    )
-    list(APPEND DNG_WARP_FISHEYE_ARCHIVES ${HALIDE_OUTPUT_DIR}/${fisheye_name}${DNG_AOT_LIB_EXT})
-endforeach()
-add_custom_target(dng_warp_fisheye_aot_target DEPENDS ${DNG_WARP_FISHEYE_ARCHIVES})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_WARP_FISHEYE_ARCHIVES})
-
 # Stage 2 linearize, six archives from one generator. All six use the
 # strict_float target (DNG_RENDER_STAGE4_AOT_TARGET = AOT_TARGET + strict_float):
 # the uint32/float32 variants repeat the SDK's real32 order (memory.md Gotcha
@@ -791,6 +775,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_p1_r255${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_p1_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT}
@@ -814,7 +800,6 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_opcode_bad_pixels_constant_aot_target
     dng_opcode_bad_pixels_list_points_aot_target
     dng_opcode_bad_pixels_list_rects_aot_target
-    dng_warp_fisheye_aot_target
     raw_bayer_demosaic_aot_target
     raw_bayer_fused_render_aot_target
     raw_bayer_fused_render_yuv420_aot_target

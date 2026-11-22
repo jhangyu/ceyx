@@ -14,7 +14,9 @@
 #include "dng_opcode_gpu_pixel_range.h"
 #include "dng_pixel_range.h"
 #include "dng_warp_fisheye.h"
+#include "dng_warp_fisheye_f32.h"
 #include "dng_warp_fisheye_p1.h"
+#include "dng_warp_fisheye_p1_f32.h"
 #include "dng_warp_fisheye_p1_r255.h"
 #include "dng_warp_fisheye_r255.h"
 #include "dng_warp_halide.h"
@@ -51,10 +53,6 @@ bool runExactWarp(const char* name, WarpRectilinearParams params, DngDeviceOpcod
     if (!is_float && !eight_bit && source.pixel_range != kSdkPixelRange16) {
         std::fprintf(stderr, "[Warp] %s needs pixel range %u or %u, got %u\n", name,
                      kSdkPixelRange8, kSdkPixelRange16, source.pixel_range);
-        return false;
-    }
-    if (is_float && params.model == WarpLensModel::kFisheye) {
-        std::fprintf(stderr, "[Warp] %s has no float archive\n", name);
         return false;
     }
     if (one_plane) {
@@ -94,19 +92,20 @@ bool runExactWarp(const char* name, WarpRectilinearParams params, DngDeviceOpcod
          }});
     addExactWarpFixedBindings(request, in);
     const ExactWarpKernelArguments warp = exactWarpKernelArguments(in);
-    // One archive per model, plane count and pixel range (the SDK loads with
-    // 1.0f / range and stores with the range), and per plane count for float.
+    // One archive per lens model, plane count and pixel range (the SDK loads
+    // with 1.0f / range and stores with the range), and per lens model and
+    // plane count for float; every archive takes the same arguments (the
+    // fisheye ignores warp_mode: it has only the radial branch).
+    const bool fisheye = params.model == WarpLensModel::kFisheye;
+    const auto kernel =
+        is_float ? (one_plane ? (fisheye ? dng_warp_fisheye_p1_f32 : rectilinear_warp_p1_f32)
+                              : (fisheye ? dng_warp_fisheye_f32 : rectilinear_warp_f32))
+        : one_plane ? (eight_bit ? (fisheye ? dng_warp_fisheye_p1_r255 : rectilinear_warp_p1_r255)
+                                 : (fisheye ? dng_warp_fisheye_p1 : rectilinear_warp_p1))
+                    : (eight_bit ? (fisheye ? dng_warp_fisheye_r255 : rectilinear_warp_r255)
+                                 : (fisheye ? dng_warp_fisheye : rectilinear_warp));
     const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                         halide_buffer_t* const* crops) {
-        if (params.model == WarpLensModel::kFisheye) {
-            const auto kernel = one_plane ? (eight_bit ? dng_warp_fisheye_p1_r255 : dng_warp_fisheye_p1)
-                                          : (eight_bit ? dng_warp_fisheye_r255 : dng_warp_fisheye);
-            return kernel(crops[1], warp.params, source.bounds.l, source.bounds.t,
-                          warp.row_terms, warp.column_terms, warp.tile_bounds, crops[0]);
-        }
-        const auto kernel = is_float ? (one_plane ? rectilinear_warp_p1_f32 : rectilinear_warp_f32)
-                            : one_plane ? (eight_bit ? rectilinear_warp_p1_r255 : rectilinear_warp_p1)
-                                        : (eight_bit ? rectilinear_warp_r255 : rectilinear_warp);
         return kernel(crops[1], warp.params, warp.mode,
                       source.bounds.l, source.bounds.t,
                       warp.row_terms, warp.column_terms,
