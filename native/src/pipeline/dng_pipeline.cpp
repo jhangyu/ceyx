@@ -1190,7 +1190,7 @@ bool dng_opcode_gpu_capture_pre_opcode3(dng_host &host, dng_negative &negative,
          copyStage3ToHostImage(host, stage3, image, nullptr);
 }
 
-// Harness (dng_opcode_gpu_harness.h): the device Stage 2 before OpcodeList2,
+// Harness (dng_opcode_gpu_harness.h): the device Stage 2 (with OpcodeList2),
 // downloaded once.
 bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng_image> &output,
                              DngStage2DeviceBuildInfo *info) {
@@ -1200,9 +1200,6 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
                  "got a plain dng_negative\n";
     return false;
   }
-  // The harness image is the Stage 2 before OpcodeList2 (the differ's SDK
-  // side clears OpcodeList2 the same way).
-  negative.OpcodeList2().Clear();
   const auto deviceToHost = [](uint64_t &bytes) {
     uint64_t allBytes[4] = {}, allCounts[4] = {};
     ceyx_debug_gpu_transfer_counters(allBytes, allCounts);

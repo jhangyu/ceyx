@@ -50,10 +50,10 @@ struct DngStage2DeviceBuildInfo {
 
 // Builds the negative's Stage 2 on the GPU (CeyxNegative::BuildStage2OnDevice:
 // one upload of the raw Stage 1, OpcodeList1, linearize with black, white,
-// clamp and active-area crop; OpcodeList2 is not applied) and downloads it
+// clamp and active-area crop, OpcodeList2) and downloads it
 // into a new host image: bounds = the active area at origin 0, pixel type
 // ttShort (8/16-bit sources) or ttFloat (32-bit integer and float sources),
-// as the SDK's Stage 2 before OpcodeList2. `negative` must come from
+// as the SDK's Stage 2. `negative` must come from
 // ConcurrentDngHost::Make_dng_negative, after ReadStage1Image and instead of
 // BuildStage2Image; its Stage 1 image is released. Returns false with a
 // stderr message on failure; SDK exceptions propagate. `info` may be null.
