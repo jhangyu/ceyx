@@ -217,6 +217,18 @@ bool dng_pixel_type_has_float32_stage2(uint32_t pixel_type) {
   return pixel_type == ttLong || pixel_type == ttFloat;
 }
 
+float dng_opcode_gpu_stage4_source_scale(const DngDeviceImage &image) {
+  if (image.storage_type == DngStorageType::kFloat32) return 1.0f;
+  if (image.storage_type == DngStorageType::kUint16 && image.pixel_range != 0) {
+    return 1.0f / static_cast<float>(image.pixel_range);
+  }
+  std::fprintf(stderr,
+               "[OpcodeGpu] Stage 4 source scale: expected float32 storage or uint16 with a "
+               "non-zero pixel range, got storage type %u pixel range %u\n",
+               static_cast<unsigned>(image.storage_type), static_cast<unsigned>(image.pixel_range));
+  std::abort();
+}
+
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
   // Owned memory, not the lane's upload region: this upload may run while
   // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The

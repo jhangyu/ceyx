@@ -132,6 +132,12 @@ bool dng_opcode_gpu_storage_of(uint32_t pixel_type, DngStorageType &storage);
 // shared by the device linearize and the device memory admission probe.
 bool dng_pixel_type_has_float32_stage2(uint32_t pixel_type);
 
+// The Stage 4 kernels' source scale for a Stage 3 device image: 1.0f for
+// float32 storage (the SDK reads a float Stage 3 unscaled, dng_render.cpp),
+// 1 / pixel_range for uint16. Any other storage (uint32, or uint16 with pixel
+// range 0) is a caller defect: stderr message naming it, then abort.
+float dng_opcode_gpu_stage4_source_scale(const DngDeviceImage &image);
+
 // The one staging body of every host dng_image upload (the device Stage 2
 // seed, the OpcodeList3 Stage 3 image, the harness): the full bounds of
 // `image` (interleaved tile, the SDK's dng_simple_image layout) through
