@@ -46,7 +46,7 @@ public:
             dst.bound(c, 0, 3)
                .reorder(c, x, y)
                .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-               .unroll(c);
+               .vectorize(c);  // one store for R, G, B: the taps are loaded once per pixel
         } else {
             Var yo("yo"), yi("yi");
             dst.bound(c, 0, 3)
