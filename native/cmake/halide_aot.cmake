@@ -157,24 +157,35 @@ endforeach()
 # Enumerated OUTSIDE the `if(NOT DNG_CROSS_BUILD)` block: the cross build links
 # DNG_OPCODE_AOT_LIBS from DNG_PREBUILT_AOT_DIR, so the names must exist there too;
 # the block below only adds the custom commands for these names.
+# Float images (float Stage 1, every float Stage 2) run `_f32` archives (pixel=float32)
+# of every family; a 32-bit integer Stage 1 runs `_u32` archives (pixel=uint32) of the
+# families the SDK accepts it in (MapTable, TrimBounds; the float-buffer kinds throw).
 set(DNG_OPCODE_PIXEL_RANGE_FAMILIES rowcol gainmap vignette)
+set(DNG_OPCODE_UINT32_FAMILIES lut16 trim_copy)
 set(DNG_OPCODE_AOT_ARCHIVES "")
 set(DNG_OPCODE_AOT_LIBS "")
 set(DNG_OPCODE_AOT_TARGETS "")
 foreach(opcode_family lut16 rowcol gainmap vignette trim_copy)
-    set(opcode_range_suffixes "")
+    set(opcode_variant_suffixes "_f32")
     if(opcode_family IN_LIST DNG_OPCODE_PIXEL_RANGE_FAMILIES)
-        list(APPEND opcode_range_suffixes "_r255")
+        list(APPEND opcode_variant_suffixes "_r255")
+    endif()
+    if(opcode_family IN_LIST DNG_OPCODE_UINT32_FAMILIES)
+        list(APPEND opcode_variant_suffixes "_u32")
     endif()
     foreach(plane_suffix "" "_p1")
-        foreach(range_suffix "" ${opcode_range_suffixes})
-            set(opcode_archive dng_opcode_${opcode_family}${plane_suffix}${range_suffix})
+        foreach(variant_suffix "" ${opcode_variant_suffixes})
+            set(opcode_archive dng_opcode_${opcode_family}${plane_suffix}${variant_suffix})
             set(opcode_generator_args "")
             if(NOT plane_suffix STREQUAL "")
                 list(APPEND opcode_generator_args planes=1)
             endif()
-            if(NOT range_suffix STREQUAL "")
+            if(variant_suffix STREQUAL "_r255")
                 list(APPEND opcode_generator_args pixel_range=255)
+            elseif(variant_suffix STREQUAL "_f32")
+                list(APPEND opcode_generator_args pixel=float32)
+            elseif(variant_suffix STREQUAL "_u32")
+                list(APPEND opcode_generator_args pixel=uint32)
             endif()
             list(APPEND DNG_OPCODE_AOT_ARCHIVES ${opcode_archive})
             set(DNG_OPCODE_AOT_FAMILY_${opcode_archive} ${opcode_family})
@@ -220,13 +231,15 @@ add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
 # One archive per plane count (3 interleaved, 1 = the 2-D CFA mosaic of a warp
-# in OpcodeList1/2) and pixel range (65535, 255 = a widened 8-bit image):
-# name|generator params.
+# in OpcodeList1/2) and pixel range (65535, 255 = a widened 8-bit image), plus
+# the float-image archives (_f32): name|generator params.
 set(DNG_RECTILINEAR_WARP_INSTANCES
     "rectilinear_warp|planes=3 pixel_range=65535"
     "rectilinear_warp_p1|planes=1 pixel_range=65535"
     "rectilinear_warp_r255|planes=3 pixel_range=255"
-    "rectilinear_warp_p1_r255|planes=1 pixel_range=255")
+    "rectilinear_warp_p1_r255|planes=1 pixel_range=255"
+    "rectilinear_warp_f32|planes=3 pixel=float32"
+    "rectilinear_warp_p1_f32|planes=1 pixel=float32")
 set(DNG_RECTILINEAR_WARP_ARCHIVES)
 foreach(warp_instance IN LISTS DNG_RECTILINEAR_WARP_INSTANCES)
     string(REPLACE "|" ";" warp_instance_fields "${warp_instance}")
@@ -752,6 +765,8 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_r255${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
     ${DNG_OPCODE_AOT_LIBS}

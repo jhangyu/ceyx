@@ -10,7 +10,11 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_trim_copy.h"
+#include "dng_opcode_trim_copy_f32.h"
 #include "dng_opcode_trim_copy_p1.h"
+#include "dng_opcode_trim_copy_p1_f32.h"
+#include "dng_opcode_trim_copy_p1_u32.h"
+#include "dng_opcode_trim_copy_u32.h"
 #include "stage3_segment_request.h"
 
 bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
@@ -27,8 +31,12 @@ bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
   const int height = static_cast<int>(trim.H());
   const int32_t dx = trim.l - source.bounds.l;
   const int32_t dy = trim.t - source.bounds.t;
-  halide_buffer_t *output = chain.allocate(width, height, static_cast<int>(source.planes));
+  halide_buffer_t *output =
+      chain.allocate(width, height, static_cast<int>(source.planes), source.storage_type);
   if (output == nullptr) return false;
+  // One copy archive per storage type (the SDK's Trim keeps the pixels as they are).
+  const bool is_float = source.storage_type == DngStorageType::kFloat32;
+  const bool is_long = source.storage_type == DngStorageType::kUint32;
 
   ceyx::GpuSegmentRequest request = ceyx::stage3_segment_request("dng_opcode_trim_copy", output);
   request.segmented.push_back({source.buf, ceyx::GpuBindingRole::kInput,
@@ -38,7 +46,10 @@ bool dng_opcode_gpu_trim(dng_host &, dng_negative &, dng_opcode &opcode,
                                }});
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        const auto kernel = mosaic ? dng_opcode_trim_copy_p1 : dng_opcode_trim_copy;
+        const auto kernel =
+            is_float ? (mosaic ? dng_opcode_trim_copy_p1_f32 : dng_opcode_trim_copy_f32)
+            : is_long ? (mosaic ? dng_opcode_trim_copy_p1_u32 : dng_opcode_trim_copy_u32)
+                      : (mosaic ? dng_opcode_trim_copy_p1 : dng_opcode_trim_copy);
         return kernel(crops[1], dx, dy, crops[0]);
       });
   if (rc != 0) {

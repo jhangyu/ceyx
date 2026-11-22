@@ -17,7 +17,9 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_vignette.h"
+#include "dng_opcode_vignette_f32.h"
 #include "dng_opcode_vignette_p1.h"
+#include "dng_opcode_vignette_p1_f32.h"
 #include "dng_opcode_vignette_p1_r255.h"
 #include "dng_opcode_vignette_r255.h"
 #include "gpu_segmented_dispatch.h"
@@ -82,8 +84,12 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   dng_opcode_gpu_check_float_buffer_type(source.source_pixel_type, false);
   if (!dng_opcode_gpu_planes_supported("FixVignetteRadial", source.planes)) return false;
   const bool mosaic = source.planes == kOpcodeMosaicPlanes;
+  // A float image (float32 storage) runs the _f32 archives. ponytail: they keep
+  // the family's signature and never read the load table; the 16-bit table is bound there.
+  const bool is_float = source.source_pixel_type == ttFloat;
   const uint32_t *const u16_to_f32_table =
-      dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
+      is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
+               : dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = source.pixel_range == kSdkPixelRange8;
   auto &vignette = static_cast<dng_opcode_FixVignetteRadial &>(opcode);
@@ -127,8 +133,10 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   request.fixed.push_back(inputs->gain_table.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        const auto kernel = mosaic ? (eight_bit ? dng_opcode_vignette_p1_r255 : dng_opcode_vignette_p1)
-                                   : (eight_bit ? dng_opcode_vignette_r255 : dng_opcode_vignette);
+        const auto kernel =
+            is_float ? (mosaic ? dng_opcode_vignette_p1_f32 : dng_opcode_vignette_f32)
+            : mosaic ? (eight_bit ? dng_opcode_vignette_p1_r255 : dng_opcode_vignette_p1)
+                     : (eight_bit ? dng_opcode_vignette_r255 : dng_opcode_vignette);
         return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->gain_table.raw_buffer(),
                       h.origin_hi, h.origin_lo, h.step_hi, h.step_lo, v.origin_hi, v.origin_lo,
                       v.step_hi, v.step_lo, norm_bits, crops[0]);

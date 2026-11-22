@@ -8,6 +8,7 @@
 // interpolator over the SDK tile grid (dng_opcode_GainMap::ExportSegments),
 // so the kernel does only the per-pixel float steps, integer-emulated, and
 // the SDK store (sdk_f32_exact.h): the same result on Metal, Vulkan and CPU.
+// pixel=float32 (float image): x is the sample itself and y is stored unchanged.
 //
 // In place: src and dst are the same device image; pixels that are not
 // targets of the area spec keep their value (the SDK's u16 -> float -> u16
@@ -24,7 +25,8 @@ class DngOpcodeGainMapGenerator : public Generator<DngOpcodeGainMapGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
     GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
-    Input<Buffer<uint16_t>> src{"src"};
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};  // uint16 | float32 (dng_opcode_planes.h)
+    Input<Buffer<>> src{"src"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};    // 65536 float bits
     Input<Buffer<int32_t, 2>> column_segment{"column_segment"};  // (x, 0) segment, (x, 1) x - start
     Input<Buffer<uint32_t, 2>> segment_gain{"segment_gain"};    // (((p * segments) + s) * 2 + {base, step}, y)
@@ -32,9 +34,9 @@ public:
     Input<int32_t> top{"top"}, left{"left"}, bottom{"bottom"}, right{"right"};
     Input<int32_t> plane_begin{"plane_begin"}, plane_end{"plane_end"};
     Input<int32_t> row_pitch{"row_pitch"}, col_pitch{"col_pitch"};
-    Output<Buffer<uint16_t>> dst{"dst"};
+    Output<Buffer<>> dst{"dst"};
 
-    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
+    void configure() { ceyx_planes::set_layout(planes, pixel, src, dst); }
 
     void generate() {
         using namespace ceyx_f32;
@@ -60,11 +62,12 @@ public:
         Expr gain = f32_add(base, f32_mul(step, f32_from_small_uint(offset)));
 
         Expr value = ceyx_planes::pixel_at(src, planes, x, y, c);
-        Expr scaled = f32_min_sdk(f32_mul(u16_to_f32(value), gain), u32(kOne));
+        Expr scaled = f32_min_sdk(f32_mul(ceyx_planes::load_float_bits(pixel, u16_to_f32, value), gain),
+                                  u32(kOne));
         ceyx_planes::define_pixel(dst, planes, x, y, c,
                                   select(target,
-                                         f32_to_u16_sdk_store_range(
-                                             scaled, ceyx_planes::checked_pixel_range(pixel_range)),
+                                         ceyx_planes::store_float_bits(
+                                             pixel, scaled, ceyx_planes::checked_pixel_range(pixel_range)),
                                          value));
     }
 

@@ -16,7 +16,9 @@
 #include "dng_opcode_gpu_kinds.h"
 #include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_rowcol.h"
+#include "dng_opcode_rowcol_f32.h"
 #include "dng_opcode_rowcol_p1.h"
+#include "dng_opcode_rowcol_p1_f32.h"
 #include "dng_opcode_rowcol_p1_r255.h"
 #include "dng_opcode_rowcol_r255.h"
 #include "stage3_segment_request.h"
@@ -36,19 +38,21 @@ struct RowColSource {
   bool by_column = false;
 };
 
-bool describe(dng_opcode &opcode, RowColSource &out) {
+// `pixel_type`: the SDK pixel type of the image (ttShort or ttFloat; Delta*
+// refuse the others before this).
+bool describe(dng_opcode &opcode, uint32_t pixel_type, RowColSource &out) {
   switch (opcode.OpcodeID()) {
     case dngOpcode_DeltaPerRow: {
       auto &op = static_cast<dng_opcode_DeltaPerRow &>(opcode);
-      // The SDK sets fScale in BufferPixelType when it applies the opcode to a
-      // 16-bit image; ask the SDK itself for the same value.
-      op.BufferPixelType(ttShort);
+      // The SDK sets fScale in BufferPixelType when it applies the opcode to
+      // the image (1/65535 for 16-bit, 1 for float); ask the SDK itself.
+      op.BufferPixelType(pixel_type);
       out = {&op.AreaSpec(), op.Table32(), op.TableScale(), false, false};
       return true;
     }
     case dngOpcode_DeltaPerColumn: {
       auto &op = static_cast<dng_opcode_DeltaPerColumn &>(opcode);
-      op.BufferPixelType(ttShort);
+      op.BufferPixelType(pixel_type);
       out = {&op.AreaSpec(), op.Table32(), op.TableScale(), false, true};
       return true;
     }
@@ -84,11 +88,15 @@ uint32_t floatBits(float value) {
 
 bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
                            DngDeviceOpcodeChain &chain) {
-  RowColSource source;
-  if (!describe(opcode, source)) return dng_opcode_gpu_unimplemented(opcode);
   const DngDeviceImage image = chain.current();
+  const uint32_t id = opcode.OpcodeID();
+  const bool is_scale = id == dngOpcode_ScalePerRow || id == dngOpcode_ScalePerColumn;
   // Delta* refuse an 8-bit image (BufferPixelType); Scale* take it.
-  dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, !source.is_scale);
+  dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, !is_scale);
+  // A float image (float32 storage) runs the _f32 archives.
+  const bool is_float = image.source_pixel_type == ttFloat;
+  RowColSource source;
+  if (!describe(opcode, is_float ? ttFloat : ttShort, source)) return dng_opcode_gpu_unimplemented(opcode);
   if (!dng_opcode_gpu_planes_supported(dng_opcode_gpu_name(opcode.OpcodeID()), image.planes)) return false;
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;
   // The SDK table has ceil(area extent / pitch) entries and an empty area
@@ -99,8 +107,11 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
                  dng_opcode_gpu_name(opcode.OpcodeID()));
     return false;
   }
+  // ponytail: the _f32 archive keeps the family's signature and never reads the
+  // load table; the 16-bit table is bound there.
   const uint32_t *const u16_to_f32_table =
-      dng_opcode_gpu_u16_to_f32_checked(dng_opcode_gpu_name(opcode.OpcodeID()), image.pixel_range);
+      is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
+               : dng_opcode_gpu_u16_to_f32_checked(dng_opcode_gpu_name(id), image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kSdkPixelRange8;
   DngAreaSpecArgs args;
@@ -138,8 +149,10 @@ bool dng_opcode_gpu_rowcol(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed.push_back(inputs->u16_to_f32.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        const auto kernel = mosaic ? (eight_bit ? dng_opcode_rowcol_p1_r255 : dng_opcode_rowcol_p1)
-                                   : (eight_bit ? dng_opcode_rowcol_r255 : dng_opcode_rowcol);
+        const auto kernel =
+            is_float ? (mosaic ? dng_opcode_rowcol_p1_f32 : dng_opcode_rowcol_f32)
+            : mosaic ? (eight_bit ? dng_opcode_rowcol_p1_r255 : dng_opcode_rowcol_p1)
+                     : (eight_bit ? dng_opcode_rowcol_r255 : dng_opcode_rowcol);
         return kernel(crops[1], inputs->table.raw_buffer(), inputs->u16_to_f32.raw_buffer(),
                       args.top, args.left, args.bottom, args.right, args.plane_begin,
                       args.plane_end, args.row_pitch, args.col_pitch, source.is_scale ? 1 : 0,

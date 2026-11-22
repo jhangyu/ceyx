@@ -4,7 +4,8 @@
 // SDK per target pixel (dng_misc_opcodes.cpp): x = float(u16), then
 //   Delta*: y = Pin_real32(0, x + delta, 1)    (delta = table[k] * fScale, host-computed)
 //   Scale*: y = Min_real32(x * scale, 1)
-// and the float is stored back as uint16 (f32_to_u16_sdk_store). Every other
+// and the float is stored back as uint16 (f32_to_u16_sdk_store). pixel=float32
+// (float image): x is the sample itself and y is stored unchanged. Every other
 // float operation is the integer-emulated IEEE operation of sdk_f32_exact.h,
 // so Metal and Vulkan give the same bits. Pixels the opcode does not target keep their value (the SDK's
 // uint16 -> float -> uint16 round trip is the identity for all 65536 values).
@@ -30,7 +31,8 @@ class DngOpcodeRowColGenerator : public Generator<DngOpcodeRowColGenerator> {
 public:
     GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
     GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
-    Input<Buffer<uint16_t>> src{"src"};
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};  // uint16 | float32 (dng_opcode_planes.h)
+    Input<Buffer<>> src{"src"};
     Input<Buffer<uint32_t, 1>> table{"table"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
     Input<int32_t> top{"top"};
@@ -43,9 +45,9 @@ public:
     Input<int32_t> col_pitch{"col_pitch"};
     Input<int32_t> is_scale{"is_scale"};      // 1 = Scale*, 0 = Delta*
     Input<int32_t> by_column{"by_column"};    // 1 = table indexed by x, 0 = by y
-    Output<Buffer<uint16_t>> dst{"dst"};
+    Output<Buffer<>> dst{"dst"};
 
-    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
+    void configure() { ceyx_planes::set_layout(planes, pixel, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
@@ -58,18 +60,19 @@ public:
                                        row_pitch, col_pitch};
 
         Expr operand = table(select(by_column != 0, x, y));
-        Expr pixel = ceyx_planes::pixel_at(src, planes, x, y, c);
-        Expr value = u16_to_f32(cast<int32_t>(pixel));
+        Expr sample = ceyx_planes::pixel_at(src, planes, x, y, c);
+        Expr value = ceyx_planes::load_float_bits(pixel, u16_to_f32, sample);
         Expr delta_result = ceyx_f32::f32_pin_sdk(ceyx_f32::u32(0), ceyx_f32::f32_add(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr scale_result = ceyx_f32::f32_min_sdk(ceyx_f32::f32_mul(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr result = select(is_scale != 0, scale_result, delta_result);
-        Expr stored = ceyx_f32::f32_to_u16_sdk_store_range(result, ceyx_planes::checked_pixel_range(pixel_range));
+        Expr stored = ceyx_planes::store_float_bits(pixel, result,
+                                                    ceyx_planes::checked_pixel_range(pixel_range));
         ceyx_planes::define_pixel(
             dst, planes, x, y, c,
             select(ceyx_area::area_target(area, x, y, ceyx_planes::plane_coordinate(planes, c)),
-                   stored, pixel));
+                   stored, sample));
     }
 
     void schedule() {

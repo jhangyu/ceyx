@@ -26,6 +26,39 @@ inline uint32_t checked_pixel_range(int pixel_range) {
     return static_cast<uint32_t>(pixel_range);
 }
 
+// `pixel` GeneratorParam of the opcode families: the element type of the chain
+// image (DngDeviceImage::storage_type): uint16 (8- and 16-bit images), float32
+// (float images: float Stage 1 and every float Stage 2) or uint32 (32-bit
+// integer Stage 1). The host picks the archive (suffix _f32 / _u32) from the
+// storage type.
+inline Halide::Type checked_pixel_type(const Halide::Type &pixel) {
+    _halide_user_assert(pixel == Halide::UInt(16) || pixel == Halide::Float(32) ||
+                        pixel == Halide::UInt(32))
+        << "opcode kernel pixel must be uint16, float32 or uint32, got " << pixel << "\n";
+    return pixel;
+}
+
+// The float bits the SDK's float buffer holds for an image sample `value`
+// (dng_pixel_buffer.cpp CopyArea): the SDK's uint16 -> float load table
+// (`u16_to_f32`, 65536 entries) for uint16 storage, the sample's own bits for
+// float32 storage (a float image is copied unchanged). A uint32 image never
+// reaches a float buffer: the SDK throws (long -> float Get) and so does the host.
+template<typename Table>
+Halide::Expr load_float_bits(const Halide::Type &pixel, Table &u16_to_f32, Halide::Expr value) {
+    _halide_user_assert(pixel != Halide::UInt(32)) << "a uint32 image has no float buffer\n";
+    if (pixel == Halide::Float(32)) return Halide::reinterpret(Halide::UInt(32), value);
+    return u16_to_f32(Halide::cast<int32_t>(value));
+}
+
+// The SDK's float buffer -> image store of float bits `y`: the SDK's rounding
+// store (f32_to_u16_sdk_store_range) for uint16 storage, `y` unchanged for
+// float32 storage.
+inline Halide::Expr store_float_bits(const Halide::Type &pixel, Halide::Expr y, uint32_t pixel_range) {
+    _halide_user_assert(pixel != Halide::UInt(32)) << "a uint32 image has no float buffer\n";
+    if (pixel == Halide::Float(32)) return Halide::reinterpret(Halide::Float(32), y);
+    return ceyx_f32::f32_to_u16_sdk_store_range(y, pixel_range);
+}
+
 inline int buffer_dimensions(int planes) {
     _halide_user_assert(planes == kRgbPlanes || planes == kMosaicPlanes)
         << "opcode kernel planes must be " << kMosaicPlanes << " or " << kRgbPlanes << ", got "
@@ -38,6 +71,14 @@ template<typename Source, typename Destination>
 void set_dimensions(int planes, Source &source, Destination &destination) {
     source.set_dimensions(buffer_dimensions(planes));
     destination.set_dimensions(buffer_dimensions(planes));
+}
+
+// configure(): dimensions and the `pixel` element type of source and destination.
+template<typename Source, typename Destination>
+void set_layout(int planes, const Halide::Type &pixel, Source &source, Destination &destination) {
+    set_dimensions(planes, source, destination);
+    source.set_type(checked_pixel_type(pixel));
+    destination.set_type(pixel);
 }
 
 // Only the strides: for a buffer whose extents are larger than the loop
