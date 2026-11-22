@@ -2,7 +2,7 @@
 // every decode route, on every GPU backend (Metal, Vulkan).
 //
 // WHY: every decode implicitly device-mallocs and device-frees the same
-// buffers — the uint16 mosaic source, the interleaved RGB16 Stage3
+// buffers — the mosaic source, the interleaved RGB Stage3
 // intermediate, the RGBA8 destination and their scratch partners. The arena
 // holds those device regions per decode lane for the process lifetime, so
 // a steady-state decode performs zero new device allocations. That delta is
@@ -108,8 +108,8 @@ RawDecodeLaneIdentifier raw_persistent_device_arena_current_lane_identifier();
 
 // The device regions, one per buffer a decode would otherwise allocate.
 enum class RawDeviceArenaRegion {
-  kSourceMosaicRegion = 0,             // uint16 mosaic source, pixels * 2 bytes
-  kStageThreeInterleavedRgb16Region = 1,  // uint16 interleaved x3, pixels * 6
+  kSourceMosaicRegion = 0,             // mosaic source, pixels * element size
+  kStageThreeInterleavedRgbRegion = 1,  // Stage3 interleaved x3, pixels * 3 * element size
   kDestinationRgba8Region = 2,         // uint8 interleaved x4, pixels * 4
   kUploadDeviceRegion = 3,             // device copy of the source (discrete arm)
   kStageThreePingPongRegion = 4,       // second Stage3 buffer (standalone warp)

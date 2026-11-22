@@ -191,7 +191,7 @@ CEYX_FFI_EXPORT int raw_pipeline_gpu_available();
 // falsifiable rather than merely plausible.
 //
 // On the arena-backed path this NEVER moves: makeStage3Buffer binds the lane
-// arena's kStageThreeInterleavedRgb16Region onto a host-null buffer, and the
+// arena's kStageThreeInterleavedRgbRegion onto a host-null buffer, and the
 // intermediate is written by the demosaic kernel and read by Stage-4 entirely
 // on the device. It moves by exactly one per decode on the FALLBACK path
 // (no Metal, no device, lane ceiling exceeded, or a refused bind), which is a

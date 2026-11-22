@@ -14,7 +14,9 @@
 
 #include "HalideBuffer.h"
 #include "dng_demosaic_bilinear.h"
+#include "dng_demosaic_bilinear_f32.h"
 #include "dng_demosaic_warp.h"
+#include "dng_demosaic_warp_f32.h"
 #include "../../third_party/fdlibm/ceyx_fdlibm.h"
 #include "dng_halide_device.h"
 #include "dng_sdk_tile_extent.h"
@@ -528,7 +530,8 @@ bool isWholeFrame(const ceyx::GpuRect& tile, int64_t width, int64_t height) {
 // align_bounds(x/y, 8, 0) (ExactWarpDemosaicFrame::schedule_frame in
 // generators/dng_halide_utils.h).
 constexpr int64_t kDemosaicWarpFrameAlign = 8;
-constexpr int64_t kStage3BytesPerPixel = 6;
+// The demosaiced frame is RGB: three channels of the mosaic's element type.
+constexpr int64_t kStage3ChannelCount = 3;
 
 int64_t roundUpToFrameAlign(int64_t n) {
     return (n + kDemosaicWarpFrameAlign - 1) / kDemosaicWarpFrameAlign * kDemosaicWarpFrameAlign;
@@ -565,9 +568,10 @@ ceyx::GpuRect exactWarpDemosaicFrame(const ExactWarpTapRegion& taps) {
                          taps.y_min + roundUpToFrameAlign(int64_t{taps.y_max} - taps.y_min + 1)};
 }
 
-uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps) {
+uint64_t exactWarpDemosaicFrameBytes(const ExactWarpTapRegion& taps, uint32_t mosaic_element_bytes) {
     const ceyx::GpuRect frame = exactWarpDemosaicFrame(taps);
-    return static_cast<uint64_t>((frame.x1 - frame.x0) * (frame.y1 - frame.y0) * kStage3BytesPerPixel);
+    return static_cast<uint64_t>((frame.x1 - frame.x0) * (frame.y1 - frame.y0) * kStage3ChannelCount *
+                                 int64_t{mosaic_element_bytes});
 }
 
 ExactWarpKernelArguments exactWarpKernelArguments(ExactWarpInputs& inputs) {
@@ -581,27 +585,35 @@ ExactWarpKernelArguments exactWarpKernelArguments(ExactWarpInputs& inputs) {
 // which frees a consumed source; the Buffer then sees device == 0).
 struct DngStage3DeviceHandle {
     std::shared_ptr<ExactWarpInputs> warp_inputs;
-    // Declared before its binding, so the binding detaches first.
-    Buffer<uint16_t> dst_buf;
+    // Declared before its binding, so the binding detaches first. Element
+    // type = the mosaic's (uint16 or float32).
+    Buffer<> dst_buf;
     std::optional<ceyx::RawDeviceArenaRegionBinding> dst_binding;
 };
 
 namespace {
 
+// True when the element type is float32 (the _f32 kernels), false for uint16.
+bool isFloat32(halide_type_t type) {
+    return type.code == halide_type_float && type.bits == 32;
+}
+
 // True when `mosaic` is what the Stage3 kernels read: a non-empty 2-D uint16
-// buffer with a device allocation; otherwise a stderr line names what it is.
-bool isDeviceMosaic16(const halide_buffer_t* mosaic, const char* entry) {
+// or float32 buffer with a device allocation; otherwise a stderr line names
+// what it is.
+bool isDeviceMosaic(const halide_buffer_t* mosaic, const char* entry) {
     if (mosaic == nullptr) {
-        std::fprintf(stderr, "[Stage3] %s: expected a 2-D uint16 device mosaic, got null\n", entry);
+        std::fprintf(stderr, "[Stage3] %s: expected a 2-D uint16 or float32 device mosaic, got null\n",
+                     entry);
         return false;
     }
-    if (mosaic->dimensions == 2 && mosaic->type.code == halide_type_uint &&
-        mosaic->type.bits == 16 && mosaic->dim[0].extent > 0 &&
+    const bool uint16 = mosaic->type.code == halide_type_uint && mosaic->type.bits == 16;
+    if (mosaic->dimensions == 2 && (uint16 || isFloat32(mosaic->type)) && mosaic->dim[0].extent > 0 &&
         mosaic->dim[1].extent > 0 && mosaic->device != 0) {
         return true;
     }
     std::fprintf(stderr,
-                 "[Stage3] %s: expected a 2-D uint16 device mosaic with non-empty extents, got "
+                 "[Stage3] %s: expected a 2-D uint16 or float32 device mosaic with non-empty extents, got "
                  "dimensions=%d type code=%d bits=%d extents=%dx%d device=%s\n",
                  entry, mosaic->dimensions, static_cast<int>(mosaic->type.code),
                  static_cast<int>(mosaic->type.bits),
@@ -687,23 +699,26 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   ceyx::RawPersistentDeviceArena* arena,
                                                   bool stage3_stays_on_device) {
     const halide_device_interface_t* device_interface = dng_halide_gpu_device_interface();
-    if (!isDeviceMosaic16(mosaic, "dng_stage3_device_dispatch") || device_interface == nullptr) {
+    if (!isDeviceMosaic(mosaic, "dng_stage3_device_dispatch") || device_interface == nullptr) {
         return nullptr;
     }
     const int width = mosaic->dim[0].extent;
     const int height = mosaic->dim[1].extent;
+    // A float32 mosaic (float and 32-bit integer DNGs) runs the _f32 kernels
+    // and gives a float32 Stage3; uint16 runs the uint16 kernels.
+    const bool float32 = isFloat32(mosaic->type);
 
     auto handle = std::make_unique<DngStage3DeviceHandle>();
-    // Interleaved RGB16 with no host allocation. A pipeline output with
+    // Interleaved RGB of the mosaic's element type with no host allocation. A pipeline output with
     // host == nullptr AND device == 0 is a bounds query, so the device side is
     // bound (lane arena region) or allocated before the kernel runs. The arena
     // region is device-only on a discrete device, so it serves only a Stage3
     // that Stage4 reads on the device; a host Stage3 (harness, host-source
     // Stage4 selector) copies a Halide allocation back instead.
-    handle->dst_buf = Buffer<uint16_t>::make_interleaved(nullptr, width, height, 3);
+    handle->dst_buf = Buffer<>::make_interleaved(mosaic->type, nullptr, width, height, kStage3ChannelCount);
     if (arena != nullptr && stage3_stays_on_device) {
         handle->dst_binding.emplace(arena, handle->dst_buf.raw_buffer(),
-                                    ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region,
+                                    ceyx::RawDeviceArenaRegion::kStageThreeInterleavedRgbRegion,
                                     handle->dst_buf.size_in_bytes());
         if (!*handle->dst_binding) handle->dst_binding.reset();
     }
@@ -715,13 +730,15 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
     int result = 0;
     if (warp == nullptr) {
         ceyx::GpuSegmentRequest request =
-            ceyx::stage3_segment_request("dng_demosaic_bilinear", handle->dst_buf.raw_buffer());
+            ceyx::stage3_segment_request(float32 ? "dng_demosaic_bilinear_f32" : "dng_demosaic_bilinear",
+                                         handle->dst_buf.raw_buffer());
         // 3x3 bilinear taps, CFA repeat 2.
         request.segmented.push_back(ceyx::stage3_cfa_input(source, 1, 2));
+        const auto kernel = float32 ? dng_demosaic_bilinear_f32 : dng_demosaic_bilinear;
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect&,
                                                       halide_buffer_t* const* crops) {
-            return dng_demosaic_bilinear(crops[1], normalizeCfaPhase(red_x),
-                                         normalizeCfaPhase(red_y), width, height, crops[0]);
+            return kernel(crops[1], normalizeCfaPhase(red_x), normalizeCfaPhase(red_y), width,
+                          height, crops[0]);
         });
     } else {
         // The demosaiced Stage3 the SDK would warp has bounds (0, 0, height, width).
@@ -731,7 +748,8 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
         }
         ExactWarpInputs& in = *handle->warp_inputs;
         ceyx::GpuSegmentRequest request =
-            ceyx::stage3_segment_request("dng_demosaic_warp", handle->dst_buf.raw_buffer());
+            ceyx::stage3_segment_request(float32 ? "dng_demosaic_warp_f32" : "dng_demosaic_warp",
+                                         handle->dst_buf.raw_buffer());
         request.segmented.push_back(
             {const_cast<halide_buffer_t*>(source), ceyx::GpuBindingRole::kInput,
              [&](const ceyx::GpuRect& tile) {
@@ -740,22 +758,24 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                     1, 2, width, height);
              }});
         addExactWarpFixedBindings(request, in);
+        const uint32_t element_bytes = static_cast<uint32_t>(mosaic->type.bytes());
         request.internal_bytes = [&](const ceyx::GpuRect& tile) {
-            return exactWarpDemosaicFrameBytes(exactWarpTapRegion(in, tile));
+            return exactWarpDemosaicFrameBytes(exactWarpTapRegion(in, tile), element_bytes);
         };
+        const auto kernel = float32 ? dng_demosaic_warp_f32 : dng_demosaic_warp;
         result = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect& tile,
                                                       halide_buffer_t* const* crops) {
             const ExactWarpTapRegion tap_region = exactWarpTapRegion(in, tile);
-            return dng_demosaic_warp(crops[1], in.param_buf.raw_buffer(), in.mode,
-                                     /*origin_x=*/0, /*origin_y=*/0,
-                                     in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
-                                     in.tile_bounds_buf.raw_buffer(),
-                                     normalizeCfaPhase(red_x),
-                                     normalizeCfaPhase(red_y),
-                                     width, height,
-                                     tap_region.x_min, tap_region.x_max,
-                                     tap_region.y_min, tap_region.y_max,
-                                     crops[0]);
+            return kernel(crops[1], in.param_buf.raw_buffer(), in.mode,
+                          /*origin_x=*/0, /*origin_y=*/0,
+                          in.row_buf.raw_buffer(), in.col_buf.raw_buffer(),
+                          in.tile_bounds_buf.raw_buffer(),
+                          normalizeCfaPhase(red_x),
+                          normalizeCfaPhase(red_y),
+                          width, height,
+                          tap_region.x_min, tap_region.x_max,
+                          tap_region.y_min, tap_region.y_max,
+                          crops[0]);
         });
     }
     if (result != 0) {
@@ -770,7 +790,7 @@ halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle) {
 
 DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const halide_buffer_t* mosaic,
                                                              const WarpRectilinearParams& warp) {
-    if (!isDeviceMosaic16(mosaic, "dng_stage3_device_prepare_warp_render") ||
+    if (!isDeviceMosaic(mosaic, "dng_stage3_device_prepare_warp_render") ||
         dng_halide_gpu_device_interface() == nullptr) {
         return nullptr;
     }

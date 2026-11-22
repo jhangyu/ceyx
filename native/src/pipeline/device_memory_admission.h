@@ -18,7 +18,7 @@ namespace ceyx {
 // Per pixel: mosaic upload 2 B + Stage3 interleaved RGB16 6 B + destination
 // RGBA8 4 B, plus 2 B for the device-side upload region on the discrete arm
 // (gpu_capability_record().unified_memory == false). These are the arena
-// regions kSourceMosaicRegion, kStageThreeInterleavedRgb16Region,
+// regions kSourceMosaicRegion, kStageThreeInterleavedRgbRegion,
 // kDestinationRgba8Region and kUploadDeviceRegion.
 //
 // Float32 device Stage 2 (float and 32-bit integer DNG): the source mosaic and the opcode

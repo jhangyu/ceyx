@@ -97,11 +97,13 @@ bool resolveCfaPhase(const dng_negative &negative, int &red_x, int &red_y) {
   return false;
 }
 
+// `pixelType` is the SDK Stage 3 pixel type: ttShort for a uint16 Stage 3,
+// ttFloat for a float32 one.
 AutoPtr<dng_image> allocStage3Image(dng_host &host, uint32_t width,
-                                    uint32_t height, uint32_t planes) {
+                                    uint32_t height, uint32_t planes, uint32_t pixelType) {
   dng_point size(static_cast<int32>(height), static_cast<int32>(width));
   return AutoPtr<dng_image>(
-      host.Make_dng_image(dng_rect(size), planes, ttShort));
+      host.Make_dng_image(dng_rect(size), planes, pixelType));
 }
 
 // The checkout-style RGBA output pool that lived here is DELETED, along
@@ -470,17 +472,26 @@ const char *sdkPixelTypeName(uint32_t pixelType) {
   }
 }
 
-// The Stage 3/4 entry: the kernels read a uint16 device Stage 2 only. A float
-// or 32-bit integer DNG has a float32 device Stage 2 (the SDK's ttFloat Stage
-// 2) and stops here, loudly; there is no other route.
-bool requireUint16DeviceStage2(const DngDeviceImage &stage2) {
+// The Stage 3/4 entry: the kernels read a uint16 device Stage 2 with a
+// non-zero pixel range (8/16-bit DNGs) or a float32 one (float and 32-bit
+// integer DNGs, the SDK's ttFloat Stage 2). Any other storage stops here,
+// loudly.
+bool requireStage3Stage2Storage(const DngDeviceImage &stage2) {
+  if (stage2.storage_type == DngStorageType::kFloat32) return true;
   if (stage2.storage_type == DngStorageType::kUint16 && stage2.pixel_range != 0) return true;
   std::cerr << "[Pipeline] Stage 3/4 entry refused: expected a uint16 Stage 2 with a non-zero "
-               "pixel range, got "
+               "pixel range or a float32 Stage 2, got "
             << storageTypeName(stage2.storage_type) << " (pixel range " << stage2.pixel_range
-            << ") from a " << sdkPixelTypeName(stage2.source_pixel_type)
-            << " DNG; Stage 3 and Stage 4 accept 8/16-bit integer DNGs only\n";
+            << ") from a " << sdkPixelTypeName(stage2.source_pixel_type) << " DNG\n";
   return false;
+}
+
+// The Stage 4 source scale of a device image the entry check accepted: the
+// SDK reads a float Stage 3 unscaled (dng_render.cpp) and an integer one as
+// value / pixel range.
+float stage4SourceScale(const DngDeviceImage &image) {
+  if (image.storage_type == DngStorageType::kFloat32) return 1.0f;
+  return 1.0f / static_cast<float>(image.pixel_range);
 }
 
 // Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
@@ -491,7 +502,7 @@ bool requireUint16DeviceStage2(const DngDeviceImage &stage2) {
 // Stage2 mosaic the kernels read belongs to the caller and outlives this.
 struct BayerStage3OnDevice {
   DngStage3DeviceHandle *handle = nullptr;
-  // The Stage2 mosaic on the device (2-D uint16), not owned.
+  // The Stage2 mosaic on the device (2-D uint16 or float32), not owned.
   halide_buffer_t *mosaic = nullptr;
   // True when OpcodeList3 still has opcodes to apply (not fused).
   bool opcodes_pending = false;
@@ -527,7 +538,7 @@ bool dispatchBayerStage3(dng_host &host,
                          BayerStage3OnDevice &stage3,
                          bool host_step_follows,
                          bool stage4_renders_unscaled) {
-  if (!requireGpuBackend("Stage3") || !requireUint16DeviceStage2(stage2)) {
+  if (!requireGpuBackend("Stage3") || !requireStage3Stage2Storage(stage2)) {
     return false;
   }
   // The Stage 3/4 kernels are 3-channel: a CFA of any other colour count (for
@@ -609,9 +620,12 @@ bool dispatchBayerStage3(dng_host &host,
   }
   stage3.exclusivity_scope = std::make_unique<ScopedStage3Workspace>(
       stage3.handle, stage3WorkspaceOwner(host));
+  // The Stage3 keeps the Stage 2 pixel type (the SDK's Stage 3 of a ttFloat
+  // Stage 2 is ttFloat), so OpcodeList3 picks the matching opcode kernels.
   stage3.chain = std::make_unique<DngDeviceOpcodeChain>(DngDeviceImage{
       dng_stage3_device_buffer(stage3.handle),
-      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3});
+      dng_rect(static_cast<int32>(height), static_cast<int32>(width)), 3,
+      stage2.storage_type, stage2.pixel_range, stage2.source_pixel_type});
   return true;
 }
 
@@ -625,21 +639,27 @@ bool copyStage3ToHostImage(dng_host &host, BayerStage3OnDevice &stage3,
   const uint32_t width = static_cast<uint32_t>(device.buf->dim[0].extent);
   const uint32_t height = static_cast<uint32_t>(device.buf->dim[1].extent);
 
+  const bool isFloat = device.storage_type == DngStorageType::kFloat32;
+  const uint32_t pixelType = isFloat ? ttFloat : ttShort;
   const auto makeStart = Clock::now();
-  image.Reset(allocStage3Image(host, width, height, device.planes).Release());
+  image.Reset(allocStage3Image(host, width, height, device.planes, pixelType).Release());
   auto *simple = dynamic_cast<dng_simple_image *>(image.Get());
   if (!simple) return false;
   dng_pixel_buffer pixels;
   simple->GetPixelBuffer(pixels);
-  if (pixels.fPixelType != ttShort ||
+  if (pixels.fPixelType != pixelType ||
       pixels.fColStep != static_cast<int32>(device.planes) || pixels.fPlaneStep != 1 ||
       !pixels.fData) {
     return false;
   }
   const auto copyStart = Clock::now();
   dngRaceDelay();
-  if (!dng_opcode_gpu_copy_to_host(device, static_cast<uint16_t *>(pixels.fData),
-                                   pixels.fRowStep)) {
+  const bool copied =
+      isFloat ? dng_opcode_gpu_copy_to_host(device, static_cast<float *>(pixels.fData),
+                                            pixels.fRowStep)
+              : dng_opcode_gpu_copy_to_host(device, static_cast<uint16_t *>(pixels.fData),
+                                            pixels.fRowStep);
+  if (!copied) {
     std::cerr << "[Pipeline] Stage3 device-to-host copy failed\n";
     return false;
   }
@@ -786,9 +806,9 @@ bool parseDngFile(ConcurrentDngHost &host,
 //     opcode chain, Stage4 from the chain's last buffer.
 //   Non-Bayer: OpcodeList3 continues the device Stage 2 chain, Stage4 reads
 //     the chain's last buffer.
-// A float32 device Stage 2 (float and 32-bit integer DNGs) stops at the Stage
-// 3/4 entry with an error naming the pixel type. No route copies Stage 2 or
-// Stage3 to the host. Test selectors: the env route switches
+// A float32 device Stage 2 (float and 32-bit integer DNGs) takes the same
+// routes through the float32 kernels. No route copies Stage 2 or Stage3 to
+// the host. Test selectors: the env route switches
 // (DNG_FUSED_DEMOSAIC_WARP, DNG_STAGE3_STAGE4_DEVICE_HANDOFF) only force the
 // host-source Stage4 for an input the device route could serve. A failure on
 // any route is a decode error.
@@ -891,7 +911,7 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.mosaic,
-          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          stage4SourceScale(stage2.chain.current()), config, result.rgba_ptr, result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer, &stage3.stage4_source);
     } else {
@@ -900,7 +920,7 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.chain->current().buf,
-          1.0f / 65535.0f, config, result.rgba_ptr, result.rgba_size,
+          stage4SourceScale(stage3.chain->current()), config, result.rgba_ptr, result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer);
     }
@@ -908,7 +928,7 @@ bool decodeStages(ConcurrentDngHost &host,
     // OpcodeList3 continues the device Stage 2 chain; Stage 4 reads its last
     // buffer.
     DngDeviceOpcodeChain &chain = stage2.chain;
-    if (!requireUint16DeviceStage2(chain.current())) {
+    if (!requireStage3Stage2Storage(chain.current())) {
       result.error_code = kDngErrStage3Failed;
       return false;
     }
@@ -918,7 +938,7 @@ bool decodeStages(ConcurrentDngHost &host,
       result.error_code = kDngErrStage3Failed;
       return false;
     }
-    const float srcScale = 1.0f / static_cast<float>(chain.current().pixel_range);
+    const float srcScale = stage4SourceScale(chain.current());
     const auto ol3Start = Clock::now();
     const bool ol3Ok =
         dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), chain);
