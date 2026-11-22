@@ -64,6 +64,14 @@
 //      before a device UUID is set, so every process selects the device and
 //      sets the memory model before the runtime opens a device or allocates,
 //      including images that call AOT kernels directly.
+//  13. Background pipeline compile (src/pipeline/gpu_pipeline_precompile.h,
+//      vulkan_resources.h note 9): halide_vulkan_run calls
+//      ceyx_gpu_precompile_wait / _created around its lane's first creation of
+//      a pipeline; new exports ceyx_gpu_precompile_compile_entry (creates one
+//      entry point's pipeline into the persistent pipeline cache and destroys
+//      it again) and ceyx_gpu_pipeline_cache_path (the cache file path, next
+//      to which the used-pipeline list lives). The shared per-module layouts
+//      are created by vk_ensure_shared_module_layouts, used by both.
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -93,6 +101,38 @@ namespace Vulkan {
 // [CEYX-FORK] Guards one-time creation of shared per-module objects in
 // halide_vulkan_run (descriptor set layouts, pipeline layout).
 WEAK halide_mutex shader_setup_lock;
+
+// [CEYX-FORK] notes 3 and 13. The module's shared objects (every entry point's
+// descriptor set layout, the pipeline layout), created once under
+// shader_setup_lock; used by halide_vulkan_run and the background compile.
+WEAK int vk_ensure_shared_module_layouts(void *user_context, VulkanMemoryAllocator *allocator,
+                                         VulkanCompiledShaderModule *shader_module) {
+    if (shader_module->descriptor_set_layouts == nullptr) {
+        error(user_context) << "Vulkan: Missing descriptor set layouts! Unable to proceed!\n";
+        return halide_error_code_internal_error;
+    }
+    ScopedMutexLock lock(&shader_setup_lock);
+    if (shader_module->pipeline_layout != VK_NULL_HANDLE) {
+        return halide_error_code_success;
+    }
+    for (uint32_t n = 0; n < shader_module->shader_count; ++n) {
+        if (((void *)shader_module->descriptor_set_layouts[n]) == VK_NULL_HANDLE) {
+            uint32_t uniform_buffer_count = shader_module->shader_bindings[n].uniform_buffer_count;
+            uint32_t storage_buffer_count = shader_module->shader_bindings[n].storage_buffer_count;
+            debug(user_context) << " creating descriptor set layout [" << n << "] " << shader_module->shader_bindings[n].entry_point_name << "\n";
+            int error_code = vk_create_descriptor_set_layout(user_context, allocator, uniform_buffer_count, storage_buffer_count, &(shader_module->descriptor_set_layouts[n]));
+            if (error_code != halide_error_code_success) {
+                error(user_context) << "Vulkan: Failed to create descriptor set layout!\n";
+                return error_code;
+            }
+        }
+    }
+    int error_code = vk_create_pipeline_layout(user_context, allocator, shader_module->shader_count, shader_module->descriptor_set_layouts, &(shader_module->pipeline_layout));
+    if (error_code != halide_error_code_success) {
+        error(user_context) << "Vulkan: Failed to create pipeline layout!\n";
+    }
+    return error_code;
+}
 }  // namespace Vulkan
 }  // namespace Internal
 }  // namespace Runtime
@@ -1306,40 +1346,11 @@ WEAK int halide_vulkan_run(void *user_context,
                         << "] '" << entry_name << "'\n";
 
     // 2. Create objects for execution
-    if (shader_module->descriptor_set_layouts == nullptr) {
-        error(user_context) << "Vulkan: Missing descriptor set layouts! Unable to proceed!\n";
-        return halide_error_code_internal_error;
+    // 2a/2b. Descriptor set layouts and the pipeline layout ([CEYX-FORK] note 13).
+    int error_code = vk_ensure_shared_module_layouts(user_context, ctx.allocator, shader_module);
+    if (error_code != halide_error_code_success) {
+        return error_code;
     }
-
-    int error_code = halide_error_code_success;
-    // [CEYX-FORK] Shared per-module objects are created once, under a lock (note 3).
-    halide_mutex_lock(&shader_setup_lock);
-    if (shader_module->pipeline_layout == VK_NULL_HANDLE) {
-
-        // 2a. Create all descriptor set layouts
-        for (uint32_t n = 0; n < shader_module->shader_count; ++n) {
-            if (((void *)shader_module->descriptor_set_layouts[n]) == VK_NULL_HANDLE) {
-                uint32_t uniform_buffer_count = shader_module->shader_bindings[n].uniform_buffer_count;
-                uint32_t storage_buffer_count = shader_module->shader_bindings[n].storage_buffer_count;
-                debug(user_context) << " creating descriptor set layout [" << n << "] " << shader_module->shader_bindings[n].entry_point_name << "\n";
-                error_code = vk_create_descriptor_set_layout(user_context, ctx.allocator, uniform_buffer_count, storage_buffer_count, &(shader_module->descriptor_set_layouts[n]));
-                if (error_code != halide_error_code_success) {
-                    halide_mutex_unlock(&shader_setup_lock);
-                    error(user_context) << "Vulkan: Failed to create descriptor set layout!\n";
-                    return error_code;
-                }
-            }
-        }
-
-        // 2b. Create the pipeline layout
-        error_code = vk_create_pipeline_layout(user_context, ctx.allocator, shader_module->shader_count, shader_module->descriptor_set_layouts, &(shader_module->pipeline_layout));
-        if (error_code != halide_error_code_success) {
-            halide_mutex_unlock(&shader_setup_lock);
-            error(user_context) << "Vulkan: Failed to create pipeline layout!\n";
-            return error_code;
-        }
-    }
-    halide_mutex_unlock(&shader_setup_lock);
 
     // [CEYX-FORK] Everything below runs on this call's lane state only (note 3).
     if (ctx.lane == nullptr) {
@@ -1359,8 +1370,23 @@ WEAK int halide_vulkan_run(void *user_context,
     VulkanShaderBinding *entry_point_binding = (shader_module->shader_bindings + entry_point_index);
     VulkanLaneBinding *lane_binding = &(entry_point_binding->lane_bindings[ctx.lane->index]);
 
+    // [CEYX-FORK] note 13. The lane's first creation of this pipeline waits for
+    // a background compile of it in flight (then hits the pipeline cache), or
+    // fails with the background compile's error.
+    const bool first_creation_on_lane = (lane_binding->compute_pipeline == VK_NULL_HANDLE);
+    if (first_creation_on_lane) {
+        char precompile_error[512];
+        if (ceyx_gpu_precompile_wait(cache_entry->module_source, entry_name, precompile_error, sizeof(precompile_error)) != 0) {
+            error(user_context) << "Vulkan: " << precompile_error << "\n";
+            return halide_error_code_generic_error;
+        }
+    }
+
     // 2c. Setup the compute pipeline (eg override any specializations for shared mem or workgroup size)
     error_code = vk_setup_compute_pipeline(user_context, ctx.allocator, entry_point_binding, &dispatch_data, shader_module->shader_module, shader_module->pipeline_layout, &(lane_binding->compute_pipeline));
+    if (first_creation_on_lane) {
+        ceyx_gpu_precompile_created(cache_entry->module_source, entry_name, error_code == halide_error_code_success ? 1 : 0);
+    }
     if (error_code != halide_error_code_success) {
         error(user_context) << "Vulkan: Failed to setup compute pipeline!\n";
         return error_code;
@@ -1591,6 +1617,23 @@ int dng_vk_pipeline_cache_set_path(const char *path) {
     return 0;
 }
 
+// [CEYX-FORK] note 13. The effective cache file path (the set path, else
+// DNG_VK_PIPELINE_CACHE_PATH), for the used-pipeline list kept next to it.
+// 1 = copied, 0 = no file (memory only or disabled), -1 = longer than capacity.
+int ceyx_gpu_pipeline_cache_path(char *path, size_t capacity) {
+    ScopedSpinLock lock(&dng_vkpc_lock);
+    const char *effective_path = dng_vkpc_effective_path();
+    if (effective_path == nullptr) {
+        return 0;
+    }
+    const size_t length = strlen(effective_path);
+    if (length >= capacity) {
+        return -1;
+    }
+    memcpy(path, effective_path, length + 1);
+    return 1;
+}
+
 // Serialize the cache to disk if dirty. 0 = saved or nothing to do, -1 = I/O
 // or driver failure (informational only; never affects decoding).
 int dng_vk_pipeline_cache_save(void) {
@@ -1692,6 +1735,72 @@ WEAK void halide_vulkan_release_at_exit() {
     if (halide_vulkan_is_initialized()) {
         halide_vulkan_device_release(nullptr);
     }
+}
+
+// [CEYX-FORK] note 13. Background side of src/pipeline/gpu_pipeline_precompile.h.
+// Creates the compute pipeline of one entry point of a compilation-cache entry
+// with exactly the create-info halide_vulkan_run uses for a pipeline without
+// dispatch specialization (vk_create_compute_pipeline, no
+// VkSpecializationInfo), into the persistent pipeline cache, and destroys it
+// again: no lane keeps it, and each lane's first creation is then a cache hit.
+// Return values: CeyxGpuPrecompileCompileResult in gpu_pipeline_precompile.h.
+WEAK int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
+                                           size_t error_capacity) {
+    const int compiled = 0, entry_absent = 1, depends_on_dispatch = 2, failed = -1;  // CeyxGpuPrecompileCompileResult
+    VulkanCompilationCacheEntry *cache_entry = (VulkanCompilationCacheEntry *)module;
+    VulkanCompiledShaderModule *shader_module = nullptr;
+    const VulkanShaderBinding *binding = nullptr;
+    for (uint32_t m = 0; (m < cache_entry->module_count) && (binding == nullptr); m++) {
+        for (uint32_t n = 0; n < cache_entry->compiled_modules[m]->shader_count; ++n) {
+            const VulkanShaderBinding *candidate = cache_entry->compiled_modules[m]->shader_bindings + n;
+            if (strcmp(candidate->entry_point_name, entry_name) == 0) {
+                shader_module = cache_entry->compiled_modules[m];
+                binding = candidate;
+                break;
+            }
+        }
+    }
+    if (binding == nullptr) {
+        return entry_absent;
+    }
+    if (binding->dispatch_data.local_size_binding.constant_id[0] != 0) {
+        return depends_on_dispatch;
+    }
+    for (uint32_t sm = 0; sm < binding->shared_memory_allocations_count; sm++) {
+        if (binding->shared_memory_allocations[sm].constant_id != 0) {
+            return depends_on_dispatch;
+        }
+    }
+    StackStringStreamPrinter<256> text(nullptr);
+    auto report = [&]() {  // the runtime has no snprintf
+        size_t length = strlen(text.str());
+        length = (length < error_capacity) ? length : error_capacity - 1;
+        memcpy(error_text, text.str(), length);
+        error_text[length] = '\0';
+        return failed;
+    };
+    VulkanContext ctx(nullptr);
+    if (ctx.error != halide_error_code_success) {
+        text << "acquiring the Vulkan context returned Halide error " << ctx.error << " (expected 0)";
+        return report();
+    }
+    int error_code = vk_ensure_shared_module_layouts(nullptr, ctx.allocator, shader_module);
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (error_code == halide_error_code_success) {
+        error_code = vk_create_compute_pipeline(nullptr, ctx.allocator, entry_name, shader_module->shader_module,
+                                                shader_module->pipeline_layout, nullptr, &pipeline);
+    }
+    if (pipeline != VK_NULL_HANDLE) {
+        const int destroy_code = vk_destroy_compute_pipeline(nullptr, ctx.allocator, pipeline);
+        if (error_code == halide_error_code_success) {
+            error_code = destroy_code;
+        }
+    }
+    if (error_code != halide_error_code_success) {
+        text << "pipeline creation returned Halide error " << error_code << " (expected 0)";
+        return report();
+    }
+    return compiled;
 }
 
 // --------------------------------------------------------------------------

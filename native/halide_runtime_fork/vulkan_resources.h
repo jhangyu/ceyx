@@ -39,6 +39,11 @@
 //      fork keeps that kernel interface but binds from the crop offset rounded
 //      down to minStorageBufferOffsetAlignment and passes only the remainder
 //      as the index offset (0 for the planner's aligned crops).
+//   9. Background pipeline compile (src/pipeline/gpu_pipeline_precompile.h):
+//      vk_compile_kernel_module asks ceyx_gpu_precompile_module_creating
+//      first (an identification call creates nothing) and reports the created
+//      module; VulkanCompilationCacheEntry keeps the module source pointer,
+//      the module's identity for the scheduler.
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -48,6 +53,18 @@
 // [CEYX-FORK] persistence logic (must follow vulkan_memory.h).
 #include "dng_vk_pipeline_cache_persist.h"
 #include "ceyx_spirv_strict_float.h"  // [CEYX-FORK] exp/vkstrict NoContraction + float controls
+
+// [CEYX-FORK] note 9. The background pipeline compile scheduler
+// (src/pipeline/gpu_pipeline_precompile.cpp, linked with every image of this
+// runtime; its header needs the hosted C library, so the calls are declared
+// here). Not WEAK: an image without the scheduler fails to link.
+extern "C" {
+int ceyx_gpu_precompile_module_creating(const void *module_source);
+void ceyx_gpu_precompile_module_created(const void *module_source, void *module);
+int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
+                             size_t error_capacity);
+void ceyx_gpu_precompile_created(const void *module_source, const char *entry_name, int created);
+}
 
 // --------------------------------------------------------------------------
 
@@ -120,6 +137,7 @@ struct VulkanCompilationCacheEntry {
     VulkanMemoryAllocator *allocator = nullptr;
     VulkanCompiledShaderModule **compiled_modules = nullptr;
     uint32_t module_count = 0;
+    const char *module_source = nullptr;  // [CEYX-FORK] note 9: the pipeline's static module source
 };
 
 WEAK Halide::Internal::GPUCompilationCache<VkDevice, VulkanCompilationCacheEntry *> compilation_cache;
@@ -1566,6 +1584,11 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
         return nullptr;
     }
 
+    // [CEYX-FORK] note 9. An identification call creates nothing.
+    if (ceyx_gpu_precompile_module_creating(ptr) != 0) {
+        return nullptr;
+    }
+
     VkSystemAllocationScope alloc_scope = VkSystemAllocationScope::VK_SYSTEM_ALLOCATION_SCOPE_OBJECT;
     VulkanCompilationCacheEntry *cache_entry = (VulkanCompilationCacheEntry *)vk_host_malloc(user_context, sizeof(VulkanCompilationCacheEntry), 0, alloc_scope, allocator->callbacks());
     if (cache_entry == nullptr) {
@@ -1648,6 +1671,10 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
         vk_host_free(user_context, cache_entry->compiled_modules, allocator->callbacks());
         vk_host_free(user_context, cache_entry, allocator->callbacks());
         cache_entry = nullptr;
+    } else {
+        // [CEYX-FORK] note 9.
+        cache_entry->module_source = ptr;
+        ceyx_gpu_precompile_module_created(ptr, cache_entry);
     }
 
 #ifdef DEBUG_RUNTIME

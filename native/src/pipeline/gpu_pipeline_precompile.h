@@ -1,0 +1,121 @@
+// gpu_pipeline_precompile.h — background compile of the GPU pipelines this
+// device used before (user ruling 2026-11-22 "1a").
+//
+// WHY: the driver compiles a GPU pipeline (Vulkan vkCreateComputePipelines,
+// Metal pipeline-state creation) the first time a decode dispatches it. With
+// the driver caches cold (after an app update or a kernel change) that put
+// single decodes over 1 s. Compiling every pipeline of the image instead took
+// 26-36 s per cold phone and made the first decode slower, so only the
+// pipelines this device used before are compiled, on ONE background thread.
+//
+// MECHANISM (one implementation on every backend):
+//   * Identity. Every AOT pipeline registers its argv entry and metadata at
+//     static initialization (the Halide-generated <name>.registration.cpp,
+//     linked next to its archive by cmake/halide_aot.cmake). Once per process,
+//     at the first device selection, each registered pipeline is called once as
+//     an identification bounds query: its kernel-module creation reaches the
+//     backend (Vulkan fork vk_compile_kernel_module, Metal
+//     metal_kernel_library_loader.cpp) with the module's source pointer; the
+//     backend asks ceyx_gpu_precompile_module_creating, which records
+//     (source pointer -> pipeline name) and makes the backend create nothing.
+//     The runtime reports that refused creation as an error; for the
+//     identification loop only, a Halide error handler that takes the
+//     identifying thread's messages (and passes every other thread's on to the
+//     handler installed before) is installed, and a call that did not go as
+//     expected has its messages printed.
+//     A GPU pipeline is then keyed by (module source pointer, entry point name)
+//     inside the process and by (pipeline name, entry point name) on disk.
+//   * Used-pipeline list. <GPU pipeline cache path>.used-gpu-pipelines, the
+//     path of the backend's pipeline cache (ceyx_gpu_pipeline_cache_path; no
+//     path = no list, as the cache then lives in memory only). Text: the
+//     header line, then one "<pipeline name>\t<entry point name>" line per
+//     pipeline in the order the device first created it. Every successful
+//     decode-side creation of a pipeline not yet listed appends its line. A
+//     line that does not parse, names a pipeline this image does not link, or
+//     names an entry point its module lacks is reported on stderr and dropped,
+//     and the file is rewritten without it.
+//   * Background compile. At the first device creation of the process,
+//     gpu_pipeline_precompile_start reads the list and starts ONE thread. The
+//     thread starts compiling after the first decode-side pipeline creation of
+//     the process has returned (see EXIT below), then compiles the listed
+//     pipelines in list order: it creates a pipeline's kernel module with a
+//     real bounds-query call when no decode created it yet, and has the
+//     backend compile the entry point (ceyx_gpu_precompile_compile_entry).
+//   * Decodes. Before creating a pipeline the backend calls
+//     ceyx_gpu_precompile_wait: a pipeline the background thread is compiling
+//     makes the decode wait for THAT pipeline only (its creation is then a
+//     driver cache hit); a pipeline nobody compiles yet is claimed by the
+//     decode; a pipeline whose background compile failed fails the decode with
+//     that error. ceyx_gpu_precompile_created reports the result.
+//   * EXIT. Exit handlers run newest first, and the Mali compiler registers its
+//     own shutdown at its first use, after ceyx's device release was
+//     registered: an exit during a background compile tore the compiler down
+//     under it (SIGSEGV / Scudo abort, docs STEP1-CRASH-GATE.md). The thread
+//     therefore registers the stop with atexit right before every compile,
+//     and starts only after a decode-side creation, so the first compiler use
+//     of the process is not a background compile.
+//   * gpu_pipeline_precompile_stop (first step of the device-object release,
+//     explicit and at exit) stops after the compile in flight and joins the
+//     thread. The background compile runs once per process: after a device
+//     release the persisted driver cache already holds what it compiled.
+//     It allocates no device buffers, so the idle release has nothing of it.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ceyx {
+
+// Called after every successful device selection. The first call of the
+// process identifies the pipelines, reads the list and starts the thread;
+// later calls only enable recording for the new device lifetime.
+void gpu_pipeline_precompile_start();
+
+// Stops the background thread after the compile in flight and joins it;
+// forgets this device's modules and pipeline states.
+void gpu_pipeline_precompile_stop();
+
+}  // namespace ceyx
+
+extern "C" {
+
+// Backend side, at the start of a kernel-module creation (a compilation-cache
+// miss) with the module source pointer. Returns 1 on an identification call:
+// the backend then creates nothing and reports failure. Returns 0 otherwise.
+int ceyx_gpu_precompile_module_creating(const void *module_source);
+
+// Backend side, after a kernel module was created: the backend's module object
+// (Vulkan compilation-cache entry, Metal library). It stays valid until the
+// device is released, which stops the background thread first.
+void ceyx_gpu_precompile_module_created(const void *module_source, void *module);
+
+// Decode side, before the backend creates a pipeline. 0 = create it now (after
+// waiting for a background compile of the same pipeline in flight). -1 = the
+// background compile of this pipeline failed; error_text (error_capacity
+// bytes, NUL-terminated) receives that failure.
+int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
+                             size_t error_capacity);
+
+// Decode side, after the creation a 0 from the wait allowed; created = 0 when
+// it failed. A created pipeline not in the list is appended to it.
+void ceyx_gpu_precompile_created(const void *module_source, const char *entry_name, int created);
+
+// Backend side, defined by the linked GPU backend (Vulkan runtime fork,
+// metal_kernel_library_loader.cpp): creates the pipeline of one entry point of
+// a module, the way a decode's first creation does, and destroys it again
+// (the driver keeps the compiled code in its cache). Returns one of:
+enum CeyxGpuPrecompileCompileResult {
+  kCeyxGpuPrecompileCompiled = 0,
+  kCeyxGpuPrecompileEntryAbsent = 1,           // the module has no such entry point (stale list line)
+  kCeyxGpuPrecompileDependsOnDispatch = 2,     // pipeline needs the dispatch's constants; left to it
+  kCeyxGpuPrecompileFailed = -1,               // error_text receives the failure
+};
+int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
+                                      size_t error_capacity);
+
+// Backend side: copies the backend's effective pipeline cache file path into
+// path (capacity bytes, NUL-terminated). Returns 1 when a path is set, 0 when
+// the cache has no file (memory only or disabled), -1 when it does not fit.
+int ceyx_gpu_pipeline_cache_path(char *path, size_t capacity);
+
+}  // extern "C"

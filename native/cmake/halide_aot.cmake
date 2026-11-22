@@ -734,6 +734,19 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
             target_compile_options(halide_runtime PRIVATE -ffreestanding -fno-exceptions -fno-rtti)
         endif()
     endif()
+    # Background compile of the GPU pipelines this device used before
+    # (src/pipeline/gpu_pipeline_precompile.h), on every backend. A static
+    # library that travels with the runtime: an image links its member exactly
+    # where it links the runtime code that calls it, so an executable that
+    # takes the runtime from the shared library also takes the shared
+    # library's scheduler and never runs a second one (an INTERFACE source
+    # would compile a copy into every such executable). Excluded from
+    # NATIVE_SOURCES (cmake/pipeline.cmake). The pipelines come from the
+    # generated registrations linked next to each archive (end of file).
+    add_library(gpu_pipeline_precompile STATIC ${SRC_DIR}/pipeline/gpu_pipeline_precompile.cpp)
+    target_include_directories(gpu_pipeline_precompile PRIVATE ${INC_DIR} ${HALIDE_DIR}/include)
+    set_target_properties(gpu_pipeline_precompile PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_libraries(halide_runtime INTERFACE gpu_pipeline_precompile)
 endif()
 
 set(DNG_PIPELINE_AOT_LIBS
@@ -858,4 +871,49 @@ if(AOT_TARGET MATCHES "metal" AND NOT DNG_HOST_GENERATORS_ONLY)
         # their generation rules never runs a second time.
         add_dependencies(halide_runtime ${DNG_PIPELINE_AOT_TARGETS} ${DNG_STAGE4_NONSPLIT_AOT_TARGETS})
     endif()
+endif()
+
+# =============================================================================
+# Pipeline registrations for the background pipeline compile
+# (src/pipeline/gpu_pipeline_precompile.h). Each archive's generated
+# <name>.registration.cpp becomes an OBJECT library placed right after the
+# archive in its *_LIBS list, so every image that links an archive through
+# these lists registers that pipeline (halide_register_argv_and_metadata).
+# Object files, not archive members: a member nothing references never loads.
+# Placed after the Metal block, whose metallib table reads the archive paths.
+# =============================================================================
+if(NOT DNG_HOST_GENERATORS_ONLY)
+    function(ceyx_add_pipeline_registrations libs_variable targets_variable)
+        set(_libs_with_registrations)
+        foreach(_lib IN LISTS ${libs_variable})
+            list(APPEND _libs_with_registrations ${_lib})
+            if(IS_ABSOLUTE "${_lib}")
+                get_filename_component(_pipeline_name "${_lib}" NAME_WE)
+                set(_registration_target ${_pipeline_name}_pipeline_registration)
+                if(NOT TARGET ${_registration_target})
+                    set(_registration_source ${HALIDE_OUTPUT_DIR}/${_pipeline_name}.registration.cpp)
+                    set_source_files_properties(${_registration_source} PROPERTIES GENERATED TRUE)
+                    # Built only for an image that links it: a family this
+                    # backend does not generate (split vs non-split Stage 4)
+                    # has no registration source.
+                    add_library(${_registration_target} OBJECT EXCLUDE_FROM_ALL ${_registration_source})
+                    # Linked into the shared library as well as executables.
+                    set_target_properties(${_registration_target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+                    # The generation targets of this family, where this
+                    # backend declares them (none in a cross build).
+                    foreach(_generation_target IN LISTS ${targets_variable})
+                        if(TARGET ${_generation_target})
+                            add_dependencies(${_registration_target} ${_generation_target})
+                        endif()
+                    endforeach()
+                endif()
+                list(APPEND _libs_with_registrations ${_registration_target})
+            endif()
+        endforeach()
+        set(${libs_variable} ${_libs_with_registrations} PARENT_SCOPE)
+    endfunction()
+    ceyx_add_pipeline_registrations(DNG_PIPELINE_AOT_LIBS DNG_PIPELINE_AOT_TARGETS)
+    ceyx_add_pipeline_registrations(DNG_STAGE4_NONSPLIT_AOT_LIBS DNG_STAGE4_NONSPLIT_AOT_TARGETS)
+    ceyx_add_pipeline_registrations(DNG_STAGE4_SPLIT_AOT_LIBS DNG_STAGE4_SPLIT_AOT_TARGETS)
+    ceyx_add_pipeline_registrations(DNG_FUSED_BAYER_AOT_LIBS DNG_FUSED_BAYER_AOT_TARGETS)
 endif()

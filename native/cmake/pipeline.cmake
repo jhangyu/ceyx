@@ -119,6 +119,9 @@ list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/raw_demosaic_reference\\.cpp$")
 # (cmake/halide_aot.cmake).
 list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/metal_kernel_library_loader\\.cpp$")
 list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/metal_pipeline_archive\\.cpp$")
+# The background pipeline compile scheduler reaches every image through the
+# `halide_runtime` target on every backend (cmake/halide_aot.cmake).
+list(FILTER NATIVE_SOURCES EXCLUDE REGEX ".*/gpu_pipeline_precompile\\.cpp$")
 # src/pipeline/heif_decode.cpp includes libheif/heif.h, which is
 # only on an include path when DNG_ENABLE_HEIF is ON (cmake/heif.cmake). The
 # GLOB_RECURSE above would otherwise sweep it into

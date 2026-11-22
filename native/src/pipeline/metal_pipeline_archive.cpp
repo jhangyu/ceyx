@@ -33,13 +33,20 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <string>
 
 #include <objc/message.h>
 #include <objc/runtime.h>
 
+#include "gpu_pipeline_precompile.h"
+
 struct halide_metal_device;
+
+// metal_kernel_library_loader.cpp: the module source pointer from the
+// function's "ceyx:<pointer>" label.
+extern "C" bool ceyx_metal_function_module_source(void *function, const void **module_source);
 
 namespace Halide {
 namespace Runtime {
@@ -232,12 +239,21 @@ extern "C" int dng_metal_pipeline_cache_prepare(void *device) {
   return status_locked();
 }
 
-namespace Halide {
-namespace Runtime {
-namespace Internal {
-namespace Metal {
+// The used-pipeline list of the background pipeline compile lives next to the
+// archive file (gpu_pipeline_precompile.h). 1 = copied, 0 = no path, -1 = longer
+// than capacity.
+extern "C" int ceyx_gpu_pipeline_cache_path(char *path, size_t capacity) {
+  std::lock_guard<std::mutex> lock(archive_mutex());
+  const std::string &current_path = state().path;
+  if (current_path.empty()) return 0;
+  if (current_path.size() >= capacity) return -1;
+  std::memcpy(path, current_path.c_str(), current_path.size() + 1);
+  return 1;
+}
 
-void *new_compute_pipeline_state_with_function(halide_metal_device *device, mtl_function *function) {
+namespace {
+
+void *create_pipeline_state(halide_metal_device *device, void *function) {
   void *error = nullptr;
   // ponytail: with an archive, one lock covers its lookups and additions
   // (warm creation costs well under 1 ms); per-function locking only if
@@ -280,6 +296,31 @@ void *new_compute_pipeline_state_with_function(halide_metal_device *device, mtl_
     std::fprintf(stderr, "[MetalPipelineArchive] compute pipeline creation failed: %s\n",
                  error_text(error));
   }
+  return pipeline;
+}
+
+}  // namespace
+
+namespace Halide {
+namespace Runtime {
+namespace Internal {
+namespace Metal {
+
+void *new_compute_pipeline_state_with_function(halide_metal_device *device, mtl_function *function) {
+  // Background pipeline compile (gpu_pipeline_precompile.h): wait for this
+  // function's background compile if one is in flight, fail with its error if
+  // it failed, then create (a compiler cache hit after a background compile).
+  const void *module_source = nullptr;
+  if (!ceyx_metal_function_module_source(function, &module_source)) return nullptr;
+  const char *entry_name = reinterpret_cast<MsgSendConstCharPointer>(objc_msgSend)(
+      send(function, "name"), sel_registerName("UTF8String"));
+  char precompile_error[512];
+  if (ceyx_gpu_precompile_wait(module_source, entry_name, precompile_error, sizeof(precompile_error)) != 0) {
+    std::fprintf(stderr, "[MetalPipelineArchive] %s\n", precompile_error);
+    return nullptr;
+  }
+  void *pipeline = create_pipeline_state(device, function);
+  ceyx_gpu_precompile_created(module_source, entry_name, pipeline != nullptr ? 1 : 0);
   return pipeline;
 }
 

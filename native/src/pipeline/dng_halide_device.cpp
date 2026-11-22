@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gpu_capability.h"
+#include "gpu_pipeline_precompile.h"
 #include "raw_persistent_device_arena.h"
 #include "render_parameter_upload_cache.h"
 
@@ -85,8 +86,10 @@ namespace {
 
 // Every device-backed object ceyx itself creates on the GPU device: the arena
 // lanes and the parameter cache. They go before the device does (Vulkan: every
-// child object of a VkDevice must be destroyed before vkDestroyDevice).
+// child object of a VkDevice must be destroyed before vkDestroyDevice). The
+// background pipeline compile stops first: it uses the device until joined.
 void release_ceyx_device_objects() {
+    ceyx::gpu_pipeline_precompile_stop();
     ceyx::raw_persistent_device_arena_release_all_lanes();
     ceyx::render_parameter_cache_release_all_lanes();
 #if defined(CEYX_HALIDE_METAL_BACKEND)
@@ -127,6 +130,9 @@ bool dng_halide_select_gpu_device() {
     // gone, so the host calls ceyx_native_release_gpu itself (raw_ffi_api.h).
     static std::once_flag exit_release_registered;
     std::call_once(exit_release_registered, [] { std::atexit(release_ceyx_device_objects); });
+    // Background compile of the pipelines this device used before
+    // (gpu_pipeline_precompile.h); no effect while this device lifetime runs.
+    ceyx::gpu_pipeline_precompile_start();
     return true;
 }
 
