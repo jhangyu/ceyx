@@ -41,9 +41,6 @@ constexpr int kScaleTableEntries = 65536;
 constexpr int kFixedPointRoundingBias = 128;
 constexpr int kFixedPointFractionBits = 8;
 constexpr int kUint16Max = 65535;
-// IEEE binary32 quiet bit: the CPU turns a signalling NaN operand into this
-// quiet NaN with the same payload.
-constexpr uint32_t kFloatQuietBit = 0x00400000u;
 
 enum class LinearizeLayout { Mosaic, Interleaved };
 }  // namespace
@@ -163,16 +160,17 @@ public:
 private:
     // float32 input: src * fScale - b1 - b2 with the integer-emulated IEEE
     // operations of sdk_f32_exact.h (subnormal results kept: native float math
-    // flushes them on Metal). A NaN source keeps its payload, quieted, as the
-    // SDK's CPU float math propagates it (the host tables are finite, so a NaN
-    // result only comes from a NaN source).
+    // flushes them on Metal). The float output is the image, so each operation
+    // keeps a NaN operand's payload as the SDK's CPU does (f32_propagate_nan),
+    // in the SDK's operand order: (src, fScale), then (running value, black
+    // term). The scale and black tables can hold NaN (a DOUBLE BlackLevel tag).
     static Expr float_linear(Expr source, Expr scale, Expr b1, Expr b2) {
         using namespace ceyx_f32;
-        const Expr source_bits = reinterpret(UInt(32), source);
-        Expr linear = f32_mul(source_bits, reinterpret(UInt(32), scale));
-        linear = f32_sub(linear, reinterpret(UInt(32), b1));
-        linear = f32_sub(linear, reinterpret(UInt(32), b2));
-        linear = select(f32_is_nan(source_bits), source_bits | u32(kFloatQuietBit), linear);
+        auto multiply = [](Expr a, Expr b) { return f32_propagate_nan(a, b, f32_mul(a, b)); };
+        auto subtract = [](Expr a, Expr b) { return f32_propagate_nan(a, b, f32_sub(a, b)); };
+        Expr linear = multiply(reinterpret(UInt(32), source), reinterpret(UInt(32), scale));
+        linear = subtract(linear, reinterpret(UInt(32), b1));
+        linear = subtract(linear, reinterpret(UInt(32), b2));
         return reinterpret(Float(32), linear);
     }
 

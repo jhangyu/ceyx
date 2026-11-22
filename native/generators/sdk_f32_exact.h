@@ -14,9 +14,11 @@
 // Halide's Metal backend has no 64-bit integers.
 //
 // Semantics (all round to nearest, ties to even; subnormals kept, never
-// flushed; infinities and NaN as IEEE; every NaN result is 0x7FC00000 -- the
-// SDK never observes a NaN payload, only comparisons and conversions):
+// flushed; infinities and NaN as IEEE; every NaN result is 0x7FC00000, which
+// is exact wherever the SDK step only compares or converts the result; a step
+// whose float output is the image keeps NaN payloads with f32_propagate_nan):
 //   f32_add, f32_sub, f32_mul      one IEEE operation
+//   f32_propagate_nan              the reference CPU's NaN operand choice
 //   f32_lt, f32_gt                 IEEE ordered comparison (false with NaN)
 //   f32_min_sdk, f32_max_sdk,
 //   f32_pin_sdk                    Min_real32 / Max_real32 / Pin_real32 of
@@ -44,6 +46,7 @@ constexpr uint32_t kSignBit = 0x80000000u;
 constexpr uint32_t kMagnitudeMask = 0x7FFFFFFFu;
 constexpr uint32_t kInfinity = 0x7F800000u;
 constexpr uint32_t kQuietNaN = 0x7FC00000u;
+constexpr uint32_t kQuietBit = 0x00400000u;  // set: quiet NaN, clear: signalling NaN
 constexpr uint32_t kOne = 0x3F800000u;
 constexpr uint32_t kHalf = 0x3F000000u;
 constexpr uint32_t kMantissaMask = 0x007FFFFFu;
@@ -202,6 +205,25 @@ inline Expr f32_add(Expr a, Expr b) {
 }
 
 inline Expr f32_sub(Expr a, Expr b) { return f32_add(a, cast<uint32_t>(b) ^ u32(kSignBit)); }
+
+// The NaN result of a binary operation `a op b` on the SDK reference CPU
+// (arm64, FPCR.DN = 0, Arm ARM FPProcessNaNs): a signalling NaN operand wins,
+// first a then b, then a quiet NaN operand, first a then b; the chosen NaN is
+// returned quieted with its sign and payload (no sign flip for subtraction).
+// `result` (the operation without NaN operands) is returned otherwise; an
+// invalid operation on non-NaN operands gives f32_add / f32_mul's 0x7FC00000,
+// the arm64 default NaN. x86 SSE differs when both operands are NaN and only
+// b is signalling (it returns a, quieted) and uses 0xFFC00000 as default NaN.
+inline Expr f32_is_signalling_nan(Expr a) { return f32_is_nan(a) && (a & u32(kQuietBit)) == u32(0); }
+inline Expr f32_propagate_nan(Expr a, Expr b, Expr result) {
+    a = cast<uint32_t>(a);
+    b = cast<uint32_t>(b);
+    return select(f32_is_signalling_nan(a), a | u32(kQuietBit),
+                  f32_is_signalling_nan(b), b | u32(kQuietBit),
+                  f32_is_nan(a), a,
+                  f32_is_nan(b), b,
+                  result);
+}
 
 // Exact float of an integer 0 <= n < 2^24.
 inline Expr f32_from_small_uint(Expr n) {
