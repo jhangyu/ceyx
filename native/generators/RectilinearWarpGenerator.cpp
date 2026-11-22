@@ -191,7 +191,6 @@ public:
             }
             // Once per pixel for all three channels, in the thread's registers.
             shared_terms.radius_squared.compute_at(dst, xi);
-            shared_terms.tangential_sums.compute_at(dst, xi);
             shared_terms.clip_window.compute_at(dst, xi);
             // The packed first taps: fast path, then the real64 branch.
             // RGB: each channel's first tap in that channel's iteration.
