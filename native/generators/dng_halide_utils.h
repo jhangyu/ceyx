@@ -338,11 +338,17 @@ struct ExactWarpBindings {
     std::function<Halide::Expr(int kind, Halide::Expr tx, Halide::Expr ty)> tile_bounds;
     Halide::Expr mode;
     Halide::Expr origin_x, origin_y;  // SDK bounds.l / bounds.t of the image
-    // The uint16 sample at buffer coordinates; the caller clamps to the image
-    // (the SDK reads its source buffer with edge_repeat).
+    // The sample at buffer coordinates: the uint16 value for a uint16 `pixel`,
+    // the uint32 float bits for a float32 `pixel`; the caller clamps to the
+    // image (the SDK reads its source buffer with edge_repeat).
     std::function<Halide::Expr(Halide::Expr x, Halide::Expr y, Halide::Expr c)> sample;
-    // The image's pixel range (65535, or 255 for a widened 8-bit image): the
-    // SDK's load scale 1.0f / range and store scale (real32) range.
+    // The image's element type: UInt(16), or Float(32) for a float image (the
+    // SDK copies its samples into the float buffer and the pinned result back
+    // unchanged: no load scale, no rounding store; the warp's value is then
+    // Float(32) instead of uint16).
+    Halide::Type pixel = Halide::UInt(16);
+    // The image's pixel range (65535, or 255 for a widened 8-bit image) of a
+    // uint16 `pixel`: the SDK's load scale 1.0f / range and store scale (real32) range.
     uint32_t pixel_range = kSdkPixelRange16;
 };
 
@@ -659,7 +665,7 @@ inline ExactWarpPhaseWeights exact_warp_phase_weights(ceyx_f64::Builder& b, cons
 }
 
 // ProcessArea from the first tap on: clip, 4 x 4 real32 resample, Pin_real32,
-// uint16 store.
+// uint16 store (the pinned float itself for a float32 pixel).
 inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
                                         Halide::Var c, const ExactWarpBindings& in,
                                         const ExactWarpTap& tap, const ExactWarpSharedTerms& terms) {
@@ -698,8 +704,11 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
         for (int j = 0; j < ew::kTaps; ++j) {
             // SDK RefCopyArea16_R32 / RefCopyArea8_R32: scale * (real32) s,
             // one rounded f32 multiply.
-            Expr scaled_sample = Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
-                                                      Halide::reinterpret(Halide::Float(32), u32(inverse_range_bits)));
+            Expr scaled_sample =
+                in.pixel == Halide::Float(32)
+                    ? Halide::reinterpret(Halide::Float(32), in.sample(base_x + j, base_y + i, c))
+                    : Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
+                                           Halide::reinterpret(Halide::Float(32), u32(inverse_range_bits)));
             Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
             Expr product = Halide::strict_float(weights.weight(i, j) * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
@@ -707,6 +716,7 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     }
     total = b.ops.bind(Halide::reinterpret(Halide::UInt(32), total));
     Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne)));
+    if (in.pixel == Halide::Float(32)) return Halide::reinterpret(Halide::Float(32), pinned);
     return ceyx_f32::f32_to_u16_sdk_store_range(pinned, in.pixel_range);
 }
 

@@ -17,7 +17,9 @@
 #include "HalideBuffer.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gainmap.h"
+#include "dng_opcode_gainmap_f32.h"
 #include "dng_opcode_gainmap_p1.h"
+#include "dng_opcode_gainmap_p1_f32.h"
 #include "dng_opcode_gainmap_p1_r255.h"
 #include "dng_opcode_gainmap_r255.h"
 #include "dng_opcode_gpu.h"
@@ -34,7 +36,12 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   dng_opcode_gpu_check_float_buffer_type(image.source_pixel_type, false);
   if (!dng_opcode_gpu_planes_supported("GainMap", image.planes)) return false;
   const bool mosaic = image.planes == kOpcodeMosaicPlanes;
-  const uint32_t *const u16_to_f32_table = dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
+  // A float image (float32 storage) runs the _f32 archives. ponytail: they keep
+  // the family's signature and never read the load table; the 16-bit table is bound there.
+  const bool is_float = image.source_pixel_type == ttFloat;
+  const uint32_t *const u16_to_f32_table =
+      is_float ? dng_opcode_gpu_u16_to_f32(kSdkPixelRange16)
+               : dng_opcode_gpu_u16_to_f32_checked("GainMap", image.pixel_range);
   if (u16_to_f32_table == nullptr) return false;
   const bool eight_bit = image.pixel_range == kSdkPixelRange8;
   DngAreaSpecArgs area;
@@ -104,8 +111,9 @@ bool dng_opcode_gpu_gainmap(dng_host &, dng_negative &, dng_opcode &opcode,
   request.fixed = {inputs->column_segment.raw_buffer(), inputs->u16_to_f32.raw_buffer()};
   const int rc = ceyx::gpu_run_segmented(request, [&](const ceyx::GpuRect &,
                                                       halide_buffer_t *const *crops) {
-    const auto kernel = mosaic ? (eight_bit ? dng_opcode_gainmap_p1_r255 : dng_opcode_gainmap_p1)
-                               : (eight_bit ? dng_opcode_gainmap_r255 : dng_opcode_gainmap);
+    const auto kernel = is_float ? (mosaic ? dng_opcode_gainmap_p1_f32 : dng_opcode_gainmap_f32)
+                        : mosaic ? (eight_bit ? dng_opcode_gainmap_p1_r255 : dng_opcode_gainmap_p1)
+                                 : (eight_bit ? dng_opcode_gainmap_r255 : dng_opcode_gainmap);
     return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->column_segment.raw_buffer(),
                   crops[2], segments, area.top, area.left, area.bottom, area.right,
                   area.plane_begin, area.plane_end, area.row_pitch, area.col_pitch, crops[0]);

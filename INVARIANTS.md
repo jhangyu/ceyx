@@ -210,3 +210,27 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **對應測試名**: none.
 - **裁決出處**: user ruling 2026-11-22 "以合併的分支比對後立刻刪除，不管是不是自己的session，記入invariants".
 
+
+## Rulings 2026-11-22 (Metal float32 linearization: subnormal flush and NaN payload)
+
+- **行為**: GPU Stage 2 linearization of float32 DNG data on Metal may differ from the Adobe DNG SDK in two ways only: (1) a result the SDK produces as a subnormal float becomes +0 or -0 on the GPU; (2) a NaN result keeps NaN-ness but the GPU returns the canonical NaN (0x7fc00000) instead of the SDK payload (e.g. 0x7fc00001). Every other float32 sample and every integer format stays bit-exact (differ=0). These two cases are accepted as a known limit, not a defect.
+- **適用平台**: macOS Metal (measured). Vulkan (Mali, Arc) is not covered by this ruling until measured.
+- **驗證方式**: the Stage 2 differ run on the float32 sample rows counts every differing sample; each must be either SDK-subnormal with GPU ±0 (probe counter differ_subnormal_flushed_to_zero) or SDK-NaN with GPU canonical NaN. Any other difference fails.
+- **對應測試名**: float32bayer active_area_odd_offset, default_crop_fractional_rational, white_level_above_one (subnormal, 36/32/72 samples); float32nan Linearization black_rational (NaN payload, 3 samples). Evidence: R2-1 report, docs/logs/2026-11-22/phase21-lin/evidence/r2-1/REPORT.md.
+- **裁決出處**: user ruling 2026-11-22, answer "3. a" to "Metal 浮點精度：接受並記錄成已知限制".
+
+## Rulings 2026-11-22 (macOS minimum: plugin 11.0, example app 12.0)
+
+- **行為**: The Ceyx plugin and the native decoder keep minimum macOS 11.0 (plugin/macos/ceyx.podspec, native/CMakeLists.txt CMAKE_OSX_DEPLOYMENT_TARGET). The example app (app/macos Podfile and Runner.xcodeproj) uses minimum macOS 12.0, because Flutter 3.50.1's macOS deployment-target migration rewrites any lower value to 12.0 on every build.
+- **適用平台**: macOS.
+- **驗證方式**: `flutter build macos --debug` RC=0 and `otool -l` on the app binary shows LC_BUILD_VERSION minos 12.0; the plugin podspec states 11.0. Evidence: docs/logs/2026-11-22/macos-floor/.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-11-22, answer "1. a" (example app at 12.0 as Flutter forces it; plugin stays 11.0).
+
+## Rulings 2026-11-22 (active area larger than the image after OpcodeList1)
+
+- **行為**: When the DNG active area extends past the image that OpcodeList1 leaves (for example after a TrimBounds opcode), Stage 2 clips the active area to its intersection with the post-OpcodeList1 image bounds and continues with the clipped area. The GPU path does not refuse the file. The Adobe DNG SDK reads out of bounds in this case (`dng_simple_image.cpp:169-186`, result undefined), so the SDK reference for these files is BuildStage2Image with the active area set to the same clipped rectangle. An empty intersection is not covered by this ruling.
+- **適用平台**: all GPU backends (Metal, Vulkan, CPU), one implementation.
+- **驗證方式**: the differ stage2 mode on the TrimBounds rows whose active area lies outside the trimmed image (11 rows in the synthetic sample manifest, today marked `expected_gpu_refusal`) gives differ=0 against the clipped-area SDK reference.
+- **對應測試名**: dng_opcode_gpu_differ stage2 mode, TrimBounds active-area-outside rows.
+- **裁決出處**: user ruling 2026-11-22, answer "2. b" (define the behavior, clip the active area to the image, GPU follows it) to the OpcodeList1 handover decision on an active area outside the post-OpcodeList1 image.

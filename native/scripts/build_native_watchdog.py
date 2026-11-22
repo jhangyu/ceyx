@@ -680,6 +680,8 @@ def build_android(args, native_dir: Path, cores: int) -> int:
         "rectilinear_warp_p1.a", "rectilinear_warp_p1.h",
         "rectilinear_warp_r255.a", "rectilinear_warp_r255.h",
         "rectilinear_warp_p1_r255.a", "rectilinear_warp_p1_r255.h",
+        "rectilinear_warp_f32.a", "rectilinear_warp_f32.h",
+        "rectilinear_warp_p1_f32.a", "rectilinear_warp_p1_f32.h",
         "dng_render_stage4_split.a", "dng_render_stage4_split.h",
         "dng_opcode_polynomial.a", "dng_opcode_polynomial.h",
         "dng_opcode_polynomial3.a", "dng_opcode_polynomial3.h",
