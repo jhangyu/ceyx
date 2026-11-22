@@ -1,3 +1,6 @@
+#include <sstream>
+#include <vector>
+
 #include "Halide.h"
 #include "dng_cfa_table_demosaic_expr.h"
 #include "dng_halide_utils.h"
@@ -6,16 +9,27 @@ using namespace Halide;
 
 // Stage 3 demosaic of every rectangular CFA (2x2 Bayer, 2x2 four-colour, 6x6
 // X-Trans) from a per-phase kernel table: dng_cfa_table_demosaic_expr.h.
+// Archives: period 0 (any pattern up to 8x8, runtime size), 2 (2x2 patterns:
+// table as kernel scalars, uint16 one 2x2 block per GPU thread) and 6 (6x6).
 class DngCfaDemosaic : public Halide::Generator<DngCfaDemosaic> {
 public:
     // uint16, or float32 for a float Stage 2 (the SDK demosaics its floats
     // unscaled into a float Stage 3).
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    // 0 = pattern size from pattern_columns / pattern_rows; 2 or 6 = that
+    // square pattern size at compile time (the host picks the archive).
+    GeneratorParam<int> period{"period", 0};
+    // Tap slots evaluated per (phase, plane); the host refuses a table with a
+    // count above it.
+    GeneratorParam<int> slots{"slots", 4};
     Input<Buffer<>> mosaic{"mosaic"};  // x, y CFA mosaic; type and dimensions: configure()
-    // DngCfaInterpolationTable::packed: (field, tap, plane, phase), dense.
+    // (word, tap, plane, phase), dense: word 0 packed tap, word 1 float32 weight bits.
     Input<Buffer<int32_t, 4>> taps{"taps"};
     // DngCfaInterpolationTable::counts: (plane, phase).
     Input<Buffer<int32_t, 2>> counts{"counts"};
+    // Period 2 only (size via table_scalars.size): packed | active << 19,
+    // index ((phase * 4 + plane) * slots + tap); empty for periods 0 and 6.
+    Input<int32_t[]> table_scalars{"table_scalars"};
     Input<int32_t> pattern_columns{"pattern_columns"};
     Input<int32_t> pattern_rows{"pattern_rows"};
     // Full mosaic extent: the host may pass a row/column crop of the mosaic
@@ -26,13 +40,37 @@ public:
 
     void configure() {
         configure_stage3_pixel(pixel, mosaic, output, "dng_cfa_demosaic");
+        const int slot_count = slots;
+        if (slot_count < 1 || slot_count > ceyx_cfa_table::kMaximumTaps) {
+            std::ostringstream message;
+            message << "dng_cfa_demosaic: slots must be 1.." << ceyx_cfa_table::kMaximumTaps << ", got " << slot_count;
+            throw CompileError(message.str());
+        }
     }
 
     void generate() {
+        using namespace ceyx_cfa_table;
         Var x("x"), y("y"), c("c");
 
+        const int period_size = period;
+        const int slot_count = slots;
+        const size_t expected_scalars =
+            period_size == 2 ? static_cast<size_t>(period_size * period_size * kScalarPlanes * slot_count) : 0;
+        if (table_scalars.size() != expected_scalars) {
+            std::ostringstream message;
+            message << "dng_cfa_demosaic: table_scalars.size must be " << expected_scalars << " for period "
+                    << period_size << " and slots " << slot_count << ", got " << table_scalars.size();
+            throw CompileError(message.str());
+        }
+        std::vector<Expr> scalars;
+        for (size_t index = 0; index < table_scalars.size(); ++index) {
+            scalars.push_back(table_scalars[index]);
+        }
+
         mosaic.dim(0).set_stride(1);
+        taps.dim(0).set_bounds(0, kTapWords);
         taps.dim(0).set_stride(1);
+        taps.dim(1).set_bounds(0, slot_count);
         counts.dim(0).set_stride(1);
         output.dim(2).set_min(0);
         output.dim(2).set_stride(1);
@@ -42,8 +80,9 @@ public:
         Var sample_x("sample_x"), sample_y("sample_y");
         sample(sample_x, sample_y) = mosaic(sample_x, sample_y);
 
-        output(x, y, c) = build_cfa_table_demosaic_expr(x, y, c, sample, taps, counts, pattern_columns,
-                                                        pattern_rows, width, height, pixel);
+        shape = cfa_table_shape(period_size, x, y, pattern_columns, pattern_rows, width, height);
+        output(x, y, c) = build_cfa_table_demosaic_expr(x, y, c, sample, taps, counts, scalars, shape, width,
+                                                        height, slot_count, pixel);
     }
 
     void schedule() {
@@ -54,25 +93,27 @@ public:
         // The emulated float32 chain has selects loop partitioning would try
         // to prove (sdk_f64_exact.h compile-time note).
         output.reorder(c, x, y).never_partition_all();
-        if (get_target().has_gpu_feature()) {
-            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-            for (int specialized_planes : {3, 4}) {
-                output.specialize(planes == specialized_planes)
-                    .gpu_tile(x, y, xo, yo, xi, yi, 16, 16)
-                    .unroll(c);
+        const bool gpu = get_target().has_gpu_feature();
+        auto apply = [&](Stage stage) {
+            if (gpu) {
+                Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+                stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16).unroll(c);
+            } else {
+                Var yo("yo"), yi("yi");
+                stage.split(y, yo, yi, 32).parallel(yo).vectorize(x, 8).unroll(c);
             }
-        } else {
-            Var yo("yo"), yi("yi");
-            for (int specialized_planes : {3, 4}) {
-                output.specialize(planes == specialized_planes)
-                    .split(y, yo, yi, 32)
-                    .parallel(yo)
-                    .vectorize(x, 8)
-                    .unroll(c);
-            }
+        };
+        // Each schedule goes on the Stage specialize() returns, never on the
+        // base after it (the specialized branch would keep no GPU loops).
+        for (int specialized_planes : {3, 4}) {
+            apply(output.specialize(planes == specialized_planes && shape.edge_fast));
+            apply(output.specialize(planes == specialized_planes));
         }
         output.specialize_fail("dng_cfa_demosaic: output colour plane extent must be 3 or 4");
     }
+
+private:
+    ceyx_cfa_table::CfaTableShape shape;
 };
 
 HALIDE_REGISTER_GENERATOR(DngCfaDemosaic, dng_cfa_demosaic)
