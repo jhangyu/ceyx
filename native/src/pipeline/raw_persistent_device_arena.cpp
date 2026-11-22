@@ -119,8 +119,6 @@ const char *region_name(RawDeviceArenaRegion region) {
       return "upload_device";
     case RawDeviceArenaRegion::kStageThreePingPongRegion:
       return "stage_three_ping_pong";
-    case RawDeviceArenaRegion::kOpcodeListTwoScratchRegion:
-      return "opcode_list_two_scratch";
   }
   return "unknown";
 }
@@ -530,7 +528,6 @@ GpuBufferRole raw_device_arena_region_role(RawDeviceArenaRegion region) {
     case RawDeviceArenaRegion::kStageThreeInterleavedRgb16Region:
     case RawDeviceArenaRegion::kUploadDeviceRegion:
     case RawDeviceArenaRegion::kStageThreePingPongRegion:
-    case RawDeviceArenaRegion::kOpcodeListTwoScratchRegion:
       break;
   }
   return GpuBufferRole::kDeviceOnly;

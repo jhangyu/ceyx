@@ -6,18 +6,7 @@ These diffs are maintained for traceability and to aid future SDK upgrades.
 
 ## Bridge-Related Patches
 
-### 1. dng_opcode_list.cpp — Halide MapPolynomial hook (Stage 2)
-
-**File**: `dng_opcode_list_cpp.patch`
-
-Inserts two Halide GPU dispatch calls in `dng_opcode_list::Apply()`:
-- `halide_try_dispatch_opcode2_batch()` — batched 3-plane MapPolynomial GPU dispatch
-- `halide_try_dispatch_opcode2()` — single-op fallback
-
-Both hook into the Stage2 OpcodeList2 Halide bridge (`dng_opcodelist2_halide.h`).
-Also adds `#include "dng_opcodelist2_halide.h"` at the top.
-
-### 2. dng_lens_correction.h — WarpParams accessor
+### 1. dng_lens_correction.h — WarpParams accessor
 
 **File**: `dng_lens_correction_h.patch`
 
@@ -29,7 +18,7 @@ Stage3 fused demosaic+warp kernel without friend access.
 Discovered during the bridge source move (previously resolved implicitly
 via the `dng_sdk_custom/source/` include path overlay).
 
-### 3. dng_misc_opcodes.h / dng_lens_correction.h — GPU opcode accessors
+### 2. dng_misc_opcodes.h / dng_lens_correction.h — GPU opcode accessors
 
 **Files**: `dng_misc_opcodes_h.patch`, `dng_lens_correction_h_opcode_gpu.patch`
 
@@ -43,7 +32,7 @@ of recomputing it. `dng_misc_opcodes.h`: `TrimRect` (TrimBounds);
 computes for FixVignetteRadial (`SrcOriginH/V`, `SrcStepH/V`,
 `TableInputBits`, `TableOutputBits`, `GainTable16`). No behaviour change.
 
-### 4. dng_gain_map.h / dng_gain_map.cpp — GainMap segment export
+### 3. dng_gain_map.h / dng_gain_map.cpp — GainMap segment export
 
 **Files**: `dng_gain_map_h.patch`, `dng_gain_map_cpp.patch` (owned by the
 GainMap family, design 3.3): runs the SDK's private interpolator to export the
@@ -51,7 +40,7 @@ per-row segment table the GPU GainMap kernel reads.
 
 ## Portability Patches
 
-### 5. dng_file_stream.cpp — UTF-8 path open
+### 4. dng_file_stream.cpp — UTF-8 path open
 
 **File**: `dng_file_stream_cpp.patch`
 
@@ -62,7 +51,7 @@ any non-ASCII path (e.g. a Chinese folder name) failed to open. One line here
 covers every `dng_file_stream` in the pipeline. No behaviour change off
 Windows (`ceyx_fopen_utf8` is `fopen` there).
 
-### 6. dng_lens_correction.cpp — vendored fdlibm atan
+### 5. dng_lens_correction.cpp — vendored fdlibm atan
 
 **File**: `dng_lens_correction_cpp_fdlibm_atan.patch`
 
@@ -73,7 +62,7 @@ instead of the platform libm `atan`. macOS libm and Android bionic differ by
 reference identical on every platform, and the GPU WarpFisheye kernel
 reproduces it bit for bit (`generators/sdk_f64_exact.h`).
 
-### 7. dng_misc_opcodes.cpp — MapTable last-entry replication
+### 6. dng_misc_opcodes.cpp — MapTable last-entry replication
 
 **File**: `dng_misc_opcodes_cpp_maptable_last_entry.patch`
 
@@ -82,7 +71,7 @@ wrote) as the value that fills every input above the table end, so those
 outputs varied per process. Adobe DNG SDK 1.7.1 reads `table[fCount - 1]`
 (the real last entry); this backports that line.
 
-### 8. dng_linearization_info.h / .cpp — Stage 2 table accessor
+### 7. dng_linearization_info.h / .cpp — Stage 2 table accessor
 
 **Files**: `dng_linearization_info_h.patch`, `dng_linearization_info_cpp.patch`
 
@@ -102,14 +91,14 @@ Two Ceyx-local changes are compiled into the vendored tree but were never
 exported as patches (commit fb5da44c, "Leica Q3 60 MP"). The vendored files
 are the source of truth; no stock-SDK copy is kept to diff against.
 
-### 9. dng_negative.cpp — in-place Stage 2
+### 8. dng_negative.cpp — in-place Stage 2
 
 `DoBuildStage2` (~line 3760): a ttShort Stage 1 image whose bounds equal the
 active area is linearized in place (`Linearize(stage1, stage1)`) and becomes
 Stage 2, so no second full-size image is allocated. Pixel values are the same
 as the allocating path (pointwise, read-then-write at the same position).
 
-### 10. dng_linearization_info.cpp — constant-black collapse
+### 9. dng_linearization_info.cpp — constant-black collapse
 
 In `BuildLinearizeTables` (~lines 418-470, formerly the end of the
 `dng_linearize_plane` constructor): for byte/short sources with a short
@@ -122,13 +111,12 @@ values, one table read per pixel.
 ## Applying
 
 The build does not apply these files: `cmake/pipeline.cmake` compiles the
-vendored tree directly, which already contains every change (patch files 1-8
+vendored tree directly, which already contains every change (patch files 1-7
 are traceability only).
 
 From the `native/` directory:
 
     git apply sdk_patches/dng_lens_correction_h.patch
-    git apply sdk_patches/dng_opcode_list_cpp.patch
     git apply sdk_patches/dng_file_stream_cpp.patch
     git apply sdk_patches/dng_misc_opcodes_h.patch
     git apply sdk_patches/dng_lens_correction_h_opcode_gpu.patch

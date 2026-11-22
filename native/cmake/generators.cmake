@@ -138,12 +138,6 @@ if(NOT DNG_CROSS_BUILD)
     target_include_directories(dng_render_generator PRIVATE ${INC_DIR} ${GEN_DIR})
     target_link_libraries(dng_render_generator PRIVATE Halide::Generator)
 
-    # MapPolynomial AOT generator (Stage 2 OpcodeList2 GPU).
-    add_executable(dng_opcode_polynomial_generator
-        ${GEN_DIR}/DngOpcodePolynomialGenerator.cpp)
-    target_include_directories(dng_opcode_polynomial_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_polynomial_generator PRIVATE Halide::Generator)
-
     # GPU opcode families (src/pipeline/dng_opcode_gpu_kinds.h).
     add_executable(dng_opcode_lut16_generator ${GEN_DIR}/DngOpcodeLut16Generator.cpp)
     target_include_directories(dng_opcode_lut16_generator PRIVATE ${GEN_DIR})
@@ -178,11 +172,6 @@ if(NOT DNG_CROSS_BUILD)
     add_executable(dng_linearize_generator ${GEN_DIR}/DngLinearizeGenerator.cpp)
     target_include_directories(dng_linearize_generator PRIVATE ${GEN_DIR})
     target_link_libraries(dng_linearize_generator PRIVATE Halide::Generator)
-
-    add_executable(dng_opcode_polynomial3_generator
-        ${GEN_DIR}/DngOpcodePolynomial3Generator.cpp)
-    target_include_directories(dng_opcode_polynomial3_generator PRIVATE ${GEN_DIR})
-    target_link_libraries(dng_opcode_polynomial3_generator PRIVATE Halide::Generator)
 
     if(WIN32)
         set(CMAKE_MSVC_RUNTIME_LIBRARY ${DNG_SAVED_MSVC_RUNTIME_LIBRARY})

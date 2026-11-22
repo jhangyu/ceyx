@@ -15,36 +15,9 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <vector>
 
-#include "HalideBuffer.h"
-
 class dng_host;
-
-// A2: Stage-2 -> Stage-4 device-handoff state. Moved verbatim from the
-// anonymous namespace of dng_opcodelist2_halide.cpp EXCEPT that its
-// `std::mutex mu` is gone: the object now lives on a per-decode context, so
-// only the decode that owns it can name it and publish -> consume -> reset
-// cannot interleave with another decode's sequence.
-// The old struct's `requested` field is NOT reproduced here: it was the
-// process-global enable flag that is replaced by
-// DecodeContext::handoff_enabled below. Keeping both would leave two writable
-// copies of one fact — exactly the shape this rework exists to remove.
-struct DeviceHandoffState {
-  bool valid = false;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint32_t planes = 0;
-  uint32_t pixel_range = 0;
-  std::unique_ptr<Halide::Runtime::Buffer<uint16_t>> buffer;
-  // Interleaved RGB scratch host storage that backs dst_buf in
-  // run_polynomial3_kernel when defer_copy_to_host=true. Sized
-  // W*H*planes*sizeof(uint16_t); grows on demand but never shrinks within one
-  // decode. Lives here so it outlives the call frame and the device buffer can
-  // safely reference it.
-  std::vector<uint16_t> poly3_scratch;
-};
 
 struct DecodeContext {
   // Occupancy flag owned by the DECODE, not by the pool.
@@ -55,59 +28,6 @@ struct DecodeContext {
   // pool that handed ONE context to TWO callers would be caught here, because
   // the second caller would find this flag already true.
   std::atomic<bool> body_occupied{false};
-
-  // A2/A6: device-handoff state and its enable flag. No mutex: only the
-  // decode that owns this context can name it, so publish -> consume -> reset
-  // is safe by construction rather than by lock discipline.
-  DeviceHandoffState handoff;
-  bool handoff_enabled = false;
-
-  // B1: OpcodeList2 dispatch error channel. Was a process-global pair whose
-  // own comment named pipelineSingleFlightMutex as its protection. Under a
-  // shared lock, one decode clearing the flag between another's set and check
-  // made the second return SUCCESS with the MapPolynomial colour-correction
-  // opcode never applied. Per-decode makes that unreachable.
-  bool ol2_dispatch_failed = false;
-  std::string ol2_dispatch_failure_msg;
-
-  // A3: Stage-2 device-resident dst scratch. Reused across planes within one decode, freed with the context.
-  Halide::Runtime::Buffer<uint16_t> stage2_device_dst;
-  int stage2_dst_w = 0;
-  int stage2_dst_h = 0;
-
-  // Device memory is never kept warm at idle (memory-reclamation M1.7): a floor
-  // context's device scratch goes back to the backend pool, where funnel step 3
-  // can return it.
-  // Same precondition as release_idle_state(): this context is in free_.
-  void release_idle_device_state() {
-    stage2_device_dst = Halide::Runtime::Buffer<uint16_t>();
-    stage2_dst_w = 0;
-    stage2_dst_h = 0;
-  }
-
-  // Hands the context's memory back because no decode is expected soon.
-  //
-  // CALLED ONLY FROM THE POOL, ONLY FOR A CONTEXT IN free_. That is the same
-  // eligibility rule trim_free_surplus_locked() uses, and it is what makes the
-  // device free below safe.
-  //
-  // NOT static-destruction time: this runs from a live app's idle-shrink timer,
-  // so the deliberate-leak rationale at dng_pipeline.cpp:236-247 is untouched —
-  // the POOL is still never destroyed, only its idle contexts are emptied.
-  void release_idle_state() {
-    // A11b: swap, NOT clear(). clear() sets size to 0 and KEEPS the capacity,
-    // so the scratch would stay fully resident and this whole function would
-    // silently do a fraction of its job. Do not "simplify" this back.
-    std::vector<uint16_t>().swap(handoff.poly3_scratch);
-
-    // A11c: the Stage-2 device-resident scratch. Its destructor issues a Metal
-    // device free — the same class of teardown as release_metal_buffer,
-    // with the same precondition (quiescent, this context is in the free list,
-    // no in-flight command buffer), which the caller guarantees.
-    release_idle_device_state();
-
-    handoff.buffer.reset();
-  }
 };
 
 // Fixed-size decode slot pool. Spec R7: without this, the in-flight decode
@@ -247,24 +167,20 @@ class DecodeSlotPool {
   // CHECKED-OUT CONTEXTS ARE SKIPPED ENTIRELY, not deferred. free_ is by
   // construction the set provably not checked out — the same eligibility rule
   // trim_free_surplus_locked() relies on. A context that was busy simply stays
-  // warm until the next idle shrink. D5 pins this: it is the use-after-free
-  // hazard, since release_idle_state() issues a Metal device free.
+  // warm until the next idle shrink.
   //
   // NEVER ERASES FROM contexts_. This changes no target_, admits nothing, and
   // is not a second lane-width policy; resize() remains the only width funnel.
+  //
+  // ponytail: a DecodeContext holds no scratch since the device Stage 2, so
+  // this releases 0 bytes and only counts; the whole decommit step (FFI, Dart,
+  // suite case) goes in one cut if the lead rules it out.
   size_t decommit_free_to_floor(size_t floor) {
     std::lock_guard<std::mutex> lock(mu_);
-    for (DecodeContext *ctx : free_) ctx->release_idle_device_state();
     if (free_.size() <= floor) return 0;  // degenerate case (D4): success.
-    size_t released = 0;
-    for (size_t i = floor; i < free_.size(); ++i) {
-      DecodeContext *ctx = free_[i];
-      released += ctx->handoff.poly3_scratch.capacity() * sizeof(uint16_t);
-      ctx->release_idle_state();
-    }
     ++decommit_calls_;
     contexts_decommitted_ += free_.size() - floor;
-    return released;
+    return 0;
   }
 
   // Process-wide totals since construction, in the same shape as the arena

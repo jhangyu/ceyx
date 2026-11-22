@@ -289,9 +289,8 @@ public:
 
 private:
     // DNG_STAGE1_TIMING — DiagnosticConfig (see dng_pipeline_config.h).
-    // Call-site lazy cache (pattern mirrors dng_opcodelist2_halide.cpp's
-    // ol2_prewarm_enabled()/map_poly_timing_enabled()): one getenv() per
-    // process instead of one per PerformAreaTask entry / per slice.
+    // Call-site lazy cache: one getenv() per process instead of one per
+    // PerformAreaTask entry / per slice.
     static bool stage1TimingEnabled() {
         static const bool enabled = []() {
             const std::optional<std::string> v_value = ceyx::process_environment_variable("DNG_STAGE1_TIMING");

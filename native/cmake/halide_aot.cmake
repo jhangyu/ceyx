@@ -595,31 +595,6 @@ if(DNG_STAGE4_SPLIT_KERNEL)
     list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_scaled_yuv420${DNG_AOT_LIB_EXT})
 endif()
 
-# MapPolynomial AOT (Stage 2 OpcodeList2 GPU).
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial.h
-    COMMAND dng_opcode_polynomial_generator -g dng_opcode_polynomial
-        -f dng_opcode_polynomial -o ${HALIDE_OUTPUT_DIR}
-        target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_polynomial_generator
-    COMMENT "Generating Halide AOT Stage2 OpcodeList2 MapPolynomial..."
-)
-add_custom_target(dng_opcode_polynomial_aot_target
-    DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT})
-
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3.h
-    COMMAND dng_opcode_polynomial3_generator -g dng_opcode_polynomial3
-        -f dng_opcode_polynomial3 -o ${HALIDE_OUTPUT_DIR}
-        target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_polynomial3_generator
-    COMMENT "Generating Halide AOT Stage2 OpcodeList2 batched MapPolynomial..."
-)
-add_custom_target(dng_opcode_polynomial3_aot_target
-    DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
-
 # GPU opcode family archives: enumerated above the block (DNG_OPCODE_AOT_ARCHIVES).
 foreach(opcode_archive IN LISTS DNG_OPCODE_AOT_ARCHIVES)
     set(opcode_family ${DNG_OPCODE_AOT_FAMILY_${opcode_archive}})
@@ -771,8 +746,6 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_f32${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
     ${DNG_OPCODE_AOT_LIBS}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT}
@@ -800,8 +773,6 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_demosaic_aot_target
     dng_demosaic_warp_aot_target
     dng_warp_aot_target
-    dng_opcode_polynomial_aot_target
-    dng_opcode_polynomial3_aot_target
     ${DNG_OPCODE_AOT_TARGETS}
     dng_opcode_bad_pixels_constant_aot_target
     dng_opcode_bad_pixels_list_points_aot_target

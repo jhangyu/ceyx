@@ -56,7 +56,6 @@
 
 #include "concurrent_dng_host.h"
 #include "dng_halide_device.h"
-#include "dng_opcodelist2_halide.h"
 #include "dng_pipeline_config.h"
 #include "test_report.h"
 
@@ -504,19 +503,7 @@ StagePSNR testDNG(StageTimedHost& host,
         }
         reportStage(modeLabel, "Stage1");
 
-        // === Stage 2: BuildStage2Image ===
-        // The PSNR compare reads the HOST Stage2 image, so the device-resident
-        // MapPolynomial handoff (production lossy route) stays disabled here.
-        const bool isBayer = (decodePath == StageContract::DecodePath::CFA_BAYER);
-        if (!isBayer) {
-            const int prewarmRc = halide_prewarm_polynomial3_for_size(
-                host, static_cast<int>(width), static_cast<int>(height));
-            if (prewarmRc != 0) {
-                cerr << "ERROR: OL2 prewarm failed rc=" << prewarmRc << "\n";
-                return failedResult;
-            }
-        }
-
+        // === Stage 2: BuildStage2Image (SDK host Stage 2 for the PSNR compare) ===
         cout << "\n--- Stage 2: BuildStage2Image ---\n";
         auto stage2Start = high_resolution_clock::now();
 

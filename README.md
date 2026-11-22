@@ -348,7 +348,7 @@ at runtime. Generators live in `native/generators/` and are wired up in
 | `DngDemosaicWarpGenerator.cpp` | `DngDemosaicWarp` | DNG Stage 3, fused demosaic + warp |
 | `DngDemosaicGenerator.cpp` | `DngDemosaicBilinear` | DNG Stage 3 demosaic when OpcodeList3 is empty |
 | `RectilinearWarpGenerator.cpp` | `RectilinearWarp` | OpcodeList3 host-step lens warp |
-| `DngOpcodePolynomialGenerator.cpp`, `DngOpcodePolynomial3Generator.cpp` | Stage 2 opcode kernels | OpcodeList2 `MapPolynomial` on GPU |
+| `DngOpcode*Generator.cpp` | GPU opcode family kernels | OpcodeList1/2/3 opcodes on GPU (`MapPolynomial` through the `Lut16` table) |
 | `DngRenderGenerator.cpp` | `DngRenderStage4` and Android / scaled variants | Stage 4 render |
 | `RawBayerDemosaicGenerator.cpp` | generic Bayer kernel | fused normalize + bilinear demosaic |
 | `RawXTransDemosaicGenerator.cpp` | generic X-Trans kernel | fused normalize + 6×6 demosaic |

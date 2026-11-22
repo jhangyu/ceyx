@@ -113,10 +113,9 @@ enum class RawDeviceArenaRegion {
   kDestinationRgba8Region = 2,         // uint8 interleaved x4, pixels * 4
   kUploadDeviceRegion = 3,             // device copy of the source (discrete arm)
   kStageThreePingPongRegion = 4,       // second Stage3 buffer (standalone warp)
-  kOpcodeListTwoScratchRegion = 5,     // OpcodeList2 output on the device
 };
 
-constexpr size_t kRawDeviceArenaRegionCount = 6;
+constexpr size_t kRawDeviceArenaRegionCount = 5;
 
 // Residency role of a GPU-visible buffer. See RESIDENCY ROLES above.
 enum class GpuBufferRole { kUpload, kDeviceOnly, kReadback, kConstant };

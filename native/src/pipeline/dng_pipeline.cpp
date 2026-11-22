@@ -56,7 +56,7 @@ namespace {
 using Clock = std::chrono::high_resolution_clock;
 
 // L-11: runtime gate for pipeline informational/diagnostic stderr banners.
-// Follows the DNG_STAGE1_TIMING / DNG_MAP_POLY_TIMING lazy-cache pattern
+// Follows the DNG_STAGE1_TIMING lazy-cache pattern
 // (DiagnosticConfig category in dng_pipeline_config.h).
 bool pipelineVerbose() {
   static const bool cached = []() {
@@ -137,13 +137,12 @@ AutoPtr<dng_image> allocStage3Image(dng_host &host, uint32_t width,
 static std::atomic<bool> g_slot_pool_constructed{false};
 
 DecodeSlotPool &decodeSlotPool() {
-  // DELIBERATELY LEAKED. A by-value function-local static
-  // would run N Metal device_free calls (stage2_device_dst) during static
-  // destruction, ordered only by static-destruction rules relative to the
-  // Halide/Metal runtime's own teardown. That exit path did not exist while
-  // contexts were stack-scoped per decode, and no gate covers it for the
-  // dylib-inside-a-host-app case. Nothing observable depends on running these
-  // destructors: the OS reclaims the mapping and the device at process exit.
+  // DELIBERATELY LEAKED. A by-value function-local static would run the
+  // contexts' destructors during static destruction, ordered only by
+  // static-destruction rules relative to the Halide/Metal runtime's own
+  // teardown, and no gate covers that exit path for the dylib-inside-a-host-app
+  // case. Nothing observable depends on running these destructors: the OS
+  // reclaims the mapping and the device at process exit.
   static DecodeSlotPool *pool = [] {
     auto *p = new DecodeSlotPool(PipelineConfig::decodeSlotCount());
     g_slot_pool_constructed.store(true, std::memory_order_release);
@@ -1040,9 +1039,8 @@ DecodeContext *dng_decode_context_for(dng_host &host) {
 
 // Single-flight mutex serializing the public FFI entry points against the
 // background warmup hook.  Both paths mutate shared native pools (RGBA output
-// pool, polynomial scratch caches) and DeviceHandoffState; without this lock a
-// warmup invoked from idle could race a concurrent decode and corrupt those
-// shared resources.  Function-local static guarantees thread-safe init.
+// pool); without this lock a warmup invoked from idle could race a concurrent
+// decode and corrupt those shared resources.  Function-local static guarantees thread-safe init.
 //
 // Mutex rework (2026-09-03): a shared_mutex. WARMUP IS ALWAYS EXCLUSIVE (all
 // five sub-steps) — that is what keeps the invariant above true. Decodes hold
@@ -1211,11 +1209,6 @@ bool dng_pipeline_warmup_for_size(int32_t width, int32_t height) {
   // first-large-dispatch cold tax (measured on Vulkan for the two-stage pair:
   // Stage3 ~291 -> ~167 ms, Stage4 ~440 -> ~192 ms). Same body on every
   // backend.
-  // Do NOT prewarm polynomial3 here. polynomial3 is the Stage2
-  // lossy MapPolynomial pipeline; the lossless Bayer main path never
-  // dispatches it, so building it during the startup warmup is ~300ms of pure
-  // waste. Lossy decodes self-prewarm lazily at decodeStages() (`if (!isBayer)`
-  // guard, per-size cached).
   {
     std::unique_lock<std::shared_mutex> guard(pipelineSingleFlightMutex());
     prewarmDecodeKernelsForSize(width, height);
