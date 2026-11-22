@@ -63,7 +63,6 @@ Expr sample_linear_rgb_normalized(SourceInput &src, BlackInput &black,
 class RawLinearRgbFusedRender
     : public Halide::Generator<RawLinearRgbFusedRender> {
 public:
-
     // --- normalize side ---
     Input<Buffer<uint16_t>> src{"src", 1};          // flat interleaved RGB
     Input<Buffer<float>> black{"black", 1};         // 3 per-component entries
@@ -158,7 +157,6 @@ public:
 class RawLinearRgbFusedRenderYuv420
     : public Halide::Generator<RawLinearRgbFusedRenderYuv420> {
 public:
-
     Input<Buffer<uint16_t>> src{"src", 1};
     Input<Buffer<float>> black{"black", 1};
     Input<float> inv_range{"inv_range"};

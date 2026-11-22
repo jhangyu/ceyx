@@ -145,7 +145,7 @@ constexpr int kCfaRepeat = 2;
 // so the Euclidean modulo is the low bit, or 0, and the kernel has no division
 // at all (-12 ms per rgba8 fused dispatch on Adreno, warm-gpu-opus probe C).
 // The shorter `& (repeat - 1)` trips a Halide simplifier internal error
-// (variable replaced with a (void *) expression) in dng_demosaic_bilinear.
+// (variable replaced with a (void *) expression).
 // X-Trans keeps the modulo: min(6, size) is not a power of two.
 inline Halide::Expr map_repeat_coord_n(Halide::Expr coord, Halide::Expr size,
                                        int repeat_n) {

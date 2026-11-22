@@ -22,7 +22,6 @@ using namespace Halide;
 
 class RawXTransFusedRender : public Halide::Generator<RawXTransFusedRender> {
 public:
-
     // --- demosaic side, matching RawXTransDemosaicGenerator's inputs ---
     Input<Buffer<uint16_t>> src{"src", 2};      // x, y CFA mosaic (FULL plane)
     Input<Buffer<int32_t>> cfa{"cfa", 2};       // 6x6, values {0,1,2}
@@ -138,7 +137,6 @@ public:
 class RawXTransFusedRenderYuv420
     : public Halide::Generator<RawXTransFusedRenderYuv420> {
 public:
-
     // Input list is RawXTransFusedRender's verbatim.
     Input<Buffer<uint16_t>> src{"src", 2};
     Input<Buffer<int32_t>> cfa{"cfa", 2};

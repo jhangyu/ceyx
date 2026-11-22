@@ -364,7 +364,6 @@ void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var 
     constexpr int kTileExtent = 16;
     Var x_pair("x_pair"), y_pair("y_pair"), x_half("x_half"), y_half("y_half");
     Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-    const TailStrategy tile_tail = TailStrategy::GuardWithIf;
 
     // The frozen plane contract (raw_ffi_api.h: origin 0, chroma extents
     // ceil(w/2) x ceil(h/2), exactly what every host binding passes) stated to
@@ -390,10 +389,10 @@ void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var 
     auto tile = [&](OutputT &plane, Var column, Var row) {
         if (t.has_gpu_feature()) {
             plane.gpu_tile(column, row, xo, yo, xi, yi, kTileExtent,
-                           kTileExtent, tile_tail);
+                           kTileExtent, TailStrategy::GuardWithIf);
         } else {
             plane.tile(column, row, xo, yo, xi, yi, kTileExtent, kTileExtent,
-                       tile_tail)
+                       TailStrategy::GuardWithIf)
                 .parallel(yo);
         }
     };

@@ -19,7 +19,6 @@ static void configure_stage4_source(SourceInput &source, const Type &pixel) {
 
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src{"src", 3};                  // x, y, c; type: pixel
@@ -224,15 +223,11 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
 // with the data, not vendor-confirmed; what is measured is the input/output
 // relation. Evidence: measured 2026-09-19.
 //
-// TailStrategy::GuardWithIf COMPILES on this target (RC=0 for
-// the Android Vulkan AOT target as of 2026-09-19, host-vulkan and host-metal).
-// The comment previously here claimed it required Vulkan v1.3 dynamic
-// workgroup sizes; that claim was false as stated. Device CORRECTNESS of the
-// guard is gated on real hardware.
+// TailStrategy::GuardWithIf compiles on the Android Vulkan, host-vulkan and
+// host-metal targets. Device CORRECTNESS of the guard is gated on real hardware.
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
 public:
-
     // W2: single flat-1D interleaved src (replaces three planar src_r/g/b).
     // Contents = SDK interleaved RGB buffer (row-major, channel stride 1) laid
     // out as one 1D plane of size src_row_stride_px * src_height * 3. The host
@@ -380,7 +375,6 @@ public:
 // =============================================================================
 class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4ScaledPreAvg> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src{"src", 3};                  // x, y, c (Stage3 output); type: pixel
@@ -568,7 +562,6 @@ public:
 // =============================================================================
 class DngRenderStage4Yuv420 : public Halide::Generator<DngRenderStage4Yuv420> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src{"src", 3};                  // x, y, c; type: pixel
@@ -699,7 +692,6 @@ public:
 class DngRenderStage4SplitYuv420
     : public Halide::Generator<DngRenderStage4SplitYuv420> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
@@ -859,7 +851,6 @@ public:
 class DngRenderStage4SplitScaled
     : public Halide::Generator<DngRenderStage4SplitScaled> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src_rgb{"src_rgb", 1};  // type: pixel
@@ -1018,7 +1009,6 @@ public:
 class DngRenderStage4SplitScaledYuv420
     : public Halide::Generator<DngRenderStage4SplitScaledYuv420> {
 public:
-
     // Same inputs, same order, same meaning as dng_render_stage4_split_scaled.
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -1196,7 +1186,6 @@ public:
 class DngRenderStage4ScaledPreAvgYuv420
     : public Halide::Generator<DngRenderStage4ScaledPreAvgYuv420> {
 public:
-
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
     Input<Buffer<>> src{"src", 3};                  // x, y, c (Stage3 output); type: pixel
