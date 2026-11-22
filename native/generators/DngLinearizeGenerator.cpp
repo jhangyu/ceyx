@@ -12,18 +12,20 @@
 //     same formula with T = T16 << 8 and zero black tables, because
 //     (T16 * 256 + 128) >> 8 == T16.
 //   uint32 input (long Stage 1): Pin_real32(0, ((real32) src) * fScale - b1 - b2, 1).
-//   float32 input: src * fScale - b1 - b2, no clamp.
+//   float32 input: src * fScale - b1 - b2, no clamp, in the integer-emulated
+//     float32 operations of sdk_f32_exact.h (float_linear below).
 //   The host zero-fills absent black tables with +0.0f; y - (+0.0f) == y in
 //   IEEE round-to-nearest-even for every y, so one formula covers the SDK's
-//   scale-only branch. Every real32 operation is one strict_float operation in
-//   the SDK's order (memory.md Gotcha 119); the archives are built with the
-//   strict_float target, and on Vulkan the runtime fork adds NoContraction.
+//   scale-only branch. Every uint32-input real32 operation is one strict_float
+//   operation in the SDK's order (memory.md Gotcha 119); the archives are built
+//   with the strict_float target, and on Vulkan the runtime fork adds NoContraction.
 // Black phase: x, y are active-area coordinates, as the SDK's dstRow/dstCol.
 // Crop: the kernel reads the whole source (origin 0) at (source_left,
 // source_top) = active-area top-left minus source bounds top-left and writes
 // a new active-area-sized buffer with origin 0.
 #include "Halide.h"
 #include "dng_halide_utils.h"
+#include "sdk_f32_exact.h"
 
 #include <sstream>
 #include <stdexcept>
@@ -39,6 +41,9 @@ constexpr int kScaleTableEntries = 65536;
 constexpr int kFixedPointRoundingBias = 128;
 constexpr int kFixedPointFractionBits = 8;
 constexpr int kUint16Max = 65535;
+// IEEE binary32 quiet bit: the CPU turns a signalling NaN operand into this
+// quiet NaN with the same payload.
+constexpr uint32_t kFloatQuietBit = 0x00400000u;
 
 enum class LinearizeLayout { Mosaic, Interleaved };
 }  // namespace
@@ -122,17 +127,18 @@ public:
                 scale_per_plane->dim(0).set_bounds(0, kInterleavedPlanes);
             }
             const Expr scale = interleaved() ? Expr((*scale_per_plane)(c)) : Expr(*scale_scalar);
-            // (real32) src: round to nearest even (Metal static_cast; Vulkan RoundingModeRTE).
-            Expr linear = strict_float(cast<float>(source) * scale);
-            linear = strict_float(linear - b1);
-            linear = strict_float(linear - b2);
-            if (input_type.value() == UInt(32)) {
+            if (input_type.value() == Float(32)) {
+                value = float_linear(source, scale, b1, b2);
+            } else {
+                // uint32 input. (real32) src: round to nearest even (Metal static_cast; Vulkan RoundingModeRTE).
+                Expr linear = strict_float(cast<float>(source) * scale);
+                linear = strict_float(linear - b1);
+                linear = strict_float(linear - b2);
                 // Pin_real32(0, x, 1) = Max_real32(0, Min_real32(x, 1)) with the SDK's
                 // selects (dng_utils.h), not fmin/fmax: they differ on -0 and NaN.
                 const Expr below_one = strict_float(select(linear < 1.0f, linear, 1.0f));
-                linear = strict_float(select(0.0f > below_one, 0.0f, below_one));
+                value = strict_float(select(0.0f > below_one, 0.0f, below_one));
             }
-            value = linear;
         }
         dst(at({x, y})) = value;
     }
@@ -155,6 +161,21 @@ public:
     }
 
 private:
+    // float32 input: src * fScale - b1 - b2 with the integer-emulated IEEE
+    // operations of sdk_f32_exact.h (subnormal results kept: native float math
+    // flushes them on Metal). A NaN source keeps its payload, quieted, as the
+    // SDK's CPU float math propagates it (the host tables are finite, so a NaN
+    // result only comes from a NaN source).
+    static Expr float_linear(Expr source, Expr scale, Expr b1, Expr b2) {
+        using namespace ceyx_f32;
+        const Expr source_bits = reinterpret(UInt(32), source);
+        Expr linear = f32_mul(source_bits, reinterpret(UInt(32), scale));
+        linear = f32_sub(linear, reinterpret(UInt(32), b1));
+        linear = f32_sub(linear, reinterpret(UInt(32), b2));
+        linear = select(f32_is_nan(source_bits), source_bits | u32(kFloatQuietBit), linear);
+        return reinterpret(Float(32), linear);
+    }
+
     Var x{"x"}, y{"y"}, c{"c"};
     Input<Buffer<>>* scale_table = nullptr;
     Input<Buffer<>>* scale_per_plane = nullptr;
