@@ -150,19 +150,6 @@ bool dng_opcode_gpu_warp_fisheye(dng_host&, dng_negative& negative, dng_opcode& 
                                  DngDeviceOpcodeChain& chain) {
     // The SDK's reader and AboutToApply (IsValidForNegative) already limited
     // fPlanes to 1..kMaxColorPlanes, one block each in rad_params64.
-    const dng_warp_params_fisheye& warp = static_cast<const dng_opcode_WarpFisheye&>(opcode).WarpParams();
-    WarpRectilinearParams params;
-    params.planes = warp.fPlanes;
-    params.center_h64 = warp.fCenter.h;
-    params.center_v64 = warp.fCenter.v;
-    params.pixel_aspect_ratio64 = negative.PixelAspectRatio();
-    params.is_rad_nop_all = false;
-    params.is_tan_nop_all = true;
-    params.model = WarpLensModel::kFisheye;
-    for (uint32_t plane = 0; plane < warp.fPlanes; ++plane) {
-        for (int i = 0; i < 4; ++i) {
-            params.rad_params64[plane][i] = warp.fRadParams[plane][i];
-        }
-    }
-    return runExactWarp("dng_warp_fisheye", params, chain);
+    return runExactWarp("dng_warp_fisheye",
+                        warpFisheyeParams(static_cast<const dng_opcode_WarpFisheye&>(opcode), negative), chain);
 }

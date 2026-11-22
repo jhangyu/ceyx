@@ -5,6 +5,7 @@
 #include <memory>
 
 class dng_negative;
+class dng_opcode_WarpFisheye;
 class dng_opcode_WarpRectilinear;
 class dng_rect;
 
@@ -37,6 +38,10 @@ struct WarpRectilinearParams {
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   const dng_negative& negative,
                                   WarpRectilinearParams& params);
+
+// The exact warp parameters of a WarpFisheye the SDK's reader and AboutToApply
+// accepted (fPlanes 1..kMaxColorPlanes; a fisheye is never a no-op).
+WarpRectilinearParams warpFisheyeParams(const dng_opcode_WarpFisheye& opcode, const dng_negative& negative);
 
 // No radial or tangential distortion. Drives the fused kernel at warmup.
 WarpRectilinearParams identityWarpRectilinearParams();

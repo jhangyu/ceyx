@@ -83,7 +83,9 @@ dng_point_real64 sdkSrcPixelPosition(const SdkWarpGeometry& g, WarpLensModel mod
     real64 d_h;
     real64 d_v;
     if (g.tan_nop) {
-        const real64 ratio = model == WarpLensModel::kFisheye ? sdkFisheyeRatio(k, rr) : k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
+        const real64 ratio = model == WarpLensModel::kFisheye
+                                 ? sdkFisheyeRatio(k, rr)
+                                 : k[0] + rr * (k[1] + rr * (k[2] + rr * k[3]));
         d_h = diff_h * ratio;
         d_v = diff_v * ratio;
     } else {
@@ -609,34 +611,44 @@ bool isDeviceMosaic16(const halide_buffer_t* mosaic, const char* entry) {
     return false;
 }
 
+// The fields both SDK warp parameter sets (dng_warp_params_rectilinear,
+// dng_warp_params_fisheye) give the exact warp: plane count, centre, the
+// negative's pixel aspect ratio and the four radial coefficients per plane.
+template <typename SdkWarpParams>
+WarpRectilinearParams commonWarpParams(const SdkWarpParams& warp, const dng_negative& negative) {
+    WarpRectilinearParams params{};
+    static_assert(sizeof(params.rad_params64) / sizeof(params.rad_params64[0]) == kMaxColorPlanes,
+                  "one parameter block per SDK colour plane");
+    params.planes = warp.fPlanes;
+    params.center_h64 = warp.fCenter.h;
+    params.center_v64 = warp.fCenter.v;
+    params.pixel_aspect_ratio64 = negative.PixelAspectRatio();
+    for (uint32_t plane = 0; plane < warp.fPlanes; ++plane) {
+        for (int i = 0; i < 4; ++i) {
+            params.rad_params64[plane][i] = warp.fRadParams[plane][i];
+        }
+    }
+    return params;
+}
+
 }  // namespace
 
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   const dng_negative& negative,
                                   WarpRectilinearParams& params) {
     const dng_warp_params_rectilinear& warp = opcode.WarpParams();
-    static_assert(sizeof(params.rad_params64) / sizeof(params.rad_params64[0]) == kMaxColorPlanes,
-                  "one parameter block per SDK colour plane");
     // The SDK rule (1 plane or the negative's colour channels) is checked here
     // because the fused Stage-3 caller never runs AboutToApply.
     if (!opcode.IsValidForNegative(negative) || warp.fPlanes < 1 ||
         warp.fPlanes > kMaxColorPlanes) {
         return false;
     }
-    const double pixelAspectRatio = negative.PixelAspectRatio();
 
-    params = WarpRectilinearParams{};
-    params.planes = warp.fPlanes;
-    params.center_h64 = warp.fCenter.h;
-    params.center_v64 = warp.fCenter.v;
-    params.pixel_aspect_ratio64 = pixelAspectRatio;
+    params = commonWarpParams(warp, negative);
     params.is_rad_nop_all = true;
     params.is_tan_nop_all = true;
 
     for (uint32_t plane = 0; plane < warp.fPlanes; ++plane) {
-        for (int i = 0; i < 4; ++i) {
-            params.rad_params64[plane][i] = warp.fRadParams[plane][i];
-        }
         for (int i = 0; i < 2; ++i) {
             params.tan_params64[plane][i] = warp.fTanParams[plane][i];
         }
@@ -645,6 +657,16 @@ bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
     }
     // A no-op is skipped by the SDK (AboutToApply), never warped.
     return !(params.is_rad_nop_all && params.is_tan_nop_all);
+}
+
+WarpRectilinearParams warpFisheyeParams(const dng_opcode_WarpFisheye& opcode, const dng_negative& negative) {
+    WarpRectilinearParams params = commonWarpParams(opcode.WarpParams(), negative);
+    // dng_warp_params_fisheye: IsRadNOP false, IsTanNOP true for every plane;
+    // the tangential words stay 0 and are never read.
+    params.is_rad_nop_all = false;
+    params.is_tan_nop_all = true;
+    params.model = WarpLensModel::kFisheye;
+    return params;
 }
 
 WarpRectilinearParams identityWarpRectilinearParams() {

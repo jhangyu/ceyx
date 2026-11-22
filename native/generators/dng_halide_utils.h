@@ -447,7 +447,10 @@ inline ExactWarpPackedTap exact_rectilinear_packed_tap(ceyx_f64::Builder& b, Hal
     // GetSrcPixelPosition. The tangential sums: define_exact_warp_shared_terms.
     // rr is evaluated here, not read from radius_squared: this path runs only
     // where the fast path did not decide, so the radial kernel skips rr
-    // elsewhere.
+    // elsewhere. It is the expression of exact_warp_radius_squared, but over
+    // row and column words bound first (row / col above); routing it through
+    // that helper would change the lowered statement of every rectilinear
+    // archive, so it keeps its own form.
     const F64 diff_v = row(0), norm_v = row(1), scaled_v = row(2), sqr_v = row(3);
     const F64 diff_h = col(0), norm_h = col(1), sqr_h = col(2);
     const F64 one{u32(0x3FF00000u), u32(0)};
@@ -686,7 +689,7 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
                                         const ExactWarpTap& tap, const ExactWarpSharedTerms& terms) {
     using Halide::Expr;
     namespace ew = ceyx_exact_warp;
-    auto u32 = [](uint32_t v) { return Halide::Internal::make_const(Halide::UInt(32), v); };
+    auto uint32_constant = [](uint32_t value) { return Halide::Internal::make_const(Halide::UInt(32), value); };
     Expr base_x = tap.base_x, fract_x = tap.fract_x, base_y = tap.base_y, fract_y = tap.fract_y;
 
     // Clip to the clip window of the SDK tile holding this output pixel.
@@ -707,9 +710,10 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
                                               ew::kSubsamples * ew::kSubsamples - 1));
     const ExactWarpPhaseWeights weights = exact_warp_phase_weights(b, phase);
 
-    // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f;
-    // starting from the first product differs only in the sign of a zero
-    // total, which every later non-zero addend and the final store ignore.
+    // total += w[j] * s[j], rows then columns. The SDK starts from +0.0f; the
+    // uint16 sum starts from the first product, which differs only in the sign
+    // of a zero total, ignored by every later non-zero addend and the uint16
+    // store.
     // exp/vkstrict: native f32 ops, each wrapped in strict_float so the
     // simplifier keeps the SDK order; the Vulkan runtime fork decorates them
     // NoContraction and declares RTE/DenormPreserve (ceyx_spirv_strict_float.h).
@@ -718,17 +722,21 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
     // subnormals): float samples and their products can be subnormal, which
     // a native GPU float op may flush to zero (Metal does). The weights are
     // never subnormal (non-zero taps are >= 2^-17 apart), so they stay native.
+    // The float sum starts from +0.0f as the SDK's does: a float pixel is
+    // stored as the pinned float itself, so the sign of a zero total (16
+    // products of -0) must match.
     if (in.pixel == Halide::Float(32)) {
-        Expr total_bits;
+        Expr total_bits = uint32_constant(0);
         for (int i = 0; i < ew::kTaps; ++i) {
             for (int j = 0; j < ew::kTaps; ++j) {
                 Expr weight_bits = b.ops.bind(Halide::reinterpret(Halide::UInt(32), weights.weight(i, j)));
                 Expr sample_bits = b.ops.bind(Halide::cast<uint32_t>(in.sample(base_x + j, base_y + i, c)));
                 Expr product = b.ops.bind(ceyx_f32::f32_mul(weight_bits, sample_bits));
-                total_bits = total_bits.defined() ? b.ops.bind(ceyx_f32::f32_add(total_bits, product)) : product;
+                total_bits = b.ops.bind(ceyx_f32::f32_add(total_bits, product));
             }
         }
-        Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total_bits, u32(ceyx_f32::kOne)));
+        Expr pinned =
+            b.ops.bind(ceyx_f32::f32_pin_sdk(uint32_constant(0), total_bits, uint32_constant(ceyx_f32::kOne)));
         return Halide::reinterpret(Halide::Float(32), pinned);
     }
     const uint32_t inverse_range_bits = ceyx_f32::sdk_inverse_pixel_range_bits(in.pixel_range);
@@ -739,14 +747,14 @@ inline Halide::Expr exact_warp_resample(ceyx_f64::Builder& b, Halide::Var x, Hal
             // one rounded f32 multiply.
             Expr scaled_sample =
                 Halide::strict_float(Halide::cast<float>(in.sample(base_x + j, base_y + i, c)) *
-                                     Halide::reinterpret(Halide::Float(32), u32(inverse_range_bits)));
+                                     Halide::reinterpret(Halide::Float(32), uint32_constant(inverse_range_bits)));
             Expr s = Halide::reinterpret(Halide::Float(32), b.ops.bind(Halide::reinterpret(Halide::UInt(32), scaled_sample)));
             Expr product = Halide::strict_float(weights.weight(i, j) * s);
             total = total.defined() ? Halide::strict_float(total + product) : product;
         }
     }
     total = b.ops.bind(Halide::reinterpret(Halide::UInt(32), total));
-    Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(u32(0), total, u32(ceyx_f32::kOne)));
+    Expr pinned = b.ops.bind(ceyx_f32::f32_pin_sdk(uint32_constant(0), total, uint32_constant(ceyx_f32::kOne)));
     return ceyx_f32::f32_to_u16_sdk_store_range(pinned, in.pixel_range);
 }
 
