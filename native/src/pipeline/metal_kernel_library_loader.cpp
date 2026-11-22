@@ -37,6 +37,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <string_view>
 
 #include "gpu_pipeline_precompile.h"
 
@@ -154,6 +156,19 @@ extern "C" bool ceyx_metal_function_module_source(void *function, const void **m
 // function of a library. Plain creation outside the pipeline archive's lock,
 // so decodes never wait behind it; it fills the OS Metal compiler cache that
 // the decode's own creation then hits.
+// Compile cost key (gpu_pipeline_precompile.h): the source text of one kernel,
+// from its "kernel void <name>(" to the next kernel's or the module's end.
+extern "C" size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source, size_t module_size,
+                                                       const char *entry_name) {
+  static constexpr char kKernelPrefix[] = "kernel void ";
+  const std::string_view source(static_cast<const char *>(module_source), module_size);
+  const std::string signature = std::string(kKernelPrefix) + entry_name + "(";
+  const size_t start = source.find(signature);
+  if (start == std::string_view::npos) return 0;
+  const size_t next = source.find(kKernelPrefix, start + signature.size());
+  return (next == std::string_view::npos ? source.size() : next) - start;
+}
+
 extern "C" int ceyx_gpu_precompile_compile_entry(void *module, const char *entry_name, char *error_text,
                                                  size_t error_capacity) {
   void *name = new_string(entry_name, std::strlen(entry_name));
@@ -181,7 +196,7 @@ namespace Metal {
 
 void *new_library_with_source(halide_metal_device *device, const char *source, size_t source_size) {
   // An identification call creates nothing (gpu_pipeline_precompile.h).
-  if (ceyx_gpu_precompile_module_creating(source) != 0) return nullptr;
+  if (ceyx_gpu_precompile_module_creating(source, source_size) != 0) return nullptr;
   const MetalKernelLibrary *entry = find_library(source, source_size);
   if (entry == nullptr) return nullptr;
   // DISPATCH_DATA_DESTRUCTOR_DEFAULT copies the bytes, so the dispatch data

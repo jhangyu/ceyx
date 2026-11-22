@@ -59,7 +59,7 @@
 // runtime; its header needs the hosted C library, so the calls are declared
 // here). Not WEAK: an image without the scheduler fails to link.
 extern "C" {
-int ceyx_gpu_precompile_module_creating(const void *module_source);
+int ceyx_gpu_precompile_module_creating(const void *module_source, size_t module_size);
 void ceyx_gpu_precompile_module_created(const void *module_source, void *module);
 int ceyx_gpu_precompile_wait(const void *module_source, const char *entry_name, char *error_text,
                              size_t error_capacity);
@@ -1585,7 +1585,7 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
     }
 
     // [CEYX-FORK] note 9. An identification call creates nothing.
-    if (ceyx_gpu_precompile_module_creating(ptr) != 0) {
+    if (ceyx_gpu_precompile_module_creating(ptr, (size_t)size) != 0) {
         return nullptr;
     }
 

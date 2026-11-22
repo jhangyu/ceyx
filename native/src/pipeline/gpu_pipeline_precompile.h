@@ -47,7 +47,10 @@
 //     decode requests a pipeline (ceyx_gpu_precompile_wait), the pipelines
 //     used together with it before move to the front, nearest after it in its
 //     groups first, so the thread compiles what this decode needs next while
-//     the decode works. For each pipeline the thread creates its kernel module
+//     the decode works. Distance counts pipelines: the entry points of one
+//     pipeline are requested within one call, so they share a distance and
+//     the one with the most code goes first (ceyx_gpu_precompile_entry_code_bytes;
+//     the decode creates the shorter ones itself meanwhile). For each pipeline the thread creates its kernel module
 //     with a real bounds-query call when no decode created it yet, and has the
 //     backend compile the entry point (ceyx_gpu_precompile_compile_entry).
 //   * Decodes. Before creating a pipeline the backend calls
@@ -92,9 +95,16 @@ void gpu_pipeline_precompile_stop();
 extern "C" {
 
 // Backend side, at the start of a kernel-module creation (a compilation-cache
-// miss) with the module source pointer. Returns 1 on an identification call:
-// the backend then creates nothing and reports failure. Returns 0 otherwise.
-int ceyx_gpu_precompile_module_creating(const void *module_source);
+// miss) with the module source and its size in bytes. Returns 1 on an
+// identification call: the backend then creates nothing and reports failure.
+// Returns 0 otherwise.
+int ceyx_gpu_precompile_module_creating(const void *module_source, size_t module_size);
+
+// Backend side, defined by the linked GPU backend: the size in bytes of the
+// code of one entry point inside a module source (Vulkan: that kernel's SPIR-V
+// binary; Metal: that kernel's source text), the cost key of its compile. 0 =
+// the module has no such entry point.
+size_t ceyx_gpu_precompile_entry_code_bytes(const void *module_source, size_t module_size, const char *entry_name);
 
 // Backend side, after a kernel module was created: the backend's module object
 // (Vulkan compilation-cache entry, Metal library). It stays valid until the

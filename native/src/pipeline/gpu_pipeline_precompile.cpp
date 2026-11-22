@@ -71,6 +71,7 @@ struct Scheduler {
   // Process-wide (static image data).
   std::map<const void *, std::string> pipeline_by_source;
   std::map<std::string, const void *> source_by_pipeline;
+  std::map<std::string, size_t> module_size_by_pipeline;
   std::map<std::string, const RegisteredPipeline *> registered_by_name;
   std::string list_path;  // empty = no list
   // The groups of the list in file order; the last one is this process's group
@@ -98,6 +99,7 @@ Scheduler &scheduler() {
 // Set on the thread running an identification call, for that call only.
 struct IdentificationProbe {
   const void *module_source = nullptr;
+  size_t module_size = 0;
   int module_creations = 0;
   std::vector<std::string> errors;
 };
@@ -196,6 +198,7 @@ void identify_pipelines(Scheduler &current) {
     if (probe.module_creations == 1) {
       current.pipeline_by_source[probe.module_source] = name;
       current.source_by_pipeline[name] = probe.module_source;
+      current.module_size_by_pipeline[name] = probe.module_size;
       ++identified;
       continue;
     }
@@ -355,7 +358,8 @@ bool read_list_locked(Scheduler &current) {
 }
 
 // Per line, the lines used together with it: those after it in a group by
-// distance, then those before it, the nearest over all its groups first. The
+// distance in pipelines, then those before it, the nearest over all its
+// groups first; at equal distance the one with more code first. The
 // thread's order before any request: the lines used together with the most
 // common first line of a group (the predicted first request; the decode
 // creates that line itself, beside the thread), then every other line, newest
@@ -370,13 +374,32 @@ void plan_background_order_locked(Scheduler &current) {
   }
   std::map<ListLine, size_t> base_rank;
   for (size_t rank = 0; rank < base_order.size(); ++rank) base_rank[base_order[rank]] = rank;
+  // Compile cost key of every line: the size of its entry point's code.
+  std::map<ListLine, size_t> code_bytes;
+  for (const ListLine &line : base_order) {
+    code_bytes[line] = ceyx_gpu_precompile_entry_code_bytes(current.source_by_pipeline.at(line.first),
+                                                            current.module_size_by_pipeline.at(line.first),
+                                                            line.second.c_str());
+    if (verbose()) {
+      std::fprintf(stderr, "[GpuPrecompile] code bytes %s %s = %zu\n", line.first.c_str(), line.second.c_str(),
+                   code_bytes[line]);
+    }
+  }
+  // Distance in pipelines: a line's position is the order in which its
+  // pipeline first appears in the group.
   std::map<ListLine, std::map<ListLine, size_t>> distance;  // line -> partner -> nearest distance
   for (const std::vector<ListLine> &group : current.groups) {
+    std::map<std::string, size_t> pipeline_position;
+    std::vector<size_t> position(group.size());
+    for (size_t index = 0; index < group.size(); ++index) {
+      position[index] = pipeline_position.emplace(group[index].first, pipeline_position.size()).first->second;
+    }
     for (size_t index = 0; index < group.size(); ++index) {
       std::map<ListLine, size_t> &partners = distance[group[index]];
       for (size_t other = 0; other < group.size(); ++other) {
         if (other == index) continue;
-        const size_t gap = other > index ? other - index : group.size() + other;
+        const size_t gap = position[other] >= position[index] ? position[other] - position[index]
+                                                               : pipeline_position.size() + position[other];
         auto [found, inserted] = partners.emplace(group[other], gap);
         if (!inserted && gap < found->second) found->second = gap;
       }
@@ -388,7 +411,9 @@ void plan_background_order_locked(Scheduler &current) {
     for (const auto &partner : partners) ordered.push_back(partner.first);
     std::sort(ordered.begin(), ordered.end(), [&](const ListLine &left, const ListLine &right) {
       const size_t left_gap = partners.at(left), right_gap = partners.at(right);
-      return left_gap != right_gap ? left_gap < right_gap : base_rank.at(left) < base_rank.at(right);
+      if (left_gap != right_gap) return left_gap < right_gap;
+      const size_t left_bytes = code_bytes.at(left), right_bytes = code_bytes.at(right);
+      return left_bytes != right_bytes ? left_bytes > right_bytes : base_rank.at(left) < base_rank.at(right);
     });
   }
   // Most common first line; of equally common ones, the newest group's.
@@ -670,9 +695,12 @@ void gpu_pipeline_precompile_stop() {
 
 }  // namespace ceyx
 
-extern "C" int ceyx_gpu_precompile_module_creating(const void *module_source) {
+extern "C" int ceyx_gpu_precompile_module_creating(const void *module_source, size_t module_size) {
   if (identification_probe == nullptr) return 0;
-  if (identification_probe->module_creations++ == 0) identification_probe->module_source = module_source;
+  if (identification_probe->module_creations++ == 0) {
+    identification_probe->module_source = module_source;
+    identification_probe->module_size = module_size;
+  }
   return 1;
 }
 
