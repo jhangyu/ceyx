@@ -357,16 +357,14 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
 // backend branch beyond has_gpu_feature(), which is the same branch every
 // Stage-4-class generator already makes.
 template <typename OutputT>
-void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
-                            Halide::Var x, Halide::Var y,
+void schedule_yuv420_planes(const Halide::Target &t, Halide::Var x, Halide::Var y,
                             const Yuv420ColourBlock &block, OutputT &y_plane,
                             OutputT &cb_plane, OutputT &cr_plane) {
     using namespace Halide;
     constexpr int kTileExtent = 16;
     Var x_pair("x_pair"), y_pair("y_pair"), x_half("x_half"), y_half("y_half");
     Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
-    const TailStrategy tile_tail =
-        guard_tail ? TailStrategy::GuardWithIf : TailStrategy::Auto;
+    const TailStrategy tile_tail = TailStrategy::GuardWithIf;
 
     // The frozen plane contract (raw_ffi_api.h: origin 0, chroma extents
     // ceil(w/2) x ceil(h/2), exactly what every host binding passes) stated to

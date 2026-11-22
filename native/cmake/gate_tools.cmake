@@ -16,8 +16,7 @@ target_include_directories(dng_opcode_gpu_differ_android PRIVATE
     ${HALIDE_OUTPUT_DIR}
     ${HALIDE_DIR}/include)
 target_link_libraries(dng_opcode_gpu_differ_android PRIVATE
-    dng_decoder_native
-    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
+    dng_decoder_native)
 endif()
 
 if(NOT DNG_HOST_GENERATORS_ONLY AND NOT DNG_CROSS_BUILD)

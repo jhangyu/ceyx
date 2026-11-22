@@ -19,10 +19,6 @@ static void configure_stage4_source(SourceInput &source, const Type &pixel) {
 
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts the
-    // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Metal-family kernel: the Vulkan targets use the split kernels.
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -146,12 +142,8 @@ public:
             // two Metal kernel dispatches into one. dst now drives the 16x16 tile.
             dst.bound(c, 0, 4)
                .reorder(c, x, y);
-            if (guard_tail) {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                             TailStrategy::GuardWithIf);
-            } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                         TailStrategy::GuardWithIf);
             dst.unroll(c);
             staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
@@ -233,20 +225,13 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
 // relation. Evidence: measured 2026-09-19.
 //
 // TailStrategy::GuardWithIf COMPILES on this target (RC=0 for
-// the Android Vulkan AOT target as of 2026-09-19,
-// host-vulkan and host-metal), verified with a positive control showing the
-// guard_tail=true/false archives differ in size and SHA-256. The comment previously
-// here claimed it required Vulkan v1.3 dynamic workgroup sizes; that claim was
-// false as stated. Device CORRECTNESS of the guard is gated on real hardware;
-// note that TailStrategy::Auto already bounds the tail on this
-// device, so guard_tail=false is NOT a red-state correctness control here.
+// the Android Vulkan AOT target as of 2026-09-19, host-vulkan and host-metal).
+// The comment previously here claimed it required Vulkan v1.3 dynamic
+// workgroup sizes; that claim was false as stated. Device CORRECTNESS of the
+// guard is gated on real hardware.
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts the
-    // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Compiles on Metal AND on the Android Vulkan target.
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // W2: single flat-1D interleaved src (replaces three planar src_r/g/b).
     // Contents = SDK interleaved RGB buffer (row-major, channel stride 1) laid
@@ -358,99 +343,7 @@ public:
 
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
-        schedule_rgba8_output(get_target(), guard_tail, dst);
-    }
-};
-
-// =============================================================================
-// P14-W4-4 GO/NO-GO PROBE — isolated, reversible experiment.
-//
-// Sole purpose: decide whether an INPUT-side interleaved flat-1D gather
-// `src_rgb(base + c)` (base = (sy*row_stride + sx)*3) lowers correctly on
-// Vulkan, i.e. whether the Stage4 generator can read the Stage3 interleaved
-// device buffer directly instead of the current host planar repack.
-//
-// This is a SEPARATE generator (separate AOT, separate signature) so it does
-// NOT touch the production three-planar DngRenderStage4Android at all — maximal
-// reversibility. It only does a linear8 passthrough (diag_stage 0 equivalent)
-// through the SAME verified 2D-planar dst(i,c) output, isolating the src-read
-// construct as the single variable under test.
-//
-// Known Vulkan defects: an interleaved 3D buffer aliases its channel stride
-// (R==G), and an OUTPUT-side `idx*3+c` mis-lowers under split+gpu_tile. The INPUT-side
-// `idx*3+c` gather is the untested construct this probe settles.
-// =============================================================================
-class DngRenderStage4AndroidProbe
-    : public Halide::Generator<DngRenderStage4AndroidProbe> {
-public:
-    // Single flat interleaved src: contents = SDK interleaved RGB buffer
-    // (row-major, channel stride 1) laid out as one 1D plane of size
-    // src_row_stride_px * src_height * 3.
-    Input<Buffer<uint16_t>> src_rgb{"src_rgb", 1};
-    Input<int32_t> src_width{"src_width"};
-    Input<int32_t> src_height{"src_height"};
-    Input<int32_t> dst_width{"dst_width"};
-    Input<int32_t> src_row_stride_px{"src_row_stride_px"};
-    Input<int32_t> crop_l{"crop_l"};
-    Input<int32_t> crop_t{"crop_t"};
-    Input<float> src_scale{"src_scale"};
-
-    // Same verified 2D-planar output as W4-3 (b): dim0=i (stride1), dim1=c
-    // (stride N). The dst construct is held constant vs the production kernel so
-    // the only variable under test is the interleaved src read.
-    Output<Buffer<uint8_t>> dst{"dst", 2};
-
-    Expr out8_r, out8_g, out8_b;
-
-    void generate() {
-        Var i("i");
-
-        dst.dim(0).set_stride(1);
-        dst.dim(1).set_bounds(0, 3);
-        dst.dim(1).set_stride(dst.dim(0).extent());
-
-        Expr dst_x = i % dst_width;
-        Expr dst_y = i / dst_width;
-        Expr sx = clamp(dst_x + crop_l, 0, src_width - 1);
-        Expr sy = clamp(dst_y + crop_t, 0, src_height - 1);
-
-        // INPUT-side interleaved gather under test:
-        Expr base = (sy * src_row_stride_px + sx) * 3;
-        Expr max_idx = src_rgb.dim(0).extent() - 1;
-        Expr s_r = cast<float>(src_rgb(clamp(base + 0, 0, max_idx))) * src_scale;
-        Expr s_g = cast<float>(src_rgb(clamp(base + 1, 0, max_idx))) * src_scale;
-        Expr s_b = cast<float>(src_rgb(clamp(base + 2, 0, max_idx))) * src_scale;
-
-        auto linear8 = [&](Expr v) {
-            return cast<uint8_t>(clamp(v * 255.0f + 0.5f, 0.0f, 255.0f));
-        };
-
-        out8_r = linear8(s_r);
-        out8_g = linear8(s_g);
-        out8_b = linear8(s_b);
-
-        Var c("c");
-        dst(i, c) = select(c == 0, out8_r, c == 1, out8_g, out8_b);
-    }
-
-    void schedule() {
-        widen_narrow_scalar_kernel_arguments(get_pipeline());
-        Var i("i"), c("c");
-        if (get_target().has_gpu_feature()) {
-            Var io("io"), ii("ii");
-            dst.bound(c, 0, 3)
-               .reorder(c, i)
-               .gpu_tile(i, io, ii, 256)
-               .unroll(c);
-        } else {
-            Var io("io"), ii("ii");
-            dst.bound(c, 0, 3)
-               .reorder(c, i)
-               .split(i, io, ii, 1024)
-               .parallel(io)
-               .vectorize(ii, 8)
-               .unroll(c);
-        }
+        schedule_rgba8_output(get_target(), dst);
     }
 };
 
@@ -487,10 +380,6 @@ public:
 // =============================================================================
 class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4ScaledPreAvg> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts the
-    // default (ShiftInwards) tail writes a full tile into a smaller buffer.
-    // Metal-family kernel: the Vulkan targets use the split kernels.
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -618,12 +507,8 @@ public:
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             dst.bound(c, 0, 4)
                .reorder(c, x, y);
-            if (guard_tail) {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
-                             TailStrategy::GuardWithIf);
-            } else {
-                dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
-            }
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16,
+                         TailStrategy::GuardWithIf);
             dst.unroll(c);
             staged_rgb.compute_at(dst, xo)
                         .gpu_threads(x, y);
@@ -683,7 +568,6 @@ public:
 // =============================================================================
 class DngRenderStage4Yuv420 : public Halide::Generator<DngRenderStage4Yuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -807,7 +691,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -815,7 +699,6 @@ public:
 class DngRenderStage4SplitYuv420
     : public Halide::Generator<DngRenderStage4SplitYuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -935,7 +818,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -976,7 +859,6 @@ public:
 class DngRenderStage4SplitScaled
     : public Halide::Generator<DngRenderStage4SplitScaled> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -1041,7 +923,7 @@ public:
 
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
-        schedule_rgba8_output(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), dst);
         // One box per destination pixel: at the GPU thread loop, outside the
         // unrolled channel loop of dst, instead of once per output channel.
         if (get_target().has_gpu_feature()) {
@@ -1136,7 +1018,6 @@ public:
 class DngRenderStage4SplitScaledYuv420
     : public Halide::Generator<DngRenderStage4SplitScaledYuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Same inputs, same order, same meaning as dng_render_stage4_split_scaled.
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
@@ -1234,7 +1115,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
         // One cell sum per colour pixel, at the colour pass's GPU thread loop,
         // so its region is a fixed 1x1 and every per-thread index is a
@@ -1315,7 +1196,6 @@ public:
 class DngRenderStage4ScaledPreAvgYuv420
     : public Halide::Generator<DngRenderStage4ScaledPreAvgYuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // Stage-3 element type: uint16, or float32 for a float or uint32 DNG.
     GeneratorParam<Type> pixel{"pixel", UInt(16)};
@@ -1465,7 +1345,7 @@ public:
         Var x("x"), y("y");
         // Nothing beyond the shared plane schedule — in particular box_avg is
         // left INLINE on every target (see the class comment).
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
@@ -1498,7 +1378,6 @@ HALIDE_REGISTER_GENERATOR(DngRenderStage4, dng_render_stage4)
 HALIDE_REGISTER_GENERATOR(DeviceZeroFill, ceyx_device_zero_fill)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4ScaledPreAvg, dng_render_stage4_scaled_preavg)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4Android, dng_render_stage4_split)
-HALIDE_REGISTER_GENERATOR(DngRenderStage4AndroidProbe, dng_render_stage4_split_probe)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4Yuv420, dng_render_stage4_yuv420)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4SplitYuv420, dng_render_stage4_split_yuv420)
 HALIDE_REGISTER_GENERATOR(DngRenderStage4SplitScaled, dng_render_stage4_split_scaled)

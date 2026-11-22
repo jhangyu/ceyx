@@ -63,7 +63,6 @@ Expr sample_linear_rgb_normalized(SourceInput &src, BlackInput &black,
 class RawLinearRgbFusedRender
     : public Halide::Generator<RawLinearRgbFusedRender> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     // --- normalize side ---
     Input<Buffer<uint16_t>> src{"src", 1};          // flat interleaved RGB
@@ -147,7 +146,7 @@ public:
 
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
-        schedule_rgba8_output(get_target(), guard_tail, dst);
+        schedule_rgba8_output(get_target(), dst);
     }
 };
 
@@ -159,7 +158,6 @@ public:
 class RawLinearRgbFusedRenderYuv420
     : public Halide::Generator<RawLinearRgbFusedRenderYuv420> {
 public:
-    GeneratorParam<bool> guard_tail{"guard_tail", true};
 
     Input<Buffer<uint16_t>> src{"src", 1};
     Input<Buffer<float>> black{"black", 1};
@@ -259,7 +257,7 @@ public:
     void schedule() {
         widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
-        ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
+        ceyx::schedule_yuv420_planes(get_target(), x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);
     }
 };
