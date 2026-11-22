@@ -350,6 +350,19 @@ size_t dng_decode_max_in_flight_observed() {
   return decodeSlotPool().high_water_in_flight();
 }
 
+// The one header parse of a decode (declared in dng_pipeline.h): the SDK
+// dng_info and the parsed negative, plus the three facts every route reads.
+// Made by parseDngHeader; the probe hands it to the decode that follows, and
+// that decode consumes it (ReadStage1Image fills the negative, so a header
+// serves exactly one decode).
+struct DngParsedHeader {
+  dng_info info;
+  AutoPtr<dng_negative> negative;
+  bool isBayer = false;
+  uint32_t inputWidth = 0;
+  uint32_t inputHeight = 0;
+};
+
 namespace {
 
 // ScopedRgbaCheckout is DELETED. Its whole job was to return a
@@ -429,7 +442,7 @@ bool acquireStage4OutputBuffer(uint32_t width, uint32_t height,
     return false;
   }
   // M-8: size check. Within a single decode all calls share the same W/H (from
-  // ParsedDngMetadata); this also covers a device-handoff fallback re-entering
+  // DngParsedHeader); this also covers a device-handoff fallback re-entering
   // with the buffer already set.
   if (size < need) {
     fprintf(stderr, "[Pipeline] acquireStage4OutputBuffer: buffer size %zu < "
@@ -663,37 +676,28 @@ bool uploadHostStage2(const dng_negative &negative, ceyx::DeviceSourceUpload &up
   return stage2.buf != nullptr;
 }
 
-struct ParsedDngMetadata {
-  bool isBayer;
-  uint32_t inputWidth;
-  uint32_t inputHeight;
-};
-
-bool parseDngFile(ConcurrentDngHost &host,
-                  dng_file_stream &stream,
-                  dng_info &info,
-                  AutoPtr<dng_negative> &negative,
-                  ParsedDngMetadata &metadata,
-                  Clock::time_point &decodeStart,
-                  DngPipelineResult &result) {
-  info.Parse(host, stream);
-  info.PostParse(host);
-  if (!info.IsValidDNG() || info.fMainIndex >= info.fIFDCount) {
+// The only place a DNG header is parsed (SDK info, then the negative). The
+// probe and the decode both come through here; the decode skips it when the
+// probe's DngParsedHeader is handed along.
+bool parseDngHeader(ConcurrentDngHost &host,
+                    dng_file_stream &stream,
+                    DngParsedHeader &header,
+                    DngPipelineResult &result) {
+  header.info.Parse(host, stream);
+  header.info.PostParse(host);
+  if (!header.info.IsValidDNG() || header.info.fMainIndex >= header.info.fIFDCount) {
     result.error_code = kDngErrParseFailed;
     return false;
   }
 
-  dng_negative *negativeRaw = host.Make_dng_negative();
-  negative.Reset(negativeRaw);
-  negative->Parse(host, stream, info);
-  negative->PostParse(host, stream, info);
+  header.negative.Reset(host.Make_dng_negative());
+  header.negative->Parse(host, stream, header.info);
+  header.negative->PostParse(host, stream, header.info);
 
-  const dng_ifd &rawIFD = *info.fIFD[info.fMainIndex];
-  metadata.isBayer = rawIFD.fPhotometricInterpretation == piCFA;
-  metadata.inputWidth = rawIFD.fImageWidth;
-  metadata.inputHeight = rawIFD.fImageLength;
-  decodeStart = Clock::now();
-  negative->ReadStage1Image(host, stream, info);
+  const dng_ifd &rawIFD = *header.info.fIFD[header.info.fMainIndex];
+  header.isBayer = rawIFD.fPhotometricInterpretation == piCFA;
+  header.inputWidth = rawIFD.fImageWidth;
+  header.inputHeight = rawIFD.fImageLength;
   return true;
 }
 
@@ -714,16 +718,16 @@ bool parseDngFile(ConcurrentDngHost &host,
 bool decodeStages(ConcurrentDngHost &host,
                   const PipelineConfig &config,
                   dng_negative &negative,
-                  const ParsedDngMetadata &metadata,
+                  const DngParsedHeader &header,
                   int32_t maxDim,
                   const Clock::time_point &decodeStart,
                   DngPipelineResult &result,
                   int32_t exif_orientation,
                   int32_t output_format,
                   const Stage4DeviceFrameConsumer *device_frame_consumer) {
-  const bool isBayer = metadata.isBayer;
-  const uint32_t inputWidth = metadata.inputWidth;
-  const uint32_t inputHeight = metadata.inputHeight;
+  const bool isBayer = header.isBayer;
+  const uint32_t inputWidth = header.inputWidth;
+  const uint32_t inputHeight = header.inputHeight;
 
   // R2 sized decode: only the Bayer/CFA route builds a Stage3 image and can
   // reach the scaled Stage4 kernel. Non-Bayer (lossy) input has no Stage3 image
@@ -1216,8 +1220,7 @@ bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &n
 
 // Metadata-only output-extent probe.
 //
-// This is a deliberate PARTIAL duplicate of parseDngFile: it runs
-// the same Parse/PostParse pair and stops one line short of
+// This runs parseDngHeader (the Parse/PostParse pair) and stops short of
 // negative->ReadStage1Image. That omission is the entire point — Stage 1 is the
 // expensive step and the output extent does not depend on it, because
 // computeOutputSize (dng_render_halide.cpp) reads only
@@ -1229,7 +1232,8 @@ bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &n
 // future change makes the extent depend on Stage-1 pixels, the probe and the
 // decode will disagree and the probe/decode agreement check goes red — which is what it is for.
 bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
-                                    DngPipelineResult &result) {
+                                    DngPipelineResult &result,
+                                    std::shared_ptr<DngParsedHeader> *parsed_header) {
   result = DngPipelineResult{};
   if (!file_path || !file_path[0]) {
     result.error_code = kDngErrNullPath;
@@ -1249,22 +1253,17 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     host.setDecodeContext(&decodeCtx);
     dng_file_stream stream(file_path);
 
-    dng_info info;
-    info.Parse(host, stream);
-    info.PostParse(host);
-    if (!info.IsValidDNG() || info.fMainIndex >= info.fIFDCount) {
-      result.error_code = kDngErrParseFailed;
+    const std::shared_ptr<DngParsedHeader> header =
+        std::make_shared<DngParsedHeader>();
+    if (!parseDngHeader(host, stream, *header, result)) {
       return false;
     }
-
-    AutoPtr<dng_negative> negative;
-    negative.Reset(host.Make_dng_negative());
-    negative->Parse(host, stream, info);
-    negative->PostParse(host, stream, info);
+    dng_info &info = header->info;
+    dng_negative *negative = header->negative.Get();
     // NOTE: ReadStage1Image is deliberately NOT called. See the header comment.
 
     const dng_ifd &rawIFD = *info.fIFD[info.fMainIndex];
-    const bool isBayer = rawIFD.fPhotometricInterpretation == piCFA;
+    const bool isBayer = header->isBayer;
     const int32_t effectiveMaxDim = effectiveMaxDimFor(isBayer, max_dim);
 
     dng_render renderer(host, *negative);
@@ -1290,6 +1289,9 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
       return false;
     }
     result.error_code = kDngSuccess;
+    if (parsed_header != nullptr) {
+      *parsed_header = header;
+    }
     return true;
   } catch (const dng_exception &e) {
     result.error_code = e.ErrorCode();
@@ -1331,7 +1333,8 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
                           DngPipelineResult &result,
                           int32_t exif_orientation,
                           int32_t output_format,
-                          const Stage4DeviceFrameConsumer *device_frame_consumer) {
+                          const Stage4DeviceFrameConsumer *device_frame_consumer,
+                          std::shared_ptr<DngParsedHeader> parsed_header = nullptr) {
   // L-4: signal pending decode so warmup yields between sub-steps.  Counter
   // is incremented before the mutex lock so warmup (which checks the counter
   // after releasing the mutex between steps) detects this decode immediately.
@@ -1412,16 +1415,16 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     host.setDecodeContext(&decodeCtx);
     dng_file_stream stream(file_path);
 
-    dng_info info;
-    AutoPtr<dng_negative> negative;
-    ParsedDngMetadata metadata;
-    Clock::time_point decodeStart;
-    if (!parseDngFile(host, stream, info, negative, metadata, decodeStart,
-                      result)) {
-      return false;
+    if (!parsed_header) {
+      parsed_header = std::make_shared<DngParsedHeader>();
+      if (!parseDngHeader(host, stream, *parsed_header, result)) {
+        return false;
+      }
     }
+    const Clock::time_point decodeStart = Clock::now();
+    parsed_header->negative->ReadStage1Image(host, stream, parsed_header->info);
     const bool ok =
-        decodeStages(host, config, *negative, metadata, max_dim, decodeStart,
+        decodeStages(host, config, *parsed_header->negative, *parsed_header, max_dim, decodeStart,
                      result, exif_orientation, output_format,
                      device_frame_consumer);
     // decodeStages now writes directly into result.rgba_ptr —
@@ -1478,8 +1481,10 @@ bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_path, int32_t max
                                               DngPipelineResult &result,
                                               int32_t output_format,
                                               const Stage4DeviceFrameConsumer
-                                                  *device_frame_consumer) {
+                                                  *device_frame_consumer,
+                                              std::shared_ptr<DngParsedHeader>
+                                                  parsed_header) {
   return decodeToRgbSizedImpl(file_path, max_dim, dst, dst_capacity, result,
                               exif_orientation, output_format,
-                              device_frame_consumer);
+                              device_frame_consumer, std::move(parsed_header));
 }

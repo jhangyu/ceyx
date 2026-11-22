@@ -2,12 +2,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "ceyx_ffi_export.h"
 
 class dng_host;
 class dng_negative;
+// The parsed DNG header of one decode (defined in dng_pipeline.cpp). The probe
+// hands it out; the decode of the same file takes it back, so the header is
+// parsed once per decode.
+struct DngParsedHeader;
 struct Stage4DeviceFrameConsumer;  // dng_render_params.h
 
 struct DngPipelineResult {
@@ -209,7 +214,14 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_p
                                               // nullptr; rgba8 only
                                               // (dng_render_params.h).
                                               const Stage4DeviceFrameConsumer
-                                                  *device_frame_consumer = nullptr);
+                                                  *device_frame_consumer = nullptr,
+                                              // The header the probe of this
+                                              // same file returned. Non-null:
+                                              // the decode uses it and parses
+                                              // nothing; consumed (the decode
+                                              // fills its negative).
+                                              std::shared_ptr<DngParsedHeader>
+                                                  parsed_header = nullptr);
 
 // Metadata-only output-extent probe. Same sizing rules as
 // dng_pipeline_decode_to_rgb_sized (the same stage4MaximumSize() +
@@ -217,8 +229,11 @@ CEYX_FFI_EXPORT bool dng_pipeline_decode_to_rgb_into_oriented(const char *file_p
 // max_dim), without decoding: no ReadStage1Image, no Stage3, no Stage4, no
 // pool acquire. Returns false on parse failure, with result.error_code set.
 // On success result.width/height carry the extent and nothing else is touched.
+// parsed_header, when not null, receives the parsed header on success, for
+// dng_pipeline_decode_to_rgb_into_oriented of the same file.
 CEYX_FFI_EXPORT bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
-                                    DngPipelineResult &result);
+                                    DngPipelineResult &result,
+                                    std::shared_ptr<DngParsedHeader> *parsed_header = nullptr);
 
 CEYX_FFI_EXPORT bool dng_pipeline_warmup_for_size(int32_t width, int32_t height);
 

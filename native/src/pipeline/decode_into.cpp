@@ -37,7 +37,8 @@
 namespace ceyx {
 
 int32_t probeOutputSize(const char *file_path, int32_t max_dim,
-                        int32_t *out_width, int32_t *out_height) {
+                        int32_t *out_width, int32_t *out_height,
+                        DngProbedHeader *probed) {
   // Zero the out-params FIRST, so every failure return below leaves them 0
   // without each path having to remember to.
   if (out_width) *out_width = 0;
@@ -50,11 +51,17 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
 
   if (route == kRawRouteDng) {
     DngPipelineResult probe;
-    if (!dng_pipeline_probe_output_size(file_path, max_dim, probe)) {
+    std::shared_ptr<DngParsedHeader> parsed;
+    if (!dng_pipeline_probe_output_size(file_path, max_dim, probe,
+                                        probed != nullptr ? &parsed : nullptr)) {
       return probe.error_code != 0 ? probe.error_code : kCeyxErrProbeFailed;
     }
     *out_width = static_cast<int32_t>(probe.width);
     *out_height = static_cast<int32_t>(probe.height);
+    if (probed != nullptr) {
+      probed->parsed = std::move(parsed);
+      probed->facts = std::move(probe);
+    }
     return 0;
   }
 
@@ -81,7 +88,7 @@ int32_t probeOutputSize(const char *file_path, int32_t max_dim,
 bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
                                   const uint8_t *dst, size_t dst_capacity,
                                   int32_t output_format, RawRoute *route,
-                                  DngResult *result) {
+                                  DngResult *result, DngProbedHeader *probed) {
   *route = kRawRouteUnknown;
   const RawErrorCode prc = raw_probe_file(file_path, route);
   if (prc != kRawSuccess) {
@@ -93,7 +100,7 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
   // probe touches pixels, so a stale caller-side prediction is refused below
   // for the price of a header parse.
   int32_t w = 0, h = 0;
-  const int32_t probe_rc = probeOutputSize(file_path, max_dim, &w, &h);
+  const int32_t probe_rc = probeOutputSize(file_path, max_dim, &w, &h, probed);
   if (probe_rc != 0) {
     result->error_code = probe_rc;
     return false;
@@ -147,6 +154,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
                                  int32_t exif_orientation,
                                  int32_t output_format,
                                  DngResult *result,
+                                 DngProbedHeader *probed,
                                  const Stage4DeviceFrameConsumer *device_frame_consumer) {
   // Admission, both routes: reserve the device footprint of the probed output
   // extent first (waits while the device memory budget is full), then the DNG
@@ -157,13 +165,7 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   // decodes 16-bit samples only, so it keeps the default integer layout.
   ceyx::DecodeSampleLayout sample_layout;
   if (route == kRawRouteDng) {
-    DngPipelineResult header_probe;
-    if (!dng_pipeline_probe_output_size(file_path, max_dim, header_probe)) {
-      result->error_code = header_probe.error_code != 0
-                               ? header_probe.error_code
-                               : kCeyxErrProbeFailed;
-      return;
-    }
+    DngPipelineResult &header_probe = probed->facts;
     sample_layout.stage2_is_float32 = header_probe.stage2_is_float32;
     sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
     sample_layout.stage1_width = header_probe.stage1_width;
@@ -195,7 +197,8 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     DngPipelineResult pipeline;
     if (!dng_pipeline_decode_to_rgb_into_oriented(
             file_path, max_dim, dst, dst_capacity, exif_orientation,
-            pipeline, output_format, device_frame_consumer)) {
+            pipeline, output_format, device_frame_consumer,
+            std::move(probed->parsed))) {
       result->error_code = pipeline.error_code;
       result->decode_ms = pipeline.decode_ms;
       result->process_ms = pipeline.process_ms;
@@ -307,14 +310,16 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
   if (!result) return nullptr;
 
   RawRoute route = kRawRouteUnknown;
+  DngProbedHeader probed;
   if (!ceyx::decodeIntoPrepare(file_path, max_dim, dst, dst_capacity,
                              /*output_format=*/kCeyxOutputFormatRgba8, &route,
-                             result)) {
+                             result, &probed)) {
     return result;
   }
   ceyx::decodeIntoPhase3(file_path, max_dim, route, dst, dst_capacity,
                        /*exif_orientation=*/1,
-                       /*output_format=*/kCeyxOutputFormatRgba8, result);
+                       /*output_format=*/kCeyxOutputFormatRgba8, result,
+                       &probed);
   return result;
 }
 
