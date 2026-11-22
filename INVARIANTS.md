@@ -211,3 +211,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: `flutter build macos --debug` RC=0 and `otool -l` on the app binary shows LC_BUILD_VERSION minos 12.0; the plugin podspec states 11.0. Evidence: docs/logs/2026-11-22/macos-floor/.
 - **對應測試名**: none.
 - **裁決出處**: user ruling 2026-11-22, answer "1. a" (example app at 12.0 as Flutter forces it; plugin stays 11.0).
+
+## Rulings 2026-11-22 (active area larger than the image after OpcodeList1)
+
+- **行為**: When the DNG active area extends past the image that OpcodeList1 leaves (for example after a TrimBounds opcode), Stage 2 clips the active area to its intersection with the post-OpcodeList1 image bounds and continues with the clipped area. The GPU path does not refuse the file. The Adobe DNG SDK reads out of bounds in this case (`dng_simple_image.cpp:169-186`, result undefined), so the SDK reference for these files is BuildStage2Image with the active area set to the same clipped rectangle. An empty intersection is not covered by this ruling.
+- **適用平台**: all GPU backends (Metal, Vulkan, CPU), one implementation.
+- **驗證方式**: the differ stage2 mode on the TrimBounds rows whose active area lies outside the trimmed image (11 rows in the synthetic sample manifest, today marked `expected_gpu_refusal`) gives differ=0 against the clipped-area SDK reference.
+- **對應測試名**: dng_opcode_gpu_differ stage2 mode, TrimBounds active-area-outside rows.
+- **裁決出處**: user ruling 2026-11-22, answer "2. b" (define the behavior, clip the active area to the image, GPU follows it) to the OpcodeList1 handover decision on an active area outside the post-OpcodeList1 image.
