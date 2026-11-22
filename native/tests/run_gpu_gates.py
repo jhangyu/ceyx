@@ -51,12 +51,14 @@ declares a skip (in `all` it is left out).
                 Every row has a non-zero value (cpu_copy), so counters that never
                 increment fail. Verdict per cell: expected 0 -> observed must be 0;
                 expected > 0 -> |observed - expected| <= 5% of expected (crop
-                margins and row padding). Routes (one file each): dng =
+                margins and row padding). Routes: dng =
                 image_samples/lossless_dng_sample.dng, raw =
-                image_samples/raw_sample.arw, dng_opcode_list1 =
-                native/tests/data/opcode_list1_scale_per_row_bayer16.dng (a
-                16-bit bayer DNG whose OpcodeList1 ScalePerRow runs on the GPU:
-                zero extra device-to-host copies). The lossy DNG route is not gated
+                image_samples/raw_sample.arw, dng_opcode_lists =
+                native/tests/data/opcode_list1_scale_per_row_bayer16.dng and
+                native/tests/data/opcode_list2_map_polynomial_gain_map_bayer16.dng
+                (16-bit bayer DNGs whose OpcodeList1 ScalePerRow, and OpcodeList2
+                MapPolynomial then GainMap, run on the GPU: zero extra
+                device-to-host copies; each file is judged by the rows above). The lossy DNG route is not gated
                 (its mosaic is not 2 B/px). "down" sums D2H and D2D because the
                 device-to-host-slot copy is counted as either kind depending on
                 how the slot is bound. No threshold is tuned after seeing numbers.
@@ -109,8 +111,10 @@ CORPUS_DEFAULT = [
     "image_samples/bayer_conc_a.dng",
     "image_samples/raw_sample.arw",
 ]
-TRANSFER_ROUTES = {"dng": "image_samples/lossless_dng_sample.dng", "raw": "image_samples/raw_sample.arw",
-                   "dng_opcode_list1": "native/tests/data/opcode_list1_scale_per_row_bayer16.dng"}
+TRANSFER_ROUTES = {"dng": ("image_samples/lossless_dng_sample.dng",), "raw": ("image_samples/raw_sample.arw",),
+                   "dng_opcode_lists": ("native/tests/data/opcode_list1_scale_per_row_bayer16.dng",
+                                        "native/tests/data/opcode_list2_map_polynomial_gain_map_bayer16.dng")}
+TRANSFER_FILES = [relative for files in TRANSFER_ROUTES.values() for relative in files]
 TRANSFER_TOLERANCE = 0.05
 KIND_HOST_TO_DEVICE, KIND_DEVICE_TO_HOST, KIND_DEVICE_TO_DEVICE, KIND_CPU_COPY = range(4)
 YUV420 = 1  # kCeyxOutputFormatYuv420
@@ -268,7 +272,7 @@ def worker(args):
                 entry = out["files"].setdefault(f, {"rc": rc, "sha256": digest})
                 entry["rc"] = entry["rc"] or rc
         if mode == "all":
-            out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_ROUTES.values()], mode)
+            out["transfer"] = transfer_decodes(lib, [os.path.join(ROOT, f) for f in TRANSFER_FILES], mode)
         out["after_decode_bytes"] = device_allocated_bytes(lib)
         with timed("GpuGates", unit_name(mode, "idle shrink")):
             out["shrink_released_bytes"] = lib.ceyx_native_idle_shrink(0)
@@ -400,13 +404,13 @@ def judge_transfer(run, forced, counted):
         return 1
     arm = "unified" if unified else "discrete"
     bad = 0
-    for route, relative in TRANSFER_ROUTES.items():
+    for route, relative in ((route, relative) for route, files in TRANSFER_ROUTES.items() for relative in files):
         rgba_entry = counted(payload)[os.path.join(ROOT, relative)]
         yuv_entry = rgba_entry.get("yuv420") or {"rc": "missing"}
         for output, entry, frame_bytes in (("rgba8", rgba_entry, 4 * rgba_entry["px"]),
                                            ("yuv420", yuv_entry, yuv_entry.get("yuv_bytes", 0))):
             if entry["rc"] != 0:
-                print(f"GATE transfer-bytes FAIL: {label} {route} {output} decode rc={entry['rc']}")
+                print(f"GATE transfer-bytes FAIL: {label} {route} {os.path.basename(relative)} {output} decode rc={entry['rc']}")
                 bad += 1
                 continue
             counters = entry["bytes"]
@@ -415,7 +419,7 @@ def judge_transfer(run, forced, counted):
             expected = expected_transfer(unified, entry["px"], frame_bytes)
             for name, want, got in zip(("host_to_device", "down", "cpu_copy"), expected, observed):
                 ok = got == 0 if want == 0 else abs(got - want) <= TRANSFER_TOLERANCE * want
-                print(f"transfer-bytes {label} arm={arm} route={route} output={output} {name} expected={want} "
+                print(f"transfer-bytes {label} arm={arm} route={route} file={os.path.basename(relative)} output={output} {name} expected={want} "
                       f"observed={got} {'ok' if ok else 'MISMATCH'}")
                 bad += 0 if ok else 1
     return bad
@@ -478,7 +482,7 @@ def main():
     if not args.gate:
         ap.error("gate required")
     if args.gate == "transfer-bytes":
-        args.corpus = list(TRANSFER_ROUTES.values())
+        args.corpus = list(TRANSFER_FILES)
     missing = [f for f in args.corpus if not os.path.isfile(os.path.join(ROOT, f))]
     if missing or not os.path.isfile(library_path(args.build_dir)):
         print(f"GATE {args.gate} FAIL: missing input {missing or library_path(args.build_dir)}")
