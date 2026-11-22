@@ -331,7 +331,8 @@ def stage(device, args):
     libcxx = run_decode_matrix._libcxx_path(Path(args.android_ndk), "arm64-v8a")
     # The matrix stages its own binaries and samples under REMOTE_ROOT/matrix.
     files = [build_dir / t for t in OWN_BINARIES] + sorted(build_dir.glob("*.so"))
-    samples = sorted({ROOT / f for f in run_gpu_gates.CORPUS_DEFAULT} | {ROOT / f for f in DEVICE_TEST_SAMPLES})
+    sample_paths = {*run_gpu_gates.CORPUS_DEFAULT, *run_gpu_gates.TRANSFER_ROUTES.values(), *DEVICE_TEST_SAMPLES}
+    samples = sorted(ROOT / f for f in sample_paths)
     missing = [str(f) for f in files + samples if not f.is_file()] + ([] if libcxx else ["libc++_shared.so"])
     if missing:
         raise RuntimeError(f"missing input {missing}")
