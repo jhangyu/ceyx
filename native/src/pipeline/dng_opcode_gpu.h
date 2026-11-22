@@ -105,12 +105,15 @@ struct DngAreaSpecArgs {
 bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &image,
                               DngAreaSpecArgs &args);
 
-// One host-to-device upload of a host image into a new chain-owned buffer: 8-
-// and 16-bit into uint16 (an 8-bit image is widened unscaled), 32-bit integer
-// into uint32, float into float32, values unconverted; pixel_range is the
-// image's SDK PixelRange() and source_pixel_type its pixel type (counted as a
-// host-to-device transfer). Returns the device image, or one with buf ==
-// nullptr on failure (stderr message).
+// One upload of a host image (interleaved tile, the SDK's dng_simple_image
+// layout) through a ceyx::DeviceSourceUpload in owning mode that the chain
+// `owner` holds: 8- and 16-bit into uint16 (an 8-bit image is widened
+// unscaled), 32-bit integer into uint32, float into float32, values
+// unconverted; pixel_range is the image's SDK PixelRange() and
+// source_pixel_type its pixel type. Transfers as DeviceSourceUpload counts
+// them (one CPU copy; a discrete device adds one host-to-device copy).
+// Returns the device image, or one with buf == nullptr on failure (stderr
+// message).
 class dng_image;
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner);
 

@@ -210,72 +210,57 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
                  static_cast<unsigned>(pixel_type));
     return result;
   }
-  const uint32_t width = image.Width(), height = image.Height(), planes = image.Planes();
-  const size_t element_bytes = dng_opcode_gpu_storage_bytes(storage);
-  const uint32_t element_type = eight_bit ? ttShort : pixel_type;  // the uploaded element's SDK type
-  // A single-tile, densely interleaved host image is read in place; anything
-  // else is gathered into one interleaved copy.
+  const int width = static_cast<int>(image.Width());
+  const int height = static_cast<int>(image.Height());
+  const uint32_t planes = image.Planes();
+  const size_t row_elements = static_cast<size_t>(width) * planes;
+  // The tile stays acquired until upload() has copied it.
   const dng_const_tile_buffer tile(image, image.Bounds());
-  const void *pixels = nullptr;
-  std::vector<uint8_t> gathered;  // element_bytes per sample
-  if (eight_bit) {
-    // Values 0..255 are widened as they are (pixel_range 255), not scaled to 16 bits.
-    const size_t count = static_cast<size_t>(width) * height * planes;
-    std::vector<uint8_t> bytes(count);
-    dng_pixel_buffer gather;
-    gather.fArea = image.Bounds();
-    gather.fPlane = 0;
-    gather.fPlanes = planes;
-    gather.fPixelType = ttByte;
-    gather.fPixelSize = sizeof(uint8_t);
-    gather.fData = bytes.data();
-    gather.fRowStep = static_cast<int32>(width * planes);
-    gather.fColStep = static_cast<int32>(planes);
-    gather.fPlaneStep = 1;
-    image.Get(gather);
-    gathered.resize(count * element_bytes);
-    ceyx::widen_bytes_to_uint16(bytes.data(), count, count, 1,
-                                reinterpret_cast<uint16_t *>(gathered.data()));
-    pixels = gathered.data();
-  } else if (tile.fPixelType == element_type && tile.fPlanes == static_cast<int32>(planes) &&
-      tile.fRowStep == static_cast<int32>(width * planes) &&
-      tile.fColStep == static_cast<int32>(planes) && tile.fPlaneStep == 1) {
-    pixels = tile.ConstPixel(image.Bounds().t, image.Bounds().l, 0);
-  }
-  if (pixels == nullptr) {
-    gathered.resize(static_cast<size_t>(width) * height * planes * element_bytes);
-    dng_pixel_buffer gather;
-    gather.fArea = image.Bounds();
-    gather.fPlane = 0;
-    gather.fPlanes = planes;
-    gather.fPixelType = element_type;
-    gather.fPixelSize = static_cast<uint32>(element_bytes);
-    gather.fData = gathered.data();
-    gather.fRowStep = static_cast<int32>(width * planes);
-    gather.fColStep = static_cast<int32>(planes);
-    gather.fPlaneStep = 1;
-    image.Get(gather);
-    pixels = gathered.data();
-  }
-  const halide_type_t type = storageHalideType(storage);
-  void *const data = const_cast<void *>(pixels);
-  Buffer<void> source =
-      planes == 1 ? Buffer<void>(type, data, static_cast<int>(width), static_cast<int>(height))
-                  : Buffer<void>::make_interleaved(type, data, static_cast<int>(width),
-                                                   static_cast<int>(height),
-                                                   static_cast<int>(planes));
-  source.set_host_dirty();
-  halide_buffer_t *device = owner.allocate(static_cast<int>(width), static_cast<int>(height),
-                                           static_cast<int>(planes), storage);
-  if (device == nullptr) return result;
-  const int rc = halide_buffer_copy(nullptr, source.raw_buffer(), dng_halide_gpu_device_interface(),
-                                    device);
-  if (rc != 0) {
-    std::fprintf(stderr, "[OpcodeGpu] host-to-device upload failed rc=%d\n", rc);
+  if (tile.fPlanes != planes || tile.fColStep != static_cast<int32>(planes) ||
+      tile.fPlaneStep != 1 || tile.fRowStep < static_cast<int32>(row_elements)) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] upload: expected interleaved rows (col step %u, plane step 1, row "
+                 "step >= %zu), got col step %d, plane step %d, row step %d\n",
+                 static_cast<unsigned>(planes), row_elements, static_cast<int>(tile.fColStep),
+                 static_cast<int>(tile.fPlaneStep), static_cast<int>(tile.fRowStep));
     return result;
   }
-  ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kHostToDevice, source.size_in_bytes());
-  result.buf = device;
+  // Owned memory, not the lane's upload region: this upload may run while
+  // Stage 3 holds that region (render_stage4_halide_from_stage3_image). The
+  // chain holds the upload, so its buffers outlive the chain's kernels.
+  auto upload = std::make_shared<ceyx::DeviceSourceUpload>(ceyx::DeviceSourceMemory::kOwned);
+  owner.hold(upload);
+  const void *data = tile.ConstPixel(image.Bounds().t, image.Bounds().l, 0);
+  const int dimensions = planes == 1 ? 2 : 3;
+  if (eight_bit) {
+    // Values 0..255 are widened as they are (pixel_range 255), not scaled to 16 bits.
+    const halide_dimension_t shape[3] = {{0, width, static_cast<int32_t>(planes), 0},
+                                         {0, height, static_cast<int32_t>(row_elements), 0},
+                                         {0, static_cast<int32_t>(planes), 1, 0}};
+    upload->stage_widened(nullptr, static_cast<const uint8_t *>(data),
+                          static_cast<size_t>(tile.fRowStep), row_elements,
+                          static_cast<uint32_t>(height), dimensions, shape);
+  } else {
+    const size_t element_bytes = dng_opcode_gpu_storage_bytes(storage);
+    const halide_dimension_t shape[3] = {{0, width, static_cast<int32_t>(planes), 0},
+                                         {0, height, tile.fRowStep, 0},
+                                         {0, static_cast<int32_t>(planes), 1, 0}};
+    const size_t row_stride_bytes = static_cast<size_t>(tile.fRowStep) * element_bytes;
+    const size_t pixel_bytes =
+        row_stride_bytes * static_cast<size_t>(height - 1) + row_elements * element_bytes;
+    upload->stage(nullptr, data, row_stride_bytes, static_cast<uint32_t>(height), dimensions,
+                  shape, pixel_bytes, storageHalideType(storage));
+  }
+  const int rc = upload->upload();
+  if (rc != 0) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] upload of %dx%dx%u (pixel type %u) failed: Halide rc=%d "
+                 "(expected 0)\n",
+                 width, height, static_cast<unsigned>(planes), static_cast<unsigned>(pixel_type),
+                 rc);
+    return result;
+  }
+  result.buf = upload->kernel_buffer().raw_buffer();
   result.bounds = image.Bounds();
   result.planes = planes;
   result.storage_type = storage;
