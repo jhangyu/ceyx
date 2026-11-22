@@ -341,7 +341,11 @@ EXPORT_DUMPERS = {"Darwin": (["nm", "-gU"], "macos"), "Linux": (["nm", "-D", "--
                   "Windows": (["dumpbin", "-exports"], "windows")}
 
 
-def setup_library(ctx):
+def load_decoder_library(ctx):
+    """Loads the decoder library into the runner. Its first load of a freshly written
+    file pays the OS one-time security scan of the library and its dependency dylibs;
+    loading it in group setup keeps that cost out of every timed check.
+    Returns (rc, text); text names the library on failure."""
     lib = ctx.library()
     if not lib.is_file():
         return 1, f"decoder library not built: {lib}"
@@ -349,6 +353,14 @@ def setup_library(ctx):
         ctypes.CDLL(str(lib))
     except OSError as exc:
         return 1, f"decoder library does not load: {lib}: {exc}"
+    return 0, f"library={lib} loads"
+
+
+def setup_library(ctx):
+    lib = ctx.library()
+    rc, text = load_decoder_library(ctx)
+    if rc != 0:
+        return rc, text
     uuid = "-"
     if shutil.which("dwarfdump"):
         _rc, text = ctx.run(["dwarfdump", "--uuid", lib])
@@ -418,11 +430,15 @@ def load_decode_matrix():
 
 
 def setup_gpu_decode(ctx):
+    load_rc, load_text = load_decoder_library(ctx)
+    if load_rc != 0:
+        return load_rc, load_text
     matrix = load_decode_matrix()
     baselines = matrix._load_regression_baselines(TESTS / "kernel_regression_baselines.json")
     if not matrix._verify_fixture_hashes(baselines, REPO):
         return 1, "decode fixtures do not match native/tests/kernel_regression_baselines.json"
-    return 0, f"decode fixtures verified against kernel_regression_baselines.json; build={ctx.build_dir}"
+    return 0, (f"{load_text}; decode fixtures verified against kernel_regression_baselines.json; "
+               f"build={ctx.build_dir}")
 
 
 DECODE_MATRIX_HARNESSES = (  # (flag, binary); a missing binary becomes the runner's own opt-out
