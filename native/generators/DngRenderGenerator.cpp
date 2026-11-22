@@ -9,7 +9,7 @@ using namespace Halide;
 
 class DngRenderStage4 : public Halide::Generator<DngRenderStage4> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
+    // Sub-tile tail safety. ON by default: with -no_asserts the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
     // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
@@ -220,7 +220,7 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
 // relation. Evidence: measured 2026-09-19.
 //
 // TailStrategy::GuardWithIf COMPILES on this target (RC=0 for
-// arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-no_asserts-no_bounds_query,
+// the Android Vulkan AOT target as of 2026-09-19,
 // host-vulkan and host-metal), verified with a positive control showing the
 // guard_tail=true/false archives differ in size and SHA-256. The comment previously
 // here claimed it required Vulkan v1.3 dynamic workgroup sizes; that claim was
@@ -230,7 +230,7 @@ static void write_split_rgba8(OutputT &dst, Var x, Var y, Expr red,
 // =============================================================================
 class DngRenderStage4Android : public Halide::Generator<DngRenderStage4Android> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
+    // Sub-tile tail safety. ON by default: with -no_asserts the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
     // Compiles on Metal AND on the Android Vulkan target.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
@@ -471,7 +471,7 @@ public:
 // =============================================================================
 class DngRenderStage4ScaledPreAvg : public Halide::Generator<DngRenderStage4ScaledPreAvg> {
 public:
-    // Sub-tile tail safety. ON by default: with -no_asserts-no_bounds_query the
+    // Sub-tile tail safety. ON by default: with -no_asserts the
     // default (ShiftInwards) tail writes a full tile into a smaller buffer.
     // Metal-family kernel: the Vulkan targets use the split kernels.
     GeneratorParam<bool> guard_tail{"guard_tail", true};

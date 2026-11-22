@@ -260,7 +260,7 @@ public:
     using Halide::Generator<BayerFusedRender<BayerSource>>::get_pipeline;
     using Halide::Generator<BayerFusedRender<BayerSource>>::get_target;
     // Sub-tile tail safety, same default and same reason as DngRenderStage4:
-    // with -no_asserts-no_bounds_query the default tail strategy writes a full
+    // with -no_asserts the default tail strategy writes a full
     // tile into a smaller buffer.
     GeneratorParam<bool> guard_tail{"guard_tail", true};
 
