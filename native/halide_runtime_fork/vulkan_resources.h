@@ -44,6 +44,12 @@
 //      first (an identification call creates nothing) and reports the created
 //      module; VulkanCompilationCacheEntry keeps the module source pointer,
 //      the module's identity for the scheduler.
+//  10. Shader modules on first use: vk_compile_kernel_module only records
+//      each kernel's name and SPIR-V (VulkanKernelSource, inside the static
+//      module source); vk_find_entry_point (vulkan.cpp note 14) creates a
+//      kernel's shader module when its entry point is first looked up, so a
+//      process creates only the modules it runs (a fused pipeline holds one
+//      kernel per warp mode). compiled_modules[i] stays null until then.
 // =============================================================================
 
 #include "vulkan_context.h"  // [CEYX-FORK] vulkan_maximum_lane_count
@@ -132,12 +138,22 @@ struct VulkanCompiledShaderModule {
     VulkanShaderBinding *shader_bindings = nullptr;
 };
 
+// [CEYX-FORK] note 10. One kernel of a module source: its name (NUL-padded
+// to name_bytes) and its SPIR-V module, both inside the static module source.
+struct VulkanKernelSource {
+    const char *name = nullptr;
+    uint32_t name_bytes = 0;
+    const char *binary = nullptr;
+    uint32_t binary_size = 0;
+};
+
 // Compilation cache for compiled shader modules
 struct VulkanCompilationCacheEntry {
     VulkanMemoryAllocator *allocator = nullptr;
-    VulkanCompiledShaderModule **compiled_modules = nullptr;
+    VulkanCompiledShaderModule **compiled_modules = nullptr;  // [CEYX-FORK] note 10: null until first use
     uint32_t module_count = 0;
     const char *module_source = nullptr;  // [CEYX-FORK] note 9: the pipeline's static module source
+    VulkanKernelSource *kernel_sources = nullptr;  // [CEYX-FORK] note 10: module_count entries
 };
 
 WEAK Halide::Internal::GPUCompilationCache<VkDevice, VulkanCompilationCacheEntry *> compilation_cache;
@@ -1615,59 +1631,55 @@ VulkanCompilationCacheEntry *vk_compile_kernel_module(void *user_context, Vulkan
         debug(user_context) << "Vulkan: Failed to allocate host memory!\n";
         return nullptr;
     }
+    memset(cache_entry->compiled_modules, 0, sizeof(VulkanCompiledShaderModule *) * kernel_count);
     cache_entry->module_count = kernel_count;
     cache_entry->allocator = allocator;
 
-    // Allocate a temp buffer to decode the binary sizes of each "SPIR-V Module"
-    uint32_t *binary_sizes = (uint32_t *)vk_system_malloc(user_context, sizeof(uint32_t) * kernel_count);
-    if (binary_sizes == nullptr) {
-        debug(user_context) << "Vulkan: Failed to allocate system memory!\n";
+    // [CEYX-FORK] note 10. Record each kernel's name and "SPIR-V Module"; the
+    // module is created at the first use of the kernel (vk_find_entry_point).
+    cache_entry->kernel_sources = (VulkanKernelSource *)vk_host_malloc(user_context, sizeof(VulkanKernelSource) * kernel_count, 0, alloc_scope, allocator->callbacks());
+    if (cache_entry->kernel_sources == nullptr) {
+        debug(user_context) << "Vulkan: Failed to allocate host memory!\n";
         return nullptr;
     }
+    memset(cache_entry->kernel_sources, 0, sizeof(VulkanKernelSource) * kernel_count);
 
-    // Extract the size of each "SPIR-V Module" for each kernel
+    // Extract the size and name of each "SPIR-V Module" for each kernel
     size_t byte_offset = 0;
     for (uint32_t i = 0; (i < kernel_count) && (byte_offset < (size_t)size); ++i) {
         // Extract binary size
-        binary_sizes[i] = module_header[word_offset++];
+        cache_entry->kernel_sources[i].binary_size = module_header[word_offset++];
 
         // Skip past the kernel name
         uint32_t kernel_name_entry_size = module_header[word_offset++];
         const char *kernel_name = (const char *)(module_header + word_offset);
         word_offset += kernel_name_entry_size;
+        cache_entry->kernel_sources[i].name = kernel_name;
+        cache_entry->kernel_sources[i].name_bytes = kernel_name_entry_size * sizeof(uint32_t);
 
         // Compute byte offset for loop range check
         byte_offset = (word_offset * sizeof(uint32_t));
-        debug(user_context) << "  kernel[" << i << "] name: " << kernel_name << " binary_size: " << binary_sizes[i] << " bytes\n";
+        debug(user_context) << "  kernel[" << i << "] name: " << kernel_name << " binary_size: " << cache_entry->kernel_sources[i].binary_size << " bytes\n";
     }
 
-    // Compile each "SPIR-V Module" for each kernel
+    // Locate each "SPIR-V Module" after the header
     halide_error_code_t error_code = halide_error_code_success;
-    for (uint32_t i = 0; (i < kernel_count) && (byte_offset < (size_t)size); ++i) {
-
-        // Skip the header and determine the start address of the "SPIR-V Module"
-        const uint32_t *spirv_ptr = (const uint32_t *)(ptr + byte_offset);
-        size_t spirv_size = binary_sizes[i];
-
-        debug(user_context) << "  spirv_size[" << i << "] = " << spirv_size << " bytes\n";
-        debug(user_context) << "  spirv_ptr[" << i << "] = " << spirv_ptr << "\n";
-
-        // Compile the "SPIR-V Module" for the kernel
-        cache_entry->compiled_modules[i] = vk_compile_shader_module(user_context, allocator, (const char *)spirv_ptr, (int)spirv_size);
-        if (cache_entry->compiled_modules[i] == nullptr) {
-            debug(user_context) << "Vulkan: Failed to compile shader module!\n";
+    for (uint32_t i = 0; i < kernel_count; ++i) {
+        if ((cache_entry->kernel_sources[i].name == nullptr) ||
+            (byte_offset + cache_entry->kernel_sources[i].binary_size > (size_t)size)) {
+            error(user_context) << "Vulkan: kernel module of " << size << " bytes is too short for the header and binary of kernel[" << i
+                                << "] of " << kernel_count << " (" << cache_entry->kernel_sources[i].binary_size
+                                << " binary bytes at byte " << (uint64_t)byte_offset << ")!\n";
             error_code = halide_error_code_generic_error;
+            break;
         }
-
-        // Skip to the next "SPIR-V Module"
-        byte_offset += binary_sizes[i];
+        cache_entry->kernel_sources[i].binary = ptr + byte_offset;
+        byte_offset += cache_entry->kernel_sources[i].binary_size;
     }
 
-    // Free temp buffer
-    vk_system_free(user_context, binary_sizes);
-
-    // Cleanup if compile failed
+    // Cleanup if the module is malformed
     if (error_code != halide_error_code_success) {
+        vk_host_free(user_context, cache_entry->kernel_sources, allocator->callbacks());
         vk_host_free(user_context, cache_entry->compiled_modules, allocator->callbacks());
         vk_host_free(user_context, cache_entry, allocator->callbacks());
         cache_entry = nullptr;
@@ -1924,9 +1936,11 @@ void vk_destroy_compilation_cache_entry(VulkanCompilationCacheEntry *cache_entry
             << " destroying compiled_module[" << m << "]: " << cache_entry->compiled_modules[m] << "\n";
 
         VulkanCompiledShaderModule *compiled_module = cache_entry->compiled_modules[m];
-        vk_destroy_compiled_shader_module(compiled_module, allocator);
+        vk_destroy_compiled_shader_module(compiled_module, allocator);  // [CEYX-FORK] note 10: null = never used
     }
 
+    vk_host_free(user_context, cache_entry->kernel_sources, allocator->callbacks());  // [CEYX-FORK] note 10
+    cache_entry->kernel_sources = nullptr;
     cache_entry->module_count = 0;
     cache_entry->allocator = nullptr;
     vk_host_free(user_context, cache_entry, allocator->callbacks());
