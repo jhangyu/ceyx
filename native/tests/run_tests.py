@@ -818,7 +818,8 @@ def run_groups(ctx, names) -> int:
 def add_arguments(ap):
     ap.add_argument("--group", action="append", choices=GROUP_NAMES, help="repeatable; default: every group")
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
-    ap.add_argument("--artifact-dir", default="native/scripts/tmp/run_tests", help="repo-relative scratch")
+    ap.add_argument("--artifact-dir", default="artifacts/run_tests",
+                    help="repo-relative scratch (a linked worktree's artifacts/ is shared, see worktree_outputs.py)")
     ap.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
                     help="phone group: the device to use (default: the first authorized one)")
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
@@ -827,7 +828,13 @@ def add_arguments(ap):
 
 
 def context(args, **overrides) -> GroupContext:
+    sys.path.insert(0, str(SCRIPTS))
+    import worktree_outputs
+    worktree_outputs.ensure_worktree_output_links(REPO)
+    import worktree_guard
+    worktree_guard.require_small_worktree_footprint()
     artifact_dir = REPO / args.artifact_dir
+    worktree_guard.require_under_output_root("artifact", artifact_dir)
     if artifact_dir.exists():
         shutil.rmtree(artifact_dir)
     artifact_dir.mkdir(parents=True)

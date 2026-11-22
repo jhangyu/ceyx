@@ -7,6 +7,9 @@ cmake_minimum_required(VERSION 3.14)
 if(POLICY CMP0091)
     cmake_policy(SET CMP0091 NEW)
 endif()
+# First check of every configure: a linked git worktree must build under the shared
+# MAIN/worktree-outputs/<ID>/ tree and use MAIN's third-party copies (native/scripts/WORKTREES.md).
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/worktree_guard.cmake)
 # macOS deployment floor of the decoder itself, pinned so every build (CI runner, prepush clone, dev host) stamps the
 # same LC_BUILD_VERSION minos instead of inheriting the host OS. 11.0 = user ruling 2026-10-04: aligned with the
 # dependency chain (all vcpkg triplets pin 11.0) and the Halcyon app's declared macOS 11 minimum. The SHIPPED floor is the
