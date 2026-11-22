@@ -117,40 +117,32 @@ inline void widen_boolean_kernel_arguments(Halide::Pipeline pipeline) {
 // coordinates wrap onto a same-color CFA site instead of the nearest pixel.
 constexpr int kCfaRepeat = 2;
 
-inline Halide::Expr positive_modulo(Halide::Expr v, Halide::Expr m) {
-    return ((v % m) + m) % m;
-}
-
-// CFA-aware edge clamp.  When `coord` is outside [0, size), wrap by
-// `kCfaRepeat` so the returned coordinate lands on the same CFA color
-// as a naive boundary pixel would.  Matches the SDK's edge behaviour
-// closely enough that fused demosaic + warp stays bit-exact vs the SDK
-// reference at full image extent.
-inline Halide::Expr map_repeat_coord(Halide::Expr coord, Halide::Expr size) {
-    Halide::Expr repeat = Halide::min(Halide::Expr(kCfaRepeat), size);
-    Halide::Expr start = size - repeat;
-    return Halide::select(coord < 0,
-                          positive_modulo(coord, repeat),
-                          coord >= size,
-                          start + positive_modulo(coord - start, repeat),
-                          coord);
-}
-
-// Generalised CFA-aware edge clamp for repeats other than 2 (X-Trans is 6).
-// Deliberately a SEPARATE function: `map_repeat_coord` above must keep
-// emitting byte-identical IR, because the DNG demosaic/warp AOT outputs are
-// pinned regression artifacts.  Re-expressing the old helper in
-// terms of this one is therefore NOT acceptable, even though the bodies are
-// structurally identical with repeat_n == kCfaRepeat.
+// CFA-aware edge clamp.  When `coord` is outside [0, size), wrap by the CFA
+// repeat (`repeat_n`: 2 for Bayer, 6 for X-Trans) so the returned coordinate
+// lands on the same CFA color as a naive boundary pixel would:
+//   coord < 0      -> coord mod repeat
+//   coord >= size  -> start + (coord - start) mod repeat, start = size - repeat
+// Matches the SDK's edge behaviour closely enough that fused demosaic + warp
+// stays bit-exact vs the SDK reference at full image extent.
+// ONE modulo per coordinate: Halide's `%` is Euclidean (never negative for a
+// positive divisor), so the two edge cases share one `(coord - base) % repeat`
+// with base 0 below the image and start above it. A runtime-divisor modulo is
+// a full integer division in the kernel; the earlier form (two edge branches,
+// each ((v % m) + m) % m) emitted four per coordinate, 50 of the X-Trans
+// demosaic's 2.7k SPIR-V instructions, and they dominated its first-use
+// pipeline compile on Adreno.
 inline Halide::Expr map_repeat_coord_n(Halide::Expr coord, Halide::Expr size,
                                        int repeat_n) {
     Halide::Expr repeat = Halide::min(Halide::Expr(repeat_n), size);
     Halide::Expr start = size - repeat;
-    return Halide::select(coord < 0,
-                          positive_modulo(coord, repeat),
-                          coord >= size,
-                          start + positive_modulo(coord - start, repeat),
+    Halide::Expr base = Halide::select(coord < 0, 0, start);
+    return Halide::select(coord < 0 || coord >= size,
+                          base + (coord - base) % repeat,
                           coord);
+}
+
+inline Halide::Expr map_repeat_coord(Halide::Expr coord, Halide::Expr size) {
+    return map_repeat_coord_n(coord, size, kCfaRepeat);
 }
 
 inline Halide::Expr avg2_u16(Halide::Expr a, Halide::Expr b) {
@@ -1224,6 +1216,11 @@ inline Halide::Func define_box_downscale_average(Halide::Func &box_average,
 // stored expression, and a GPU shader compiler need not merge the copies
 // (measured on Mali-G925: the fused X-Trans kernel took ~2x the two-stage
 // route with unroll(c); Metal hid it).
+// No loop partitioning on GPU: the tile tail split partitioned the thread
+// loops into an interior and two edge copies, each with the whole body, so the
+// kernel carried the colour body three times (SPIR-V size, first-use pipeline
+// compile; and, in the fused X-Trans kernel, spills that set the Mali
+// per-thread stack). One guarded copy computes the same values.
 template <typename OutputT>
 inline void schedule_rgba8_output(const Halide::Target &target,
                                   bool guard_tail, OutputT &dst) {
@@ -1239,6 +1236,7 @@ inline void schedule_rgba8_output(const Halide::Target &target,
             dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16);
         }
         dst.vectorize(c);
+        dst.never_partition_all();
     } else {
         Halide::Var yo("yo"), yi("yi");
         dst.bound(c, 0, 4)
