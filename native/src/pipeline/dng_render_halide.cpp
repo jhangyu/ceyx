@@ -2,6 +2,7 @@
 
 #include "process_environment.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -484,6 +485,23 @@ void copyHueSatMap(const dng_hue_sat_map& map,
     }
 }
 
+// THE nine colour tables, packed (stage4_packed_colour_table_layout.h) and
+// bound as float pairs to every kernel family on every target. The runner
+// binds them; dng_render_params_device_buffer_sizes sizes them.
+constexpr size_t kPackedRenderTableCount = 9;
+std::array<std::vector<float>, kPackedRenderTableCount> packRenderTables(const RenderParams& params) {
+    namespace colour_layout = ceyx::stage4_colour_table_layout;
+    return {colour_layout::pack_curve(params.exp_ramp),
+            colour_layout::pack_curve(params.tone_curve),
+            colour_layout::pack_curve(params.encode_gamma),
+            colour_layout::pack_hue_saturation_map(params.huesat_table),
+            colour_layout::pack_curve(params.huesat_encode),
+            colour_layout::pack_curve(params.huesat_decode),
+            colour_layout::pack_hue_saturation_map(params.look_table),
+            colour_layout::pack_curve(params.look_encode),
+            colour_layout::pack_curve(params.look_decode)};
+}
+
 }  // namespace
 // buildRenderParams and runRenderStage4HalideAotFromDevice sit outside the
 // anonymous namespace so the LibRaw frontend can reach THE shared Stage4 core.
@@ -649,6 +667,25 @@ bool buildRenderParams(dng_host& host,
                         params.look_val_div,
                         params.look_has_table);
 
+    return true;
+}
+
+bool dng_render_params_device_buffer_sizes(dng_host& host,
+                                           dng_negative& negative,
+                                           const dng_render& renderer,
+                                           std::vector<uint64_t>& sizes) {
+    RenderParams params;
+    // buildRenderParams never reads its PipelineConfig; a default one is exact.
+    if (!buildRenderParams(host, negative, renderer, PipelineConfig{}, params)) {
+        fprintf(stderr, "[Stage4] render parameter sizes: the negative has no colour spec\n");
+        return false;
+    }
+    for (const std::vector<float>& table : packRenderTables(params)) {
+        sizes.push_back(table.size() * sizeof(float));
+    }
+    sizes.push_back(sizeof(params.camera_white));
+    sizes.push_back(sizeof(params.camera_to_rgb));
+    sizes.push_back(sizeof(params.rgb_to_final));
     return true;
 }
 
@@ -1425,19 +1462,8 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     }
 #endif
 
-    // THE nine colour tables, packed once (stage4_packed_colour_table_layout.h)
-    // and bound as float pairs to every kernel family on every target.
-    namespace colour_layout = ceyx::stage4_colour_table_layout;
-    std::vector<float> packed_pairs[9] = {
-        colour_layout::pack_curve(params.exp_ramp),
-        colour_layout::pack_curve(params.tone_curve),
-        colour_layout::pack_curve(params.encode_gamma),
-        colour_layout::pack_hue_saturation_map(params.huesat_table),
-        colour_layout::pack_curve(params.huesat_encode),
-        colour_layout::pack_curve(params.huesat_decode),
-        colour_layout::pack_hue_saturation_map(params.look_table),
-        colour_layout::pack_curve(params.look_encode),
-        colour_layout::pack_curve(params.look_decode)};
+    // THE nine colour tables, packed once (packRenderTables).
+    std::array<std::vector<float>, kPackedRenderTableCount> packed_pairs = packRenderTables(params);
     const auto table_view = [&](int index) {
         return Buffer<float>(packed_pairs[index].data(),
                              static_cast<int>(packed_pairs[index].size()));
