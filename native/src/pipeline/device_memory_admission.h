@@ -27,16 +27,20 @@ namespace ceyx {
 // allocated on and rounded up to kRawDeviceArenaAlignmentBytes:
 //   sample buffers   4 B x samples_per_pixel x Stage 1 pixels, for the source
 //                    mosaic, the opcode chain buffer the linearize step
-//                    writes, and the discrete upload region;
-//   Stage 3 buffer   12 B x the Stage 1 extent aligned to 8 px (the fused
-//                    frame or the Stage 3 output; on 3-plane LinearRaw, which
-//                    has none, it is the allowance for OpcodeList buffers and
-//                    tables);
+//                    writes, the discrete upload region, and one per
+//                    allocating opcode step on that storage
+//                    (opcode_sample_buffers: OpcodeList1/2, and OpcodeList3 of
+//                    3-plane LinearRaw);
+//   Stage 3 buffers  12 B x the Stage 1 extent aligned to 8 px: the fused
+//                    frame or the Stage 3 output (on 3-plane LinearRaw, which
+//                    has none, the allowance for OpcodeList tables), plus one
+//                    per allocating Bayer OpcodeList3 step not fused into the
+//                    demosaic (opcode_stage3_buffers);
 //   destination      4 B x `pixels` (output pixels);
 //   tables           each entry of table_buffer_sizes (render parameter,
 //                    linearize and warp tables).
-// Not counted (known limit): OpcodeList tables and extra chain buffers of
-// allocating opcodes on Bayer files; they rely on the rounding allowance.
+// Not counted (known limit): OpcodeList tables on Bayer files; they rely on
+// the rounding allowance.
 // The probe fills the layout from the file. A float layout without the
 // Stage 1 extent aborts with a message. The default layout is the integer
 // figure above, unchanged.
@@ -45,6 +49,8 @@ struct DecodeSampleLayout {
   uint32_t samples_per_pixel = 1;
   uint32_t stage1_width = 0;
   uint32_t stage1_height = 0;
+  uint32_t opcode_sample_buffers = 0;
+  uint32_t opcode_stage3_buffers = 0;
   std::vector<uint64_t> table_buffer_sizes;
 };
 uint64_t decode_device_footprint_bytes(uint64_t pixels,

@@ -1257,12 +1257,30 @@ bool dng_stage2_device_build(dng_host &host, dng_negative &negative, AutoPtr<dng
 
 namespace {
 
-// The device buffers a float32 Stage 2 decode of this file holds besides its
-// pixel buffers (device memory admission, ceyx::DecodeSampleLayout): the
-// Stage 1 extent, then the table sizes from each table's own builder — the
+// Opcodes of `list` whose step allocates a new chain image.
+uint32_t allocatingOpcodeCount(const dng_opcode_list &list) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < list.Count(); ++i) {
+    if (dng_opcode_gpu_allocates_chain_image(list.Entry(i).OpcodeID())) ++count;
+  }
+  return count;
+}
+
+// One opcode list of the raw IFD, parsed as the SDK's ReadStage1Image parses
+// it (dng_negative.cpp), which the probe skips.
+void parseOpcodeList(dng_host &host, dng_stream &stream, uint32_t count, uint64_t offset,
+                     dng_opcode_list &list) {
+  if (count != 0) list.Parse(host, stream, count, offset);
+}
+
+// What a float32 Stage 2 decode of this file holds on the device besides the
+// fixed pixel buffers (device memory admission, ceyx::DecodeSampleLayout):
+// the Stage 1 extent, the allocating opcode steps (each a chain image until
+// the chain ends), and the table sizes from each table's own builder — the
 // Stage 4 render parameters, the linearize tables and, for a Bayer file whose
-// OpcodeList3 is a sole WarpRectilinear, the exact warp inputs. False with a
-// stderr message when a size function refuses the file.
+// OpcodeList3 is a sole WarpRectilinear fused into the demosaic, the exact
+// warp inputs. False with a stderr message when a size function refuses the
+// file.
 bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &negative,
                              const dng_render &renderer,
                              const dng_ifd &rawIFD, bool isBayer, DngPipelineResult &result) {
@@ -1283,24 +1301,34 @@ bool probeFloatDeviceBuffers(dng_host &host, dng_stream &stream, dng_negative &n
     std::cerr << "[Probe] linearize table sizes refused (message above)\n";
     return false;
   }
-  // The SDK parses the opcode lists in ReadStage1Image, which the probe skips:
-  // OpcodeList3 is parsed here the same way (dng_negative.cpp ReadStage1Image).
-  dng_opcode_list opcodeList3(3);
-  if (rawIFD.fOpcodeList3Count != 0) {
-    opcodeList3.Parse(host, stream, rawIFD.fOpcodeList3Count, rawIFD.fOpcodeList3Offset);
-  }
+  dng_opcode_list opcodeList1(1), opcodeList2(2), opcodeList3(3);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList1Count, rawIFD.fOpcodeList1Offset, opcodeList1);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList2Count, rawIFD.fOpcodeList2Offset, opcodeList2);
+  parseOpcodeList(host, stream, rawIFD.fOpcodeList3Count, rawIFD.fOpcodeList3Offset, opcodeList3);
+  // OpcodeList1/2 steps run on the Stage 1/2 chain (sample storage).
+  result.opcode_sample_buffers = allocatingOpcodeCount(opcodeList1) + allocatingOpcodeCount(opcodeList2);
+  bool warpFused = false;
   if (isBayer && opcodeList3.Count() == 1 &&
       opcodeList3.Entry(0).OpcodeID() == dngOpcode_WarpRectilinear) {
     WarpRectilinearParams warpParams;
-    if (extractWarpRectilinearParams(
-            static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)), negative,
-            warpParams)) {
+    warpFused = extractWarpRectilinearParams(
+        static_cast<const dng_opcode_WarpRectilinear &>(opcodeList3.Entry(0)), negative, warpParams);
+    if (warpFused) {
       // The warp runs on the Stage 3 image: the active area, origin 0.
       const dng_rect imageBounds(static_cast<int32>(rawIFD.fImageLength),
                                  static_cast<int32>(rawIFD.fImageWidth));
       const dng_rect active = info.fActiveArea.IsEmpty() ? imageBounds : info.fActiveArea & imageBounds;
       exactWarpDeviceBufferSizes(dng_rect(active.H(), active.W()), warpParams, sizes);
     }
+  }
+  // OpcodeList3 steps run on the Bayer Stage 3 chain (Stage 3 storage) or
+  // continue the 3-plane Stage 2 chain (sample storage); a fused warp runs
+  // inside the demosaic and allocates no chain image.
+  const uint32_t opcode3Allocations = warpFused ? 0 : allocatingOpcodeCount(opcodeList3);
+  if (isBayer) {
+    result.opcode_stage3_buffers = opcode3Allocations;
+  } else {
+    result.opcode_sample_buffers += opcode3Allocations;
   }
   return true;
 }

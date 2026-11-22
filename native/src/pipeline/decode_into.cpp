@@ -168,6 +168,8 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
     sample_layout.samples_per_pixel = header_probe.samples_per_pixel;
     sample_layout.stage1_width = header_probe.stage1_width;
     sample_layout.stage1_height = header_probe.stage1_height;
+    sample_layout.opcode_sample_buffers = header_probe.opcode_sample_buffers;
+    sample_layout.opcode_stage3_buffers = header_probe.opcode_stage3_buffers;
     sample_layout.table_buffer_sizes = std::move(header_probe.table_buffer_sizes);
   }
   const ceyx::DeviceMemoryReservation reservation(

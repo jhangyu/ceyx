@@ -39,11 +39,14 @@ struct DngPipelineResult {
   // (float or 32-bit integer samples), its samples per pixel (1 = Bayer
   // mosaic, 3 = LinearRaw), and for a float32 Stage 2 the device buffers the
   // decode will hold (ceyx::DecodeSampleLayout, device_memory_admission.h):
-  // Stage 1 extent and the unrounded byte length of every table buffer.
+  // Stage 1 extent, the allocating opcode step counts and the unrounded byte
+  // length of every table buffer.
   bool stage2_is_float32 = false;
   uint32_t samples_per_pixel = 0;
   uint32_t stage1_width = 0;
   uint32_t stage1_height = 0;
+  uint32_t opcode_sample_buffers = 0;
+  uint32_t opcode_stage3_buffers = 0;
   std::vector<uint64_t> table_buffer_sizes;
   double decode_ms = 0.0;
   double process_ms = 0.0;

@@ -160,6 +160,19 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
 
 }  // namespace
 
+bool dng_opcode_gpu_allocates_chain_image(uint32_t opcode_id) {
+  switch (opcode_id) {
+    case dngOpcode_WarpRectilinear:
+    case dngOpcode_WarpFisheye:
+    case dngOpcode_TrimBounds:
+    case dngOpcode_FixBadPixelsConstant:
+    case dngOpcode_FixBadPixelsList:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
                                const dng_opcode_list &list, DngDeviceOpcodeChain &chain) {
   for (uint32_t i = 0; i < list.Count(); ++i) {

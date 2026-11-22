@@ -66,9 +66,11 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
         allocatedBytes(kFloatSampleBytes * kStageThreeChannelCount *
                        alignUp(layout.stage1_width, kStageThreeFrameAlign) *
                        alignUp(layout.stage1_height, kStageThreeFrameAlign));
-    // Source mosaic and the linearize output, plus the discrete upload region.
-    const uint64_t sample_buffers = discrete ? 3 : 2;
-    uint64_t bytes = sample_buffer * sample_buffers + stage3_buffer +
+    // Source mosaic and the linearize output, plus the discrete upload region,
+    // plus one per allocating opcode step on sample storage.
+    const uint64_t sample_buffers = (discrete ? 3 : 2) + uint64_t{layout.opcode_sample_buffers};
+    uint64_t bytes = sample_buffer * sample_buffers +
+                     stage3_buffer * (1 + uint64_t{layout.opcode_stage3_buffers}) +
                      allocatedBytes(kDestinationBytesPerPixel * pixels);
     for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedBytes(table);
     return bytes;

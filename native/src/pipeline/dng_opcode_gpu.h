@@ -103,6 +103,13 @@ class DngDeviceOpcodeChain {
 bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
                                const dng_opcode_list &list, DngDeviceOpcodeChain &chain);
 
+// True when the opcode's step (the dispatch in dng_opcode_gpu_apply_list)
+// replaces the chain image with a new DngDeviceOpcodeChain::allocate buffer,
+// which lives until the chain ends: the warps and TrimBounds (one buffer, the
+// current storage, extent <= the current image) and the bad-pixel opcodes
+// (which run on a 16-bit Stage 2 only). False for the in-place families.
+bool dng_opcode_gpu_allocates_chain_image(uint32_t opcode_id);
+
 // Stderr message "<opcode> has no GPU implementation"; returns false. Body of
 // every family entry point that is not implemented yet.
 bool dng_opcode_gpu_unimplemented(const dng_opcode &opcode);
