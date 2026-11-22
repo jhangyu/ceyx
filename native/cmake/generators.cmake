@@ -37,7 +37,14 @@ if(NOT DNG_CROSS_BUILD)
     # requiring the optional PNG/JPEG components when none are named, which
     # hard-fails configure on machines without system libpng/libjpeg even
     # though nothing in this project uses Halide's PNG/JPEG image-IO helpers.
-    find_package(Halide REQUIRED COMPONENTS Halide)
+    # `shared` pins the shared libHalide on every platform. Without it,
+    # HalideConfig.cmake follows BUILD_SHARED_LIBS: undefined on a fresh
+    # configure (shared is chosen), but cached OFF (FORCE) by RawSpeed3's
+    # cmake/Modules/Pugixml.cmake later in that configure, so every
+    # reconfigure chooses static. Each generator then embeds the
+    # 360 MB libHalide.a, about 187 MB per executable and 4 GB per build tree.
+    # The Windows dist ships only shared targets; macOS and Linux ship both.
+    find_package(Halide REQUIRED COMPONENTS Halide shared)
 
     # W6 M-4: DngHalideGenerator.cpp (legacy dng_pipeline all-in-one kernel) archived.
     # The standalone libhalide_runtime.a below replaces its runtime-anchor role.

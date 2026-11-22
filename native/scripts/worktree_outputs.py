@@ -17,6 +17,8 @@ the paths stay symbolic links because Python, Dart and C++ consumers resolve
 <repo>/native/build and <repo>/artifacts directly. A fetched dependency is one
 whole git-ignored native/third_party/<name> directory, or the ignored entries of
 a directory whose only tracked file is PROVENANCE.md (heif-dist, libraw, ...).
+Every git-ignored test sample under image_samples/ (dotfiles excepted) is
+linked to the main tree's copy the same way.
 
 Every entry point that builds, fetches or writes artifacts calls
 ensure_worktree_output_links(); it also deletes the output directories of
@@ -38,6 +40,7 @@ REPO = Path(__file__).resolve().parents[2]
 OUTPUT_ROOT_NAME = "worktree-outputs"
 OWNER_FILE_NAME = ".owner"
 THIRD_PARTY = "native/third_party"
+SAMPLES = "image_samples"
 PROVENANCE_FILE_NAME = "PROVENANCE.md"
 # Repo-relative path in the worktree -> child directory of its output root.
 OUTPUT_LINKS = {
@@ -106,6 +109,13 @@ def fetched_third_party_entries(main: Path) -> list[str]:
     return entries
 
 
+def sample_entries(main: Path) -> list[str]:
+    """Repo-relative paths of the git-ignored test samples present in MAIN."""
+    ignored = _git(main, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", SAMPLES)
+    return [path.rstrip("/") for path in filter(None, ignored.split("\n"))
+            if not Path(path.rstrip("/")).name.startswith(".")]
+
+
 def _link(path: Path, target: Path) -> None:
     if path.is_symlink():
         if path.resolve() == target.resolve():
@@ -147,7 +157,7 @@ def ensure_worktree_output_links(repo: Path = REPO) -> Optional[Path]:
     for relative, child in OUTPUT_LINKS.items():
         (root / child).mkdir(exist_ok=True)
         _link(repo / relative, root / child)
-    for relative in fetched_third_party_entries(main):
+    for relative in fetched_third_party_entries(main) + sample_entries(main):
         _link(repo / relative, main / relative)
     return root
 
