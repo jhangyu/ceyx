@@ -10,8 +10,9 @@
 //            total += pixel * weight16 in uint32, result total >> 8.
 //   float32: RefBilinearRow32 (dng_reference.cpp): total = 0.0f, then
 //            total += pixel * weight32 for the first `count` taps in table
-//            order, with the integer-emulated real32 operations of
-//            sdk_f32_exact.h; no clamp, no scale.
+//            order: the guarded native tap of sdk_f32_native_tap.h, whose
+//            emulated sdk_f32_exact.h branch gives the same bits; no clamp,
+//            no scale.
 // One body for every archive; the generator parameters `period` (0 = runtime
 // pattern size, 2, 6) and `slots` (tap slots evaluated per phase and plane)
 // only fold constants.
@@ -22,7 +23,7 @@
 #include "Halide.h"
 #include "dng_halide_utils.h"
 #include "sdk_f32_exact.h"
-#include "sdk_f64_exact.h"
+#include "sdk_f32_native_tap.h"
 
 namespace ceyx_cfa_table {
 
@@ -114,13 +115,15 @@ inline CfaTableShape cfa_table_shape(int period, Halide::Expr x, Halide::Expr y,
 // dstRow % patRows). sample: the mosaic of the generator's pixel type, read
 // only inside [0, width) x [0, height). Out-of-image taps repeat with the
 // pattern period. Slots at index >= count hold the packing of dx = dy =
-// weight16 = 0 (and weight bits 0), as the host table does.
-inline Halide::Expr build_cfa_table_demosaic_expr(Halide::Expr x, Halide::Expr y, Halide::Expr c,
+// weight16 = 0 (and weight bits 0), as the host table does. float_accumulator
+// (float32 only): the per-tap Tuple Func of define_sdk_f32_tap, defined here;
+// the generator schedules it per output point.
+inline Halide::Expr build_cfa_table_demosaic_expr(Halide::Var x, Halide::Var y, Halide::Var c,
                                                   Halide::Func sample, Halide::Func taps, Halide::Func counts,
                                                   const std::vector<Halide::Expr>& table_scalars,
                                                   const ceyx_cfa_table::CfaTableShape& shape,
                                                   Halide::Expr width, Halide::Expr height, int slots,
-                                                  Halide::Type pixel_type) {
+                                                  Halide::Type pixel_type, Halide::Func float_accumulator) {
     using Halide::Expr;
     using namespace ceyx_cfa_table;
     const Expr& phase = shape.phase;
@@ -171,22 +174,18 @@ inline Halide::Expr build_cfa_table_demosaic_expr(Halide::Expr x, Halide::Expr y
         throw Halide::CompileError(message.str());
     }
     // Only the first `count` taps: a zero-weight tap inside count still adds
-    // pixel * 0 (NaN and infinity propagate as in the SDK). NaN operand choice
-    // of the SDK reference CPU (f32_propagate_nan), as build_demosaic_expr_float32.
+    // pixel * 0 (NaN and infinity propagate as in the SDK). Weight = the host
+    // real32 bits (word 1).
     Expr count = table_scalars.empty() ? counts(c, phase) : Expr();
-    ceyx_f64::Builder builder;
-    Expr total = ceyx_f32::u32(0);
+    float_accumulator(x, y, c) = Halide::Tuple(ceyx_f32::u32(0), Halide::cast<uint8_t>(0));
     for (int tap = 0; tap < slots; ++tap) {
         Expr word = tap_word(tap);
         Expr active = table_scalars.empty() ? Expr(tap) < count : ((word >> kScalarActiveShift) & 1) == 1;
-        Expr weight = builder.ops.bind(Halide::cast<uint32_t>(taps(kTapWordWeightBits, tap, c, phase)));
-        Expr pixel = builder.ops.bind(Halide::reinterpret(Halide::UInt(32), tap_sample(word)));
-        Expr product = builder.ops.bind(
-            ceyx_f32::f32_propagate_nan(pixel, weight, ceyx_f32::f32_mul(pixel, weight)));
-        Expr sum = ceyx_f32::f32_propagate_nan(total, product, ceyx_f32::f32_add(total, product));
-        total = builder.ops.bind(Halide::select(active, sum, total));
+        Expr weight = taps(kTapWordWeightBits, tap, c, phase);
+        Expr pixel = Halide::reinterpret(Halide::UInt(32), tap_sample(word));
+        ceyx_f32::define_sdk_f32_tap(float_accumulator, {x, y, c}, pixel, weight, active);
     }
-    return Halide::reinterpret(Halide::Float(32), builder.wrap(total));
+    return Halide::reinterpret(Halide::Float(32), float_accumulator(x, y, c)[0]);
 }
 
 #endif  // CEYX_DNG_CFA_TABLE_DEMOSAIC_EXPR_H

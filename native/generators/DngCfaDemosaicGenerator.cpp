@@ -82,7 +82,7 @@ public:
 
         shape = cfa_table_shape(period_size, x, y, pattern_columns, pattern_rows, width, height);
         output(x, y, c) = build_cfa_table_demosaic_expr(x, y, c, sample, taps, counts, scalars, shape, width,
-                                                        height, slot_count, pixel);
+                                                        height, slot_count, pixel, float_accumulator);
     }
 
     void schedule() {
@@ -100,7 +100,11 @@ public:
                 stage.gpu_tile(x, y, xo, yo, xi, yi, 16, 16).unroll(c);
             } else {
                 Var yo("yo"), yi("yi");
-                stage.split(y, yo, yi, 32).parallel(yo).vectorize(x, 8).unroll(c);
+                stage.split(y, yo, yi, 32).parallel(yo).unroll(c);
+                // float32 computes its tap accumulator per point, inside x.
+                if (pixel == UInt(16)) {
+                    stage.vectorize(x, 8);
+                }
             }
         };
         // Each schedule goes on the Stage specialize() returns, never on the
@@ -110,10 +114,16 @@ public:
             apply(output.specialize(planes == specialized_planes));
         }
         output.specialize_fail("dng_cfa_demosaic: output colour plane extent must be 3 or 4");
+        if (pixel == Float(32)) {
+            // Per output point (inside the unrolled plane loop of one thread), so
+            // the emulated tap update is a per-thread branch.
+            float_accumulator.compute_at(output, c);
+        }
     }
 
 private:
     ceyx_cfa_table::CfaTableShape shape;
+    Func float_accumulator{"float_accumulator"};
 };
 
 HALIDE_REGISTER_GENERATOR(DngCfaDemosaic, dng_cfa_demosaic)
