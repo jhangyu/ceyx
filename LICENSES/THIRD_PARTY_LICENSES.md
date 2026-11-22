@@ -43,7 +43,7 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 ## LibRaw
 
 - Source: https://github.com/LibRaw/LibRaw.git
-- Revision: `df226ea4178ccd74245f4f13c23adddfa01411c9`
+- Revision: `2ab632347ea003c96593eff2dc3105c91f5328e2`
 - License: dual-licensed LGPL-2.1 / CDDL-1.0; this project elects **LGPL-2.1**.
 - Linking: statically linked into `dng_decoder_native` (and the standalone
   `libraw_smoke` CPU-only diagnostic binary) on every platform. LGPL-2.1 static linking requires
@@ -59,7 +59,7 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 ## RawSpeed (bundled RawSpeed3)
 
 - Source: https://github.com/darktable-org/rawspeed.git
-- Revision: `de70ef5fbc62cde91009c8cff7a206272abe631e` (see
+- Revision: `fbd0fe89c4fdc54debe32ff4f0894550a7968ae1` (see
   `native/third_party/libraw/PROVENANCE.md` for the pin
   substitution rationale vs. the originally planned revision)
 - License: LGPL-2.1
@@ -90,21 +90,29 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 ## libjpeg-turbo
 
 - Used for: baseline/lossy JPEG decoding inside the Adobe DNG SDK (`qDNGUseLibJPEG=1`).
-- Vendored at `native/third_party/libjpeg-turbo/`.
-- Linkage: **statically linked** on every platform.
-  - macOS/host: Homebrew's `libjpeg.a` (`brew --prefix jpeg-turbo`).
-    Static linking is deliberate — see `native/CMakeLists.txt` (`elseif(APPLE)` branch);
-    linking the shared library stamps an absolute `/opt/homebrew` path that makes the dylib
-    unloadable inside App-Sandboxed host apps.
-  - Android/Windows: built from the vendored source (NEON SIMD on arm64;
-    x86 SIMD needs NASM, falls back to `WITH_SIMD=OFF` when absent).
-    See `native/CMakeLists.txt`, JPEG section (~line 110).
+- Version: **3.2.1**, vendored source at `native/third_party/libjpeg-turbo/`
+  (`native/cmake/third_party.cmake:111`).
+- Linkage: **static** for the DNG SDK on every platform.
+  - Android/Windows: built from the vendored source as a static library, no
+    TurboJPEG API, no tools (NEON SIMD on arm64; x86 SIMD needs NASM, falls back
+    to `WITH_SIMD=OFF` when absent). `native/cmake/third_party.cmake:83-111`.
+  - macOS: links the static `libjpeg.a` from the Homebrew prefix when it holds
+    every requested architecture; otherwise builds the vendored source (3.2.1,
+    SIMD OFF) as a static library (`third_party.cmake:69,134,163-210`).
+    Static, so no absolute `/opt/homebrew` load path enters the dylib.
+- Shipped macOS dylib: RawSpeed3 links a separate **dynamic** `libjpeg.8.dylib`,
+  built from the same 3.2.1 source at deployment target 11.0 and vendored per
+  architecture in `native/third_party/jpegturbo-arm64/` and
+  `native/third_party/jpegturbo-x86_64/` (`PROVENANCE.md` in each). Its install
+  name is rewritten to `@rpath/libjpeg.8.dylib` (`native/cmake/generic_raw.cmake`
+  shim) and it ships in the app's `Frameworks/`.
 - License: IJG (Independent JPEG Group) License + Modified 3-clause BSD License;
-  the SIMD sources are zlib-licensed. Permissive; no source-offer obligation.
-- Text: `native/third_party/libjpeg-turbo/LICENSE.md`
-  and `native/third_party/libjpeg-turbo/README.ijg`.
-  For the macOS host build the corresponding text ships with the formula at
-  `$(brew --prefix jpeg-turbo)/LICENSE.md`.
+  the SIMD sources and zlib are zlib-licensed; libspng (used only by the
+  `cjpeg`/`djpeg` programs, not built or shipped here) is BSD-2-Clause and PNG
+  Reference Library License v2. Permissive; no source-offer obligation.
+- Text: `native/third_party/libjpeg-turbo/LICENSE.md` (the per-architecture
+  dylib dirs carry a copy as `LICENSE.md`) and
+  `native/third_party/libjpeg-turbo/README.ijg`.
 
 ## zlib
 
@@ -113,7 +121,7 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
   Probe at `native/CMakeLists.txt` `if(ANDROID)` zlib block.
 - Windows: user-supplied `-DDNG_ZLIB_ROOT` prefix wins; otherwise fetched
   and statically built from source at configure time —
-  `zlib-1.3.1.tar.gz` from https://github.com/madler/zlib, SHA256-pinned
+  `zlib-1.4.tar.gz` from https://github.com/madler/zlib, SHA256-pinned
   in `FetchContent_Declare(dng_zlib ...)` (no `zlib1.dll` runtime
   dependency, consistent with the static libjpeg-turbo policy).
 - License: zlib License (permissive, no source-offer obligation).
@@ -168,9 +176,9 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 
 - Used for: HEIF/AVIF container parsing, primary-item selection, `irot`/`imir`
   transform handling, and YUV to RGBA colour conversion for `.heic`/`.heif`.
-- Version: **1.23.2**
-- Source: <https://github.com/strukturag/libheif/releases/download/v1.23.2/libheif-1.23.2.tar.gz>
-- SHA-256: `8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405`
+- Version: **1.23.7**
+- Source: <https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz>
+- SHA-256: `f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475`
 - License: **LGPL-3.0-or-later** (`LICENSES/LGPL-3.0.txt`). The sample
   applications and the Go/C++ wrappers are MIT, and none of them are built or
   shipped.
@@ -183,9 +191,9 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 ## libde265
 
 - Used for: HEVC (H.265) intra decoding of the coded image item behind libheif.
-- Version: **1.1.1**
-- Source: <https://github.com/strukturag/libde265/releases/download/v1.1.1/libde265-1.1.1.tar.gz>
-- SHA-256: `fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219`
+- Version: **1.1.3**
+- Source: <https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz>
+- SHA-256: `554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905`
 - License: **LGPL-3.0-or-later** (`LICENSES/LGPL-3.0.txt`).
 - Linkage: **dynamic**. Built as `libde265.0.dylib`, `@rpath/libde265.0.dylib`
   install name, `ENABLE_ENCODER=OFF` (decode-only).
@@ -194,9 +202,9 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 
 - Used for: HEVC encoding, statically linked into the shipped `libheif` (not a
   separate library file) so `.heic` files can be produced, not just read.
-- Version: **2.3.1**
-- Source: <https://github.com/ultravideo/kvazaar/releases/download/v2.3.1/kvazaar-2.3.1.tar.gz>
-- SHA-256: `2510b8ecc2bf384bbc7b8fc2756bbfa8a8c173b57634c8dfdd8bea6733e56c46`
+- Version: **2.3.2**
+- Source: <https://github.com/ultravideo/kvazaar/releases/download/v2.3.2/kvazaar-2.3.2.tar.gz>
+- SHA-256: `b95d2e20f2b0d8d7ed320055740be2e7a730abe28b153b5a788cfca371cc38b2`
 - License: **BSD-3-Clause**.
 - Linkage: **static**, built as `libkvazaar.a` and linked into `libheif`
   (`ENABLE_PLUGIN_LOADING=OFF`, so every enabled codec compiles directly into
@@ -206,9 +214,9 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 
 - Used for: AV1 encode and decode, i.e. AVIF import and export. Statically
   linked into the shipped `libheif`.
-- Version: **3.12.1**
-- Source: <https://storage.googleapis.com/aom-releases/libaom-3.12.1.tar.gz>
-- SHA-256: `9e9775180dec7dfd61a79e00bda3809d43891aee6b2e331ff7f26986207ea22e`
+- Version: **3.15.3**
+- Source: <https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz>
+- SHA-256: `12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04`
 - License: **BSD-2-Clause AND Alliance-for-Open-Media-Patent-License-1.0**. The
   patent grant is a separate document layered on top of the BSD-2 copyright
   license, not a substitute for it — the vendored licence files include both
@@ -228,8 +236,8 @@ RAW acceptance review and is gated mechanically by `native/scripts/verify_raw_pr
 
 - Used for: JPEG XL still-image decode (`CeyxStillDecoderService`) and encode
   (`CeyxEncodeService`, gated by `CEYX_ENABLE_JXL`).
-- Version: **0.12.0**
-- Source: <https://github.com/libjxl/libjxl.git> (tag `v0.12.0`, built from
+- Version: **0.13.0**
+- Source: <https://github.com/libjxl/libjxl.git> (tag `v0.13.0`, built from
   source with its `third_party/brotli`, `third_party/highway` and
   `third_party/skcms` submodules; no upstream release tarball packages those
   submodules, so the pin is the tag/commit rather than a tarball SHA-256).
