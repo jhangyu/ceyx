@@ -17,9 +17,9 @@
 //     float32 operations of sdk_f32_exact.h (float_linear below).
 //   The host zero-fills absent black tables with +0.0f; y - (+0.0f) == y in
 //   IEEE round-to-nearest-even for every y, so one formula covers the SDK's
-//   scale-only branch. Every uint32-input real32 operation is one strict_float
-//   operation in the SDK's order (memory.md Gotcha 119); the archives are built
-//   with the strict_float target, and on Vulkan the runtime fork adds NoContraction.
+//   scale-only branch. For uint32 input only the uint32-to-float32 conversion
+//   is native (strict_float target; on Vulkan the runtime fork adds
+//   NoContraction); every real32 operation after it is the shared emulated one.
 // Black phase: x, y are active-area coordinates, as the SDK's dstRow/dstCol.
 // Crop: the kernel reads the whole source (origin 0) at (source_left,
 // source_top) = active-area top-left minus source bounds top-left and writes
@@ -129,7 +129,8 @@ public:
                 value = float_linear(source, scale, b1, b2);
             } else {
                 // uint32 input. (real32) src: round to nearest even (Metal static_cast; Vulkan RoundingModeRTE),
-                // never subnormal, so the native conversion is exact. The arithmetic is the float32 path's.
+                // never subnormal, so the native conversion matches the SDK (real32) cast (round to nearest
+                // even, values above 2^24 round). The arithmetic is the float32 path's.
                 // Pin_real32(0, x, 1) with the SDK's selects (dng_utils.h): a NaN becomes 1 whatever its payload.
                 const Expr linear = reinterpret(UInt(32), float_linear(cast<float>(source), scale, b1, b2));
                 value = reinterpret(Float(32), ceyx_f32::f32_pin_sdk(ceyx_f32::u32(0), linear, ceyx_f32::u32(ceyx_f32::kOne)));
@@ -156,7 +157,7 @@ public:
     }
 
 private:
-    // float32 input: src * fScale - b1 - b2 with the integer-emulated IEEE
+    // float32 and uint32 input: src * fScale - b1 - b2 with the integer-emulated IEEE
     // operations of sdk_f32_exact.h (subnormal results kept: native float math
     // flushes them on Metal). The float output is the image, so each operation
     // keeps a NaN operand's payload as the SDK's CPU does (f32_propagate_nan),
