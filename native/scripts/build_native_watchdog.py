@@ -32,8 +32,6 @@ def print_dependency_hints(native_dir: Path, build_dir: Path, last_step: str) ->
         (_re.compile(r"Tone.*Tail|ToneTail", _re.IGNORECASE), "dng_render_tonetail_aot_target"),
         (_re.compile(r"Demosaic.*Warp|fused.*demosaic", _re.IGNORECASE), "dng_demosaic_warp_aot_target"),
         (_re.compile(r"Demosaic Bilinear|demosaic_bilinear", _re.IGNORECASE), "dng_demosaic_aot_target"),
-        (_re.compile(r"Polynomial3|polynomial3", _re.IGNORECASE), "dng_opcode_polynomial3_aot_target"),
-        (_re.compile(r"Polynomial|OpcodePolynomial", _re.IGNORECASE), "dng_opcode_polynomial_aot_target"),
     ]
     for pattern, target in step_map:
         if pattern.search(last_step):
@@ -683,8 +681,6 @@ def build_android(args, native_dir: Path, cores: int) -> int:
         "rectilinear_warp_f32.a", "rectilinear_warp_f32.h",
         "rectilinear_warp_p1_f32.a", "rectilinear_warp_p1_f32.h",
         "dng_render_stage4_split.a", "dng_render_stage4_split.h",
-        "dng_opcode_polynomial.a", "dng_opcode_polynomial.h",
-        "dng_opcode_polynomial3.a", "dng_opcode_polynomial3.h",
     ]
     missing = [f for f in expected_aot if not (aot_dir / f).exists()]
     if missing:

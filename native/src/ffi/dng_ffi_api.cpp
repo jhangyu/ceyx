@@ -20,7 +20,7 @@
 // The persistent device arena counters behind
 // ceyx_debug_persistent_device_arena_counters below.
 #include "raw_persistent_device_arena.h"
-// Memory-reclamation campaign M1: funnel step 3 (backend device-memory release).
+// Memory-reclamation campaign M1: funnel step 2 (backend device-memory release).
 #include "dng_halide_device.h"
 // The user's GPU device preference (ceyx_gpu_set_device_preference).
 #include "gpu_capability.h"
@@ -87,12 +87,12 @@ std::atomic<uint64_t> g_funnel_calls{0};
 std::atomic<uint64_t> g_device_release_runs{0};
 std::atomic<uint64_t> g_device_release_skipped_uninitialized{0};
 std::atomic<uint64_t> g_device_release_errors{0};
-std::atomic<uint64_t> g_page_return_calls{0};        // funnel step 4 (M4)
-std::atomic<uint64_t> g_page_return_unavailable{0};  // funnel step 4 (M4)
+std::atomic<uint64_t> g_page_return_calls{0};        // funnel step 3 (M4)
+std::atomic<uint64_t> g_page_return_unavailable{0};  // funnel step 3 (M4)
 std::atomic<uint64_t> g_last_funnel_bytes{0};
-std::atomic<uint64_t> g_cold_handoff_ran{0};          // funnel step 5
-std::atomic<uint64_t> g_cold_handoff_unavailable{0};  // funnel step 5
-std::atomic<uint64_t> g_cold_handoff_refused{0};      // funnel step 5
+std::atomic<uint64_t> g_cold_handoff_ran{0};          // funnel step 4
+std::atomic<uint64_t> g_cold_handoff_unavailable{0};  // funnel step 4
+std::atomic<uint64_t> g_cold_handoff_refused{0};      // funnel step 4
 
 const char *device_release_label(DngDeviceReleaseResult result) {
   switch (result) {
@@ -385,9 +385,8 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_persistent_device_arena_counters(
 // raw_persistent_device_arena.h. It is not restated here, so there is exactly
 // one copy of it to keep true.
 //
-// Steps, in order, on every backend: 1 arena lanes, 2 DNG decode-context
-// decommit, 3 backend device-memory release, 4 allocator page return, 5
-// cold-page handoff.
+// Steps, in order, on every backend: 1 arena lanes, 2 backend device-memory
+// release, 3 allocator page return, 4 cold-page handoff.
 // ---------------------------------------------------------------------------
 
 CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
@@ -404,23 +403,8 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
   const ceyx::RawArenaShrinkOutcome outcome =
       ceyx::raw_persistent_device_arena_shrink_to_lane_floor(clamped_floor);
 
-  // Step 2: DNG decode contexts, INSIDE this funnel rather
-  // than beside it — a second export for DNG idle release would be the
-  // defect, not the feature.
-  //
-  // It is a no-op returning 0 when no DNG slot pool has ever been constructed,
-  // and asking that question cannot construct one: a pure-RAW session must not
-  // build the pool because an idle timer wanted a bookkeeping answer. The
-  // predicate deliberately is NOT "configured slots != 0" — see
-  // dng_decode_slot_pool_exists() in dng_pipeline.h for why that one reads 0 on
-  // a process that has decoded DNGs, and would silently disable this half
-  // forever while every synthetic gate stayed green.
-  const size_t dng_bytes =
-      dng_decode_decommit_free_slots_to_floor(clamped_floor);
-
-  // Step 3: backend device memory. MUST follow step 2: decommit hands context
-  // device buffers back to the backend pool, and this step can only return
-  // blocks that are already unused.
+  // Step 2: backend device memory. Returns the backend pool's blocks that no
+  // buffer holds; it can only return blocks that are already unused.
   const DngDeviceReleaseResult device = dng_halide_release_unused_device_memory();
   switch (device) {
     case DngDeviceReleaseResult::kReleased:
@@ -434,7 +418,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
       break;
   }
 
-  // Step 4 (M4.1): allocator free pages. LAST, because steps 1-3 free them.
+  // Step 3 (M4.1): allocator free pages. After steps 1-2, because they free them.
   // Same call on every leg; see heap_page_return.h.
   if (ceyx::return_free_heap_pages() == ceyx::HeapPageReturn::ran) {
     g_page_return_calls.fetch_add(1, std::memory_order_relaxed);
@@ -442,7 +426,7 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
     g_page_return_unavailable.fetch_add(1, std::memory_order_relaxed);
   }
 
-  // Step 5 (Layer B): cold live pages to the OS, content preserved. LAST: it
+  // Step 4 (Layer B): cold live pages to the OS, content preserved. LAST: it
   // moves what the steps above did not free. Outcome counted, never a constant.
   // A debug-only env toggle skips it: the
   // Layer-A residency cases need a funnel that does not empty the working set.
@@ -452,17 +436,16 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
       cold_skipped ? ceyx::ColdHandoff::unavailable : ceyx::handoff_cold_pages();
   if (!cold_skipped) count_cold_handoff(cold);
 
-  // Bytes, not lanes: steps 1 and 2 SUMMED, so a caller sees one number for
-  // "what this idle pass handed back". Steps 3, 4 and 5 report no byte count;
-  // their outcomes are in the counters and the line below.
-  const int64_t total = static_cast<int64_t>(outcome.bytes_released) +
-                        static_cast<int64_t>(dng_bytes);
+  // Bytes, not lanes: the arena bytes of step 1, the one step that counts
+  // bytes. Steps 2, 3 and 4 report no byte count; their outcomes are in the
+  // counters and the line below.
+  const int64_t total = static_cast<int64_t>(outcome.bytes_released);
   g_last_funnel_bytes.store(static_cast<uint64_t>(total), std::memory_order_relaxed);
   std::fprintf(stderr,
-               "[IdleFunnel] event=funnel floor=%zu arena_bytes=%llu dng_bytes=%zu "
+               "[IdleFunnel] event=funnel floor=%zu arena_bytes=%llu "
                "cold_handoff=%s device_release=%s\n",
                clamped_floor,
-               static_cast<unsigned long long>(outcome.bytes_released), dng_bytes,
+               static_cast<unsigned long long>(outcome.bytes_released),
                cold_skipped ? "skipped_debug" : cold_handoff_label(cold),
                device_release_label(device));
   std::fflush(stderr);
@@ -517,51 +500,6 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_idle_funnel_counters(
   }
   if (out_last_funnel_bytes) {
     *out_last_funnel_bytes = g_last_funnel_bytes.load(std::memory_order_relaxed);
-  }
-  return 0;
-}
-
-// ---------------------------------------------------------------------------
-// DNG slot residency probe. Debug/probe surface only: not Dart-visible,
-// nothing added to DngResult.
-//
-// SCOPE HONESTY (SR-6, OQ-3): these numbers describe the MECHANISM. No DNG
-// corpus exists on the development host and DNG-vs-RAW additivity is untested,
-// so nothing read here may be quoted as a measured DNG saving.
-//
-// Three out-parameters, fixed at this first release for the same ABI reason
-// ceyx_debug_persistent_device_arena_counters stays at five: widening a released
-// signature silently mismatches every harness already built against the
-// narrower typedef.
-//
-// Null-pointer convention, as elsewhere in this file: any out-pointer may be
-// null and is then skipped; -1 only when all three are null.
-// ---------------------------------------------------------------------------
-
-CEYX_FFI_EXPORT int32_t ceyx_debug_dng_slot_residency_counters(
-    uint64_t *out_decommit_calls, uint64_t *out_contexts_decommitted,
-    uint64_t *out_physical_slots) {
-  if (!out_decommit_calls && !out_contexts_decommitted &&
-      !out_physical_slots) {
-    return -1;
-  }
-  // Every accessor below is itself guarded by dng_decode_slot_pool_exists()
-  // and answers 0 without constructing the pool, so this probe is safe to call
-  // on a pure-RAW session — including the physical-slot count, which is the one
-  // a reader would most expect to force construction.
-  if (out_decommit_calls) {
-    *out_decommit_calls =
-        static_cast<uint64_t>(dng_decode_decommit_call_count());
-  }
-  if (out_contexts_decommitted) {
-    *out_contexts_decommitted =
-        static_cast<uint64_t>(dng_decode_contexts_decommitted_count());
-  }
-  if (out_physical_slots) {
-    *out_physical_slots =
-        dng_decode_slot_pool_exists()
-            ? static_cast<uint64_t>(dng_decode_physical_slot_count())
-            : 0u;
   }
   return 0;
 }

@@ -37,7 +37,6 @@ set(CEYX_PIPELINE_STATIC_SOURCES
     src/pipeline/gpu_capability.cpp
     src/pipeline/vulkan_device_selection.cpp
     src/pipeline/gpu_segmented_dispatch.cpp
-    src/pipeline/dng_opcodelist2_halide.cpp
     src/pipeline/dng_mosaic_halide.cpp
     src/pipeline/dng_warp_halide.cpp
     src/pipeline/dng_warp_position_bound.cpp
@@ -366,16 +365,6 @@ target_include_directories(test_persistent_device_arena_shrink PRIVATE
     ${INC_DIR}
     ${HALIDE_DIR}/include)
 target_link_libraries(test_persistent_device_arena_shrink PRIVATE dng_decoder_native)
-
-# DNG-route DecodeContext idle release, cases D0-D8. Needs ${SRC_DIR}/pipeline for decode_context.h and
-# ${HALIDE_DIR}/include for the HalideBuffer.h that header pulls in.
-# Cases D1-D6 construct their OWN small DecodeSlotPool; only the last case (D8) builds the process-wide pool.
-add_executable(test_dng_slot_decommit tests/test_dng_slot_decommit.cpp)
-target_include_directories(test_dng_slot_decommit PRIVATE
-    ${INC_DIR}
-    ${SRC_DIR}/pipeline
-    ${HALIDE_DIR}/include)
-target_link_libraries(test_dng_slot_decommit PRIVATE dng_decoder_native)
 
 # The idle funnel's shared telemetry on every
 # leg. The first case needs no GPU/file; the rest take one decodable RAW as argv[1].

@@ -30,7 +30,7 @@
 # stage4_timing_note: >
 #   Stage4 time 包含 dng_render() 建構器時間（兩條路徑共有，約 250-260ms）。
 #   啟用 --timing 後，僅注入仍被認可的 DiagnosticConfig timing envs
-#   (DNG_STAGE1_TIMING, DNG_MAP_POLY_TIMING, DNG_STAGE2_SDK_TIMING)。
+#   (DNG_STAGE1_TIMING, DNG_STAGE2_SDK_TIMING)。
 #   歷史上的 [halideFull] / [DemosaicHalideTiming] / [DemosaicWarpHalideTiming]
 #   / [RenderHalideTiming] 等診斷輸出與其對應 envs (DNG_RENDER_HALIDE_TIMING、
 #   DNG_DEMOSAIC_HALIDE_TIMING、DNG_DEMOSAIC_WARP_HALIDE_TIMING、
@@ -129,7 +129,6 @@ class RunResult:
     raw_output: str
     stage3_probe: dict[str, float] = field(default_factory=dict)
     stage2_probe: dict[str, float] = field(default_factory=dict)
-    opcode2_probe: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -156,7 +155,6 @@ class FfiRunResult:
     # "skipped, gate still passed" from "failed" instead of collapsing both
     # into the same FAIL token in the artifact of record.
     rgb_match_skipped: bool = False
-    opcode2_probe: dict[str, float] = field(default_factory=dict)
     # C4 (plan §6.5/§6.7): key=value pairs from the [RawTiming] line, when the
     # harness ran with CEYX_RAW_TIMING_LOG=1 against a generic RAW file. Empty
     # dict for DNG cases and for RAW cases run without that env var.
@@ -196,9 +194,6 @@ class FfiAggResult:
     def rgb_bytes(self) -> Optional[int]:
         vals = [r.rgb_bytes for r in self.runs if r.rgb_bytes is not None]
         return vals[-1] if vals else None
-
-    def opcode2_probe_avg(self, key: str) -> Optional[float]:
-        return mean_optional([r.opcode2_probe.get(key) for r in self.runs])
 
 
 @dataclass
@@ -242,9 +237,6 @@ class AggResult:
 
     def stage2_probe_avg(self, key: str) -> Optional[float]:
         return mean_optional([r.stage2_probe.get(key) for r in self.runs])
-
-    def opcode2_probe_avg(self, key: str) -> Optional[float]:
-        return mean_optional([r.opcode2_probe.get(key) for r in self.runs])
 
     def stage_validation_extract_ms(self, stage: int) -> Optional[float]:
         if stage != 3:
@@ -403,7 +395,6 @@ _EXPECTED_NATIVE_CONTRACT_STAGES = ("Stage1", "Stage2", "Stage3", "Stage4")
 # commit 49d8111. Only currently-emitted log lines retain matchers below.
 _STAGE3_PROBE_RE = re.compile(r"^\[Stage3Probe\]\s*(.*)$")
 _STAGE2_PROBE_RE = re.compile(r"^\[Stage2SdkTiming\]\s*(.*)$")
-_OPCODE2_TIMING_RE = re.compile(r"^\[OpcodeList2Timing\]\s*(.*)$")
 # C4 (plan §6.5/§6.7): generic RAW route sub-timing line, emitted by
 # ceyx_decode_into_ffi.cpp when CEYX_RAW_TIMING_LOG=1. Parsed generically as
 # key=value pairs -- never by column position (plan §6.5) -- and printed per
@@ -484,13 +475,6 @@ _ENCODE_SUMMARY_RE = re.compile(
 _ENCODE_CASE_NAME = "Encode yuv420 (ceyx_encode_harness + verify_yuv420_encode)"
 _SIZED_OVERALL_RE = re.compile(r"^OVERALL=(PASS|FAIL)\s*$")
 _SIZED_HANDOFF_FAILED_MARKER = "8.2.2 device handoff Stage4 failed"
-
-
-def _accumulate_opcode2_timing(dst: dict[str, float], payload: str) -> None:
-    values = {k: float(v) for k, v in _KV_FLOAT_RE.findall(payload)}
-    for key in ("prewarm", "gather", "kernel", "copy_to_host", "scatter", "t"):
-        if key in values:
-            dst[key] = dst.get(key, 0.0) + values[key]
 
 
 # ---------------------------------------------------------------------------
@@ -669,7 +653,6 @@ def _build_android_cases(
     if enable_timing:
         timing_env = {
             "DNG_STAGE1_TIMING": "1",
-            "DNG_MAP_POLY_TIMING": "1",
             "DNG_STAGE2_SDK_TIMING": "1",
         }
         baseline_env.update(timing_env)
@@ -714,7 +697,6 @@ def _parse_test_decode_output(
     total_ms: Optional[float] = None
     stage3_probe: dict[str, float] = {}
     stage2_probe: dict[str, float] = {}
-    opcode2_probe: dict[str, float] = {}
     contract_statuses: dict[str, list[str]] = {}
 
     for line in output.splitlines():
@@ -746,9 +728,6 @@ def _parse_test_decode_output(
         if m:
             stage2_probe = {k: float(v) for k, v in _KV_FLOAT_RE.findall(m.group(1))}
             continue
-        m = _OPCODE2_TIMING_RE.match(line)
-        if m:
-            _accumulate_opcode2_timing(opcode2_probe, m.group(1))
 
     missing_contracts = [
         stage for stage in _EXPECTED_NATIVE_CONTRACT_STAGES
@@ -788,7 +767,6 @@ def _parse_test_decode_output(
         raw_output=output,
         stage3_probe=stage3_probe,
         stage2_probe=stage2_probe,
-        opcode2_probe=opcode2_probe,
     )
 
 
@@ -925,7 +903,6 @@ def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
     ), echoed=False)
     output = proc.stdout
     stage2_probe: dict[str, float] = {}
-    opcode2_probe: dict[str, float] = {}
     raw_timing: dict[str, float] = {}
     ffi_match: Optional[re.Match[str]] = None
     contract_pass = False
@@ -948,9 +925,6 @@ def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
         m = _STAGE2_PROBE_RE.match(line)
         if m:
             stage2_probe = {k: float(v) for k, v in _KV_FLOAT_RE.findall(m.group(1))}
-        m = _OPCODE2_TIMING_RE.match(line)
-        if m:
-            _accumulate_opcode2_timing(opcode2_probe, m.group(1))
         m = _RAW_TIMING_RE.match(line)
         if m:
             # C4 (plan §6.5): keys extracted by name via _KV_FLOAT_RE, never by
@@ -990,7 +964,6 @@ def _run_ffi_case(cwd: Path, harness: str, sample_name: str, dng_path: str,
         contract_pass=contract_pass,
         rgb_match_pass=rgb_match_pass,
         rgb_match_skipped=rgb_match_skipped,
-        opcode2_probe=opcode2_probe,
         raw_timing=raw_timing,
     )
 
@@ -1046,7 +1019,6 @@ def _parse_android_ffi_output(
     results: list[FfiRunResult] = []
     for seg in segments:
         stage2_probe: dict[str, float] = {}
-        opcode2_probe: dict[str, float] = {}
         ffi_match: Optional[re.Match[str]] = None
         contract_pass = False
         contract_failed = False
@@ -1061,9 +1033,6 @@ def _parse_android_ffi_output(
             m = _STAGE2_PROBE_RE.match(line)
             if m:
                 stage2_probe = {k: float(v) for k, v in _KV_FLOAT_RE.findall(m.group(1))}
-            m = _OPCODE2_TIMING_RE.match(line)
-            if m:
-                _accumulate_opcode2_timing(opcode2_probe, m.group(1))
         if ffi_match is None or not contract_pass or contract_failed:
             continue
         results.append(FfiRunResult(
@@ -1081,7 +1050,6 @@ def _parse_android_ffi_output(
             stage2_total_ms=stage2_probe.get("total"),
             contract_pass=contract_pass,
             rgb_match_pass=True,
-            opcode2_probe=opcode2_probe,
         ))
 
     if returncode != 0 or not pool_pass or len(results) != expected_runs:
@@ -1655,7 +1623,7 @@ def _build_markdown(
             )
         L.append("")
 
-    # --- Diagnostic timing breakdown (Stage2 SDK / OpcodeList2 / Stage3 probe) ---
+    # --- Diagnostic timing breakdown (Stage2 SDK / Stage3 probe) ---
     # Historical Stage3 Demosaic / DemosaicWarp AOT and Stage4 halideFull tables
     # were removed alongside the [DemosaicHalideTiming] / [DemosaicWarpHalideTiming]
     # / [RenderHalideTiming] source emitters in commit 49d8111.
@@ -1665,7 +1633,7 @@ def _build_markdown(
         if has_stage2_probe:
             L.append("## Stage2 SDK Orchestration Breakdown (ms)")
             L.append("")
-            L.append("_`opcode2` includes OpcodeList2 dispatch; when Halide MapPolynomial is enabled, see `[OpcodeList2Timing]` for its inner kernel/readback split. `doBuildStage2` is SDK linearization / Stage2 image materialization._")
+            L.append("_`opcode2` is the SDK OpcodeList2 apply. `doBuildStage2` is SDK linearization / Stage2 image materialization._")
             L.append("")
             L.append("| Case | saveDecision | rawPreOpcode1 | opcode1 | rawPostOpcode1 | linearizationPostParse | doBuildStage2 | releaseStage1 | clearLinearization | opcode2 | postOpcode2 | defloat | rawPostOpcode2 | total |")
             L.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
@@ -1685,62 +1653,6 @@ def _build_markdown(
                     f"| {_fmt_ms(r.stage2_probe_avg('defloat'))} "
                     f"| {_fmt_ms(r.stage2_probe_avg('rawPostOpcode2'))} "
                     f"| {_fmt_ms(r.stage2_probe_avg('total'))} |"
-                )
-            L.append("")
-
-        has_opcode2_probe = any(r.opcode2_probe_avg("t") is not None for r in results)
-        if has_opcode2_probe:
-            L.append("## Stage2 OpcodeList2 MapPolynomial Breakdown (ms)")
-            L.append("")
-            L.append("_`non-MapPolynomial` = Stage2 SDK total minus `[OpcodeList2Timing]` MapPolynomial total. This keeps SDK orchestration / linearization separate from the Halide MapPolynomial kernel path._")
-            L.append("")
-            L.append("| Case | prewarm | gather | kernel | copy_to_host | scatter | MapPolynomial total | MapPolynomial % Stage2 | non-MapPolynomial | non-MapPolynomial % Stage2 |")
-            L.append("|---|---|---|---|---|---|---|---|---|---|")
-            for r in results:
-                map_total = r.opcode2_probe_avg("t")
-                stage2_total = r.stage2_probe_avg("total")
-                non_map = None
-                if map_total is not None and stage2_total is not None:
-                    non_map = max(0.0, stage2_total - map_total)
-                L.append(
-                    f"| {r.case_name} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('prewarm'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('gather'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('kernel'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('copy_to_host'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('scatter'))} "
-                    f"| {_fmt_ms(map_total)} "
-                    f"| {_fmt_pct(map_total, stage2_total)} "
-                    f"| {_fmt_ms(non_map)} "
-                    f"| {_fmt_pct(non_map, stage2_total)} |"
-                )
-            L.append("")
-
-        has_ffi_opcode2_probe = any(
-            r.opcode2_probe_avg("t") is not None for r in ffi_results
-        )
-        if has_ffi_opcode2_probe:
-            L.append("## FFI Stage2 OpcodeList2 MapPolynomial Breakdown (ms)")
-            L.append("")
-            L.append("| Sample | prewarm | gather | kernel | copy_to_host | scatter | MapPolynomial total | MapPolynomial % Stage2 | non-MapPolynomial | non-MapPolynomial % Stage2 |")
-            L.append("|---|---|---|---|---|---|---|---|---|---|")
-            for r in ffi_results:
-                map_total = r.opcode2_probe_avg("t")
-                stage2_total = r.stage2_total_ms
-                non_map = None
-                if map_total is not None and stage2_total is not None:
-                    non_map = max(0.0, stage2_total - map_total)
-                L.append(
-                    f"| {r.sample_name} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('prewarm'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('gather'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('kernel'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('copy_to_host'))} "
-                    f"| {_fmt_ms(r.opcode2_probe_avg('scatter'))} "
-                    f"| {_fmt_ms(map_total)} "
-                    f"| {_fmt_pct(map_total, stage2_total)} "
-                    f"| {_fmt_ms(non_map)} "
-                    f"| {_fmt_pct(non_map, stage2_total)} |"
                 )
             L.append("")
 
@@ -2464,7 +2376,6 @@ def _build_cases(
     # See dng_pipeline_config.h for the current env category catalogue.
     timing_env = {
         "DNG_STAGE1_TIMING": "1",          # DiagnosticConfig (ConcurrentDngHost)
-        "DNG_MAP_POLY_TIMING": "1",        # DiagnosticConfig (Stage2 OL2 bridge)
         "DNG_STAGE2_SDK_TIMING": "1",      # DiagnosticConfig (vendor DNG SDK)
     } if enable_timing else {}
 
@@ -2544,7 +2455,7 @@ def main() -> int:
         default=False,
         help=(
             "Enable DiagnosticConfig timing envs (DNG_STAGE1_TIMING, "
-            "DNG_MAP_POLY_TIMING, DNG_STAGE2_SDK_TIMING). The historical "
+            "DNG_STAGE2_SDK_TIMING). The historical "
             "DNG_RENDER_HALIDE_TIMING / halideFull breakdown was retired in "
             "commit 49d8111; the corresponding columns may render as '-'."
         ),
@@ -3106,7 +3017,6 @@ def main() -> int:
             if args.timing:
                 android_ffi_env.update({
                     "DNG_STAGE1_TIMING": "1",
-                    "DNG_MAP_POLY_TIMING": "1",
                     "DNG_STAGE2_SDK_TIMING": "1",
                 })
             android_ffi_cases = [("Lossless / FFI (Android)", remote_lossless)]
@@ -3248,7 +3158,6 @@ def main() -> int:
         ffi_env = {
             **extra_env,
             "DNG_STAGE1_TIMING": "1",
-            "DNG_MAP_POLY_TIMING": "1",
             "DNG_STAGE2_SDK_TIMING": "1",
         }
         ffi_cases = [

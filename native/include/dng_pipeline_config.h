@@ -24,22 +24,13 @@
 //        flip OFF to take a fallback path. Read at decode entry.
 //        Envs: DNG_AREA_THREADS (tuning, see ThreadConfig),
 //              DNG_FUSED_DEMOSAIC_WARP,
-//              DNG_STAGE3_STAGE4_DEVICE_HANDOFF,
-//              DNG_STAGE2_OL2_HALIDE (source-of-truth lives here; see
-//              stage2Opcodelist2HalideEnabled() and dng_opcodelist2_halide.cpp).
+//              DNG_STAGE3_STAGE4_DEVICE_HANDOFF.
 //   2. DiagnosticConfig:
 //        Observability / timing flags. Default OFF; flip ON to log timings.
 //        These are read lazily at their call sites (cached via static const)
 //        to avoid impacting hot paths; they are catalogued here for
 //        discoverability rather than centrally loaded.
 //        Envs: DNG_STAGE1_TIMING (concurrent_dng_host.h),
-//              DNG_MAP_POLY_TIMING (dng_opcodelist2_halide.cpp),
-//              DNG_STAGE2_OL2_PREWARM (route/diagnostic hybrid; gates the
-//              Stage 2 Metal pre-warm shot — leave ON in production. Read
-//              at ol2_prewarm_enabled() in dng_opcodelist2_halide.cpp; the
-//              actual prewarm dispatch happens in
-//              dng_pipeline.cpp::dng_pipeline_decode_to_rgb just
-//              before BuildStage2Image (see W6-6 / TD-29)),
 //              DNG_STAGE2_SDK_TIMING (vendor — read in
 //              third_party/dng_sdk/source/, NOT modified here),
 //              DNG_GPU_BACKEND (route: override GPU backend — "metal"/"vulkan";
@@ -65,11 +56,6 @@ struct PipelineConfig {
   struct RouteConfig {
     bool fused_demosaic_warp = true;
     bool stage3_stage4_device_handoff = true;
-    // Enable Halide GPU dispatch for Stage 2 OpcodeList2
-    // MapPolynomial. dng_opcodelist2_halide.cpp consults
-    // PipelineConfig::stage2Opcodelist2HalideEnabled() for the canonical value
-    // (see source-of-truth: dng_pipeline_config.h comment there).
-    bool stage2_opcodelist2_halide = true;
   };
 
   RouteConfig route;
@@ -89,12 +75,10 @@ struct PipelineConfig {
   // cores never over-provision std::async workers per decode.
   static constexpr uint32_t kDefaultAreaThreads = 20;
 
-  // State that a DecodeContext owns
-  // and that therefore multiplies with the slot count:
-  //   stage2_device_dst    W*H uint16   Metal DEVICE memory = 48 MB @6000x4000
-  //   handoff.poly3_scratch W*H*3 uint16 host, zero-filled  = 144 MB @6000x4000
-  // These are resident the moment they are sized, so they belong in the
-  // recommendation arithmetic below.
+  // Per-slot scratch that multiplies with the slot count, in the
+  // recommendation arithmetic below. The value is the size of the two Stage 2
+  // buffers the device Stage 2 replaced; the measured device Stage 2 chain
+  // bytes per slot replace it.
   static constexpr size_t kDecodePerSlotScratchBytes =
       static_cast<size_t>(192) * 1024 * 1024;
 
@@ -147,8 +131,7 @@ struct PipelineConfig {
   static constexpr size_t kDecodeDefaultSizingPixels = kDecodePixels61MP;
 
   // Resident bytes one slot occupies while decoding a frame of `pixels`:
-  // the rounded-up working set plus the per-slot scratch (Metal device
-  // dst, poly3 scratch) that is resident the moment it is sized.
+  // the rounded-up working set plus the per-slot scratch.
   //   24 MP  ->  256 MiB + 192 MiB =  448 MiB
   //   61 MP  ->  640 MiB + 192 MiB =  832 MiB   (the default)
   //  108 MP  -> 1152 MiB + 192 MiB = 1344 MiB
@@ -253,18 +236,9 @@ struct PipelineConfig {
         !envExplicitZero("DNG_FUSED_DEMOSAIC_WARP");
     config.route.stage3_stage4_device_handoff =
         !envExplicitZero("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-    config.route.stage2_opcodelist2_halide = stage2Opcodelist2HalideEnabled();
 
     config.threads.area_threads = envPositiveU32("DNG_AREA_THREADS");
     return config;
-  }
-
-  // Canonical reader for DNG_STAGE2_OL2_HALIDE. Lives here so the Stage 2
-  // OpcodeList2 bridge (dng_opcodelist2_halide.cpp) and PipelineConfig agree on
-  // a single source of truth. Lazy-cached so repeated calls are cheap.
-  static bool stage2Opcodelist2HalideEnabled() {
-    static const bool cached = !envExplicitZero("DNG_STAGE2_OL2_HALIDE");
-    return cached;
   }
 
 private:

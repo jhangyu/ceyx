@@ -39,13 +39,3 @@ enum DngErrorCode {
   kDngErrStdException                = -100,  // caught std::exception
   kDngErrUnknownException            = -101,  // caught (...)
 };
-
-// ---------------------------------------------------------------------------
-// M-6: DngOl2DispatchError exception class has been removed.
-//
-// OpcodeList2 GPU dispatch failure is now reported via the
-// halide_stage2_ol2_dispatch_failed() status-return flag
-// (dng_opcodelist2_halide.h).  The SDK opcode loop (dng_opcode_list.cpp)
-// checks the flag after each dispatch call and breaks; dng_pipeline.cpp
-// checks it after BuildStage2Image() and maps to kDngErrOpcodeListGpuFailed.
-// ---------------------------------------------------------------------------

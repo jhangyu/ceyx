@@ -379,13 +379,8 @@ int main(int argc, char **argv) {
   int wideRepeat = 0;
   int repeat = 1;
   // Number of SERIAL decodes to run, to completion, before
-  // the concurrent burst starts. This is the only way to express the shape that
-  // discriminates the M1 fix: the prime decode both sets the process-global
-  // `warmed` key AND grows exactly one slot's poly3_scratch, so the burst that
-  // follows puts FRESH slots behind an ALREADY-CLOSED gate. With all threads
-  // starting together (the previous behaviour) they race through the gate
-  // before any of them inserts the key, and the pre-M1 code pre-grows too —
-  // which is why the earlier 8-decode run was green either way.
+  // the concurrent burst starts, so the burst runs on warmed process-global
+  // state.
   int primeCount = 0;
   std::vector<std::string> files;
   for (int i = 3; i < argc; ++i) {

@@ -348,7 +348,7 @@ at runtime. Generators live in `native/generators/` and are wired up in
 | `DngDemosaicWarpGenerator.cpp` | `DngDemosaicWarp` | DNG Stage 3, fused demosaic + warp |
 | `DngDemosaicGenerator.cpp` | `DngDemosaicBilinear` | DNG Stage 3 demosaic when OpcodeList3 is empty |
 | `RectilinearWarpGenerator.cpp` | `RectilinearWarp` | OpcodeList3 host-step lens warp |
-| `DngOpcodePolynomialGenerator.cpp`, `DngOpcodePolynomial3Generator.cpp` | Stage 2 opcode kernels | OpcodeList2 `MapPolynomial` on GPU |
+| `DngOpcode*Generator.cpp` | GPU opcode family kernels | OpcodeList1/2/3 opcodes on GPU (`MapPolynomial` through the `Lut16` table) |
 | `DngRenderGenerator.cpp` | `DngRenderStage4` and Android / scaled variants | Stage 4 render |
 | `RawBayerDemosaicGenerator.cpp` | generic Bayer kernel | fused normalize + bilinear demosaic |
 | `RawXTransDemosaicGenerator.cpp` | generic X-Trans kernel | fused normalize + 6×6 demosaic |
@@ -406,9 +406,9 @@ production), `shrinkToFloor` releases idle slots down to a configurable `idleFlo
 through the normal `acquire` path when decoding resumes.
 
 The native idle funnel (`ceyx_native_idle_shrink`) then returns the memory to the OS.
-It runs four steps in a fixed order: arena release, DNG decode-context decommit,
-device-pool release, and finally page return, which comes last because the earlier steps
-are what free the heap pages. Page return is one function on every platform
+It runs four steps in a fixed order: arena release, device-pool release, page return,
+which follows them because the earlier steps are what free the heap pages, and finally
+cold-page handoff. Page return is one function on every platform
 (`return_free_heap_pages`, `native/src/ffi/heap_page_return.h`) that asks the platform
 allocator to hand free pages back, and one counter records each call; the host app
 needs no platform-specific trim of its own. The allocator call differs only as an adapter:

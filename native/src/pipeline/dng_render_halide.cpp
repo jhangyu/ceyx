@@ -2672,9 +2672,9 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
 #if defined(DNG_STAGE4_SPLIT_KERNEL)
     // G1: src device allocation fully consumed — free it through the ORIGINAL
     // struct so the owner's halide_buffer_t sees device==0 and its Buffer
-    // destructor (Bayer: the Stage3 device handle; lossy:
-    // DeviceHandoffState::buffer via clear_device_handoff; host step: the
-    // uploaded source) does not double-free a stale handle. On a failure
+    // destructor (Bayer: the Stage3 device handle; LinearRaw: the device
+    // Stage 2 chain; host step: the uploaded source) does not double-free a
+    // stale handle. On a failure
     // return above the owner frees it.
     // I-D: a wrapped/arena-owned buffer must be detached, never device-freed —
     // halide_device_free on an arena-wrapped handle would free the arena's

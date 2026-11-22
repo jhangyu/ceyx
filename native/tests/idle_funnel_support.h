@@ -65,7 +65,7 @@ inline void os_release_pages(void *p, size_t bytes) {
 }
 
 // Spec §9.1 Windows gate collision (option 1, layer isolation): cases that
-// measure the funnel without step 5 skip it through the debug-only
+// measure the funnel without the cold-page handoff skip it through the debug-only
 // CEYX_DEBUG_SKIP_COLD_HANDOFF toggle (read by the library from the OS
 // environment block).
 inline void set_skip_cold_handoff(bool on) {
