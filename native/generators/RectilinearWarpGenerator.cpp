@@ -145,11 +145,15 @@ public:
             // GuardWithIf: an image may be smaller than one tile (the SDK
             // accepts any size), where the default ShiftInwards tail would
             // write outside the output buffer.
+            // The channel loop is NOT unrolled, same rule and reason as the
+            // rectilinear RGB schedule below: three unrolled copies of the
+            // per-channel ratio and the exact-warp resample made the 3-plane
+            // fisheye module 321k SPIR-V words (4.9 s first pipeline compile
+            // on Adreno, 2026-11-22). Same bytes either way.
             if (rgb) {
                 dst.bound(c, 0, 3)
                    .reorder(c, x, y)
-                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf)
-                   .unroll(c);
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
             } else {
                 dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
             }
@@ -157,11 +161,8 @@ public:
             fisheye_terms.radius.compute_at(dst, xi);
             fisheye_terms.angle.compute_at(dst, xi);
             shared_terms.clip_window.compute_at(dst, xi);
-            if (rgb) {
-                shared_terms.tap.compute_at(dst, xi).unroll(c);
-            } else {
-                shared_terms.tap.compute_at(dst, xi);
-            }
+            // Each channel's tap in that channel's iteration.
+            shared_terms.tap.compute_at(dst, rgb ? c : xi);
         } else if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             if (rgb) {
