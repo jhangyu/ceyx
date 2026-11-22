@@ -40,16 +40,6 @@ uint64_t allocatedBytes(uint64_t bytes) {
   return (bytes + alignment - 1) / alignment * alignment;
 }
 
-// One table buffer (a runtime device_malloc, not an arena region) of `bytes`:
-// below kRawDeviceArenaAlignmentBytes the driver suballocates it and it holds
-// its exact length (measured on Metal: 4, 36, 368, 3920 B buffers report
-// those lengths); larger tables round like allocatedBytes. Applied on every
-// backend; a backend with a coarser small-buffer granule holds at most
-// kRawDeviceArenaAlignmentBytes more per small table than counted.
-uint64_t allocatedTableBytes(uint64_t bytes) {
-  return bytes < kRawDeviceArenaAlignmentBytes ? bytes : allocatedBytes(bytes);
-}
-
 uint64_t alignUp(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) / alignment * alignment;
 }
@@ -112,8 +102,15 @@ uint64_t decode_device_footprint_bytes(uint64_t pixels,
                        alignUp(layout.stage1_height, kStageThreeFrameAlign));
     bytes += stage3_buffer * (1 + uint64_t{layout.opcode_stage3_buffers});
   }
-  for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedTableBytes(table);
+  // Tables round like every other buffer (user ruling 2026-11-22 "1. b"):
+  // Metal holds a small table at its exact length, but a backend with a
+  // coarser small-buffer granule may hold the full granule.
+  for (const uint64_t table : layout.table_buffer_sizes) bytes += allocatedBytes(table);
   return bytes;
+}
+
+uint64_t decode_sizing_frame_footprint_bytes(uint64_t pixels) {
+  return decode_device_footprint_bytes(pixels, sizingFrameLayout(pixels));
 }
 
 uint64_t device_memory_admission_budget_bytes() {
@@ -128,8 +125,7 @@ int32_t decode_effective_slots_for_pixels(int64_t pixels) {
   const int64_t configured = static_cast<int64_t>(dng_decode_slot_count());
   const uint64_t budget = device_memory_admission_budget_bytes();
   if (budget == 0) return static_cast<int32_t>(configured);
-  const uint64_t fit =
-      std::max<uint64_t>(1, budget / decode_device_footprint_bytes(px, sizingFrameLayout(px)));
+  const uint64_t fit = std::max<uint64_t>(1, budget / decode_sizing_frame_footprint_bytes(px));
   return static_cast<int32_t>(
       std::min<uint64_t>(static_cast<uint64_t>(configured), fit));
 }

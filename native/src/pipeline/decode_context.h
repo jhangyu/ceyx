@@ -34,7 +34,8 @@ struct DecodeContext {
 // count is whatever the FFI caller supplies (dng_ffi_api.cpp is a plain
 // synchronous call with no admission control), so peak native memory is
 // unbounded and the worst-case footprint cannot be stated. With it the
-// footprint is N * per-slot resident bytes (pixels x 22 B/px, see PipelineConfig).
+// footprint is N * per-slot resident bytes (the admission footprint, see
+// PipelineConfig::residentBytesPerSlotForPixels).
 //
 // It also supplies the in-flight count that bounds the nested area-task
 // fan-out (spec R8): the process-wide single-flight mutex used to be the only

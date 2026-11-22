@@ -15,6 +15,12 @@
 #include <unistd.h>
 #endif
 
+namespace ceyx {
+// device_memory_admission.cpp (the pipeline layer), declared here for
+// PipelineConfig::residentBytesPerSlotForPixels.
+uint64_t decode_sizing_frame_footprint_bytes(uint64_t pixels);
+}  // namespace ceyx
+
 // ---------------------------------------------------------------------------
 // PipelineConfig — single source of truth for runtime env switches.
 //
@@ -86,23 +92,9 @@ struct PipelineConfig {
 
   // ---- Advisory recommendation inputs -------------------------------------
 
-  // Bytes of RESIDENT working set a single decode touches, per pixel of the frame:
-  //   Stage-3 workspace  W*H*3 uint16 = 6 B/px
-  //   Stage-4 RGBA strip W*H*4 uint8  = 4 B/px
-  static constexpr size_t kDecodeStage3AndStage4BytesPerPixel = 10;
-  // Device regions the OpcodeList chain adds per lane, sized to the worst case
-  // (3-plane uint16 = 6 B/px). Measured on a fresh decode (arena events): the
-  // opcode_chain_slot and source_mosaic regions are 144015360 B for 6000x4000
-  // (lossy and batch samples, 6 B/px) and 25165824 B for 4080x3056 (Bayer, 2 B/px).
-  static constexpr size_t kDecodeOpcodeChainBytesPerPixel = 6;
-  static constexpr size_t kDecodeSourceMosaicBytesPerPixel = 6;
-  static constexpr size_t kDecodeResidentBytesPerPixel =
-      kDecodeStage3AndStage4BytesPerPixel + kDecodeOpcodeChainBytesPerPixel +
-      kDecodeSourceMosaicBytesPerPixel;
-
   // Recommendation granularity. Per-slot budgets are rounded UP to a multiple
   // of this so the three published resolution classes land on round figures
-  // (512 / 1280 / 2304 MiB) rather than on arbitrary byte counts.
+  // rather than on arbitrary byte counts.
   static constexpr size_t kDecodeResidentRoundingBytes =
       static_cast<size_t>(128) * 1024 * 1024;
 
@@ -121,16 +113,15 @@ struct PipelineConfig {
   // understated the honest answer for the cameras people actually shoot.
   static constexpr size_t kDecodeDefaultSizingPixels = kDecodePixels61MP;
 
-  // Resident bytes one slot occupies while decoding a frame of `pixels`:
-  // the rounded-up working set (22 B/px).
-  //   24 MP  ->  512 MiB
-  //   61 MP  -> 1280 MiB   (the default)
-  //  108 MP  -> 2304 MiB
-  static constexpr size_t residentBytesPerSlotForPixels(size_t pixels) {
-    return (((pixels * kDecodeResidentBytesPerPixel +
-              kDecodeResidentRoundingBytes - 1) /
-             kDecodeResidentRoundingBytes) *
-            kDecodeResidentRoundingBytes);
+  // Resident bytes one slot occupies while decoding a frame of `pixels`: the
+  // device memory admission footprint of a 16-bit Bayer DNG of that size
+  // (ceyx::decode_sizing_frame_footprint_bytes, the formula admission
+  // reserves per decode; user ruling 2026-11-22 "2. 用新的公式計算"), rounded
+  // up to kDecodeResidentRoundingBytes.
+  static size_t residentBytesPerSlotForPixels(size_t pixels) {
+    const uint64_t footprint = ceyx::decode_sizing_frame_footprint_bytes(pixels);
+    return static_cast<size_t>((footprint + kDecodeResidentRoundingBytes - 1) /
+                               kDecodeResidentRoundingBytes * kDecodeResidentRoundingBytes);
   }
 
   // Total physical RAM in bytes, or 0 when it cannot be read.

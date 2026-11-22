@@ -21,8 +21,8 @@ namespace ceyx {
 // dng_pipeline_probe_output_size). One formula for every DNG sample format
 // and every backend: each device buffer the decode holds at its peak, on the
 // extent it is allocated on, rounded up to kRawDeviceArenaAlignmentBytes
-// (a table below that size counts its exact length: the driver suballocates
-// it).
+// (tables too: Metal holds a small table at its exact length, a backend with
+// a coarser small-buffer granule may hold the full granule).
 // Sample bytes = 4 for a float32 device Stage 2 (float and 32-bit integer
 // DNGs), else 2.
 //   sample buffers   sample bytes x samples_per_pixel x Stage 1 pixels, for
@@ -60,12 +60,17 @@ struct DecodeSampleLayout {
 uint64_t decode_device_footprint_bytes(uint64_t pixels,
                                        const DecodeSampleLayout &layout = {});
 
+// The DNG FOOTPRINT of a 16-bit Bayer DNG of `pixels` on a 3:2 frame: the
+// one per-decode figure behind both slot figures shown next to the slot
+// setting (decode_effective_slots_for_pixels and
+// PipelineConfig::residentBytesPerSlotForPixels).
+uint64_t decode_sizing_frame_footprint_bytes(uint64_t pixels);
+
 // Device memory budget in bytes; 0 = unknown (admission never waits).
 uint64_t device_memory_admission_budget_bytes();
 
-// min(configured slots, max(1, budget / footprint)), the footprint being the
-// DNG FOOTPRINT of a 16-bit Bayer DNG of `pixels` on a 3:2 frame. pixels <= 0
-// uses the default sizing frame.
+// min(configured slots, max(1, budget / decode_sizing_frame_footprint_bytes)).
+// pixels <= 0 uses the default sizing frame.
 int32_t decode_effective_slots_for_pixels(int64_t pixels);
 
 // RAII reservation. The constructor blocks while reserved + bytes > budget
