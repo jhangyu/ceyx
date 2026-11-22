@@ -20,6 +20,7 @@
 #include "dng_cfa_demosaic_period2.h"
 #include "dng_cfa_demosaic_period2_f32.h"
 #include "dng_cfa_interpolation_table.h"
+#include "dng_cfa_period_two_call.h"
 #include "dng_demosaic_warp.h"
 #include "dng_demosaic_warp_f32.h"
 #include "../../third_party/fdlibm/ceyx_fdlibm.h"
@@ -614,15 +615,6 @@ struct DngStage3DeviceHandle {
 };
 
 namespace {
-
-// The period-2 archives take the 64 table scalars (generator input `table_scalars`, an
-// Input<int32_t[]> of DngCfaKernelTaps::kPeriodTwoScalars) between counts and pattern_columns.
-template <typename Kernel, size_t... Index>
-int callPeriodTwoKernel(Kernel kernel, const int32_t* scalars, halide_buffer_t* mosaic, halide_buffer_t* taps,
-                        halide_buffer_t* counts, int32_t columns, int32_t rows, int32_t width, int32_t height,
-                        halide_buffer_t* output, std::index_sequence<Index...>) {
-    return kernel(mosaic, taps, counts, scalars[Index]..., columns, rows, width, height, output);
-}
 
 // True when the element type is float32 (the _f32 kernels), false for uint16.
 bool isFloat32(halide_type_t type) {

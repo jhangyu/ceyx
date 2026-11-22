@@ -31,7 +31,6 @@ def print_dependency_hints(native_dir: Path, build_dir: Path, last_step: str) ->
         (_re.compile(r"Tail Render", _re.IGNORECASE), "dng_render_tail_aot_target"),
         (_re.compile(r"Tone.*Tail|ToneTail", _re.IGNORECASE), "dng_render_tonetail_aot_target"),
         (_re.compile(r"Demosaic.*Warp|fused.*demosaic", _re.IGNORECASE), "dng_demosaic_warp_aot_target"),
-        (_re.compile(r"Demosaic Bilinear|demosaic_bilinear", _re.IGNORECASE), "dng_demosaic_aot_target"),
     ]
     for pattern, target in step_map:
         if pattern.search(last_step):
@@ -672,7 +671,8 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     expected_aot = [
         # dng_pipeline.a/.h dropped: that kernel was retired 2026-07-02 (4ec5664).
         "halide_runtime.o",  # runtime object; stage 2 adds the Vulkan fork
-        "dng_demosaic_bilinear.a", "dng_demosaic_bilinear.h",
+        "dng_cfa_demosaic.a", "dng_cfa_demosaic.h",
+        "dng_cfa_demosaic_period2.a", "dng_cfa_demosaic_period2.h",
         "dng_demosaic_warp.a", "dng_demosaic_warp.h",
         "rectilinear_warp.a", "rectilinear_warp.h",
         "rectilinear_warp_p1.a", "rectilinear_warp_p1.h",
