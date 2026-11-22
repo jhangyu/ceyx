@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <utility>
 
 #include <dng_host.h>
 #include <dng_image.h>
@@ -22,6 +23,7 @@
 #include "dng_linearize_u32_mosaic.h"
 #include "dng_pixel_range.h"
 #include "raw_persistent_device_arena.h"
+#include "render_parameter_upload_cache.h"
 #include "stage3_segment_request.h"
 
 using Halide::Runtime::Buffer;
@@ -82,7 +84,31 @@ void putPlane(Buffer<void> &table, uint32_t plane, const T *values, uint32_t ent
   std::memcpy(planeData<T>(table, plane), values, entries * sizeof(T));
 }
 
-bool uploadAndHold(const std::shared_ptr<Buffer<void>> &table, DngDeviceOpcodeChain &chain) {
+// A table whose device side is the lane parameter cache's buffer: the cache
+// owns that buffer, so it is detached (never freed) before the table dies.
+struct CacheBoundTable {
+  std::shared_ptr<Buffer<void>> table;
+  CacheBoundTable() = default;
+  CacheBoundTable(const CacheBoundTable &) = delete;
+  CacheBoundTable &operator=(const CacheBoundTable &) = delete;
+  ~CacheBoundTable() { ceyx::gpu_device_allocation_detach(table->raw_buffer()); }
+};
+
+// The table on the device: the lane parameter cache's buffer for these bytes
+// (uploaded only when they differ from this lane's previous table of this
+// identity), or, without a cache or on a refused bind, its own upload as the
+// cache header prescribes.
+bool uploadAndHold(const std::shared_ptr<Buffer<void>> &table,
+                   ceyx::RenderParameterBufferIdentity identity, DngDeviceOpcodeChain &chain) {
+  halide_buffer_t *const raw = table->raw_buffer();
+  ceyx::RenderParameterUploadCache *const cache = ceyx::render_parameter_cache_for_current_lane();
+  if (cache != nullptr && cache->bind_parameter_buffer(identity, raw->host, raw->size_in_bytes(), raw)) {
+    // Built in place: a temporary holder's destructor would detach the table now.
+    auto holder = std::make_shared<CacheBoundTable>();
+    holder->table = table;
+    chain.hold(std::move(holder));
+    return true;
+  }
   table->set_host_dirty();
   const int rc = table->copy_to_device(dng_halide_gpu_device_interface());
   if (rc != 0) {
@@ -212,8 +238,11 @@ bool dng_linearize_gpu_apply(dng_host &host, const dng_linearization_info &info,
       }
     }
   }
-  for (const auto &table : {rows_table, pattern_table, scale_table}) {
-    if (table && !uploadAndHold(table, chain)) return false;
+  using Identity = ceyx::RenderParameterBufferIdentity;
+  if (!uploadAndHold(rows_table, Identity::kLinearizeBlackRows, chain) ||
+      !uploadAndHold(pattern_table, Identity::kLinearizeBlackPattern, chain) ||
+      (scale_table && !uploadAndHold(scale_table, Identity::kLinearizeScaleTable, chain))) {
+    return false;
   }
 
   const DngStorageType dst_storage = float_output ? DngStorageType::kFloat32 : DngStorageType::kUint16;

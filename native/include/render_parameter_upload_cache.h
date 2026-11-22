@@ -77,8 +77,11 @@ using RenderParameterLaneIdentifier = RawDecodeLaneIdentifier;
 
 RenderParameterLaneIdentifier render_parameter_cache_current_lane_identifier();
 
-// The twelve Stage4 parameter buffers, in a fixed
-// order. The index a caller passes to bind_parameter_buffer() is the buffer's
+// The cached parameter buffers, in a fixed order: the twelve Stage4 parameter
+// buffers, then the three Stage 2 linearize tables (dng_linearize_gpu.cpp),
+// which are rebuilt with the same bytes every decode of the same file as
+// well. The index a
+// caller passes to bind_parameter_buffer() is the buffer's
 // identity: it must be stable across decodes, because it is what makes "the
 // previous bytes of THIS buffer" well defined.
 enum class RenderParameterBufferIdentity : size_t {
@@ -94,9 +97,18 @@ enum class RenderParameterBufferIdentity : size_t {
   kLookTable = 9,
   kLookEncode = 10,
   kLookDecode = 11,
+  kLinearizeBlackRows = 12,
+  kLinearizeBlackPattern = 13,
+  kLinearizeScaleTable = 14,
 };
 
-constexpr size_t kRenderParameterBufferCount = 12;
+// The Stage4 subset (kExposureRamp .. kLookDecode): the buffers one Stage4
+// call binds.
+constexpr size_t kStage4ParameterBufferCount =
+    static_cast<size_t>(RenderParameterBufferIdentity::kLookDecode) + 1;
+// Every identity: the cache's entry count.
+constexpr size_t kCachedParameterBufferCount =
+    static_cast<size_t>(RenderParameterBufferIdentity::kLinearizeScaleTable) + 1;
 
 class RenderParameterUploadCache {
  public:
@@ -126,7 +138,7 @@ class RenderParameterUploadCache {
                              const void *host_bytes, size_t byte_length,
                              halide_buffer_t *buffer);
 
-  // Releases the twelve device buffers and the retained host copies. Called
+  // Releases every cached device buffer and the retained host copies. Called
   // from the same teardown path that frees a lane's other device resources.
   void reset_for_lane_teardown();
 
@@ -147,7 +159,7 @@ class RenderParameterUploadCache {
       RenderParameterBufferIdentity buffer_identity, const void *host_bytes,
       size_t byte_length);
 
-  CachedParameterBuffer entries_[kRenderParameterBufferCount];
+  CachedParameterBuffer entries_[kCachedParameterBufferCount];
 };
 
 // The calling lane's cache, created on first use. nullptr is always a legal

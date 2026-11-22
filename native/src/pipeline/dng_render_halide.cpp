@@ -1514,7 +1514,7 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
     // Cached device buffers belong to the cache: every bound buffer is
     // detached (never device-freed) on every return path.
     struct ParameterCacheDetachGuard {
-        halide_buffer_t* bound[ceyx::kRenderParameterBufferCount] = {};
+        halide_buffer_t* bound[ceyx::kStage4ParameterBufferCount] = {};
         size_t count = 0;
         ~ParameterCacheDetachGuard() {
             for (size_t i = 0; i < count; ++i) {

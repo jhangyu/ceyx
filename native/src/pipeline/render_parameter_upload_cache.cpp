@@ -131,7 +131,7 @@ RenderParameterUploadCache::~RenderParameterUploadCache() {
 }
 
 void RenderParameterUploadCache::reset_for_lane_teardown() {
-  for (size_t i = 0; i < kRenderParameterBufferCount; ++i) {
+  for (size_t i = 0; i < kCachedParameterBufferCount; ++i) {
     gpu_device_allocation_release(&entries_[i].allocation);
     entries_[i].byte_length = 0;
     entries_[i].content_digest = 0;
@@ -144,7 +144,7 @@ const GpuDeviceAllocation *RenderParameterUploadCache::current_allocation(
     RenderParameterBufferIdentity buffer_identity, const void *host_bytes,
     size_t byte_length) {
   const size_t index = static_cast<size_t>(buffer_identity);
-  if (index >= kRenderParameterBufferCount || !host_bytes || byte_length == 0) {
+  if (index >= kCachedParameterBufferCount || !host_bytes || byte_length == 0) {
     return nullptr;
   }
 
