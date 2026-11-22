@@ -121,20 +121,6 @@ AutoPtr<dng_image> allocStage3Image(dng_host &host, uint32_t width,
 //
 // PipelineConfig::decodeSlotCount() supplies only the pre-configuration
 // default.
-// "Has the slot pool actually been constructed?", recorded at
-// the single place construction can happen (decodeSlotPool() below).
-//
-// WHY NOT g_configured_slots: that atomic is written by
-// only TWO of decodeSlotPool()'s callers — dng_decode_resize_slots and
-// dng_decode_slot_count — while the DECODE PATH ITSELF constructs the pool
-// without ever writing it (decodeSlotPool().acquire() in the decode entry points). A
-// process that has decoded DNGs, i.e. exactly the state whose pages the idle release exists
-// to reclaim, can therefore still read g_configured_slots == 0. Guarding the
-// idle funnel on it would skip the DNG half forever while every synthetic test
-// stayed green, because those tests construct their own DecodeSlotPool and
-// never consult this global. Recording construction at the construction site
-// is the predicate that cannot drift from the thing it claims to describe.
-static std::atomic<bool> g_slot_pool_constructed{false};
 
 DecodeSlotPool &decodeSlotPool() {
   // DELIBERATELY LEAKED. A by-value function-local static would run the
@@ -143,20 +129,9 @@ DecodeSlotPool &decodeSlotPool() {
   // teardown, and no gate covers that exit path for the dylib-inside-a-host-app
   // case. Nothing observable depends on running these destructors: the OS
   // reclaims the mapping and the device at process exit.
-  static DecodeSlotPool *pool = [] {
-    auto *p = new DecodeSlotPool(PipelineConfig::decodeSlotCount());
-    g_slot_pool_constructed.store(true, std::memory_order_release);
-    return p;
-  }();
+  static DecodeSlotPool *pool =
+      new DecodeSlotPool(PipelineConfig::decodeSlotCount());
   return *pool;
-}
-
-// Answers the idle funnel's "is there a DNG slot pool at all?"
-// WITHOUT constructing one — which is the entire point, since touching the
-// accessor above would build the pool on a pure-RAW session just to answer a
-// bookkeeping question.
-bool dng_decode_slot_pool_exists() {
-  return g_slot_pool_constructed.load(std::memory_order_acquire);
 }
 
 // Decode-body occupancy census, deliberately INDEPENDENT of
@@ -335,23 +310,6 @@ size_t dng_decode_slot_count_relaxed() {
   return published > 0 ? published : PipelineConfig::decodeSlotCount();
 }
 
-// Instrumentation only. The RAW value of g_configured_slots —
-// 0 meaning "never published" — with NO fallback to the configured default and
-// NO side effect. The accessor directly above cannot serve this purpose: it
-// substitutes PipelineConfig::decodeSlotCount() when the atomic is 0, so it can
-// never report the "not published yet" state that is the whole subject here.
-//
-// It exists so the slot-pool-existence guard swap is MECHANICALLY CHECKABLE rather than argued.
-// A test constructs the pool through a path that does not publish (the same shape
-// as the decode path) and then asserts this reads 0 — i.e. the
-// frozen spec's `g_configured_slots != 0` predicate would SKIP the DNG idle
-// half — while dng_decode_slot_pool_exists() reads true and the half FIRES.
-// Without this accessor that discrimination could only be asserted by reading
-// the source, which is exactly the kind of claim that rots silently.
-size_t dng_decode_published_slot_count_raw() {
-  return g_configured_slots.load(std::memory_order_relaxed);
-}
-
 // R4 item 1 (ruling r-5): live reconfiguration of the slot pool. Clamping is
 // the CALLER's job (dng_ffi_api.cpp bounds it only by the allocation-sanity
 // constant, per ruling r-6 — there is deliberately no memory-derived clamp);
@@ -367,25 +325,6 @@ void dng_decode_resize_slots(size_t n) {
   // lane's first decode. Do not add a second
   // hook site elsewhere.
   ceyx::raw_persistent_device_arena_configure_lane_count(n);
-}
-
-// Idle-release the scratch of FREE decode contexts
-// in excess of `floor`. Returns bytes released.
-//
-// THIS IS A SECOND ENTRY ON THE SLOT POOL, BUT NOT A SECOND LANE-WIDTH POLICY.
-// It changes no target_, admits nothing, erases no context, and leaves
-// dng_decode_resize_slots directly above as the single width funnel. Read that
-// function's comment before adding anything here.
-//
-// Callers must guarantee decode quiescence; the free-list eligibility rule is a
-// backstop, not a lock. Reached only from ceyx_native_idle_shrink, the one
-// native idle funnel.
-size_t dng_decode_decommit_free_slots_to_floor(size_t floor) {
-  // Never construct the pool to answer this. A pure-RAW session has no DNG
-  // contexts to reclaim and must not build the pool for an idle
-  // timer's bookkeeping question.
-  if (!dng_decode_slot_pool_exists()) return 0;
-  return decodeSlotPool().decommit_free_to_floor(floor);
 }
 
 // Reports the CONFIGURED count (target_), not the container size. This is the
@@ -405,19 +344,6 @@ size_t dng_decode_physical_slot_count() {
 size_t dng_decode_in_flight_count() { return decodeSlotPool().in_flight(); }
 size_t dng_decode_max_in_flight_observed() {
   return decodeSlotPool().high_water_in_flight();
-}
-
-// Decommit bookkeeping, for the probe. A call count that moves
-// with zero contexts touched is the degenerate case (free_.size() <= floor),
-// which is success; a call count that never moves means the idle path is not
-// wired at all.
-size_t dng_decode_decommit_call_count() {
-  if (!dng_decode_slot_pool_exists()) return 0;
-  return decodeSlotPool().decommit_calls();
-}
-size_t dng_decode_contexts_decommitted_count() {
-  if (!dng_decode_slot_pool_exists()) return 0;
-  return decodeSlotPool().contexts_decommitted();
 }
 
 namespace {

@@ -41,7 +41,6 @@ GATES: dict[str, str] = {
     "ceyx_encode_harness": GPU_DECODE,
     "dng_opcode_gpu_differ": GPU_DECODE,
     # memory: the process is the measured object, so one process per case.
-    "test_dng_slot_decommit": MEMORY,
     "test_idle_funnel": MEMORY,
     "test_persistent_device_arena": MEMORY,
     "test_persistent_device_arena_shrink": MEMORY,

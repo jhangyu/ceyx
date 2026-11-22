@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
 
   // F9 (user ruling 2026-10-25, F9 option a): ONE rule on every platform —
   // after the idle pass the freed memory is back, whether the allocator
-  // returned it at free() or funnel step 4b (heap_page_return.cpp) trimmed it:
+  // returned it at free() or funnel step 3 (heap_page_return.cpp) trimmed it:
   // reading after the pass <= base + pinned blocks + tolerance. Fragmented on
   // purpose (every 3rd block stays allocated) so an allocator that keeps freed
   // blocks (macOS: 128 KiB blocks stay held after free) must be trimmed by
@@ -207,9 +207,9 @@ int main(int argc, char** argv) {
     report("F9_allocator_trim_returns_free_pages", used_visible && r1 <= limit, d);
     for (void *b : blocks) std::free(b);
   }
-  set_skip_cold_handoff(false);  // Layer B (F10/G5) measures the real step 5
+  set_skip_cold_handoff(false);  // Layer B (F10/G5) measures the real handoff
 
-  // F10 (spec §5, Layer B): step 5 hands cold LIVE pages (not given to the
+  // F10 (spec §5, Layer B): the cold-page handoff hands cold LIVE pages (not given to the
   // funnel) to the OS with content preserved. Win/Linux/Android: bytes must drop
   // and the pattern must survive the re-read. macOS: honest `unavailable`.
   {

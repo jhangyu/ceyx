@@ -260,3 +260,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: the synthetic OpcodeList1 samples give differ=0 against the Adobe DNG SDK, and a DNG with OpcodeList1 decodes with the same transfer counters as a DNG without it (no device-to-host bytes on a unified-memory GPU).
 - **對應測試名**: run_tests gpu-decode case opcode-gpu-differ; run_gpu_gates.py transfer-bytes route dng_opcode_list1 (native/tests/data/opcode_list1_scale_per_row_bayer16.dng); dng_opcode_gpu_differ run mode and stage2 mode over the synthetic sample manifest.
 - **裁決出處**: user ruling 2026-11-22, "every DNG format and every opcode kind runs on the GPU; no CPU path, no fail-loudly kind" (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md, in-scope item 10).
+
+## Rulings 2026-11-22 (DNG decode-slot idle release deleted)
+
+- **行為**: 2026-11-22 user ruling: the DNG decode-slot idle release step is deleted end to end (option a). Reason: after the OpcodeList2-only MapPolynomial route was deleted, the decode slot holds no buffer, so the step always released 0 bytes; the opcode chain buffers live in the per-lane persistent device arena and the arena step releases them at idle. The native idle funnel (`ceyx_native_idle_shrink`) runs four steps: arena lanes, backend device-memory release, allocator page return, cold-page handoff; its return value and the `[IdleFunnel]` line carry the arena bytes only. The decode slot pool (admission, concurrency bound, resize, trim) stays.
+- **適用平台**: all platforms, one implementation.
+- **驗證方式**: the idle memory return checks of "Rulings 2026-10-25 (idle memory return)" stay green; no symbol of the deleted step remains in the tree.
+- **對應測試名**: run_tests memory group (test_idle_funnel, test_persistent_device_arena_shrink).
+- **裁決出處**: user ruling 2026-11-22, option (a) of the OpcodeList2 route deletion review (delete the decode-slot idle release step end to end).

@@ -240,24 +240,22 @@ int32_t ceyx_debug_persistent_device_arena_counters(
 /* Every call runs the same steps, in this order, on every backend:       */
 /*   1. arena lanes in excess of `floor` (the Metal zero-copy             */
 /*      accelerator; off Metal it never binds a region and holds nothing);*/
-/*   2. DNG decode-context decommit down to `floor`;                      */
-/*   3. backend device-memory release (dng_halide_release_unused_device_  */
+/*   2. backend device-memory release (dng_halide_release_unused_device_  */
 /*      memory: the Halide Vulkan pool's unused blocks, or the Metal      */
-/*      parameter cache). MUST follow step 2, which hands context device  */
-/*      buffers back to that pool;                                        */
-/*   4. allocator free-page return.                                       */
-/*   5. cold-page handoff (Layer B): live pages to the OS, content kept;  */
+/*      parameter cache);                                                 */
+/*   3. allocator free-page return.                                       */
+/*   4. cold-page handoff (Layer B): live pages to the OS, content kept;  */
 /*      macOS reports unavailable (approved exception).                   */
 /* Idle pooled slots are not passed in: the host pool frees them before   */
 /* it calls (shared pool idle floor 0), which returns their memory on     */
 /* every backend (user ruling 2026-10-25).                                */
 /*                                                                        */
-/* Returns the BYTE COUNT released by steps 1 and 2. Steps 3, 4 and 5     */
+/* Returns the BYTE COUNT released by step 1. Steps 2, 3 and 4           */
 /* contribute no byte count (the OS/backend does not report one); their   */
 /* outcomes are in                                                        */
 /* ceyx_debug_idle_funnel_counters below and in the one stderr line each  */
 /* call writes: "[IdleFunnel] event=funnel floor=<n> arena_bytes=<n>      */
-/* dng_bytes=<n> cold_handoff=<ran|unavailable|refused>                   */
+/* cold_handoff=<ran|unavailable|refused>                                 */
 /* device_release=<released|skipped_uninitialized|error>".                */
 /* A negative floor is clamped to 0 (itself a legal floor, meaning        */
 /* "release every quiescent lane"), so -1 is reserved and is not returned */
@@ -319,8 +317,8 @@ int32_t ceyx_debug_arena_shrink_counters(
 /* Process-wide totals since start, incremented ONLY in the shared funnel body */
 /* (dng_ffi_api.cpp) -- never inside a backend branch -- so every leg reports  */
 /* the same telemetry. out_page_return_calls / out_page_return_unavailable     */
-/* count step 4b outcomes; out_cold_handoff_ran / _unavailable / _refused      */
-/* count step 5 outcomes (macOS: always unavailable, approved exception).      */
+/* count step 3 outcomes; out_cold_handoff_ran / _unavailable / _refused       */
+/* count step 4 outcomes (macOS: always unavailable, approved exception).      */
 /* out_last_funnel_bytes is the most recent funnel return value.               */
 /* Null-pointer convention as the probes above: -1 only when ALL are null.     */
 int32_t ceyx_debug_idle_funnel_counters(
@@ -334,36 +332,6 @@ int32_t ceyx_debug_idle_funnel_counters(
     uint64_t *out_cold_handoff_ran,
     uint64_t *out_cold_handoff_unavailable,
     uint64_t *out_cold_handoff_refused);
-
-/* ===================================================================== */
-/* DNG slot residency probe.                                             */
-/*                                                                        */
-/* The DNG-route counterpart of the arena probe above. Debug/probe        */
-/* surface only: not Dart-visible, nothing added to DngResult.            */
-/*                                                                        */
-/* SCOPE HONESTY, binding on anything that reports these numbers: they    */
-/* describe the MECHANISM. No DNG corpus exists on the development host   */
-/* and DNG-vs-RAW additivity is UNTESTED, so no value read here    */
-/* may be quoted as a measured DNG saving.                                */
-/*                                                                        */
-/* out_decommit_calls / out_contexts_decommitted — a call count that      */
-/*   moves with zero contexts touched is the degenerate floor case and is */
-/*   SUCCESS; a call count that never moves means the DNG half of         */
-/*   ceyx_native_idle_shrink is not wired at all.                         */
-/* out_physical_slots — contexts that physically exist right now.         */
-/*                                                                        */
-/* SAFE ON A PURE-RAW SESSION: every value answers 0 without constructing */
-/* the slot pool, so calling this probe can never build it.                    */
-/* Three out-parameters are FINAL at this first release, for the          */
-/* same ABI reason the probe above shipped with six.                      */
-/*                                                                        */
-/* Null-pointer convention, as above: individual out-pointers may be null */
-/* and are then skipped; -1 only when ALL are null.                       */
-/* ===================================================================== */
-int32_t ceyx_debug_dng_slot_residency_counters(
-    uint64_t *out_decommit_calls,
-    uint64_t *out_contexts_decommitted,
-    uint64_t *out_physical_slots);
 
 /* ===================================================================== */
 /* Stage-4 RGBA8 destination-scratch probe.                              */

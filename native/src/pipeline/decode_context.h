@@ -154,47 +154,6 @@ class DecodeSlotPool {
     cv_.notify_all();
   }
 
-  // Idle-release the scratch of FREE contexts in
-  // excess of `floor`, keeping the first `floor` entries of free_ warm.
-  // Returns the scratch bytes released, for the funnel's byte figure.
-  //
-  // FLOOR SEMANTICS deliberately mirror
-  // raw_persistent_device_arena_shrink_to_lane_floor (whose full contract lives
-  // on its own declaration and is not restated here): floor == 0 is legal and
-  // releases every free context; a call with fewer free contexts than the floor
-  // is a NO-OP RETURNING 0, and that is SUCCESS, not failure.
-  //
-  // CHECKED-OUT CONTEXTS ARE SKIPPED ENTIRELY, not deferred. free_ is by
-  // construction the set provably not checked out — the same eligibility rule
-  // trim_free_surplus_locked() relies on. A context that was busy simply stays
-  // warm until the next idle shrink.
-  //
-  // NEVER ERASES FROM contexts_. This changes no target_, admits nothing, and
-  // is not a second lane-width policy; resize() remains the only width funnel.
-  //
-  // ponytail: a DecodeContext holds no scratch since the device Stage 2, so
-  // this releases 0 bytes and only counts; the whole decommit step (FFI, Dart,
-  // suite case) goes in one cut if the lead rules it out.
-  size_t decommit_free_to_floor(size_t floor) {
-    std::lock_guard<std::mutex> lock(mu_);
-    if (free_.size() <= floor) return 0;  // degenerate case (D4): success.
-    ++decommit_calls_;
-    contexts_decommitted_ += free_.size() - floor;
-    return 0;
-  }
-
-  // Process-wide totals since construction, in the same shape as the arena
-  // side's shrink counters: they exist so a decommit that quietly did nothing
-  // is distinguishable from one that had nothing to do.
-  size_t decommit_calls() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    return decommit_calls_;
-  }
-  size_t contexts_decommitted() const {
-    std::lock_guard<std::mutex> lock(mu_);
-    return contexts_decommitted_;
-  }
-
  private:
   // Destroys free contexts while there are more contexts than the target.
   // Caller holds mu_. Only contexts sitting in free_ are eligible, which is
@@ -234,10 +193,6 @@ class DecodeSlotPool {
   size_t in_flight_ = 0;
   size_t high_water_in_flight_ = 0;
   size_t target_ = 1;
-  // Idle-decommit bookkeeping; guarded by mu_ like every other
-  // counter here.
-  size_t decommit_calls_ = 0;
-  size_t contexts_decommitted_ = 0;
 };
 
 // Defined in dng_pipeline.cpp (function-local static, thread-safe init).

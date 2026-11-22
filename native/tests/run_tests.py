@@ -484,7 +484,6 @@ def build_relative(ctx) -> str:
 
 def memory_cases(ctx):
     return [
-        binary_case("test_dng_slot_decommit"),
         binary_case("test_idle_funnel", RAW_SAMPLE),
         binary_case("test_persistent_device_arena"),
         binary_case("test_persistent_device_arena_shrink"),
