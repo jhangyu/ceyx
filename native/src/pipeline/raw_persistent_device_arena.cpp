@@ -129,15 +129,17 @@ const char *region_name(RawDeviceArenaRegion region) {
 // var): every event it reports — allocation, growth, binding failure, release —
 // is rare by construction, and the "gate forced off" style evidence depends on
 // the lines being readable without opting in. Steady-state decodes emit nothing.
+constexpr const char *kOpcodeChainSlotName = "opcode_chain_slot";
+
 void log_arena_event(const char *event, RawDecodeLaneIdentifier lane_identifier,
-                     RawDeviceArenaRegion region, size_t byte_count) {
+                     const char *storage_name, size_t byte_count) {
   std::fprintf(stderr,
                "[RawPersistentDeviceArena] event=%s lane_identifier=0x%llx "
                "region=%s byte_count=%zu allocation_count=%llu "
                "growth_reallocation_count=%llu\n",
                event,
                static_cast<unsigned long long>(lane_identifier),
-               region_name(region), byte_count,
+               storage_name, byte_count,
                static_cast<unsigned long long>(
                    g_allocation_count.load(std::memory_order_relaxed)),
                static_cast<unsigned long long>(
@@ -709,6 +711,20 @@ bool RawPersistentDeviceArena::ensure_region_allocation(RawDeviceArenaRegion reg
                                                         bool host_visible) {
   ArenaRegionStorage &storage = regions_[static_cast<size_t>(region)];
   if (storage.unavailable) return false;
+  if (ensure_storage_allocation(storage, region_name(region), required_byte_count,
+                                host_visible)) {
+    return true;
+  }
+  // Allocation failure degrades to no arena for this region, never to a
+  // decode error.
+  storage.unavailable = true;
+  return false;
+}
+
+bool RawPersistentDeviceArena::ensure_storage_allocation(ArenaRegionStorage &storage,
+                                                         const char *storage_name,
+                                                         size_t required_byte_count,
+                                                         bool host_visible) {
   GpuDeviceAllocation &current = storage.allocation;
   if (current.buffer != 0 && current.byte_count >= required_byte_count &&
       current.host_visible == host_visible) {
@@ -729,10 +745,7 @@ bool RawPersistentDeviceArena::ensure_region_allocation(RawDeviceArenaRegion reg
 
   const size_t allocation_byte_count = round_up_to_arena_alignment(required_byte_count);
   if (!gpu_device_allocation_create(allocation_byte_count, host_visible, &current)) {
-    // Allocation failure degrades to no arena for this region, never to a
-    // decode error.
-    storage.unavailable = true;
-    log_arena_event("binding_failure", lane_identifier_, region, required_byte_count);
+    log_arena_event("binding_failure", lane_identifier_, storage_name, required_byte_count);
     return false;
   }
   g_resident_device_bytes.fetch_add(allocation_byte_count, std::memory_order_relaxed);
@@ -741,11 +754,40 @@ bool RawPersistentDeviceArena::ensure_region_allocation(RawDeviceArenaRegion reg
   // allocation count, so the first-decode check stays judgeable.
   if (is_growth) {
     g_growth_reallocation_count.fetch_add(1, std::memory_order_relaxed);
-    log_arena_event("growth_reallocation", lane_identifier_, region, allocation_byte_count);
+    log_arena_event("growth_reallocation", lane_identifier_, storage_name, allocation_byte_count);
   } else {
     g_allocation_count.fetch_add(1, std::memory_order_relaxed);
-    log_arena_event("allocation", lane_identifier_, region, allocation_byte_count);
+    log_arena_event("allocation", lane_identifier_, storage_name, allocation_byte_count);
   }
+  return true;
+}
+
+bool RawPersistentDeviceArena::bind_opcode_chain_slot(halide_buffer_t *halide_buffer,
+                                                      size_t required_byte_count) {
+  if (halide_buffer == nullptr || required_byte_count == 0 || halide_buffer->device != 0 ||
+      halide_buffer->host != nullptr) {
+    return false;
+  }
+  size_t slot_index = 0;
+  while (slot_index < opcode_chain_slots_.size() &&
+         opcode_chain_slots_[slot_index].bound_halide_buffer != nullptr) {
+    ++slot_index;
+  }
+  if (slot_index == opcode_chain_slots_.size()) opcode_chain_slots_.emplace_back();
+  ArenaRegionStorage &slot = opcode_chain_slots_[slot_index];
+  const bool host_visible = gpu_buffer_role_is_host_visible(GpuBufferRole::kReadback);
+  if (!ensure_storage_allocation(slot, kOpcodeChainSlotName, required_byte_count, host_visible)) {
+    return false;
+  }
+  if (gpu_device_allocation_wrap(halide_buffer, slot.allocation) != 0) {
+    log_arena_event("binding_failure", lane_identifier_, kOpcodeChainSlotName,
+                    required_byte_count);
+    return false;
+  }
+  slot.bound_halide_buffer = halide_buffer;
+  // RELEASE, for the same reason as in bind_region.
+  live_binding_count_.fetch_add(1, std::memory_order_release);
+  g_binding_count.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 
@@ -782,7 +824,8 @@ bool RawPersistentDeviceArena::bind_region(halide_buffer_t *halide_buffer,
   if (gpu_device_allocation_wrap(halide_buffer, storage.allocation) != 0) {
     // Wrap failure leaves halide_buffer untouched and the region intact for
     // the next attempt; the call site proceeds un-wrapped, exactly as today.
-    log_arena_event("binding_failure", lane_identifier_, region, required_byte_count);
+    log_arena_event("binding_failure", lane_identifier_, region_name(region),
+                    required_byte_count);
     return false;
   }
 
@@ -823,6 +866,11 @@ void RawPersistentDeviceArena::detach_region(halide_buffer_t *halide_buffer) {
     drop_region_binding(regions_[i]);
     return;
   }
+  for (ArenaRegionStorage &slot : opcode_chain_slots_) {
+    if (slot.bound_halide_buffer != halide_buffer) continue;
+    drop_region_binding(slot);
+    return;
+  }
 }
 
 bool RawPersistentDeviceArena::owns_buffer(
@@ -830,6 +878,9 @@ bool RawPersistentDeviceArena::owns_buffer(
   if (halide_buffer == nullptr) return false;
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
     if (regions_[i].bound_halide_buffer == halide_buffer) return true;
+  }
+  for (const ArenaRegionStorage &slot : opcode_chain_slots_) {
+    if (slot.bound_halide_buffer == halide_buffer) return true;
   }
   return false;
 }
@@ -840,21 +891,27 @@ bool RawPersistentDeviceArena::has_live_binding() const {
   return live_binding_count_.load(std::memory_order_acquire) > 0;
 }
 
+void RawPersistentDeviceArena::release_storage(ArenaRegionStorage &storage,
+                                               const char *storage_name) {
+  drop_region_binding(storage);
+  if (storage.allocation.buffer != 0) {
+    const size_t byte_count = storage.allocation.byte_count;
+    gpu_device_allocation_release(&storage.allocation);
+    g_resident_device_bytes.fetch_sub(byte_count, std::memory_order_relaxed);
+    log_arena_event("release", lane_identifier_, storage_name, byte_count);
+  }
+  // A released region may be allocated again on a later bind; the
+  // unavailable latch exists to stop retrying a FAILING allocation, not to
+  // retire a healthy region.
+  storage.unavailable = false;
+}
+
 void RawPersistentDeviceArena::release_all_regions() {
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
-    ArenaRegionStorage &storage = regions_[i];
-    drop_region_binding(storage);
-    if (storage.allocation.buffer != 0) {
-      const size_t byte_count = storage.allocation.byte_count;
-      gpu_device_allocation_release(&storage.allocation);
-      g_resident_device_bytes.fetch_sub(byte_count, std::memory_order_relaxed);
-      log_arena_event("release", lane_identifier_, static_cast<RawDeviceArenaRegion>(i),
-                      byte_count);
-    }
-    // A released region may be allocated again on a later bind; the
-    // unavailable latch exists to stop retrying a FAILING allocation, not to
-    // retire a healthy region.
-    storage.unavailable = false;
+    release_storage(regions_[i], region_name(static_cast<RawDeviceArenaRegion>(i)));
+  }
+  for (ArenaRegionStorage &slot : opcode_chain_slots_) {
+    release_storage(slot, kOpcodeChainSlotName);
   }
 }
 
@@ -862,6 +919,9 @@ uint64_t RawPersistentDeviceArena::resident_device_bytes() const {
   uint64_t total = 0;
   for (size_t i = 0; i < kRawDeviceArenaRegionCount; ++i) {
     total += static_cast<uint64_t>(regions_[i].allocation.byte_count);
+  }
+  for (const ArenaRegionStorage &slot : opcode_chain_slots_) {
+    total += static_cast<uint64_t>(slot.allocation.byte_count);
   }
   return total;
 }
@@ -916,8 +976,11 @@ RawPersistentDeviceArena *raw_persistent_device_arena_for_current_lane() {
   if (surplus_lane) {
     // A lane marked surplus releases its OWN buffers at the start of its next
     // decode, before any binding, and then takes today's path. The release
-    // runs with no lock held and only ever on the owning thread.
-    arena->release_all_regions();
+    // runs with no lock held and only ever on the owning thread. A lane asked
+    // again inside a decode (a later stage, or a second opcode chain) still
+    // holds that decode's bindings: they stay live, and the release happens
+    // at the lane's next call with none.
+    if (!arena->has_live_binding()) arena->release_all_regions();
     return nullptr;
   }
   return arena;
