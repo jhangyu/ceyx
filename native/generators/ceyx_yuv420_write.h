@@ -44,10 +44,10 @@
 //
 // COST: the colour body runs ONCE per output pixel, ONE pixel per GPU thread.
 // build_yuv420_planes evaluates the body into one Func, the colour pixel (one
-// packed int32 per output pixel), and routes every plane through the 2x2
+// packed uint32 per output pixel), and routes every plane through the 2x2
 // colour block that reads it. schedule_yuv420_planes computes the colour
 // pixels of one plane tile (32x32 luma pixels) first, one pixel per GPU
-// thread in four steps, into a fixed 4 KiB int32 GPU shared array per
+// thread in four steps, into a fixed 4 KiB uint32 GPU shared array per
 // workgroup, then writes the three planes in one loop nest (compute_with),
 // one iteration per chroma sample: the Y plane's four samples and the Cb and
 // Cr box averages read the same four colour pixels. No frame-sized buffer.
@@ -106,13 +106,13 @@ inline constexpr int32_t kDbgWideMarker = 0x5A5A5A;
 // every caller.
 //
 // THE COLOUR PIXEL AND THE COLOUR BLOCK. colour_pixel(x, y) is the colour of
-// output pixel (x, y). R, G and B are packed into ONE int32 (r | g<<8 | b<<16,
+// output pixel (x, y). R, G and B are packed into ONE uint32 (r | g<<8 | b<<16,
 // each in [0,255] -- the bound the luma proof below already relies on)
 // because Halide CSE is per stored expression: three per-channel Funcs would
 // each re-run the shared demosaic+colour body. block(column, row, x, y) is
 // colour_pixel(min(2x+column, w-1), min(2y+row, h-1)) for column, row in
 // {0, 1}: the 2x2 footprint of chroma sample (x, y), with the odd-extent edge
-// clamp applied once here. int32 throughout: a per-thread array below 32 bits
+// clamp applied once here. 32 bits throughout: a per-thread array below 32 bits
 // is the Vulkan miscompile recorded at schedule_yuv420_planes. The generator
 // stores the returned block and hands it to schedule_yuv420_planes; a
 // generator that stages a producer of the colour body (the split scaled box
@@ -148,9 +148,13 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
     // parity and chroma pairing match the absolute frame's).
     Expr ax = x + tile_x0;
     Expr ay = y + tile_y0;
-    block.colour_pixel(x, y) = cast<int32_t>(rgb8_r(ax, ay)) |
-                               (cast<int32_t>(rgb8_g(ax, ay)) << 8) |
-                               (cast<int32_t>(rgb8_b(ax, ay)) << 16);
+    // Packed UNSIGNED: the fields are non-negative 24-bit values, so the unpack
+    // below is a plain shift and mask instead of a signed division by 2^k plus
+    // a floor fix-up. 32-bit, so still clear of the sub-32-bit Workgroup
+    // miscompile.
+    block.colour_pixel(x, y) = cast<uint32_t>(rgb8_r(ax, ay)) |
+                               (cast<uint32_t>(rgb8_g(ax, ay)) << 8) |
+                               (cast<uint32_t>(rgb8_b(ax, ay)) << 16);
     {
         Expr sx = min(2 * x + block.column, luma_width - tile_x0 - 1);
         Expr sy = min(2 * y + block.row, luma_height - tile_y0 - 1);
@@ -164,7 +168,10 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
     auto channel = [&](Expr column, Expr row, Expr chroma_x, Expr chroma_y,
                        int index) {
         Expr packed = block.packed_rgb(column, row, chroma_x, chroma_y);
-        return (packed >> (8 * index)) & 0xFF;
+        // Unsigned shift and mask, then ONE cast to the int32 the plane
+        // arithmetic below runs in (that arithmetic stays signed: the luma
+        // comment's do-not-retry list covers it).
+        return cast<int32_t>((packed >> (8 * index)) & Expr(uint32_t(0xFF)));
     };
 
     // --- luma, one sample per output pixel ---------------------------------
@@ -330,7 +337,7 @@ Yuv420ColourBlock build_yuv420_planes(Halide::Var x, Halide::Var y,
 // samples, one Cb and one Cr. The colour pixel itself is computed before the
 // plane nest, one pixel per GPU thread (see COST at the top of this file).
 //
-// The colour block is a fixed 2x2x1x1 int32 per-thread array whose every index
+// The colour block is a fixed 2x2x1x1 uint32 per-thread array whose every index
 // is a constant (the block loops and the luma halves are unrolled), so it
 // never becomes a Workgroup array (miscompiled below 32 bits on the Vulkan
 // driver this project targets) and never has a data-dependent index (wrong on
@@ -403,8 +410,8 @@ void schedule_yuv420_planes(const Halide::Target &t, bool guard_tail,
 
     // The colour pass, per plane tile: its 32x32 colour pixels (the 2x2
     // footprint of the tile's 16x16 chroma samples, edge clamp included) in a
-    // constant-size int32 GPU shared array, one output pixel per GPU thread
-    // per step. int32 keeps it clear of the sub-32-bit Workgroup miscompile.
+    // constant-size uint32 GPU shared array, one output pixel per GPU thread
+    // per step. 32 bits keep it clear of the sub-32-bit Workgroup miscompile.
     // CPU targets compute the same tile region, vectorized.
     Func colour_pixel = block.colour_pixel;
     if (t.has_gpu_feature()) {
