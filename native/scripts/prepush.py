@@ -251,6 +251,7 @@ JOB_SCOPE: dict = {
     "build.yml:jxl-dist-windows": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
     "build.yml:webp-dist-windows": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
     "build.yml:libomp-dist-windows": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
+    "build.yml:libomp-dist-macos": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
     "build.yml:heif-dist-android": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
     "build.yml:jxl-dist-android": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
     "build.yml:webp-dist-android": ("excluded", "dist leg: tag / run_dists only, committed pinned input"),
@@ -268,6 +269,7 @@ JOB_SCOPE: dict = {
     "jxl_dist_android.yml:build-jxl-dist": ("excluded", "dist workflow; committed pinned input"),
     "jxl_dist_windows.yml:build-jxl-dist": ("excluded", "dist workflow; committed pinned input"),
     "libomp_dist_windows.yml:build-libomp-dist": ("excluded", "dist workflow; committed pinned input"),
+    "libomp_dist_macos.yml:build-libomp-dist": ("excluded", "dist workflow; committed pinned input"),
     "webp_dist_android.yml:build-webp-dist": ("excluded", "dist workflow; committed pinned input"),
     "webp_dist_windows.yml:build-webp-dist": ("excluded", "dist workflow; committed pinned input"),
 }

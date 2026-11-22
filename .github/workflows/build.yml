@@ -142,6 +142,12 @@ jobs:
     uses: ./.github/workflows/libomp_dist_windows.yml
     secrets: inherit
 
+  libomp-dist-macos:
+    name: libomp dist (macOS)
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.run_dists }}
+    uses: ./.github/workflows/libomp_dist_macos.yml
+    secrets: inherit
+
   # --------------------------------------------------------------------------
   # Android third-party dist legs (task CI-T6). Same conditional shape and
   # rationale as the Windows dist legs directly above: each is a pinned,
@@ -624,6 +630,7 @@ jobs:
       - jxl-dist-windows
       - webp-dist-windows
       - libomp-dist-windows
+      - libomp-dist-macos
       - heif-dist-android
       - jxl-dist-android
       - webp-dist-android
@@ -670,18 +677,20 @@ jobs:
           JXL_RESULT: ${{ needs.jxl-dist-windows.result }}
           WEBP_RESULT: ${{ needs.webp-dist-windows.result }}
           LIBOMP_RESULT: ${{ needs.libomp-dist-windows.result }}
+          LIBOMP_MACOS_RESULT: ${{ needs.libomp-dist-macos.result }}
           HEIF_ANDROID_RESULT: ${{ needs.heif-dist-android.result }}
           JXL_ANDROID_RESULT: ${{ needs.jxl-dist-android.result }}
           WEBP_ANDROID_RESULT: ${{ needs.webp-dist-android.result }}
         run: |
-          echo "heif=${HEIF_RESULT} jxl=${JXL_RESULT} webp=${WEBP_RESULT} libomp=${LIBOMP_RESULT} heif-android=${HEIF_ANDROID_RESULT} jxl-android=${JXL_ANDROID_RESULT} webp-android=${WEBP_ANDROID_RESULT}"
+          echo "heif=${HEIF_RESULT} jxl=${JXL_RESULT} webp=${WEBP_RESULT} libomp=${LIBOMP_RESULT} libomp-macos=${LIBOMP_MACOS_RESULT} heif-android=${HEIF_ANDROID_RESULT} jxl-android=${JXL_ANDROID_RESULT} webp-android=${WEBP_ANDROID_RESULT}"
           bad=""
-          for leg in heif jxl webp libomp heif-android jxl-android webp-android; do
+          for leg in heif jxl webp libomp libomp-macos heif-android jxl-android webp-android; do
             case "${leg}" in
               heif)         result="${HEIF_RESULT}" ;;
               jxl)          result="${JXL_RESULT}" ;;
               webp)         result="${WEBP_RESULT}" ;;
               libomp)       result="${LIBOMP_RESULT}" ;;
+              libomp-macos) result="${LIBOMP_MACOS_RESULT}" ;;
               heif-android) result="${HEIF_ANDROID_RESULT}" ;;
               jxl-android)  result="${JXL_ANDROID_RESULT}" ;;
               webp-android) result="${WEBP_ANDROID_RESULT}" ;;
@@ -749,6 +758,8 @@ jobs:
           libwebp-dist-windows-arm64
           libomp-dist-windows-x86_64
           libomp-dist-windows-arm64
+          libomp-dist-macos-arm64
+          libomp-dist-macos-x86_64
           dng_decoder_native-macos-arm64
           dng_decoder_native-macos-x86_64
           libjxl-dist-linux-x86_64
