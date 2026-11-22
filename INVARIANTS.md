@@ -195,3 +195,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **對應測試名**: none.
 - **裁決出處**: user ruling 2026-11-22 "以合併的分支比對後立刻刪除，不管是不是自己的session，記入invariants".
 
+
+## Rulings 2026-11-22 (Metal float32 linearization: subnormal flush and NaN payload)
+
+- **行為**: GPU Stage 2 linearization of float32 DNG data on Metal may differ from the Adobe DNG SDK in two ways only: (1) a result the SDK produces as a subnormal float becomes +0 or -0 on the GPU; (2) a NaN result keeps NaN-ness but the GPU returns the canonical NaN (0x7fc00000) instead of the SDK payload (e.g. 0x7fc00001). Every other float32 sample and every integer format stays bit-exact (differ=0). These two cases are accepted as a known limit, not a defect.
+- **適用平台**: macOS Metal (measured). Vulkan (Mali, Arc) is not covered by this ruling until measured.
+- **驗證方式**: the Stage 2 differ run on the float32 sample rows counts every differing sample; each must be either SDK-subnormal with GPU ±0 (probe counter differ_subnormal_flushed_to_zero) or SDK-NaN with GPU canonical NaN. Any other difference fails.
+- **對應測試名**: float32bayer active_area_odd_offset, default_crop_fractional_rational, white_level_above_one (subnormal, 36/32/72 samples); float32nan Linearization black_rational (NaN payload, 3 samples). Evidence: R2-1 report, docs/logs/2026-11-22/phase21-lin/evidence/r2-1/REPORT.md.
+- **裁決出處**: user ruling 2026-11-22, answer "3. a" to "Metal 浮點精度：接受並記錄成已知限制".
