@@ -123,9 +123,9 @@ def assert_vs_component(component: str, out_path: str = "vswhere_component.txt")
     return 0
 
 
-# The generator host triple on windows-11-arm. Halide v21.0.0 publishes no
-# arm-64-windows HOST dist (release assets: x86-64-windows / x86-32-windows),
-# so stage 1 builds x86_64 generators (against the x86-64-windows Halide dist)
+# The generator host triple on windows-11-arm. Halide v22.1.0 publishes no
+# Windows-arm64 HOST dist (halide-bin wheels: win_amd64 only for Windows),
+# so stage 1 builds x86_64 generators (against the win_amd64 Halide dist)
 # that run under Windows-on-ARM x64 emulation. clang-cl on that image is the
 # native arm64 LLVM, hence the explicit --target. Passed through CFLAGS/
 # CXXFLAGS, which CMake folds into CMAKE_<LANG>_FLAGS together with its MSVC

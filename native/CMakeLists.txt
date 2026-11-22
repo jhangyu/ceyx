@@ -13,8 +13,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/worktree_guard.cmake)
 # macOS deployment floor of the decoder itself, pinned so every build (CI runner, prepush clone, dev host) stamps the
 # same LC_BUILD_VERSION minos instead of inheriting the host OS. 11.0 = user ruling 2026-10-04: aligned with the
 # dependency chain (all vcpkg triplets pin 11.0) and the Halcyon app's declared macOS 11 minimum. The SHIPPED floor is the
-# group max in native/deps/min_runtime_expected.toml (arm64 15.0 / x86_64 14.0 via vendored libomp), so the decoder at
-# 11.0 is not a floor contributor. Must precede project(). `if(NOT ...)` + FORCE overrides an EMPTY cached value left by
+# group max in native/deps/min_runtime_expected.toml (measured per arch; libomp is built from LLVM source at 11.0), so the
+# decoder at 11.0 is not a floor contributor. Must precede project(). `if(NOT ...)` + FORCE overrides an EMPTY cached value left by
 # an older configure (CI restores native/build via cache restore-keys) but keeps an explicit -D value.
 # Ignored on non-Apple targets (CMake: CMAKE_OSX_* apply only to Apple SDKs).
 if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
@@ -34,7 +34,7 @@ endif()
 # W7-2 (TD-4): Halide vendor version pin.
 # See third_party/halide/VERSION for full provenance and ABI notes.
 # Changing Halide version requires full AOT artifact regen (schedule ABI is not stable).
-message(STATUS "Halide vendored: 21.0.0 (see third_party/halide/VERSION)")
+message(STATUS "Halide vendored: 22.1.0 (see third_party/halide/VERSION)")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

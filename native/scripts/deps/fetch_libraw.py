@@ -33,8 +33,8 @@ try:  # pragma: no cover - import style depends on how the caller invokes us
 except ImportError:  # pragma: no cover - fallback for direct script execution
     from run import SubprocessError, run  # type: ignore[no-redef]
 
-LIBRAW_REV = "df226ea4178ccd74245f4f13c23adddfa01411c9"
-RAWSPEED_REV = "c835b05aecfacb7343f7c424abd620aa12116c3f"
+LIBRAW_REV = "2ab632347ea003c96593eff2dc3105c91f5328e2"
+RAWSPEED_REV = "fbd0fe89c4fdc54debe32ff4f0894550a7968ae1"
 # LibRaw ships no CMakeLists.txt of its own at the pinned revision (see
 # third_party/libraw/README.cmake): this project vendors the community
 # LibRaw/LibRaw-cmake overlay as a third pinned dependency.

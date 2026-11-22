@@ -27,7 +27,7 @@ endif()
 # Acquisition order on Windows:
 #   1. -DDNG_ZLIB_ROOT=<prefix> or a vcpkg/CMAKE_PREFIX_PATH-provided config
 #      (find_package first — a user-supplied build always wins);
-#   2. otherwise fetch and build zlib from source (static, no examples), which
+#   2. otherwise fetch and build zlib from source (static, no examples or tests), which
 #      keeps the produced DLL free of an external zlib1.dll dependency in the
 #      same spirit as the static libjpeg-turbo policy above.
 if(WIN32 AND NOT ZLIB_FOUND)
@@ -40,9 +40,10 @@ if(WIN32 AND NOT ZLIB_FOUND)
     if(NOT ZLIB_FOUND)
         include(FetchContent)
         set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
         FetchContent_Declare(dng_zlib
-            URL      https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
-            URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23)
+            URL      https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
+            URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)
         FetchContent_MakeAvailable(dng_zlib)
         # zlib's own CMake exports `zlibstatic` (and `zlib` for the shared
         # build) but no namespaced target, and its build-tree include dirs are
@@ -54,7 +55,7 @@ if(WIN32 AND NOT ZLIB_FOUND)
             add_library(ZLIB::ZLIB ALIAS zlibstatic)
         endif()
         set(ZLIB_FOUND TRUE)
-        message(STATUS "Building vendored zlib 1.3.1 from source (Windows)")
+        message(STATUS "Building vendored zlib 1.4 from source (Windows)")
     endif()
 endif()
 
@@ -107,7 +108,7 @@ if(ANDROID OR WIN32)
             ${THIRD_PARTY_DIR}/libjpeg-turbo/src
             ${CMAKE_CURRENT_BINARY_DIR}/libjpeg-turbo-build)
         set(JPEG_LIBRARIES jpeg-static)
-        message(STATUS "Building vendored libjpeg-turbo 3.1.0 (${DNG_JPEG_SIMD_NOTE})")
+        message(STATUS "Building vendored libjpeg-turbo 3.2.1 (${DNG_JPEG_SIMD_NOTE})")
     endif()
     set(DNG_USE_LIBJPEG ON)
 elseif(APPLE)
@@ -200,7 +201,7 @@ elseif(APPLE)
         set(JPEG_LIBRARIES jpeg-static)
         set(DNG_USE_LIBJPEG ON)
         message(STATUS
-            "Building vendored libjpeg-turbo 3.1.0 for ${DNG_JPEG_WANT_ARCHS} (SIMD OFF, cross-arch)")
+            "Building vendored libjpeg-turbo 3.2.1 for ${DNG_JPEG_WANT_ARCHS} (SIMD OFF, cross-arch)")
     else()
         # `return()` is deliberately NOT used to skip this block: this file is
         # include()d at the top level of native/CMakeLists.txt, where return()'s

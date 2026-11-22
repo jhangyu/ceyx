@@ -1,4 +1,4 @@
-# kvazaar 2.3.1 — NEW overlay port. No upstream vcpkg port exists at any version
+# kvazaar 2.3.2 — NEW overlay port. No upstream vcpkg port exists at any version
 # (Spec_build_rewrite.md §3.2, reason `absent`, verified 2026-08-30: 404 on
 # ports/kvazaar/vcpkg.json).
 #
@@ -14,7 +14,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO ultravideo/kvazaar
     REF "v${VERSION}"
-    SHA512 d6e18568a3bbdb96560d29df42ae603d5ade2733cc095394d5d3e5560b8e3999333b94082389e250e7352732d191f2acd45b337850183fb2a31c88e2d4e8a098
+    SHA512 fdb26de258e923c0cfa6741421689fc1d77c9b37040776e25d28d148d5254968e72d9716c26df45c3150afcac33a8fd61625488aa951183a1a1a347cc6f53fa7
     HEAD_REF master
 )
 

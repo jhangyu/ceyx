@@ -1,4 +1,4 @@
-// dng_copy_lock.cpp — "Lock B": de-globalize Halide v21's device_copy_mutex.
+// dng_copy_lock.cpp — "Lock B": de-globalize Halide's device_copy_mutex (device_interface.cpp:28 in v21 and v22.1.0).
 // See dng_copy_lock.h for the why.
 //
 // =============================================================================

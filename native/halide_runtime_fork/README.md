@@ -2,7 +2,7 @@
 
 ## What this is
 
-A fork of the Halide **v21.0.0** Vulkan runtime module. It is the only Vulkan
+A fork of the Halide **v22.1.0** Vulkan runtime module. It is the only Vulkan
 module in every Vulkan build (Windows, Linux, Android). It adds:
 
 1. **Concurrent decodes.** Upstream serializes all Vulkan work: one `VkQueue`,
@@ -66,18 +66,22 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    note 9, `vulkan_memory.h` notes 6 and 7). Staging memory takes a
    `HOST_CACHED` type wherever the device exposes one, and device-to-host
    staging is read after `vkInvalidateMappedMemoryRanges`.
-9. **Two crop fixes** (`vulkan_memory.h` notes 9 and 10). A crop of a crop
-   adds its offset to the source crop's head offset, not the owner's (upstream
-   bound a nested crop at the wrong bytes). Releasing a crop takes back only
-   the use the crop added and never releases the owner: upstream's release
-   marked a live `device_malloc` region Available, so the next allocation of
-   the same memory kind could reuse memory that was still in use.
+9. **Nested crop offset** (`vulkan_memory.h` note 9). A crop of a crop adds
+   its offset to the source crop's indexing offset, not the owner's (upstream
+   addresses a nested crop at the wrong elements). Upstream v22 fixed the
+   other v21 crop bug, release of a crop freeing the live owner (Halide #9237).
+10. **Exact-span bindings** (`vulkan_resources.h` note 8). Each storage buffer
+   binds only the bytes its dims address, from its crop offset, so a segmented
+   dispatch stays inside `maxStorageBufferRange`. Upstream v22 binds the whole
+   buffer and passes crops as element index offsets (Halide #8954); the fork
+   keeps that kernel interface and passes only the part of the crop offset
+   below `minStorageBufferOffsetAlignment`.
 
 ## Provenance & layout
 
 | Path | Status |
 |---|---|
-| `upstream/**` | **Pristine** Halide v21.0.0 `src/runtime` sources (include closure of `vulkan.cpp`, fetched from `https://github.com/halide/Halide/tree/v21.0.0/src/runtime` — see `third_party/halide/VERSION` for the vendor pin). Never edit. |
+| `upstream/**` | **Pristine** Halide v22.1.0 `src/runtime` sources (include closure of `vulkan.cpp`, fetched from `https://github.com/halide/Halide/tree/v22.1.0/src/runtime` by `scripts/fetch_halide_runtime.sh` — see `third_party/halide/VERSION` for the vendor pin). Never edit. |
 | `vulkan.cpp` | Patched copy of `upstream/vulkan.cpp`. |
 | `vulkan_context.h` | Patched copy of `upstream/vulkan_context.h` (lanes, multi-queue device, submit helper). |
 | `vulkan_memory.h` | Patched copy of `upstream/vulkan_memory.h` (allocator mutex, refcounted block mapping, external regions). |
@@ -130,7 +134,7 @@ failure can never fail a decode: pipeline creation retries with
 
 ## Re-applying on a Halide upgrade
 
-1. Re-fetch `upstream/` with `scripts/fetch_halide_v21_runtime.sh` (adjust the tag).
+1. Re-fetch `upstream/` with `scripts/fetch_halide_runtime.sh <tag>`.
 2. For each patched file, copy the new upstream file over it and re-apply the
    `[CEYX-FORK]` hunks listed in that file's header comment.
 3. Re-run the concurrency stress (byte-identical concurrent vs serial output,
@@ -142,9 +146,3 @@ failure can never fail a decode: pipeline creation retries with
   ceiling). A 17th concurrent Halide call waits for a free lane.
 - Pipelines with dispatch-size specialization constants are still re-created
   on every run (upstream behaviour), now per lane.
-- Upstream allocator bug, not fixed here: a new block is sized from the
-  driver's unrounded memory requirement while its region is rounded up to the
-  alignment, so a request whose size is not an alignment multiple can fail to
-  fit its own fresh block ("Failed to allocate device memory") on drivers that
-  do not round (seen on MoltenVK; reproduces single-threaded with the stock
-  runtime).

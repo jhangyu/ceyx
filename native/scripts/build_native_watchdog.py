@@ -68,6 +68,11 @@ def print_known_issue_hints(lines: list[str], suspected_step: str) -> None:
 
 
 BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM = 0.25
+# Parallel jobs are capped so their summed worst-case memory fits the build-tree
+# limit above: a 28-core host with 16 GB killed the build at the limit (measured
+# 2026-11-22, 92 processes, 7.7 GB resident vs a 4.2 GB limit; largest cc1plus
+# 0.46 GB). 1 GiB per job leaves headroom for the heaviest translation units.
+BUILD_JOB_MEMORY_BUDGET_BYTES = 1024 ** 3
 MEMORY_SAMPLE_INTERVAL_SEC = 2.0
 MEMORY_LIMIT_EXIT_CODE = 125
 IDLE_TIMEOUT_EXIT_CODE = 124
@@ -108,6 +113,11 @@ def physical_memory_bytes() -> int:
 
 def default_build_tree_memory_limit_bytes() -> int:
     return int(physical_memory_bytes() * BUILD_TREE_MEMORY_FRACTION_OF_PHYSICAL_RAM)
+
+
+def build_job_count(cpu_count: int, memory_limit_bytes: int) -> int:
+    """Parallel build jobs: every core, but no more than the memory limit can hold."""
+    return max(1, min(cpu_count, memory_limit_bytes // BUILD_JOB_MEMORY_BUDGET_BYTES))
 
 
 def list_processes() -> list[tuple[int, int, int, str]]:
@@ -418,7 +428,7 @@ def default_vcpkg_triplet() -> Optional[str]:
 def vcpkg_bootstrap_hint(triplet: str, install_root: Path) -> str:
     return (
         "        git clone https://github.com/microsoft/vcpkg.git <vcpkg-clone-dir>\n"
-        "        git -C <vcpkg-clone-dir> checkout abb6dda5cc32914d2e64d7d72b974dc301d1fc8a\n"
+        "        git -C <vcpkg-clone-dir> checkout 93ad765c7b66ab9ce97469ec23a90b15c3a14ee5\n"
         "        <vcpkg-clone-dir>/bootstrap-vcpkg.sh -disableMetrics\n"
         f"        <vcpkg-clone-dir>/vcpkg install --x-manifest-root=native/vcpkg "
         f"--x-install-root={install_root} --triplet={triplet} --x-no-default-features"
@@ -698,6 +708,12 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     if not ndk_path.exists():
         print(f"[ERROR] NDK path does not exist: {ndk_path}", file=sys.stderr)
         return 1
+    import pinned_ndk
+    try:
+        pinned_ndk.resolve(str(ndk_path))
+    except RuntimeError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        return 1
     toolchain_file = ndk_path / "build" / "cmake" / "android.toolchain.cmake"
     if not toolchain_file.exists():
         print(f"[ERROR] NDK toolchain not found: {toolchain_file}", file=sys.stderr)
@@ -941,8 +957,11 @@ def main() -> int:
     if not build_dir.is_absolute():
         build_dir = (native_dir / build_dir).resolve()
 
-    cores = os.cpu_count() or 1
-    print(f"[INFO] Using max cores: {cores}")
+    memory_limit_bytes = build_tree_memory_limit_bytes
+    if memory_limit_bytes is None:
+        memory_limit_bytes = default_build_tree_memory_limit_bytes()
+    cores = build_job_count(os.cpu_count() or 1, memory_limit_bytes)
+    print(f"[INFO] Using {cores} build jobs ({os.cpu_count()} cores, memory limit {memory_limit_bytes} bytes)")
     print(f"[INFO] Idle timeout: {args.idle_timeout_sec}s")
     print(f"[INFO] Target: {args.target}")
     if args.cmake_arg:

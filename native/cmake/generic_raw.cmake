@@ -64,9 +64,7 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
     #      did not exist when heif.cmake read it.
     #   2. SCOPE: this point is nested inside `if(NOT DNG_HOST_GENERATORS_ONLY)`,
     #      so the project-wide policy was also hostage to an unrelated flag.
-    # What REMAINS here is only the Apple-specific NARROWING below (probe for a
-    # real libomp binary, honest-OFF if absent) -- a refinement of the policy,
-    # not a competing definition of it.
+    # What REMAINS here is only the Apple-specific libomp dist wiring below.
     #
     # Assert rather than assume: an undefined guard variable FAILS OPEN in
     # CMake (empty name evaluates false), which is exactly the silent-skip
@@ -85,255 +83,50 @@ if(NOT DNG_HOST_GENERATORS_ONLY)
     if(CEYX_ENABLE_DESKTOP_OPENMP AND APPLE)
         # Apple clang rejects a bare `-fopenmp` and ships no libomp, so
         # find_package(OpenMP) fails on a stock toolchain unless it is handed
-        # the Homebrew runtime explicitly. Discover the prefix rather than
-        # hard-coding it, so this keeps working on Intel Homebrew
-        # (/usr/local), a non-default HOMEBREW_PREFIX, or a CI image.
-        #
-        # CAUTION (measured 2026-08-27): `brew --prefix libomp` prints a
-        # plausible path even when the formula is NOT installed, so the EXISTS
-        # check below is load-bearing, not defensive padding. Probing by
-        # printed path alone yields a false positive and then a silent
-        # non-OpenMP build.
-        set(_ceyx_libomp_prefix "")
-
-        # Shared arch-verification helper. Before
-        # it existed, the Homebrew-prefix branches below only checked
-        # `include/omp.h` existence and never verified the *dylib's* arch —
-        # harmless while this block only ran for the native (host-arch) build,
-        # but removing the DNG_CROSS_BUILD gate above exposed it: this host's
-        # Homebrew ships an arm64 libomp only, and the unchecked branch would
-        # have confidently selected it for the x86_64 cross leg, producing an
-        # arch-mismatched link failure at build time (a link error, not a
-        # silent wrong-arch binary — but a late, confusing one instead of an
-        # honest "not found" at configure time). Reuses the same lipo -archs
-        # check the vendored-copy branch already performs.
-        macro(_ceyx_omp_dylib_matches_target_arch _dir _outvar)
-            set(${_outvar} FALSE)
-            if(EXISTS "${_dir}/lib/libomp.dylib")
-                set(_ceyx_helper_want "${CMAKE_OSX_ARCHITECTURES}")
-                if(NOT _ceyx_helper_want)
-                    set(_ceyx_helper_want "${CMAKE_SYSTEM_PROCESSOR}")
-                endif()
-                execute_process(COMMAND lipo -archs "${_dir}/lib/libomp.dylib"
-                                OUTPUT_VARIABLE _ceyx_helper_have
-                                OUTPUT_STRIP_TRAILING_WHITESPACE
-                                ERROR_QUIET RESULT_VARIABLE _ceyx_helper_rc)
-                if(_ceyx_helper_rc EQUAL 0)
-                    set(${_outvar} TRUE)
-                    foreach(_ceyx_helper_w IN LISTS _ceyx_helper_want)
-                        if(NOT "${_ceyx_helper_have}" MATCHES "(^| )${_ceyx_helper_w}( |$)")
-                            set(${_outvar} FALSE)
-                        endif()
-                    endforeach()
-                endif()
-            endif()
-        endmacro()
-
-        # Vendored copy first: native/third_party/libomp/ is committed (756 KB)
-        # so a blank checkout builds with full OpenMP and no Homebrew
-        # prerequisite. See its PROVENANCE.md.
-        #
-        # BUT it is an arm64-only dylib, not a fat binary. Preferring it
-        # unconditionally would break x86_64 (Intel Mac) builds that work today
-        # via Homebrew — the link would fail on an architecture mismatch. So
-        # accept it only when it actually contains the architecture being built
-        # for, and otherwise fall through to the prefix search below.
-        set(_ceyx_vendored_omp_dir "${THIRD_PARTY_DIR}/libomp")
-        if(EXISTS "${_ceyx_vendored_omp_dir}/include/omp.h"
-           AND EXISTS "${_ceyx_vendored_omp_dir}/lib/libomp.dylib")
-            # Target arch: CMAKE_OSX_ARCHITECTURES when set (possibly a list),
-            # otherwise the host processor.
-            set(_ceyx_want_archs "${CMAKE_OSX_ARCHITECTURES}")
-            if(NOT _ceyx_want_archs)
-                set(_ceyx_want_archs "${CMAKE_SYSTEM_PROCESSOR}")
-            endif()
-            execute_process(COMMAND lipo -archs
-                                    "${_ceyx_vendored_omp_dir}/lib/libomp.dylib"
-                            OUTPUT_VARIABLE _ceyx_have_archs
-                            OUTPUT_STRIP_TRAILING_WHITESPACE
-                            ERROR_QUIET RESULT_VARIABLE _ceyx_lipo_rc)
-            set(_ceyx_arch_ok TRUE)
-            if(NOT _ceyx_lipo_rc EQUAL 0)
-                # Cannot prove compatibility -> do not gamble on a link failure.
-                set(_ceyx_arch_ok FALSE)
-            else()
-                foreach(_want IN LISTS _ceyx_want_archs)
-                    if(NOT "${_ceyx_have_archs}" MATCHES "(^| )${_want}( |$)")
-                        set(_ceyx_arch_ok FALSE)
-                    endif()
-                endforeach()
-            endif()
-            if(_ceyx_arch_ok)
-                set(_ceyx_libomp_prefix "${_ceyx_vendored_omp_dir}")
-                message(STATUS
-                    "[ceyx] desktop OpenMP: using VENDORED libomp "
-                    "(${_ceyx_have_archs}) at ${_ceyx_vendored_omp_dir}")
-            else()
-                message(STATUS
-                    "[ceyx] vendored libomp has archs '${_ceyx_have_archs}' but "
-                    "this build targets '${_ceyx_want_archs}'; falling back to a "
-                    "system libomp. Install one (brew install libomp) or add the "
-                    "missing slice to native/third_party/libomp/lib/libomp.dylib.")
-            endif()
+        # the runtime explicitly. The runtime is the committed per-arch dist
+        # native/third_party/libomp-dist-macos-<arch>, built from LLVM source at
+        # the project deployment target by `build_deps.py build libomp-stack`
+        # (deps/libomp_dist.py, same recipe as Windows); never a Homebrew copy.
+        # A missing or wrong-arch dist is a hard error: the build must not
+        # silently become serial.
+        set(_ceyx_omp_archs "${CMAKE_OSX_ARCHITECTURES}")
+        if(NOT _ceyx_omp_archs)
+            set(_ceyx_omp_archs "${CMAKE_SYSTEM_PROCESSOR}")
         endif()
-
-        # Arch-suffixed vendored directory, one per
-        # non-default architecture, mirroring the existing heif-dist-<arch> /
-        # libjxl-dist-<arch> convention (see jxl.cmake) used
-        # for the macOS x86_64 cross leg's other companions. Tried only when
-        # the default (host-arch) vendored copy above did not already resolve
-        # a match, so a fat native/third_party/libomp/lib/libomp.dylib always
-        # wins. This directory is not committed by this fix — it is the
-        # landing spot for whatever trustworthy x86_64 libomp binary task
-        # OMP-BINARY-SOURCE (#15) provides with recorded provenance; its
-        # absence is not an error, just a cache miss that falls through to the
-        # Homebrew/brew search below (and finally the explicit "not found"
-        # warning, never a silent skip).
-        if(NOT _ceyx_libomp_prefix)
-            set(_ceyx_want_archs_suffix "${CMAKE_OSX_ARCHITECTURES}")
-            if(NOT _ceyx_want_archs_suffix)
-                set(_ceyx_want_archs_suffix "${CMAKE_SYSTEM_PROCESSOR}")
-            endif()
-            foreach(_want_arch IN LISTS _ceyx_want_archs_suffix)
-                set(_ceyx_arch_omp_dir "${THIRD_PARTY_DIR}/libomp-${_want_arch}")
-                if(NOT _ceyx_libomp_prefix
-                   AND EXISTS "${_ceyx_arch_omp_dir}/include/omp.h"
-                   AND EXISTS "${_ceyx_arch_omp_dir}/lib/libomp.dylib")
-                    execute_process(COMMAND lipo -archs
-                                            "${_ceyx_arch_omp_dir}/lib/libomp.dylib"
-                                    OUTPUT_VARIABLE _ceyx_arch_omp_have
-                                    OUTPUT_STRIP_TRAILING_WHITESPACE
-                                    ERROR_QUIET RESULT_VARIABLE _ceyx_arch_omp_rc)
-                    if(_ceyx_arch_omp_rc EQUAL 0
-                       AND "${_ceyx_arch_omp_have}" MATCHES "(^| )${_want_arch}( |$)")
-                        set(_ceyx_libomp_prefix "${_ceyx_arch_omp_dir}")
-                        message(STATUS
-                            "[ceyx] desktop OpenMP: using arch-vendored libomp "
-                            "(${_ceyx_arch_omp_have}) at ${_ceyx_arch_omp_dir}")
-                    else()
-                        message(STATUS
-                            "[ceyx] ${_ceyx_arch_omp_dir}/lib/libomp.dylib exists "
-                            "but does not report arch '${_want_arch}' "
-                            "(lipo -archs => '${_ceyx_arch_omp_have}', rc="
-                            "${_ceyx_arch_omp_rc}); ignoring it.")
-                    endif()
-                endif()
-            endforeach()
+        list(LENGTH _ceyx_omp_archs _ceyx_omp_arch_count)
+        if(NOT _ceyx_omp_arch_count EQUAL 1)
+            message(FATAL_ERROR
+                "[ceyx] desktop OpenMP: expected exactly one target architecture, got "
+                "'${_ceyx_omp_archs}'. The libomp dist is per-arch (libomp-dist-macos-<arch>).")
         endif()
-
-        foreach(_candidate IN ITEMS "$ENV{HOMEBREW_PREFIX}/opt/libomp"
-                                    "/opt/homebrew/opt/libomp"
-                                    "/usr/local/opt/libomp")
-            if(NOT _ceyx_libomp_prefix AND EXISTS "${_candidate}/include/omp.h")
-                _ceyx_omp_dylib_matches_target_arch("${_candidate}" _ceyx_candidate_arch_ok)
-                if(_ceyx_candidate_arch_ok)
-                    set(_ceyx_libomp_prefix "${_candidate}")
-                else()
-                    message(STATUS
-                        "[ceyx] ${_candidate} has omp.h but its libomp.dylib "
-                        "does not match the target arch; skipping (would be "
-                        "a wrong-arch link failure otherwise).")
-                endif()
-            endif()
-        endforeach()
-        if(NOT _ceyx_libomp_prefix)
-            find_program(_ceyx_brew NAMES brew)
-            if(_ceyx_brew)
-                execute_process(COMMAND "${_ceyx_brew}" --prefix libomp
-                                OUTPUT_VARIABLE _brew_libomp
-                                OUTPUT_STRIP_TRAILING_WHITESPACE
-                                ERROR_QUIET RESULT_VARIABLE _brew_rc)
-                if(_brew_rc EQUAL 0 AND EXISTS "${_brew_libomp}/include/omp.h")
-                    _ceyx_omp_dylib_matches_target_arch("${_brew_libomp}" _ceyx_brew_arch_ok)
-                    if(_ceyx_brew_arch_ok)
-                        set(_ceyx_libomp_prefix "${_brew_libomp}")
-                    else()
-                        message(STATUS
-                            "[ceyx] brew --prefix libomp (${_brew_libomp}) has "
-                            "omp.h but its libomp.dylib does not match the "
-                            "target arch; skipping.")
-                    endif()
-                endif()
-            endif()
+        set(_ceyx_libomp_prefix "${THIRD_PARTY_DIR}/libomp-dist-macos-${_ceyx_omp_archs}")
+        if(NOT EXISTS "${_ceyx_libomp_prefix}/include/omp.h"
+           OR NOT EXISTS "${_ceyx_libomp_prefix}/lib/libomp.dylib")
+            message(FATAL_ERROR
+                "[ceyx] desktop OpenMP: ${_ceyx_libomp_prefix} has no include/omp.h and "
+                "lib/libomp.dylib. Build it: python3 native/scripts/build_deps.py build "
+                "libomp-stack --platform macos --arch ${_ceyx_omp_archs} --dist ${_ceyx_libomp_prefix}")
         endif()
+        message(STATUS "[ceyx] desktop OpenMP: using libomp dist ${_ceyx_libomp_prefix}")
 
-        if(_ceyx_libomp_prefix)
-            # Hint variables consumed by FindOpenMP. Plain set() on purpose:
-            # same directory-scope rationale as the note above, and these
-            # must be visible to both subprojects' own find_package(OpenMP).
-            if(EXISTS "${_ceyx_libomp_prefix}/lib/libomp.dylib")
-                # --- ONE OpenMP runtime image, project-wide (2026-08-27) ---
-                # Vendor libomp into the build dir HERE, at configure time, and
-                # point every consumer at that copy.
-                #
-                # Why this is not gold-plating: scripts/bundle_macos_dylib_deps.py
-                # runs POST_BUILD on dng_decoder_native and rewrites its Homebrew
-                # deps to @rpath/<name>, vendoring a copy alongside. Once OpenMP
-                # is on, libomp becomes such a dep, so the DYLIB would load
-                # build/libomp.dylib (install name @rpath/libomp.dylib) while the
-                # TEST EXECUTABLES, linking FindOpenMP's result directly, would
-                # load /opt/homebrew/.../libomp.dylib. dyld keys images by install
-                # name, so both get mapped: two OpenMP runtimes, two independent
-                # sets of thread-team state, in one process.
-                #
-                # That is not a theoretical hazard -- it segfaulted
-                # test_raw_end_to_end in every OpenMP worker thread
-                # (tmp/verify/fuji_51..56). Linking the already-@rpath copy makes
-                # the executables and the dylib name the SAME image, which is
-                # both the fix and the reason the dylib stays self-contained for
-                # distribution.
-                set(_ceyx_libomp_src "${_ceyx_libomp_prefix}/lib/libomp.dylib")
-                set(_ceyx_libomp_vendored "${CMAKE_BINARY_DIR}/libomp.dylib")
-                if(NOT EXISTS "${_ceyx_libomp_vendored}"
-                   OR "${_ceyx_libomp_src}" IS_NEWER_THAN "${_ceyx_libomp_vendored}")
-                    file(COPY "${_ceyx_libomp_src}"
-                         DESTINATION "${CMAKE_BINARY_DIR}"
-                         FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
-                                          GROUP_READ GROUP_EXECUTE
-                                          WORLD_READ WORLD_EXECUTE)
-                    execute_process(COMMAND install_name_tool -id "@rpath/libomp.dylib"
-                                            "${_ceyx_libomp_vendored}"
-                                    RESULT_VARIABLE _ceyx_omp_id_rc)
-                    # install_name_tool invalidates the signature; ad-hoc re-sign
-                    # or the image will not load under the hardened runtime.
-                    execute_process(COMMAND codesign --force --sign -
-                                            "${_ceyx_libomp_vendored}"
-                                    RESULT_VARIABLE _ceyx_omp_sign_rc)
-                    if(NOT _ceyx_omp_id_rc EQUAL 0 OR NOT _ceyx_omp_sign_rc EQUAL 0)
-                        message(FATAL_ERROR
-                            "[ceyx] failed to vendor libomp (install_name_tool "
-                            "rc=${_ceyx_omp_id_rc}, codesign rc=${_ceyx_omp_sign_rc}). "
-                            "Refusing to continue: a partially-vendored libomp "
-                            "reintroduces the duplicate-OpenMP-runtime crash.")
-                    endif()
-                    message(STATUS "[ceyx] vendored libomp -> ${_ceyx_libomp_vendored} (@rpath/libomp.dylib)")
-                endif()
-                set(OpenMP_omp_LIBRARY "${_ceyx_libomp_vendored}")
-            else()
-                # Static libomp: linked into each image, so there is no shared
-                # runtime to duplicate and no install name to reconcile.
-                set(OpenMP_omp_LIBRARY "${_ceyx_libomp_prefix}/lib/libomp.a")
-            endif()
-            set(OpenMP_CXX_FLAGS
-                "-Xpreprocessor -fopenmp -I${_ceyx_libomp_prefix}/include")
-            set(OpenMP_CXX_LIB_NAMES "omp")
-            set(OpenMP_C_FLAGS
-                "-Xpreprocessor -fopenmp -I${_ceyx_libomp_prefix}/include")
-            set(OpenMP_C_LIB_NAMES "omp")
-            message(STATUS
-                "[ceyx] desktop OpenMP: using libomp at ${_ceyx_libomp_prefix}")
-        else()
-            # Do not pretend. LibRaw's ENABLE_OPENMP silently no-ops when
-            # find_package(OpenMP) fails (libraw-cmake CMakeLists.txt:212-214
-            # has no REQUIRED and no erroring else), which would produce a
-            # green build that is serial at runtime. Turn the request off
-            # explicitly and say so, so the build log states the truth.
-            set(CEYX_ENABLE_DESKTOP_OPENMP OFF)
-            message(WARNING
-                "[ceyx] desktop OpenMP requested but no libomp found "
-                "(brew install libomp). Building WITHOUT OpenMP; the Fuji "
-                "decoders fall back to project patch 09's std::thread pool.")
-        endif()
+        # --- ONE OpenMP runtime image, project-wide ---
+        # Copy the dist's libomp.dylib (install name @rpath/libomp.dylib, stamped by
+        # the dist build) into the build dir and point every consumer at that copy.
+        # scripts/bundle_macos_dylib_deps.py stages build/libomp.dylib next to the
+        # decoder, so the decoder dylib loads that image; the TEST EXECUTABLES,
+        # linking FindOpenMP's result, must name the SAME image. dyld keys images by
+        # install name: two paths = two OpenMP runtimes with independent thread-team
+        # state in one process, which segfaulted test_raw_end_to_end in every OpenMP
+        # worker thread (tmp/verify/fuji_51..56).
+        set(_ceyx_libomp_vendored "${CMAKE_BINARY_DIR}/libomp.dylib")
+        file(COPY "${_ceyx_libomp_prefix}/lib/libomp.dylib" DESTINATION "${CMAKE_BINARY_DIR}")
+        set(OpenMP_omp_LIBRARY "${_ceyx_libomp_vendored}")
+        set(OpenMP_CXX_FLAGS
+            "-Xpreprocessor -fopenmp -I${_ceyx_libomp_prefix}/include")
+        set(OpenMP_CXX_LIB_NAMES "omp")
+        set(OpenMP_C_FLAGS
+            "-Xpreprocessor -fopenmp -I${_ceyx_libomp_prefix}/include")
+        set(OpenMP_C_LIB_NAMES "omp")
     endif()
 
     # RawSpeed3 declares

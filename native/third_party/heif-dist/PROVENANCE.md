@@ -7,20 +7,14 @@ this file.
 
 | Component | Version | Source | SHA-256 |
 |---|---|---|---|
-| libheif | 1.23.2 | https://github.com/strukturag/libheif/releases/download/v1.23.2/libheif-1.23.2.tar.gz | `8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405` |
-| libde265 | 1.1.1 | https://github.com/strukturag/libde265/releases/download/v1.1.1/libde265-1.1.1.tar.gz | `fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219` |
-| kvazaar | 2.3.1 | https://github.com/ultravideo/kvazaar/releases/download/v2.3.1/kvazaar-2.3.1.tar.gz | `2510b8ecc2bf384bbc7b8fc2756bbfa8a8c173b57634c8dfdd8bea6733e56c46` |
-| libaom  | 3.12.1 | https://storage.googleapis.com/aom-releases/libaom-3.12.1.tar.gz | `9e9775180dec7dfd61a79e00bda3809d43891aee6b2e331ff7f26986207ea22e` |
+| libheif | 1.23.7 | https://github.com/strukturag/libheif/releases/download/v1.23.7/libheif-1.23.7.tar.gz | `f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475` |
+| libde265 | 1.1.3 | https://github.com/strukturag/libde265/releases/download/v1.1.3/libde265-1.1.3.tar.gz (built by the vcpkg overlay port `native/vcpkg/ports/libde265`, copied out of the vcpkg prefix) | `554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905` |
+| kvazaar | 2.3.2 | https://github.com/ultravideo/kvazaar/releases/download/v2.3.2/kvazaar-2.3.2.tar.gz | `b95d2e20f2b0d8d7ed320055740be2e7a730abe28b153b5a788cfca371cc38b2` |
+| libaom  | 3.15.3 | vcpkg registry port `aom` (override 3.15.3, baseline `b94b6bdc326c0faea9070b4862e0e0d4e4ac5396`; source https://aomedia.googlesource.com/aom tag v3.15.3), static archive copied out of the vcpkg prefix | pinned by the vcpkg port's SHA-512 |
 
-Verified against the GitHub release API on 2026-08-28 (libheif/libde265) and
-against the GitHub release API / aomedia.googlesource.com tag list on
-2026-08-30 (kvazaar/aom). The design spec's 1.19.x / 1.0.15 were explicitly
-unverified targets; these are the versions that actually exist upstream.
-kvazaar 2.3.1 and aom 3.12.1 (the plan's target versions) were both confirmed
-to exist upstream before pinning — kvazaar's latest release is 2.3.2, but the
-plan's target 2.3.1 exists and was kept; aom's tag list confirms v3.12.1
-exists (newer tags up to v3.15.0 also exist upstream but were not adopted,
-since 3.12.1 was the plan's verified target).
+Versions verified on 2026-11-22 against the GitHub releases API
+(libheif, libde265, kvazaar) and the vcpkg registry at the pinned baseline
+(aom). Each was the latest stable release on that date.
 
 ## Licence and linkage
 

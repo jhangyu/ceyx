@@ -1,6 +1,6 @@
 """Windows zlib toolchain build (WI-24, pyci python-ization campaign).
 
-Replaces windows_build.yml's "Build zlib 1.3.1 (static, /MT) for the
+Replaces windows_build.yml's "Build zlib 1.4 (static, /MT) for the
 Windows toolchain" step (ae56dc82:311-346). RawSpeed3's CheckZLIB
 (cmake/Modules/CheckZLIB.cmake:57-66) LINK-tests uncompress()/zError() at
 CMake configure time, which a find-module shim cannot satisfy against
@@ -38,16 +38,17 @@ from . import report, run
 # Same version and same sha256 as third_party.cmake:44-45 and the
 # pre-migration shell (windows_build.yml:316-317) -- do not fork this pin.
 _PINS = {
-    "1.3.1": {
-        "url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
-        "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+    "1.4": {
+        "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+        "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
     },
 }
 
-# Hard-required artifacts everything downstream depends on, transcribed
-# verbatim from the shell's own `for required in ...` list
-# (windows_build.yml:340).
-_REQUIRED_INSTALLED_FILES = ("include/zlib.h", "include/zconf.h", "lib/zlibstatic.lib")
+# Hard-required artifacts everything downstream depends on. zlib 1.4 on
+# MSVC names the static archive libzs.lib (its CMakeLists.txt:236-237 and
+# :325-327, `ARCHIVE_OUTPUT_NAME libz${zlib_static_suffix}` with suffix "s");
+# lib/libz.lib next to it is the import library for bin/libz.dll.
+_REQUIRED_INSTALLED_FILES = ("include/zlib.h", "include/zconf.h", "lib/libzs.lib")
 
 
 def _print_output(result) -> None:
@@ -111,6 +112,7 @@ def build_zlib(version: str, workspace: str) -> int:
             "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
             f"-DCMAKE_INSTALL_PREFIX={install_dir}",
             "-DZLIB_BUILD_EXAMPLES=OFF",
+            "-DZLIB_BUILD_TESTING=OFF",
         ],
         cwd=str(workspace_path),
     )
@@ -138,5 +140,5 @@ def build_zlib(version: str, workspace: str) -> int:
             report.error(f"zlib install is missing {required}.")
             return 1
 
-    report.plain("zlib install verified: zlib.h, zconf.h, zlibstatic.lib all present")
+    report.plain("zlib install verified: zlib.h, zconf.h, libzs.lib all present")
     return 0

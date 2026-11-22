@@ -28,7 +28,7 @@ SCOPE TODAY -- READ THIS BEFORE BELIEVING A PASS. This module renders SIX
 of the twelve workflows:
 
     webp_dist_android.yml  jxl_dist_android.yml  heif_dist_android.yml
-    webp_dist_windows.yml  jxl_dist_windows.yml  libomp_dist_windows.yml
+    webp_dist_windows.yml  jxl_dist_windows.yml  libomp_dist_windows.yml  libomp_dist_macos.yml
 
 It does NOT render the other six. `RENDERED` below is the
 explicit, enumerated set, and `ci.py render-workflows --check` compares
@@ -57,7 +57,7 @@ from . import targets
 # rendered dists here; the hand-written legs' literal copies are held equal
 # to it by ci_conventions_check.py C11. Not a per-platform fact, so it does
 # not live in targets.py (targets.py docstring: per-platform facts only).
-PYTHON_VERSION = "3.11"
+PYTHON_VERSION = "3.15"
 
 # The enumerated render set. A name here with no committed file, or a
 # mismatch against one, fails `--check`.
@@ -109,6 +109,7 @@ RENDERED = (
     "webp_dist_windows.yml",
     "jxl_dist_windows.yml",
     "libomp_dist_windows.yml",
+    "libomp_dist_macos.yml",
 )
 
 
@@ -745,25 +746,32 @@ _WIN_DIST: dict = {
         "dist_absolute": True,
         "hidden_files": False,
     },
-    # User ruling R-11 (2026-10-02): the LLVM OpenMP runtime, built from
-    # source per arch (deps/win_libomp_dist.py), replacing the
-    # non-redistributable copy on the runner image.
-    "libomp_dist_windows.yml": {
-        "title": "libomp dist (Windows)",
-        "short": "libomp",
-        "dist_prefix": "libomp",
-        "component": "libomp-stack",
-        "rc_marker": "LIBOMP_DIST_WINDOWS_RC",
-        "job_name": "libomp dist (windows ${{ matrix.arch_tag }}, clang-cl, LLVM OpenMP runtime DLL)",
-        "build_step_name": "Build the libomp dist (Python carrier)",
-        "timeout_minutes": 45,
-        "path_trigger": "native/scripts/deps/win_libomp_dist.py",
-        "build_shell": "bash",
-        "python_exe": "python3",
-        "dist_absolute": False,
-        "hidden_files": True,
-    },
 }
+
+# libomp dist workflows for Windows and macOS (user ruling 2026-11-22: same
+# method on every platform). CI-CONVENTIONS rule 1 allows one platform per
+# `<component>_dist_<platform>.yml`, so there are two files, rendered from ONE
+# shared description below; both call `ci.py dist-build --component
+# libomp-stack` -> deps/libomp_dist.py, upload the same artifact shape and keep
+# hidden files (.pins must survive). R-11 (2026-10-02): the LLVM OpenMP runtime
+# built from source per arch replaces the non-redistributable copy on the
+# Windows runner image; macOS builds the same pinned tag at the project
+# deployment target.
+_LIBOMP_DIST: dict = {
+    "libomp_dist_windows.yml": {"platform": "windows", "job_detail": "clang-cl, LLVM OpenMP runtime DLL"},
+    "libomp_dist_macos.yml": {"platform": "macos", "job_detail": "AppleClang, LLVM OpenMP runtime dylib"},
+}
+_LIBOMP_COMMON: dict = {
+    "dist_prefix": "libomp",
+    "component": "libomp-stack",
+    "build_step_name": "Build the libomp dist (Python carrier)",
+    "timeout_minutes": 45,
+    "path_trigger": "native/scripts/deps/libomp_dist.py",
+}
+
+# The macOS dist legs run on the same runner image as macos_build.yml (both of
+# its legs run on macos-26; the x86_64 dist cross-builds on the arm64 host).
+_MACOS_DIST_RUNNER = "macos-26"
 
 # The apt prerequisites step, present only on the HEIF leg.
 _APT_STEP = """\
@@ -793,6 +801,8 @@ def render(name: str) -> str:
     """
     if name in _WIN_DIST:
         return _render_windows_dist(name)
+    if name in _LIBOMP_DIST:
+        return _render_libomp_dist(name)
     try:
         d = _DIST[name]
     except KeyError:
@@ -829,14 +839,14 @@ concurrency:
 jobs:
   build-{d['short']}-dist:
     name: {d['job_name']}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: {d['timeout_minutes']}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "{PYTHON_VERSION}"
 
@@ -866,7 +876,7 @@ jobs:
         run: python3 native/scripts/ci.py dist-list --dist {dist}
 
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: {artifact}
           path: ${{{{ github.workspace }}}}/{dist}
@@ -936,10 +946,10 @@ jobs:
           echo "core.autocrlf=$(git config --global core.autocrlf)"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "{PYTHON_VERSION}"
 
@@ -968,13 +978,129 @@ jobs:
         run: python3 native/scripts/ci.py dist-list --dist {dist}
 
       - name: Upload the dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: {d['dist_prefix']}-dist-windows-${{{{ matrix.arch_tag }}}}
           path: ${{{{ github.workspace }}}}/{dist}
           if-no-files-found: error
           retention-days: 7
 {hidden}"""
+
+
+def _macos_matrix_rows(dist_prefix: str) -> str:
+    """One `include:` row per macOS arch, in targets.py's arch_tags order."""
+    rows = []
+    for arch in targets.spec("macos")["arch_tags"]:
+        rows.append(
+            f"          - arch_tag: {arch}\n"
+            f"            runner: {_MACOS_DIST_RUNNER}\n"
+            f"            dist: native/third_party/{dist_prefix}-dist-macos-{arch}\n"
+        )
+    return "".join(rows)
+
+
+_LIBOMP_PLATFORM_STEPS = {
+    "windows": """\
+      - name: Force LF line endings for all git operations
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          echo "core.autocrlf=$(git config --global core.autocrlf)"
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "{python}"
+
+      - name: Install Ninja
+        run: python native/scripts/ci.py provision ninja
+
+      - name: Set up MSVC developer environment (${{ matrix.msvc_arch }})
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Locate clang-cl
+        shell: bash
+        run: python3 native/scripts/ci.py provision locate-clang-cl --github-path "$GITHUB_PATH"
+""",
+    "macos": """\
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "{python}"
+
+      - name: Install Ninja
+        shell: bash
+        run: python3 native/scripts/ci.py provision ninja
+""",
+}
+
+
+def _render_libomp_dist(name: str) -> str:
+    d = {**_LIBOMP_COMMON, **_LIBOMP_DIST[name]}
+    platform = d["platform"]
+    dist = "${{ matrix.dist }}"
+    rows = _windows_matrix_rows(d["dist_prefix"]) if platform == "windows" else _macos_matrix_rows(d["dist_prefix"])
+    steps = _LIBOMP_PLATFORM_STEPS[platform].replace("{python}", PYTHON_VERSION)
+    marker = f"LIBOMP_DIST_{platform.upper()}_RC"
+    return f"""\
+name: libomp dist ({platform.capitalize()})
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches:
+      - "ci/**"
+    paths:
+      - "{d['path_trigger']}"
+      - "native/scripts/build_deps.py"
+      - ".github/workflows/{name}"
+
+concurrency:
+  group: libomp-dist-{platform}-${{{{ github.ref }}}}
+  cancel-in-progress: true
+
+jobs:
+  build-libomp-dist:
+    name: libomp dist ({platform} ${{{{ matrix.arch_tag }}}}, {d['job_detail']})
+    runs-on: ${{{{ matrix.runner }}}}
+    timeout-minutes: {d['timeout_minutes']}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{rows}    steps:
+{steps}
+      - name: {d['build_step_name']}
+        shell: bash
+        working-directory: ${{{{ github.workspace }}}}
+        run: |
+          python3 native/scripts/ci.py dist-build --component {d['component']} --platform {platform} --arch ${{{{ matrix.arch_tag }}}} --dist {dist} --rc-marker {marker}
+
+      - name: List the produced dist (complete)
+        if: always()
+        shell: bash
+        working-directory: ${{{{ github.workspace }}}}
+        run: python3 native/scripts/ci.py dist-list --dist {dist}
+
+      - name: Upload the dist
+        uses: actions/upload-artifact@v7
+        with:
+          name: {d['dist_prefix']}-dist-{platform}-${{{{ matrix.arch_tag }}}}
+          path: ${{{{ github.workspace }}}}/{dist}
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: true
+"""
 
 
 def render_all() -> dict:

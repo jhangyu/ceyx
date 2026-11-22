@@ -1,4 +1,4 @@
-# libheif 1.23.2 — CEYX OVERLAY FORK of upstream vcpkg ports/libheif.
+# libheif 1.23.7 — CEYX OVERLAY FORK of upstream vcpkg ports/libheif.
 #
 # WHY A FORK (Spec_build_rewrite.md §3.2, reason `feature`): upstream's port
 # declares one HEVC *encoder* feature, `hevc`, which maps to WITH_X265. x265 is
@@ -8,15 +8,15 @@
 # selected even by accident.
 #
 # ACQUISITION: the exact release asset pinned in native/deps/manifest.toml
-# (sha256 8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405 ==
-# the sha512 below, same bytes) at version 1.23.2 — NOT upstream's 1.23.1.
+# (sha256 f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475 ==
+# the sha512 below, same bytes) at version 1.23.7 (upstream vcpkg is also 1.23.7 at baseline 93ad765c).
 # All three retained upstream patches were verified to apply cleanly to it.
 # gdk-pixbuf.patch and cmake-project-include.cmake are NOT carried: they exist
 # only for WITH_GDK_PIXBUF and WITH_X265, both of which are hard OFF below.
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/strukturag/libheif/releases/download/v${VERSION}/libheif-${VERSION}.tar.gz"
     FILENAME "libheif-${VERSION}.tar.gz"
-    SHA512 c40fb665e9e0e1b0ea1c618dc189f88afdb0738992ff3601fefd0a94d3c3ba089867f6b2cb141278462dd1c7e139f6af280356a9130281122e1f764096e170cb
+    SHA512 953f2a59a426de6e2baf717801ee6248eb0713e22e1ccb5213ebd5fa199b1100f443a4e69ee19ff1eb9796ce4e5620a44e8762c03060649214105330df6ee62d
 )
 
 vcpkg_extract_source_archive(SOURCE_PATH

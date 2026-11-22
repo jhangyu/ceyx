@@ -1,4 +1,4 @@
-"""How every CMake test executable in native/cmake/tests*.cmake is run.
+"""How every CMake test executable in native/cmake/tests*.cmake and gate_tools.cmake is run.
 
 kind = "runner:<file>#<group>" -- run by the unified test runner <file>, in
                                   setup group <group> (setup done once per run)
@@ -39,6 +39,7 @@ GATES: dict[str, str] = {
     "test_stage4_yuv420_output": GPU_DECODE,
     "test_render_parameter_cache": GPU_DECODE,
     "ceyx_encode_harness": GPU_DECODE,
+    "dng_opcode_gpu_differ": GPU_DECODE,
     # memory: the process is the measured object, so one process per case.
     "test_dng_slot_decommit": MEMORY,
     "test_idle_funnel": MEMORY,
@@ -58,5 +59,6 @@ GATES: dict[str, str] = {
     # Built, never run, by CI.
     "orient_capability_probe": "ci-build:native/scripts/ci/orientation.py",
     # Run by hand, outside the test suite.
+    "dng_opcode_gpu_differ_android": "manual:native/tests/run_opcode_gpu_differ.py",
     "test_concurrent_decode_android": "manual:native/scripts/throughput_gate.py",
 }

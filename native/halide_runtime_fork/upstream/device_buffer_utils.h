@@ -95,6 +95,16 @@ WEAK device_copy make_buffer_copy(const halide_buffer_t *src, bool src_host,
         c.dst_stride_bytes[i] = 0;
     }
 
+    if (src->dimensions != dst->dimensions ||
+        src->type.bytes() != dst->type.bytes() ||
+        dst->dimensions > MAX_COPY_DIMS) {
+        // These conditions should also be checked for outside this fn.
+        // The check has to happen before the loops below, which index
+        // dst->dim[i] up to src->dimensions.
+        device_copy zero = {0};
+        return zero;
+    }
+
     // Offset the src and dst base pointer to the right point in their buffer.
     c.src_begin = 0;
     c.dst_begin = 0;
@@ -109,14 +119,6 @@ WEAK device_copy make_buffer_copy(const halide_buffer_t *src, bool src_host,
     c.src_begin *= c.chunk_size;
     c.dst_begin *= c.chunk_size;
 
-    if (src->dimensions != dst->dimensions ||
-        src->type.bytes() != dst->type.bytes() ||
-        dst->dimensions > MAX_COPY_DIMS) {
-        // These conditions should also be checked for outside this fn.
-        device_copy zero = {0};
-        return zero;
-    }
-
     if (c.chunk_size == 0) {
         // This buffer apparently represents no memory. Return a zero'd copy
         // task.
@@ -129,6 +131,10 @@ WEAK device_copy make_buffer_copy(const halide_buffer_t *src, bool src_host,
     // are added to the copy by inserting it such that the stride is
     // in ascending order in the dst.
     for (int i = 0; i < dst->dimensions; i++) {
+        // Skip extent-one dimensions
+        if (dst->dim[i].extent == 1) {
+            continue;
+        }
         // TODO: deal with negative strides.
         uint64_t dst_stride_bytes = (uint64_t)dst->dim[i].stride * dst->type.bytes();
         uint64_t src_stride_bytes = (uint64_t)src->dim[i].stride * src->type.bytes();
@@ -147,7 +153,6 @@ WEAK device_copy make_buffer_copy(const halide_buffer_t *src, bool src_host,
             c.src_stride_bytes[j] = c.src_stride_bytes[j - 1];
         }
         c.extent[insert] = min(src->dim[i].extent, dst->dim[i].extent);
-        // debug(nullptr) << "c.extent[" << insert << "] = " << (int)(c.extent[insert]) << "\n";
         c.dst_stride_bytes[insert] = dst_stride_bytes;
         c.src_stride_bytes[insert] = src_stride_bytes;
     };
@@ -174,6 +179,7 @@ WEAK device_copy make_buffer_copy(const halide_buffer_t *src, bool src_host,
         c.src_stride_bytes[MAX_COPY_DIMS - 1] = 0;
         c.dst_stride_bytes[MAX_COPY_DIMS - 1] = 0;
     }
+
     return c;
 }
 

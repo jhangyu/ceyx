@@ -26,10 +26,8 @@
 #      protect the artifact, and does so completely silently.
 #
 # Scope note: this file computes the BASE policy only (the platform question:
-# does this toolchain have an OpenMP runtime at all?). generic_raw.cmake may still
-# narrow it to OFF later on Apple when no libomp binary is actually found --
-# that is the deliberate "honest OFF" pattern, a refinement of this value
-# based on a real probe, not a competing definition of the policy.
+# does this toolchain have an OpenMP runtime at all?). generic_raw.cmake wires the
+# committed per-arch libomp dist on Apple and fails loudly when it is missing.
 
 # User ruling: OpenMP ON for desktop (macOS/Linux/Windows), OFF for mobile
 # (iOS/Android) per the P17 five-platform policy.
@@ -45,9 +43,8 @@
 # -arch x86_64 for ordinary compile+link (no execution of target-arch code is
 # required to build a library), so RawSpeed3/LibRaw's OpenMP-guarded loops are
 # exactly as buildable for the x86_64 leg as for the native arm64 leg,
-# PROVIDED an x86_64 libomp is available (see the vendored/brew search in
-# generic_raw.cmake -- a missing binary still degrades to OFF via the explicit "no
-# libomp found" branch, never a silent skip). The true mobile precondition is
+# PROVIDED an x86_64 libomp is available (native/third_party/libomp-dist-macos-x86_64,
+# see generic_raw.cmake -- a missing dist is a FATAL_ERROR, never a silent skip). The true mobile precondition is
 # ANDROID/IOS (no OpenMP runtime in those NDK/iOS-SDK toolchains at all),
 # which is exactly what remains here.
 #
@@ -66,5 +63,5 @@ endif()
 
 message(STATUS
     "[ceyx] desktop OpenMP policy: CEYX_ENABLE_DESKTOP_OPENMP="
-    "${CEYX_ENABLE_DESKTOP_OPENMP} (base platform policy; may be narrowed to "
-    "OFF later by an Apple libomp probe in cmake/generic_raw.cmake)")
+    "${CEYX_ENABLE_DESKTOP_OPENMP} (base platform policy; generic_raw.cmake wires the "
+    "committed libomp dist on Apple)")

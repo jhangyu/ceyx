@@ -1,4 +1,4 @@
-# libde265 1.1.1 — CEYX OVERLAY FORK of upstream vcpkg ports/libde265.
+# libde265 1.1.3 — CEYX OVERLAY FORK of upstream vcpkg ports/libde265.
 #
 # Spec_build_rewrite.md §3.2 "Why libde265 still splits by platform" lists three
 # Windows blockers in the upstream port. This fork clears all three:
@@ -21,13 +21,13 @@
 #       triplets/x64-windows-heif.cmake.
 #
 # ACQUISITION: the exact release asset pinned in native/deps/manifest.toml
-# (sha256 fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219 ==
+# (sha256 554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905 ==
 # the sha512 below, same bytes), NOT the git tag archive upstream's port uses.
 # Both upstream patches were verified to apply cleanly to this tarball.
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/strukturag/libde265/releases/download/v${VERSION}/libde265-${VERSION}.tar.gz"
     FILENAME "libde265-${VERSION}.tar.gz"
-    SHA512 7ecc2fc2d20bc85f2a117c16562e1abd6ad9ec92785f65dfb15a5c7038687b64ae885ad31d31beaf2fa5471b4ce4dbfee98191db9457b2a6b14eabda8c483cad
+    SHA512 2068396658d43f0b1a52f96d6ffc6836271cc39e0fad89ce21980445be04da2792e2191bfc49130b2c6f640c7592010594dce1d5928c9eaa7e3290cc3e4f81d8
 )
 
 vcpkg_extract_source_archive(SOURCE_PATH

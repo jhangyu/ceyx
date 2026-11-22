@@ -298,14 +298,14 @@ def verify_interpreter(forbid_hostedtoolcache: bool) -> int:
     ):
         report.error(
             f"python3 resolved to {resolved_path}, a hostedtoolcache binary. Those are linked "
-            "against the ubuntu-24.04 host's glibc 2.38 and cannot run in this glibc 2.35 "
+            "against the ubuntu-26.04 host's glibc 2.43 and cannot run in this glibc 2.35 "
             "container (CI run 34703203982)."
         )
         return 1
 
     version_info = sys.version_info[:2]
-    if version_info < (3, 11):
-        report.error(f"interpreter too old: {sys.version.split()[0]} (need >= 3.11)")
+    if version_info < (3, 12):
+        report.error(f"interpreter too old: {sys.version.split()[0]} (need >= 3.12)")
         return 1
     report.plain(f"interpreter alive: {sys.version.split()[0]} | tomllib+json OK")
     return 0
@@ -313,7 +313,7 @@ def verify_interpreter(forbid_hostedtoolcache: bool) -> int:
 
 def ensure_cmake(min_version: str) -> int:
     """Replaces linux_build.yml:312-317: installs a pinned-minimum CMake
-    via pip (the container ships 3.22, Halide 21 needs >= 3.28), then
+    via pip (the container ships 3.22, Halide v22.1.0 needs >= 3.28), then
     re-parses `cmake --version`'s own output to prove the PATH resolution
     -- not just the pip install -- actually landed a new-enough binary."""
     pip_result = run.run([sys.executable, "-m", "pip", "install",
@@ -340,7 +340,7 @@ def ensure_cmake(min_version: str) -> int:
     found = (int(match.group(1)), int(match.group(2)))
     wanted = tuple(int(x) for x in min_version.split(".")[:2])
     if found < wanted:
-        report.error(f"cmake on PATH is older than {min_version}; Halide 21 will not configure.")
+        report.error(f"cmake on PATH is older than {min_version}; Halide v22.1.0 will not configure.")
         return 1
     return 0
 

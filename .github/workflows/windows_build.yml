@@ -34,9 +34,9 @@ jobs:
     # avoided it: macOS keeps its generators host-native (arm64) because an
     # arm-64-osx Halide host dist exists, and it refused to depend on Rosetta
     # (macos_build.yml:54-61). Windows-on-ARM has no such choice: upstream
-    # Halide v21.0.0 publishes NO arm-64-windows host dist (release assets:
-    # x86-64-windows / x86-32-windows only), so stage 1 fetches the
-    # x86-64-windows Halide (build_deps.py fetch halide --arch x86_64),
+    # Halide v22.1.0 publishes NO Windows-arm64 host dist (halide-bin wheels on
+    # PyPI: win_amd64 only for Windows), so stage 1 fetches the
+    # x86-64 Windows Halide (build_deps.py fetch halide --arch x86_64),
     # compiles the generators for x86_64 (clang-cl --target via CFLAGS/
     # CXXFLAGS, x64 MSVC environment) and runs them under Windows 11's x64
     # emulation. R-9 chose this over building on an x64 runner so that EVERY
@@ -101,14 +101,14 @@ jobs:
           echo "system core.autocrlf=$(git config --system core.autocrlf || echo '<unset>')"
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # R4: run the carrier's own unit suite on NATIVE WINDOWS PYTHON.
       #
@@ -188,7 +188,7 @@ jobs:
       - name: Install Vulkan SDK (provides vulkan-1.lib)
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
-          vulkan_version: "1.3.296.0"
+          vulkan_version: "1.4.363.1"
           install_runtime: false
           cache: true
           stripdown: false
@@ -202,11 +202,11 @@ jobs:
         shell: bash
         run: python3 native/scripts/ci.py verify-vulkan-lib --vulkan-sdk "${VULKAN_SDK}"
 
-      - name: Cache vendored Halide v21 distribution (Windows x86_64)
-        uses: actions/cache@v4
+      - name: Cache vendored Halide v22.1.0 distribution (Windows x86_64)
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
       # Round 3 (2026-09-01 contract item 11 / ENTRY-POINT RULE): this was
       # the last remaining call site of the former Halide fetch shell script (linux/macos/
@@ -214,19 +214,19 @@ jobs:
       # DELETED (frozen-transcription tests in
       # native/scripts/deps/tests/test_fetch_halide.py guard the pins that used to
       # be diffed live against it). build_deps.py fetch halide's Windows
-      # branch resolves the same 64-bit-Intel zip asset upstream Halide
-      # publishes under native/scripts/deps/fetch_halide.py's own platform
-      # table, runs under the runner's native Python (not Git-Bash), and is
+      # branch resolves the pinned win_amd64 halide-bin wheel (PyPI) from
+      # native/scripts/deps/fetch_halide.py's own platform table, runs
+      # under the runner's native Python (not Git-Bash), and is
       # exercised on every other desktop/android leg already.
       # --arch names the Halide HOST dist explicitly (x86_64 on both rows:
       # there is no arm-64-windows host dist -- see the R-9 note at the top).
-      - name: Fetch vendored Halide v21 distribution
+      - name: Fetch vendored Halide v22.1.0 distribution
         shell: bash
         working-directory: ${{ github.workspace }}
         run: python3 native/scripts/build_deps.py fetch halide --arch x86_64
 
       - name: Cache vendored LibRaw + RawSpeed3 + LibRaw-cmake (pinned revisions)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/native/third_party/libraw
@@ -332,9 +332,9 @@ jobs:
       # own-RC semantics preserved exactly, including the "SHA_RC=$?"
       # marker never printing on a sha256 mismatch (the shell's own abort
       # happened before that echo ran) -- see the module's own docstring.
-      - name: Build zlib 1.3.1 (static, /MT) for the Windows toolchain
+      - name: Build zlib 1.4 (static, /MT) for the Windows toolchain
         working-directory: ${{ github.workspace }}
-        run: python3 native/scripts/ci.py build-zlib --version 1.3.1 --workspace "${{ github.workspace }}"
+        run: python3 native/scripts/ci.py build-zlib --version 1.4 --workspace "${{ github.workspace }}"
 
       # cmake is invoked directly rather than through
       # native/scripts/build_native_watchdog.py: that script's watchdog loop
@@ -358,15 +358,18 @@ jobs:
       # ship a binary reporting every HEIC file as unreadable while this job
       # reports green.
       #
-      # -DZLIB_USE_STATIC_LIBS=ON: zlib's CMake build emits BOTH zlib.lib (the
-      # import library for zlib.dll) and zlibstatic.lib, and FindZLIB prefers
-      # the former — run 33177220892 logged
-      # "Found ZLIB: .../zlib-install/lib/zlib.lib". Linking that would stamp a
-      # runtime dependency on zlib.dll into libdng_decoder_native, a DLL we do
-      # not ship, and would contradict the static-linking policy
-      # third_party.cmake:29-32 states for exactly this reason ("keeps the
-      # produced DLL free of an external zlib1.dll dependency"). This flag makes
-      # every find_package(ZLIB) in the build resolve to zlibstatic.lib.
+      # -DZLIB_USE_STATIC_LIBS=ON: zlib's CMake build emits BOTH an import
+      # library for its DLL and a static archive (zlib 1.4 on MSVC: libz.lib
+      # for bin/libz.dll, and libzs.lib), and without the flag FindZLIB took
+      # the import library — run 33177220892 logged
+      # "Found ZLIB: .../zlib-install/lib/zlib.lib" (zlib 1.3 names). Linking
+      # that would stamp a runtime dependency on the zlib DLL into
+      # libdng_decoder_native, a DLL we do not ship, and would contradict the
+      # static-linking policy third_party.cmake:29-32 states for exactly this
+      # reason ("keeps the produced DLL free of an external zlib1.dll
+      # dependency"). With the flag every find_package(ZLIB) in the build
+      # resolves to the static archive (configure logs
+      # "Found ZLIB: .../zlib-install/lib/libzs.lib").
       # G1 fix v3 (round 2, task #6): native/third_party/libjxl-dist-windows
       # is now a real committed dist (see its PROVENANCE.md) produced by the
       # Python carrier (win_jxl_dist.py via `build_deps.py build jxl-stack`)
@@ -766,7 +769,7 @@ jobs:
       # trio ships inside this one tar.gz; halcyon's fetch table is updated in
       # the same round to extract the group as a unit.
       - name: Upload native artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dng_decoder_native-windows-${{ matrix.arch_tag }}
           path: ${{ github.workspace }}/artifacts/native
@@ -780,7 +783,7 @@ jobs:
       # `<component>-<platform>-<arch>` canonical-asset filter (C4/C6).
       - name: Upload probe_results_windows_${{ matrix.arch_tag }}
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: probe_results_windows_${{ matrix.arch_tag }}
           path: |

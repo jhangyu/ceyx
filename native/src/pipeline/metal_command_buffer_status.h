@@ -1,7 +1,7 @@
 // metal_command_buffer_status.h — a failed Metal command buffer becomes an
 // error code of the call that waited for it.
 //
-// WHY: Halide v21's Metal runtime commits kernels without waiting
+// WHY: Halide's Metal runtime commits kernels without waiting
 // (halide_metal_run) and reads a command buffer's error only in a completion
 // handler, which stores it in ONE process-wide status that the NEXT Metal
 // entry on ANY thread returns, from its entry check, before it waits. So a

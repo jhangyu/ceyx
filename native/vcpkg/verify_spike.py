@@ -51,8 +51,8 @@ X265_ABSENT = "Not compiling 'x265' backend"
 # was actually installed into the prefix being tested.
 EXPECTED_VERSIONS = {
     "libwebp": "1.6.0",
-    "libde265": "1.1.1",
-    "aom": "3.15.0",
+    "libde265": "1.1.3",
+    "aom": "3.15.3",
 }
 
 # Packages whose presence is REQUIRED for the version assertions to be

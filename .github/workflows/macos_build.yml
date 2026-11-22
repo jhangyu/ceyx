@@ -46,7 +46,7 @@ jobs:
     # `queued` indefinitely (observed 8h+ with zero progress), which is a hang,
     # not a failure, so nothing times out and nothing reports. Per user decision
     # D1 the Intel leg is KEPT and is now produced by CROSS-COMPILING x86_64 on
-    # an Apple-silicon runner. Both legs therefore run on macos-14.
+    # an Apple-silicon runner. Both legs therefore run on macos-26.
     #
     # The cross-compile reuses the two-stage machinery this project already has
     # for Android (DNG_HOST_GENERATORS_ONLY -> DNG_CROSS_BUILD), rather than
@@ -88,7 +88,7 @@ jobs:
           # disagree. The former `label:` key (apple-silicon / intel) was
           # deleted rather than left unused — a dead matrix key is an invitation
           # to reintroduce the second vocabulary.
-          - runner: macos-14
+          - runner: macos-26
             arch_tag: arm64
             two_stage: "false"
             runs_target_code: "true"
@@ -104,7 +104,7 @@ jobs:
             # deps/heif.py writes the HOST-arch dist here and a
             # cross-arch dist to heif-dist-<arch>; heif.cmake searches both.
             heif_dist_dir: native/third_party/heif-dist
-          - runner: macos-14
+          - runner: macos-26
             arch_tag: x86_64
             two_stage: "true"
             runs_target_code: "false"
@@ -146,7 +146,7 @@ jobs:
       # are composed there.
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
           # D6 layer-1 (below) resolves the deleted legacy script from the
@@ -170,9 +170,9 @@ jobs:
         run: python3 native/scripts/ci.py vcpkg-baseline --github-env "$GITHUB_ENV"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: "3.15"
 
       # D6 layer 1 (round-5 task #1, snippet by impl-d6-opus,
       # docs/logs/2026-08-31/r5-d6-ci-snippet.md): pure argv-rendering
@@ -197,8 +197,8 @@ jobs:
       # codepath is hand-written assembly (unlike the arm64 codepath, which is
       # NEON intrinsics compiled by the C compiler), and its cmake configure
       # hard-fails ("Unable to find assembler") without an assembler on PATH.
-      # Confirmed via the macos-14 runner-images manifest (actions/runner-images
-      # images/macos/macos-14-Readme.md, Utilities section) that neither nasm nor
+      # Confirmed via the macos-26 runner-images manifest (actions/runner-images
+      # images/macos/macos-26-Readme.md, Utilities section) that neither nasm nor
       # yasm is preinstalled.
       #
       # yasm is installed (not just nasm): aom's build/cmake/aom_configure.cmake
@@ -226,14 +226,14 @@ jobs:
           brew update
           brew install cmake ninja jpeg-turbo nasm yasm
 
-      - name: Cache vendored Halide v21 distribution
+      - name: Cache vendored Halide v22.1.0 distribution
         id: cache-halide
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/native/third_party/halide
-          key: halide-v21-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
+          key: halide-v22.1.0-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/deps/fetch_halide.py') }}
 
-      - name: Fetch vendored Halide v21 distribution
+      - name: Fetch vendored Halide v22.1.0 distribution
         run: python3 native/scripts/build_deps.py fetch halide
 
       # Configure fails without this (LibRaw is always built in, so the fetch
@@ -248,7 +248,7 @@ jobs:
       # because a patch-set change requires re-applying, not just re-cloning.
       - name: Cache vendored LibRaw distribution
         id: cache-libraw
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ github.workspace }}/native/third_party/libraw
@@ -275,7 +275,7 @@ jobs:
       # jxl.cmake's CMAKE_OSX_ARCHITECTURES search expects.
       - name: Cache vendored libjxl distribution
         id: cache-jxl
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/${{ matrix.jxl_dist_dir }}
           key: jxl-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/deps/fetch_libjxl.py') }}
@@ -367,7 +367,7 @@ jobs:
       # because the two legs need different-architecture dylibs.
       - name: Cache vendored HEIF (libheif + libde265) distribution
         id: cache-heif
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/${{ matrix.heif_dist_dir }}
           key: heif-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/scripts/build_deps.py', 'native/scripts/deps/*.py', 'native/deps/manifest.toml', 'native/deps/arch_map.toml', 'native/vcpkg/vcpkg.json', 'native/vcpkg/ports/libde265/**') }}
@@ -447,7 +447,7 @@ jobs:
         run: python3 native/scripts/ci.py codec-probe --platform macos --workspace "$GITHUB_WORKSPACE" --dist-dir "${{ matrix.heif_dist_dir }}"
 
       - name: Cache CMake build directory
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/${{ matrix.build_cache_path }}
           key: native-build-${{ runner.os }}-${{ matrix.arch_tag }}-${{ hashFiles('native/CMakeLists.txt') }}
@@ -747,9 +747,10 @@ jobs:
       # by this point in the job — confirmed empirically from a real
       # successful CI run's `otool -L` output on the built dylib (run
       # 33343548641, apple-silicon leg), not inferred from a local dev
-      # build. libomp is vendored from this repo's own
-      # native/third_party/libomp (not Homebrew), so it is reproducible on
-      # every run, not just this dev machine's.
+      # build. libomp comes from this repo's own committed
+      # native/third_party/libomp-dist-macos-<arch> (built from LLVM source by
+      # build_deps.py build libomp-stack, not Homebrew), so it is reproducible
+      # on every run, not just this dev machine's.
       #
       # WIDENED TO BOTH LEGS (2026-09-01, user ruling: Intel artifact must
       # carry the same six files as Apple Silicon). Previously restricted to
@@ -871,7 +872,7 @@ jobs:
       # do not read the artifact carrying six files as halcyon already
       # consuming them.
       - name: Upload native artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dng_decoder_native-macos-${{ matrix.arch_tag }}
           path: ${{ github.workspace }}/artifacts/native
@@ -887,7 +888,7 @@ jobs:
       # it (R3/R7). Native leg only — the cross leg does not produce this log.
       - name: Upload native build log (native arm64)
         if: always() && matrix.runs_target_code == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: native_build_log_macos_arm64
           path: ${{ github.workspace }}/native_build_native_arm64.log
@@ -903,7 +904,7 @@ jobs:
       # its own diagnosis (R3/R7).
       - name: Upload probe_results_macos_arm64
         if: always() && matrix.runs_target_code == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: probe_results_macos_arm64
           path: |

@@ -3,7 +3,7 @@
 // persistence (native/halide_runtime_fork/dng_vk_pipeline_cache_persist.h).
 //
 // WHY: the metallibs (metal_kernel_library_loader.cpp) remove the source
-// compile, but each kernel still needs its GPU binary. Halide v21 creates a
+// compile, but each kernel still needs its GPU binary. Halide (v21 and v22.1.0) creates a
 // compute pipeline state on every halide_metal_run through the WEAK
 // Halide::Runtime::Internal::Metal::new_compute_pipeline_state_with_function
 // (runtime metal.cpp). With the OS Metal cache cold that backend compile

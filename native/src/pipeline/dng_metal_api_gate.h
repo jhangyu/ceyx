@@ -1,11 +1,11 @@
-// dng_metal_api_gate.h — ceyx cold-start gate for Halide v21's unsynchronised
+// dng_metal_api_gate.h — ceyx cold-start gate for Halide's unsynchronised
 // metal_api_supports_set_bytes / metal_api_checked_device memo cache.
 // R4 item 3, parallel-decode campaign, 2026-09-05.  EVIDENCE TRACK B.
 //
 // =============================================================================
 // THE DEFECT (read out of the shipped runtime, not hypothesised)
 // =============================================================================
-// Halide v21's _halide_metal_run memoises one bit of API capability in two
+// Halide's _halide_metal_run (v21; unchanged in v22.1.0, metal.cpp:1025-1027) memoises one bit of API capability in two
 // process-global words.  Disassembled from libhalide_runtime.a with relocations:
 //
 //     e178  ldr  x8, [x25]     ; LOAD  metal_api_checked_device

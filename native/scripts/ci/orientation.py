@@ -225,7 +225,7 @@ def _android_scan(binary_path: str, out_path: str, ndk_home: str) -> int:
     except AssertionFailed:
         report.error(
             f"llvm-nm not found at {ndk_home}/toolchains/llvm/prebuilt/*/bin "
-            "— NDK layout may have changed (r27c expected); capability is UNVERIFIED, "
+            "— NDK layout may have changed (r30 expected); capability is UNVERIFIED, "
             "refusing to publish."
         )
         return 1

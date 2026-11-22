@@ -596,15 +596,15 @@ bool isDeviceMosaic16(const halide_buffer_t* mosaic, const char* entry) {
         return false;
     }
     if (mosaic->dimensions == 2 && mosaic->type.code == halide_type_uint &&
-        mosaic->type.bits == 16 && mosaic->type.lanes == 1 && mosaic->dim[0].extent > 0 &&
+        mosaic->type.bits == 16 && mosaic->dim[0].extent > 0 &&
         mosaic->dim[1].extent > 0 && mosaic->device != 0) {
         return true;
     }
     std::fprintf(stderr,
                  "[Stage3] %s: expected a 2-D uint16 device mosaic with non-empty extents, got "
-                 "dimensions=%d type code=%d bits=%d lanes=%d extents=%dx%d device=%s\n",
+                 "dimensions=%d type code=%d bits=%d extents=%dx%d device=%s\n",
                  entry, mosaic->dimensions, static_cast<int>(mosaic->type.code),
-                 static_cast<int>(mosaic->type.bits), static_cast<int>(mosaic->type.lanes),
+                 static_cast<int>(mosaic->type.bits),
                  mosaic->dimensions > 0 ? mosaic->dim[0].extent : 0,
                  mosaic->dimensions > 1 ? mosaic->dim[1].extent : 0,
                  mosaic->device != 0 ? "yes" : "none");

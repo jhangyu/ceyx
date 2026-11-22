@@ -1,6 +1,6 @@
 {
   "name": "libheif",
-  "version": "1.23.2",
+  "version": "1.23.7",
   "port-version": 100,
   "description": "libheif is an HEIF and AVIF file format decoder and encoder. CEYX OVERLAY FORK: adds a `kvazaar` feature (BSD-3-Clause HEVC encoder) that upstream vcpkg does not carry — its only HEVC encoder feature is GPL-2.0 x265, excluded by this project (K3).",
   "homepage": "http://www.libheif.org/",

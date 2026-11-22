@@ -1,11 +1,11 @@
 // metal_command_buffer_status.cpp — see metal_command_buffer_status.h for the
 // why.
 //
-// MECHANISM: Halide v21's Metal runtime declares its internal helpers WEAK; a
+// MECHANISM: Halide's Metal runtime declares its internal helpers WEAK; a
 // strong definition compiled INTO libdng_decoder_native.dylib displaces the
 // archive's weak one (the mechanism of dng_metal_context.cpp and
 // metal_kernel_library_loader.cpp). Two are replaced (upstream bodies in
-// src/runtime/metal.cpp of Halide v21.0.0):
+// src/runtime/metal.cpp of Halide v21.0.0; in v22.1.0 at metal.cpp:65 and :1098):
 //   * add_command_buffer_completed_handler (metal.cpp:64-68), called by
 //     halide_metal_run on the submitting thread just before commit
 //     (metal.cpp:1014-1016). It adds Halide's handler unchanged, plus one of

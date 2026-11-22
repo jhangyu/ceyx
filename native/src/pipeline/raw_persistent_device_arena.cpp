@@ -38,7 +38,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
-// Not declared in the public Halide v21.0.0 header; an extern "C" WEAK
+// Not declared in the public Halide v22.1.0 header; an extern "C" WEAK
 // definition in the Vulkan runtime (halide_runtime_fork/upstream/vulkan_interface.h).
 extern "C" void *halide_vulkan_get_symbol(void *user_context, const char *name);
 extern "C" bool halide_vulkan_is_initialized();

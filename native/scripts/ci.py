@@ -48,7 +48,7 @@ docs/logs/2026-09-13/pyci-plan.md WI-1):
     python3 native/scripts/ci.py assert-vcpkg-artefacts --platform macos --triplet T --runner-temp T --arch-tag A
     python3 native/scripts/ci.py verify-interpreter --forbid-hostedtoolcache
     python3 native/scripts/ci.py ensure-cmake      --min 3.28
-    python3 native/scripts/ci.py build-zlib        --version 1.3.1 --workspace W
+    python3 native/scripts/ci.py build-zlib        --version 1.4 --workspace W
     python3 native/scripts/ci.py verify-vulkan-lib [--vulkan-sdk PATH]
     python3 native/scripts/ci.py assert-vs-component --component ID
     python3 native/scripts/ci.py cross-stage1-windows --build-dir D --aot-target T
@@ -58,7 +58,7 @@ ruling P-3=(a)): dispatch wiring for both `dist_build.py` and `vcpkg.py`
 lands in one commit (ci.py has exactly one owner at a time per push --
 lead9-pyci-opus ruling), both modules' own functions unchanged.
 
-    python3 native/scripts/ci.py dist-build --component {heif-stack,jxl-stack,webp-stack,libomp-stack,libjxl,libwebp} --platform android|windows --arch A --dist D [--android-ndk H] --rc-marker TOKEN
+    python3 native/scripts/ci.py dist-build --component {heif-stack,jxl-stack,webp-stack,libomp-stack,libjxl,libwebp} --platform android|windows|macos --arch A --dist D [--android-ndk H] --rc-marker TOKEN
     python3 native/scripts/ci.py dist-list  --dist D
     python3 native/scripts/ci.py provision ninja
     python3 native/scripts/ci.py provision apt --packages P [P ...]
@@ -724,7 +724,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--component", required=True,
         choices=["heif-stack", "jxl-stack", "webp-stack", "libomp-stack", "libjxl", "libwebp"],
     )
-    db.add_argument("--platform", required=True, choices=["android", "windows"])
+    db.add_argument("--platform", required=True, choices=["android", "windows", "macos"])
     db.add_argument("--arch", required=True)
     db.add_argument("--dist", required=True)
     db.add_argument("--android-ndk", default=None)

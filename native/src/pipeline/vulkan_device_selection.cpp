@@ -27,7 +27,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
-// Not declared in any public Halide v21.0.0 header; extern "C" WEAK
+// Not declared in any public Halide v22.1.0 header; extern "C" WEAK
 // definitions in the Vulkan runtime linked on every Vulkan leg
 // (halide_runtime_fork/upstream/vulkan_interface.h for the symbol loader).
 extern "C" bool halide_vulkan_is_initialized();
@@ -252,7 +252,7 @@ bool select_vulkan_device_and_publish() {
     if (selected < 0) return false;
     ceyx::GpuCapabilityRecord record = devices[static_cast<size_t>(selected)].record;
     // Exact pick by deviceUUID (the Halide runtime fork's entry; a type string
-    // cannot separate integrated from discrete in Halide v21's matcher, and an
+    // cannot separate integrated from discrete in Halide v22.1.0's matcher, and an
     // index is not stable across VkInstances).
     halide_vulkan_set_device_uuid(record.device_uuid);
     // The AOT kernels are built no_asserts, so a context that cannot open this

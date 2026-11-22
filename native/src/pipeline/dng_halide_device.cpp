@@ -28,7 +28,7 @@
 #include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
 #include "vulkan_device_selection.h"
-// Not declared in any public Halide v21.0.0 header; both are extern "C"
+// Not declared in any public Halide v22.1.0 header; both are extern "C"
 // WEAK definitions in the Vulkan runtime linked on every Vulkan leg.
 extern "C" bool halide_vulkan_is_initialized();
 extern "C" int halide_vulkan_release_unused_device_allocations(void *user_context);
@@ -250,9 +250,9 @@ DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
                    : DngDeviceReleaseResult::kError;
 #endif
     default:
-        // Halide v21.0.0's Metal runtime keeps no allocation pool:
+        // Halide's Metal runtime keeps no allocation pool:
         // halide_metal_device_free releases the MTLBuffer at once (verified in
-        // the Halide v21 Metal runtime source).
+        // the Halide v21 and v22.1.0 Metal runtime sources).
         return DngDeviceReleaseResult::kReleased;
     }
 }

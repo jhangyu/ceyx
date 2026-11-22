@@ -28,6 +28,13 @@ if(PORT STREQUAL "libheif" OR PORT STREQUAL "libde265")
     set(VCPKG_LIBRARY_LINKAGE dynamic)
 endif()
 
+# libde265.so.0 ships: static C++ runtime like every shipped Linux library
+# (one definition, native/cmake/linux_static_cxx_runtime.cmake).
+if(PORT STREQUAL "libde265")
+    list(APPEND VCPKG_CMAKE_CONFIGURE_OPTIONS
+        "-DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/../../cmake/linux_static_cxx_runtime_project_include.cmake")
+endif()
+
 # K15 / handoff §B: kvazaar and aom are static archives linked into a SHARED
 # libheif. Without position-independent code the failure appears at link time
 # naming libheif, not the archive actually at fault.

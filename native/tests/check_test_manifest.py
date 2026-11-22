@@ -34,9 +34,10 @@ def main() -> int:
     # The test targets are split across tests.cmake and tests_early.cmake;
     # scanning only one file reports every target in the other as missing.
     parser.add_argument("--cmake-file", action="append",
-                        help="default: every native/cmake/tests*.cmake")
+                        help="default: every native/cmake/tests*.cmake and gate_tools.cmake")
     args = parser.parse_args()
-    files = args.cmake_file or sorted(str(p) for p in (HERE.parent / "cmake").glob("tests*.cmake"))
+    files = args.cmake_file or sorted(str(p) for pattern in ("tests*.cmake", "gate_tools.cmake")
+                                      for p in (HERE.parent / "cmake").glob(pattern))
     found = set()
     for f in files:
         found |= executables(Path(f).read_text(encoding="utf-8"))

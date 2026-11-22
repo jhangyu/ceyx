@@ -1,7 +1,7 @@
-// dng_copy_lock.h — ceyx strong override of the Halide v21 device-copy entry
+// dng_copy_lock.h — ceyx strong override of the Halide device-copy entry
 // points ("Lock B").
 //
-// WHY: Halide v21 serializes halide_copy_to_host / halide_copy_to_device /
+// WHY: Halide (v21 and v22.1.0) serializes halide_copy_to_host / halide_copy_to_device /
 // halide_buffer_copy behind ONE process-wide mutex (device_interface.cpp:28),
 // and on Metal that mutex is held across a GPU wait AND a bulk memcpy
 // (metal_v21.cpp:769 copy_to_device = copy_memory + commit/waitUntilCompleted;

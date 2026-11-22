@@ -37,10 +37,7 @@ import re
 import sys
 from pathlib import Path
 
-try:
-    import tomllib  # Python 3.11+
-except ModuleNotFoundError:  # pragma: no cover - CI runners are 3.11+
-    import tomli as tomllib  # type: ignore
+import tomllib
 
 # Explicit, measured allowlists -- named constants, never a regex that would
 # swallow an unknown third-party import. Extend only with a measured entry.

@@ -3,7 +3,7 @@
 
 WHY
 ---
-Halide v21's Metal runtime compiles each AOT pipeline's kernel module from
+Halide's Metal runtime (v21, still in v22.1.0) compiles each AOT pipeline's kernel module from
 Metal Shading Language source the first time the pipeline runs in a process
 (runtime metal.cpp: halide_metal_initialize_kernels -> new_library_with_source
 -> newLibraryWithSource:options:error:). With the macOS Metal cache cold that

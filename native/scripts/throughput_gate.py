@@ -124,10 +124,10 @@ class Phone:
     def __init__(self, serial, build_dir, ndk):
         self.adb = ["adb", "-s", serial]
         build = ROOT / build_dir
-        ndk = ndk or run_decode_matrix._select_ndk_candidate(run_decode_matrix._candidate_ndk_roots())
-        libcxx = run_decode_matrix._libcxx_path(Path(ndk), "arm64-v8a") if ndk else None
+        ndk = run_decode_matrix.resolve_ndk_root(ndk)
+        libcxx = run_decode_matrix._libcxx_path(ndk, "arm64-v8a")
         if libcxx is None:
-            sys.exit(f"GATE throughput FAIL: no libc++_shared.so (NDK {ndk or 'not found'}; pass --android-ndk)")
+            sys.exit(f"GATE throughput FAIL: no libc++_shared.so in NDK {ndk}")
         files = [build / "test_concurrent_decode_android", build / "libdng_decoder_native.so", libcxx]
         missing = [str(f) for f in files if not f.is_file()]
         if missing:

@@ -639,7 +639,8 @@ inline Halide::Expr load_dense_lanes(const Halide::Expr& scalar_load, int lanes)
     // the buffer (min 0, stride 1 are declared by the generators).
     return Internal::Load::make(image_call->type.with_lanes(lanes), image_call->name,
                                 Internal::Ramp::make(image_index, 1, lanes), image_call->image, image_call->param,
-                                Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0));
+                                Internal::const_true(lanes), Internal::ModulusRemainder(lanes, 0),
+                                /*is_streaming=*/false);
 }
 
 // The bicubic factors of one resample phase, computed in the kernel from the
@@ -1008,6 +1009,19 @@ inline ExactWarpBindings bind_exact_warp_inputs(ParamsInput& params, TermsInput&
                                                 Halide::Expr warp_mode, Halide::Expr origin_x,
                                                 Halide::Expr origin_y) {
     using Halide::Expr;
+    // The host binds these buffers whole, from element 0, on every dispatch
+    // (dng_warp_halide.cpp; fixed bindings, never cropped). Stating that
+    // origin removes the origin arguments and their subtractions from every
+    // read: Halide 22 keeps all kernel arguments live for the whole kernel, and
+    // on Mali the extra registers spilled to the per-thread stack, which sets
+    // the size of the device-wide stack pool kept until device release.
+    params.dim(0).set_min(0);
+    row_terms.dim(0).set_min(0);
+    row_terms.dim(1).set_min(0);
+    column_terms.dim(0).set_min(0);
+    column_terms.dim(1).set_min(0);
+    tile_bounds.dim(1).set_min(0);
+    tile_bounds.dim(2).set_min(0);
     ExactWarpBindings bindings;
     bindings.param = [&params](Expr word) { return params(word); };
     bindings.row = [&row_terms](int word, Expr row) { return row_terms(word, row); };

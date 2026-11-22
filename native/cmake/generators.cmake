@@ -12,6 +12,16 @@ if(NOT DNG_CROSS_BUILD)
     # generators still #include "dng_halide_utils.h" from the same directory.
     set(GEN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/generators)
     list(APPEND CMAKE_PREFIX_PATH ${HALIDE_DIR})
+    # The wheel's library dir is lib/ or lib64/ (aarch64 manylinux): locate the
+    # package config instead of relying on CMake's lib64 search heuristics
+    # (scripts/deps/fetch_halide.py halide_config_path does the same).
+    file(GLOB _halide_config_files "${HALIDE_DIR}/lib*/cmake/Halide/HalideConfig.cmake")
+    list(LENGTH _halide_config_files _halide_config_count)
+    if(NOT _halide_config_count EQUAL 1)
+        message(FATAL_ERROR "expected exactly one ${HALIDE_DIR}/lib*/cmake/Halide/HalideConfig.cmake, found ${_halide_config_count}: '${_halide_config_files}'")
+    endif()
+    list(GET _halide_config_files 0 _halide_config_file)
+    get_filename_component(Halide_DIR "${_halide_config_file}" DIRECTORY)
     # find_package(ZLIB), called
     # from inside the RawSpeed3 subdirectory further below (deliberately
     # placed after this find_package(Halide) call within THIS configure),
@@ -33,25 +43,20 @@ if(NOT DNG_CROSS_BUILD)
             ZLIB_FOUND FIND_PACKAGE_MESSAGE_DETAILS_ZLIB)
         unset(${_dng_zlib_cache_var} CACHE)
     endforeach()
-    # COMPONENTS Halide (not the bare form): HalideConfig.cmake defaults to
+    # COMPONENTS shared (not the bare form): HalideConfig.cmake defaults to
     # requiring the optional PNG/JPEG components when none are named, which
     # hard-fails configure on machines without system libpng/libjpeg even
     # though nothing in this project uses Halide's PNG/JPEG image-IO helpers.
-    # `shared` pins the shared libHalide on every platform. Without it,
-    # HalideConfig.cmake follows BUILD_SHARED_LIBS: undefined on a fresh
-    # configure (shared is chosen), but cached OFF (FORCE) by RawSpeed3's
-    # cmake/Modules/Pugixml.cmake later in that configure, so every
-    # reconfigure chooses static. Each generator then embeds the
-    # 360 MB libHalide.a, about 187 MB per executable and 4 GB per build tree.
-    # The Windows dist ships only shared targets; macOS and Linux ship both.
-    find_package(Halide REQUIRED COMPONENTS Halide shared)
+    # `shared` because the vendored halide-bin wheel ships only the shared
+    # libHalide (Halide 22 known components: JIT Python PNG JPEG static shared).
+    find_package(Halide REQUIRED COMPONENTS shared)
 
     # W6 M-4: DngHalideGenerator.cpp (legacy dng_pipeline all-in-one kernel) archived.
     # The standalone libhalide_runtime.a below replaces its runtime-anchor role.
     # Source retained in src/ for reference; not compiled.
 
     if(WIN32)
-        # The prebuilt Halide v21 Windows distribution ships /MD (dynamic CRT)
+        # The prebuilt Halide v22.1.0 Windows distribution ships /MD (dynamic CRT)
         # libs, but the windows-vulkan preset forces /MT (static CRT, see the
         # CMP0091 comment at the top of this file) for the shipped artifact.
         # lld-link's /failifmismatch rejects linking MT objects against an MD
@@ -182,7 +187,7 @@ if(NOT DNG_CROSS_BUILD)
     if(WIN32)
         set(CMAKE_MSVC_RUNTIME_LIBRARY ${DNG_SAVED_MSVC_RUNTIME_LIBRARY})
 
-        # The Halide v21 Windows distribution ships shared-only CMake targets
+        # The Halide v22.1.0 Windows distribution ships shared-only CMake targets
         # (no Halide-static-targets.cmake), so Halide::Generator resolves to an
         # import lib and the generators need Halide.dll at *run* time. The AOT
         # custom commands below run them from the build tree, where the DLL is
@@ -194,8 +199,8 @@ if(NOT DNG_CROSS_BUILD)
         add_custom_command(
             OUTPUT ${DNG_STAGED_HALIDE_DLL}
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    ${HALIDE_DIR}/bin/Release/Halide.dll ${DNG_STAGED_HALIDE_DLL}
-            DEPENDS ${HALIDE_DIR}/bin/Release/Halide.dll
+                    $<TARGET_FILE:Halide::Halide> ${DNG_STAGED_HALIDE_DLL}
+            DEPENDS $<TARGET_FILE:Halide::Halide>
             COMMENT "Staging Halide.dll next to the Halide generators..."
         )
         add_custom_target(dng_stage_halide_dll DEPENDS ${DNG_STAGED_HALIDE_DLL})

@@ -1,0 +1,1 @@
+libomp=llvmorg-23.1.6:d3b86ab29cfb4445a6652e5c2642ccc75e04e38084dde3701d323320f35a31da platform=macos-x86_64 dylib=libomp.dylib minos=11.0
