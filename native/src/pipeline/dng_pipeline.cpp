@@ -1314,7 +1314,7 @@ bool dng_pipeline_probe_output_size(const char *file_path, int32_t max_dim,
     return true;
   } catch (const dng_exception &e) {
     result.error_code = e.ErrorCode();
-    std::cerr << "[Probe] DNG exception: " << result.error_code << "\n";
+    std::cerr << "[Probe] DNG exception: " << result.error_code << " file " << file_path << "\n";
     return false;
   } catch (const std::exception &e) {
     result.error_code = kDngErrStdException;
@@ -1450,7 +1450,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     return ok;
   } catch (const dng_exception &e) {
     result.error_code = e.ErrorCode();
-    std::cerr << "[Pipeline] DNG exception: " << result.error_code << "\n";
+    std::cerr << "[Pipeline] DNG exception: " << result.error_code << " file " << file_path << "\n";
     return false;
   } catch (const std::exception &e) {
     result.error_code = kDngErrStdException;

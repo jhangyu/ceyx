@@ -268,3 +268,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: the idle memory return checks of "Rulings 2026-10-25 (idle memory return)" stay green; no symbol of the deleted step remains in the tree.
 - **對應測試名**: run_tests memory group (test_idle_funnel, test_persistent_device_arena_shrink).
 - **裁決出處**: user ruling 2026-11-22, option (a) of the OpcodeList2 route deletion review (delete the decode-slot idle release step end to end).
+
+## Rulings 2026-11-22 (WhiteLevel outside the DNG LONG range is rejected)
+
+- **行為**: A DNG whose WhiteLevel is not finite or is above 4294967295 (2^32 - 1) fails at parse with dng_error_bad_format after the message `[Parse] expected a finite WhiteLevel <= 4294967295 (DNG 1.4: SHORT or LONG), got <value> for plane <n>`; the decode error line names the file. DNG 1.4 types WhiteLevel as SHORT or LONG; the Adobe DNG SDK only warns on another type and reads a DOUBLE as is. One rule (`CeyxNegative::RequireWhiteLevelInLongRange`, `native/src/pipeline/ceyx_negative.h`, run by `CeyxNegative::Parse`) serves the decode pipeline and the differ's SDK reference side. With a WhiteLevel in range the float32 linearization scale is finite and non-zero, so the decoded pixel is the only possible NaN operand and x86 and arm64 give the same bits (docs/logs/2026-11-22/ol2-s8/nan-x86-opus/FINDINGS.md section 7).
+- **適用平台**: all platforms and GPU backends, one implementation.
+- **驗證方式**: dng_opcode_gpu_differ stage2 mode on DNGs with a DOUBLE WhiteLevel of NaN, +inf and 1e300 reports the same dng_error_bad_format on the SDK side and the GPU side; the synthetic sample manifest rows are unchanged.
+- **對應測試名**: one-off check (not in the suite): dng_opcode_gpu_differ stage2 mode on the planted WhiteLevel samples.
+- **裁決出處**: lead decision 2026-11-22 under user ruling "remove first" (x86 NaN item: first remove the difference, record a known limit only if it is an unsolvable platform limit); DNG Specification 1.4.0.0, WhiteLevel: Type SHORT or LONG.

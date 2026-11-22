@@ -1,12 +1,13 @@
 // CeyxNegative: the SDK negative plus the Stage 2 build on the GPU
 // (scratch/phase21-shared/seam.md section 1). Made by
-// ConcurrentDngHost::Make_dng_negative; its only override is DoBuildStage2
-// (the shared active-area clip), so every other SDK path (Stage 3,
-// rendering) keeps the base behaviour.
+// ConcurrentDngHost::Make_dng_negative; its only overrides are Parse (the
+// WhiteLevel range rule) and DoBuildStage2 (the shared active-area clip), so
+// every other SDK path (Stage 3, rendering) keeps the base behaviour.
 #ifndef CEYX_NEGATIVE_H_
 #define CEYX_NEGATIVE_H_
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 
 #include <dng_auto_ptr.h>
@@ -85,6 +86,33 @@ class CeyxNegative : public dng_negative {
   }
 
  protected:
+  // The SDK parse, then the WhiteLevel range rule. Every negative of the
+  // decode pipeline and of the differ's SDK reference side is made here, so
+  // both reject the same files.
+  void Parse(dng_host &host, dng_stream &stream, dng_info &info) override {
+    dng_negative::Parse(host, stream, info);
+    RequireWhiteLevelInLongRange(*fLinearizationInfo.Get());
+  }
+
+  // Lead decision 2026-11-22 (INVARIANTS.md): DNG 1.4 types WhiteLevel as SHORT
+  // or LONG, but the SDK only warns on another type (dng_ifd.cpp CheckTagType)
+  // and reads a DOUBLE as is. A WhiteLevel that is not finite or is above the
+  // LONG range makes the float32 linearization scale NaN or 0, and the SDK's NaN
+  // result then depends on the CPU and the compiler (x86 vs arm64). Such a file
+  // is a bad format error after a message naming the range and the value.
+  static constexpr real64 kMaximumWhiteLevel = 4294967295.0;  // 2^32 - 1, the LONG range
+  static void RequireWhiteLevelInLongRange(const dng_linearization_info &info) {
+    for (uint32 plane = 0; plane < kMaxSamplesPerPixel; ++plane) {
+      const real64 white = info.fWhiteLevel[plane];
+      if (std::isfinite(white) && white <= kMaximumWhiteLevel) continue;
+      std::fprintf(stderr,
+                   "[Parse] expected a finite WhiteLevel <= 4294967295 (DNG 1.4: SHORT or LONG), "
+                   "got %.17g for plane %u\n",
+                   white, plane);
+      ThrowBadFormat("WhiteLevel outside the LONG range");
+    }
+  }
+
   // User ruling 2026-11-22 (INVARIANTS.md): an active area past the image
   // OpcodeList1 leaves is clipped to the intersection (the SDK would read out
   // of bounds), so the linearization tables are built for the clipped area.
