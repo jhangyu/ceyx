@@ -51,6 +51,7 @@ OUTPUT_LINKS = {
     "native/build-android": "native-build-android",
     "artifacts": "artifacts",
     "app/android/app/.cxx": "app-android-cxx",  # Gradle's externalNativeBuild CMake tree
+    "app/android/build": "app-android-build",  # Gradle root project output of flutter build apk
     # Flutter, Gradle and Xcode output of the example app and the plugin (flutter build/test, pub).
     "app/build": "app-build",
     "app/dist": "app-dist",  # build_native_watchdog.py's published app bundles
