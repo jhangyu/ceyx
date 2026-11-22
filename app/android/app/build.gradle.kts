@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.example.ceyx_example"
     compileSdk = 37
-    ndkVersion = "30.0.16248370"
+    ndkVersion = providers.gradleProperty("ceyxNdkVersion").get()
     buildToolsVersion = "37.0.0"
 
     compileOptions {

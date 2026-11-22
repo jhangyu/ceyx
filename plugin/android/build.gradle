@@ -18,6 +18,7 @@ apply plugin: 'com.android.library'
 android {
     namespace = 'com.example.ceyx'
     compileSdk = 37
+    ndkVersion = '30.0.16248370'
 
     defaultConfig {
         minSdk = 29
