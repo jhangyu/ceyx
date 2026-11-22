@@ -159,6 +159,12 @@ public:
                .parallel(row_block)
                .vectorize(x, 16, TailStrategy::GuardWithIf);
         }
+        // One-entry black tables (no SDK table, or the SDK's constant-black
+        // collapse; the host binds them then): every index modulo 1 is 0, so this
+        // variant drops the three runtime-divisor modulos per pixel and reads one
+        // uniform black entry. Same values by identity. Last, so the variant
+        // copies the finished schedule above.
+        out.specialize(black_rows.dim(0).extent() == 1 && black_pattern_rows == 1 && black_pattern_cols == 1);
     }
 
 private:
