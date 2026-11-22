@@ -7,6 +7,7 @@
 // one copy, where it has the backend code that calls it.
 #include "gpu_pipeline_precompile.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -28,8 +29,8 @@
 
 namespace {
 
-constexpr char kListHeader[] = "ceyx-used-gpu-pipelines 1";
-constexpr char kListSuffix[] = ".used-gpu-pipelines";
+constexpr char kListHeader[] = "ceyx-used-gpu-pipeline-groups 1";
+constexpr char kListSuffix[] = ".used-gpu-pipeline-groups";
 constexpr size_t kPathCapacity = 1024;
 constexpr size_t kErrorCapacity = 512;
 
@@ -72,13 +73,19 @@ struct Scheduler {
   std::map<std::string, const void *> source_by_pipeline;
   std::map<std::string, const RegisteredPipeline *> registered_by_name;
   std::string list_path;  // empty = no list
-  std::vector<ListLine> list_lines;
-  std::set<ListLine> listed;
+  // The groups of the list in file order; the last one is this process's group
+  // (its lines are numbered groups.size() in the file).
+  std::vector<std::vector<ListLine>> groups;
+  // Per line: the lines used together with it before, the order the thread
+  // compiles them in after a decode requested it.
+  std::map<ListLine, std::vector<ListLine>> used_together;
+  // The lines the thread has not taken yet, in the order it takes them.
+  std::vector<ListLine> pending;
   std::set<const void *> unidentified_sources_reported;
-  bool first_decode_creation_returned = false;
   // This device lifetime.
   bool device_active = false;
   bool stop_requested = false;
+  std::optional<ListLine> compiling;  // the thread's compile in flight
   std::map<const void *, void *> modules;  // module source -> backend module
   std::map<EntryKey, EntryRecord> entries;
 };
@@ -210,14 +217,17 @@ void identify_pipelines(Scheduler &current) {
   }
 }
 
-// Writes the header and every line to <path>.tmp, then renames it over the
-// list. Caller holds current.mutex.
+// Writes the header and every group's lines (group n = groups[n - 1]) to
+// <path>.tmp, then renames it over the list. Caller holds current.mutex.
 void rewrite_list_locked(const Scheduler &current) {
   const std::string temporary_path = current.list_path + ".tmp";
   FILE *file = std::fopen(temporary_path.c_str(), "w");
   bool written = file != nullptr && std::fprintf(file, "%s\n", kListHeader) > 0;
-  for (const ListLine &line : current.list_lines) {
-    written = written && std::fprintf(file, "%s\t%s\n", line.first.c_str(), line.second.c_str()) > 0;
+  for (size_t group = 0; group < current.groups.size(); ++group) {
+    for (const ListLine &line : current.groups[group]) {
+      written = written &&
+                std::fprintf(file, "%zu\t%s\t%s\n", group + 1, line.first.c_str(), line.second.c_str()) > 0;
+    }
   }
   if (file != nullptr) written = (std::fclose(file) == 0) && written;
   if (!written || std::rename(temporary_path.c_str(), current.list_path.c_str()) != 0) {
@@ -227,19 +237,37 @@ void rewrite_list_locked(const Scheduler &current) {
   }
 }
 
-// Reads the list at current.list_path. A missing file starts an empty list. A
-// wrong header, a line that does not parse, a pipeline this image does not
-// link or a repeated line is reported and dropped; the file is then rewritten
-// with the lines kept. Caller holds current.mutex.
-void load_list_locked(Scheduler &current) {
+// Parses a group number: 1 to kMaximumGroupDigits decimal digits, not 0.
+// 0 = not a group number.
+constexpr size_t kMaximumGroupDigits = 6;
+// Distinct groups kept (newest): bounds the file and the load work when a
+// device runs ever new mixes of formats: at most 64 x 69 lines of about 80
+// bytes (0.35 MB).
+constexpr size_t kMaximumGroups = 64;
+size_t parse_group_number(const std::string &text) {
+  if (text.empty() || text.size() > kMaximumGroupDigits) return 0;
+  size_t number = 0;
+  for (const char digit : text) {
+    if (digit < '0' || digit > '9') return 0;
+    number = number * 10 + static_cast<size_t>(digit - '0');
+  }
+  return number;
+}
+
+// Reads the groups of the list at current.list_path into current.groups (file
+// order of each group's first line). A missing or unreadable file, or a wrong
+// header, starts with no groups. A line that does not parse, names a pipeline
+// this image does not link or repeats a line of its group is reported and
+// dropped. Returns true when the file must be rewritten. Caller holds
+// current.mutex.
+bool read_list_locked(Scheduler &current) {
   FILE *file = std::fopen(current.list_path.c_str(), "rb");
   if (file == nullptr) {
     if (errno != ENOENT) {
       std::fprintf(stderr, "[GpuPrecompile] opening the used-pipeline list %s failed: %s; rebuilding it\n",
                    current.list_path.c_str(), std::strerror(errno));
     }
-    rewrite_list_locked(current);
-    return;
+    return true;
   }
   std::string content;
   char chunk[4096];
@@ -250,17 +278,17 @@ void load_list_locked(Scheduler &current) {
   if (read_failed) {
     std::fprintf(stderr, "[GpuPrecompile] reading the used-pipeline list %s failed; rebuilding it\n",
                  current.list_path.c_str());
-    rewrite_list_locked(current);
-    return;
+    return true;
   }
   const size_t header_end = content.find('\n');
   if (header_end == std::string::npos || content.compare(0, header_end, kListHeader) != 0) {
     std::fprintf(stderr, "[GpuPrecompile] used-pipeline list %s does not start with the line \"%s\"; rebuilding it\n",
                  current.list_path.c_str(), kListHeader);
-    rewrite_list_locked(current);
-    return;
+    return true;
   }
-  bool dropped = false;
+  bool rewrite = false;
+  std::map<size_t, size_t> group_index_by_number;
+  std::vector<std::set<ListLine>> group_lines;
   size_t line_number = 1;
   for (size_t line_start = header_end + 1; line_start < content.size();) {
     ++line_number;
@@ -268,44 +296,196 @@ void load_list_locked(Scheduler &current) {
     if (line_end == std::string::npos) {  // an append cut short
       std::fprintf(stderr, "[GpuPrecompile] used-pipeline list %s line %zu has no line end (cut short); dropped\n",
                    current.list_path.c_str(), line_number);
-      dropped = true;
+      rewrite = true;
       break;
     }
     const std::string text = content.substr(line_start, line_end - line_start);
     line_start = line_end + 1;
-    const size_t tab = text.find('\t');
-    const bool parses = tab != std::string::npos && tab > 0 && tab + 1 < text.size() &&
-                        text.find('\t', tab + 1) == std::string::npos;
-    ListLine line = parses ? ListLine{text.substr(0, tab), text.substr(tab + 1)} : ListLine{};
-    const char *problem = !parses ? "is not \"<pipeline>\\t<entry point>\""
+    const size_t first_tab = text.find('\t');
+    const size_t second_tab = first_tab == std::string::npos ? std::string::npos : text.find('\t', first_tab + 1);
+    const bool parses = second_tab != std::string::npos && second_tab > first_tab + 1 &&
+                        second_tab + 1 < text.size() && text.find('\t', second_tab + 1) == std::string::npos;
+    const size_t group_number = parses ? parse_group_number(text.substr(0, first_tab)) : 0;
+    ListLine line = parses ? ListLine{text.substr(first_tab + 1, second_tab - first_tab - 1), text.substr(second_tab + 1)}
+                           : ListLine{};
+    auto group = group_index_by_number.find(group_number);
+    const char *problem = group_number == 0 ? "is not \"<group number>\\t<pipeline>\\t<entry point>\""
                           : current.source_by_pipeline.count(line.first) == 0
                               ? "names a pipeline this image does not link (or could not identify)"
-                          : current.listed.count(line) != 0 ? "repeats an earlier line"
-                                                            : nullptr;
+                          : group != group_index_by_number.end() && group_lines[group->second].count(line) != 0
+                              ? "repeats an earlier line of its group"
+                              : nullptr;
     if (problem != nullptr) {
       std::fprintf(stderr, "[GpuPrecompile] used-pipeline list %s line %zu \"%s\" %s; dropped\n",
                    current.list_path.c_str(), line_number, text.c_str(), problem);
-      dropped = true;
+      rewrite = true;
       continue;
     }
-    current.listed.insert(line);
-    current.list_lines.push_back(std::move(line));
+    if (group == group_index_by_number.end()) {
+      group = group_index_by_number.emplace(group_number, current.groups.size()).first;
+      // Numbers out of file order (processes appending at once) are renumbered.
+      rewrite = rewrite || group_number != current.groups.size() + 1;
+      current.groups.emplace_back();
+      group_lines.emplace_back();
+    }
+    group_lines[group->second].insert(line);
+    current.groups[group->second].push_back(std::move(line));
   }
-  if (dropped) rewrite_list_locked(current);
+  // One group per distinct set of pipelines used together, newest last: of
+  // groups with equal sets the last one stays; then only the newest
+  // kMaximumGroups stay.
+  std::vector<std::vector<ListLine>> kept;
+  for (size_t index = 0; index < group_lines.size(); ++index) {
+    bool repeated_later = false;
+    for (size_t later = index + 1; later < group_lines.size() && !repeated_later; ++later) {
+      repeated_later = group_lines[later] == group_lines[index];
+    }
+    if (repeated_later) {
+      rewrite = true;
+    } else {
+      kept.push_back(std::move(current.groups[index]));
+    }
+  }
+  if (kept.size() > kMaximumGroups) {
+    kept.erase(kept.begin(), kept.end() - kMaximumGroups);
+    rewrite = true;
+  }
+  current.groups = std::move(kept);
+  return rewrite;
 }
 
-// Appends one line. Caller holds current.mutex.
+// Per line, the lines used together with it: those after it in a group by
+// distance, then those before it, the nearest over all its groups first. The
+// thread's order before any request: the lines used together with the most
+// common first line of a group (the predicted first request; the decode
+// creates that line itself, beside the thread), then every other line, newest
+// group first. Caller holds current.mutex.
+void plan_background_order_locked(Scheduler &current) {
+  std::vector<ListLine> base_order;
+  std::set<ListLine> planned;
+  for (auto group = current.groups.rbegin(); group != current.groups.rend(); ++group) {
+    for (const ListLine &line : *group) {
+      if (planned.insert(line).second) base_order.push_back(line);
+    }
+  }
+  std::map<ListLine, size_t> base_rank;
+  for (size_t rank = 0; rank < base_order.size(); ++rank) base_rank[base_order[rank]] = rank;
+  std::map<ListLine, std::map<ListLine, size_t>> distance;  // line -> partner -> nearest distance
+  for (const std::vector<ListLine> &group : current.groups) {
+    for (size_t index = 0; index < group.size(); ++index) {
+      std::map<ListLine, size_t> &partners = distance[group[index]];
+      for (size_t other = 0; other < group.size(); ++other) {
+        if (other == index) continue;
+        const size_t gap = other > index ? other - index : group.size() + other;
+        auto [found, inserted] = partners.emplace(group[other], gap);
+        if (!inserted && gap < found->second) found->second = gap;
+      }
+    }
+  }
+  for (const auto &line_partners : distance) {
+    const std::map<ListLine, size_t> &partners = line_partners.second;
+    std::vector<ListLine> &ordered = current.used_together[line_partners.first];
+    for (const auto &partner : partners) ordered.push_back(partner.first);
+    std::sort(ordered.begin(), ordered.end(), [&](const ListLine &left, const ListLine &right) {
+      const size_t left_gap = partners.at(left), right_gap = partners.at(right);
+      return left_gap != right_gap ? left_gap < right_gap : base_rank.at(left) < base_rank.at(right);
+    });
+  }
+  // Most common first line; of equally common ones, the newest group's.
+  std::map<ListLine, size_t> head_count;
+  const ListLine *predicted_head = nullptr;
+  size_t predicted_count = 0;
+  for (auto group = current.groups.rbegin(); group != current.groups.rend(); ++group) {
+    const size_t count = ++head_count[group->front()];
+    if (count > predicted_count) {
+      predicted_head = &group->front();
+      predicted_count = count;
+    }
+  }
+  if (predicted_head == nullptr) return;
+  std::set<ListLine> queued;
+  for (const ListLine &line : current.used_together[*predicted_head]) {
+    queued.insert(line);
+    current.pending.push_back(line);
+  }
+  for (const ListLine &line : base_order) {
+    if (queued.insert(line).second) current.pending.push_back(line);
+  }
+}
+
+// A decode requests `line`: the lines used together with it before that the
+// thread has not taken yet move to the front, in used_together order. Caller
+// holds current.mutex.
+void prioritize_used_together_locked(Scheduler &current, const ListLine &line) {
+  const auto requested = std::find(current.pending.begin(), current.pending.end(), line);
+  if (requested != current.pending.end()) current.pending.erase(requested);  // claimed by the decode
+  auto found = current.used_together.find(line);
+  if (found == current.used_together.end() || current.pending.empty()) return;
+  const std::set<ListLine> waiting(current.pending.begin(), current.pending.end());
+  std::vector<ListLine> reordered;
+  for (const ListLine &partner : found->second) {
+    if (waiting.count(partner) != 0) reordered.push_back(partner);
+  }
+  const size_t moved = reordered.size();
+  const std::set<ListLine> partners(found->second.begin(), found->second.end());
+  for (const ListLine &rest : current.pending) {
+    if (partners.count(rest) == 0) reordered.push_back(rest);
+  }
+  current.pending = std::move(reordered);
+  if (verbose()) {
+    std::fprintf(stderr, "[GpuPrecompile] request %s %s: %zu used-together lines first, %zu waiting\n",
+                 line.first.c_str(), line.second.c_str(), moved, current.pending.size());
+  }
+}
+
+// Appends one line under this process's group. Caller holds current.mutex.
 void append_list_line_locked(const Scheduler &current, const ListLine &line) {
   FILE *file = std::fopen(current.list_path.c_str(), "a");
-  const bool written = file != nullptr && std::fprintf(file, "%s\t%s\n", line.first.c_str(), line.second.c_str()) > 0;
+  const bool written = file != nullptr && std::fprintf(file, "%zu\t%s\t%s\n", current.groups.size(),
+                                                       line.first.c_str(), line.second.c_str()) > 0;
   const bool closed = file != nullptr && std::fclose(file) == 0;
   if (!written || !closed) {
-    std::fprintf(stderr, "[GpuPrecompile] appending \"%s\t%s\" to the used-pipeline list %s failed: %s\n",
-                 line.first.c_str(), line.second.c_str(), current.list_path.c_str(), std::strerror(errno));
+    std::fprintf(stderr, "[GpuPrecompile] appending \"%zu\t%s\t%s\" to the used-pipeline list %s failed: %s\n",
+                 current.groups.size(), line.first.c_str(), line.second.c_str(), current.list_path.c_str(),
+                 std::strerror(errno));
   }
 }
 
 void stop_at_exit() { ceyx::gpu_pipeline_precompile_stop(); }
+
+// Stops the background thread after the compile in flight and joins it. No
+// pipeline is left in the compiling state by the thread. Caller holds
+// current.lifecycle_mutex.
+void halt_worker_locked(Scheduler &current) {
+  {
+    std::lock_guard<std::mutex> lock(current.mutex);
+    current.stop_requested = true;
+    if (current.compiling && verbose()) {
+      std::fprintf(stderr, "[GpuPrecompile] stop waits for the compile in flight of %s %s\n",
+                   current.compiling->first.c_str(), current.compiling->second.c_str());
+    }
+    current.changed.notify_all();
+  }
+  if (current.worker.joinable()) current.worker.join();
+  std::lock_guard<std::mutex> lock(current.mutex);
+  current.stop_requested = false;
+}
+
+// EXIT, first compile (gpu_pipeline_precompile.h): the thread-storage objects
+// of the thread that calls exit are destroyed before any atexit handler or
+// static destructor runs (C++ [basic.start.term]), so an exit on the thread
+// that started the background thread halts it before the driver tears its
+// compiler down, whenever the driver registered that teardown. When that
+// thread ends without an exit, the background compile ends with it after the
+// compile in flight; the pipelines not compiled yet are created at their
+// first use.
+struct HaltWorkerAtThreadEnd {
+  ~HaltWorkerAtThreadEnd() {
+    Scheduler &current = scheduler();
+    std::lock_guard<std::mutex> lifecycle(current.lifecycle_mutex);
+    halt_worker_locked(current);
+  }
+};
 
 // The module of a listed pipeline: the one a decode created, or one created now
 // by a real bounds-query call. nullptr after a stop or a failed call (reported).
@@ -331,16 +511,20 @@ void *module_for_pipeline(Scheduler &current, const std::string &pipeline_name) 
   return nullptr;
 }
 
-void run_worker(std::vector<ListLine> lines) {
+void run_worker() {
   Scheduler &current = scheduler();
   const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-  {
-    std::unique_lock<std::mutex> lock(current.mutex);
-    current.changed.wait(lock, [&current] { return current.first_decode_creation_returned || current.stop_requested; });
-  }
-  size_t compiled = 0, failed = 0, skipped = 0;
+  size_t taken = 0, compiled = 0, failed = 0, skipped = 0;
   std::set<std::string> pipelines_without_module;
-  for (const ListLine &line : lines) {
+  for (;;) {
+    ListLine line;
+    {
+      std::lock_guard<std::mutex> lock(current.mutex);
+      if (current.stop_requested || current.pending.empty()) break;
+      line = current.pending.front();
+      current.pending.erase(current.pending.begin());
+    }
+    ++taken;
     if (pipelines_without_module.count(line.first) != 0) continue;
     void *module = module_for_pipeline(current, line.first);
     if (module == nullptr) {
@@ -357,12 +541,14 @@ void run_worker(std::vector<ListLine> lines) {
         ++skipped;
         continue;
       }
+      current.compiling = line;
     }
     std::atexit(stop_at_exit);  // newest exit handler: runs before any driver teardown registered so far
     const std::chrono::steady_clock::time_point compile_start = std::chrono::steady_clock::now();
     char error_text[kErrorCapacity] = {};
     const int result = ceyx_gpu_precompile_compile_entry(module, line.second.c_str(), error_text, sizeof(error_text));
     std::lock_guard<std::mutex> lock(current.mutex);
+    current.compiling.reset();
     if (verbose()) {
       std::fprintf(stderr, "[GpuPrecompile] compile %s %s result=%d %.1f ms\n", line.first.c_str(),
                    line.second.c_str(), result, milliseconds_since(compile_start));
@@ -388,13 +574,14 @@ void run_worker(std::vector<ListLine> lines) {
                      "(the kernels changed); dropped\n",
                      current.list_path.c_str(), line.first.c_str(), line.second.c_str(), line.first.c_str(),
                      line.second.c_str());
-        current.listed.erase(line);
-        for (auto it = current.list_lines.begin(); it != current.list_lines.end(); ++it) {
-          if (*it == line) {
-            current.list_lines.erase(it);
-            break;
-          }
+        // Out of every group; an emptied group goes, except this process's
+        // (last) group, whose number later appends use.
+        for (std::vector<ListLine> &group : current.groups) {
+          group.erase(std::remove(group.begin(), group.end(), line), group.end());
         }
+        current.groups.erase(std::remove_if(current.groups.begin(), current.groups.end() - 1,
+                                            [](const std::vector<ListLine> &group) { return group.empty(); }),
+                             current.groups.end() - 1);
         rewrite_list_locked(current);
       } else if (verbose()) {
         std::fprintf(stderr, "[GpuPrecompile] %s %s depends on the dispatch; left to its first use\n",
@@ -406,8 +593,8 @@ void run_worker(std::vector<ListLine> lines) {
   if (verbose()) {
     std::lock_guard<std::mutex> lock(current.mutex);
     std::fprintf(stderr,
-                 "[GpuPrecompile] finished listed=%zu compiled=%zu failed=%zu skipped=%zu stopped=%d elapsed_ms=%.1f\n",
-                 lines.size(), compiled, failed, skipped, current.stop_requested ? 1 : 0, milliseconds_since(start));
+                 "[GpuPrecompile] finished taken=%zu compiled=%zu failed=%zu skipped=%zu stopped=%d elapsed_ms=%.1f\n",
+                 taken, compiled, failed, skipped, current.stop_requested ? 1 : 0, milliseconds_since(start));
   }
 }
 
@@ -449,38 +636,35 @@ void gpu_pipeline_precompile_start() {
     std::fprintf(stderr, "[GpuPrecompile] the GPU pipeline cache path is longer than %zu bytes; "
                  "no used-pipeline list this process\n", sizeof(path) - sizeof(kListSuffix));
   }
-  std::vector<ListLine> lines;
   {
     std::lock_guard<std::mutex> lock(current.mutex);
     current.device_active = true;
     if (path_result == 1) {
       current.list_path = std::string(path) + kListSuffix;
-      load_list_locked(current);
-      lines = current.list_lines;
+      const bool rewrite = read_list_locked(current);
+      plan_background_order_locked(current);
+      current.groups.emplace_back();  // this process's group
+      if (rewrite) rewrite_list_locked(current);
     }
     if (verbose()) {
-      std::fprintf(stderr, "[GpuPrecompile] list %s lines=%zu\n",
+      std::fprintf(stderr, "[GpuPrecompile] list %s groups=%zu lines=%zu\n",
                    current.list_path.empty() ? "(none: no pipeline cache path)" : current.list_path.c_str(),
-                   lines.size());
+                   current.groups.empty() ? 0 : current.groups.size() - 1, current.pending.size());
     }
+    if (current.pending.empty()) return;
   }
-  if (!lines.empty()) current.worker = std::thread(run_worker, std::move(lines));
+  thread_local HaltWorkerAtThreadEnd halt_worker_at_thread_end;
+  current.worker = std::thread(run_worker);
 }
 
 void gpu_pipeline_precompile_stop() {
   Scheduler &current = scheduler();
   std::lock_guard<std::mutex> lifecycle(current.lifecycle_mutex);
-  {
-    std::lock_guard<std::mutex> lock(current.mutex);
-    current.stop_requested = true;
-    current.changed.notify_all();
-  }
-  if (current.worker.joinable()) current.worker.join();
+  halt_worker_locked(current);
   std::lock_guard<std::mutex> lock(current.mutex);
   current.modules.clear();
   current.entries.clear();
   current.device_active = false;
-  current.stop_requested = false;
   current.changed.notify_all();
 }
 
@@ -504,6 +688,10 @@ extern "C" int ceyx_gpu_precompile_wait(const void *module_source, const char *e
   const EntryKey key{module_source, entry_name};
   std::unique_lock<std::mutex> lock(current.mutex);
   if (!current.device_active) return 0;
+  auto pipeline = current.pipeline_by_source.find(module_source);
+  if (pipeline != current.pipeline_by_source.end()) {
+    prioritize_used_together_locked(current, ListLine{pipeline->second, entry_name});
+  }
   const std::chrono::steady_clock::time_point wait_start = std::chrono::steady_clock::now();
   bool waited = false;
   for (;;) {
@@ -530,7 +718,6 @@ extern "C" int ceyx_gpu_precompile_wait(const void *module_source, const char *e
 extern "C" void ceyx_gpu_precompile_created(const void *module_source, const char *entry_name, int created) {
   Scheduler &current = scheduler();
   std::lock_guard<std::mutex> lock(current.mutex);
-  current.first_decode_creation_returned = true;
   current.changed.notify_all();
   if (!current.device_active) return;
   auto found = current.entries.find(EntryKey{module_source, entry_name});
@@ -551,7 +738,8 @@ extern "C" void ceyx_gpu_precompile_created(const void *module_source, const cha
     return;
   }
   ListLine line{pipeline->second, entry_name};
-  if (!current.listed.insert(line).second) return;
-  current.list_lines.push_back(line);
+  std::vector<ListLine> &process_group = current.groups.back();
+  if (std::find(process_group.begin(), process_group.end(), line) != process_group.end()) return;
+  process_group.push_back(line);
   append_list_line_locked(current, line);
 }

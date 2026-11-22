@@ -25,21 +25,30 @@
 //     expected has its messages printed.
 //     A GPU pipeline is then keyed by (module source pointer, entry point name)
 //     inside the process and by (pipeline name, entry point name) on disk.
-//   * Used-pipeline list. <GPU pipeline cache path>.used-gpu-pipelines, the
-//     path of the backend's pipeline cache (ceyx_gpu_pipeline_cache_path; no
-//     path = no list, as the cache then lives in memory only). Text: the
-//     header line, then one "<pipeline name>\t<entry point name>" line per
-//     pipeline in the order the device first created it. Every successful
-//     decode-side creation of a pipeline not yet listed appends its line. A
-//     line that does not parse, names a pipeline this image does not link, or
-//     names an entry point its module lacks is reported on stderr and dropped,
-//     and the file is rewritten without it.
+//   * Used-pipeline list. <GPU pipeline cache path>.used-gpu-pipeline-groups,
+//     the path of the backend's pipeline cache (ceyx_gpu_pipeline_cache_path;
+//     no path = no list, as the cache then lives in memory only). Text: the
+//     header line, then one "<group>\t<pipeline name>\t<entry point name>"
+//     line per pipeline a process used; a group is the pipelines one process
+//     used, in the order it first created them. Every successful decode-side
+//     creation of a pipeline the process has not used yet appends its line
+//     under the process's group. At load, of groups with equal sets of
+//     pipelines only the newest stays, and only the newest 64 groups stay. A
+//     line that
+//     does not parse, names a pipeline this image does not link, or names an
+//     entry point its module lacks is reported on stderr and dropped, and the
+//     file is rewritten without it.
 //   * Background compile. At the first device creation of the process,
-//     gpu_pipeline_precompile_start reads the list and starts ONE thread. The
-//     thread starts compiling after the first decode-side pipeline creation of
-//     the process has returned (see EXIT below), then compiles the listed
-//     pipelines in list order: it creates a pipeline's kernel module with a
-//     real bounds-query call when no decode created it yet, and has the
+//     gpu_pipeline_precompile_start reads the list and starts ONE thread,
+//     which compiles right away (beside the first decode's CPU work): first
+//     the pipelines used together with the most common first pipeline of a
+//     group (the predicted first request, which the decode creates itself),
+//     then the rest, newest group first. When a
+//     decode requests a pipeline (ceyx_gpu_precompile_wait), the pipelines
+//     used together with it before move to the front, nearest after it in its
+//     groups first, so the thread compiles what this decode needs next while
+//     the decode works. For each pipeline the thread creates its kernel module
+//     with a real bounds-query call when no decode created it yet, and has the
 //     backend compile the entry point (ceyx_gpu_precompile_compile_entry).
 //   * Decodes. Before creating a pipeline the backend calls
 //     ceyx_gpu_precompile_wait: a pipeline the background thread is compiling
@@ -51,9 +60,12 @@
 //     own shutdown at its first use, after ceyx's device release was
 //     registered: an exit during a background compile tore the compiler down
 //     under it (SIGSEGV / Scudo abort, docs STEP1-CRASH-GATE.md). The thread
-//     therefore registers the stop with atexit right before every compile,
-//     and starts only after a decode-side creation, so the first compiler use
-//     of the process is not a background compile.
+//     therefore registers the stop with atexit right before every compile.
+//     That cannot cover an exit during the compile that is the compiler's
+//     first use (the driver registers its teardown inside it), so the thread
+//     that started the background thread also holds a thread-storage object
+//     whose destructor halts it: an exit on that thread destroys it before
+//     any atexit handler runs (C++ [basic.start.term]).
 //   * gpu_pipeline_precompile_stop (first step of the device-object release,
 //     explicit and at exit) stops after the compile in flight and joins the
 //     thread. The background compile runs once per process: after a device
