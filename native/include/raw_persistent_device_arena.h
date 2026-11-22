@@ -59,8 +59,13 @@
 // LIFETIME: the lane count is a budget published by
 // dng_decode_resize_slots; nothing is pre-allocated, because a thread identity
 // does not exist before the thread runs. A lane above a shrunken width releases
-// its own regions at the start of its next decode — lanes are never destroyed
-// from another thread. The registry (map plus mutex) is deliberately leaked at
+// its own regions at the start of its next decode. A lane ends with its thread:
+// a thread-exit hook (raw_persistent_device_arena_register_current_thread)
+// takes the lane out of the registry and frees its lane index for the next
+// thread. The arena, regions still allocated, goes to a retired list: the next
+// new lane adopts it instead of allocating, so arenas never outnumber the peak
+// live lanes. The idle shrink and device teardown release what is left; the
+// thread-exit destructor itself makes no GPU call. The registry (map plus mutex) is deliberately leaked at
 // teardown, exactly as decodeSlotPool() (dng_pipeline.cpp:236-247) and
 // dng_metal_context.cpp's pool_lock()/bindings()/queues() already are: running
 // arena destructors at static-destruction time would issue GPU release calls
@@ -73,7 +78,9 @@
 // NULLPTR IS ALWAYS LEGAL: raw_persistent_device_arena_for_current_lane()
 // returns nullptr when no GPU device exists, when the lane ceiling is exceeded
 // and on any allocation failure. Every call site must then take today's path
-// verbatim. AN ARENA FAILURE IS NEVER A DECODE FAILURE;
+// verbatim; a refused lane and an unavailable binding are logged and counted
+// (raw_persistent_device_arena_lane_denied_count,
+// raw_persistent_device_arena_binding_unavailable_count). AN ARENA FAILURE IS NEVER A DECODE FAILURE;
 // kRawErrAllocationFailed keeps its existing meaning (a caller-destination
 // problem) and is not repurposed here.
 //
@@ -208,6 +215,11 @@ class CEYX_FFI_EXPORT RawPersistentDeviceArena {
   // raw_persistent_device_arena_release_all_lanes().
   explicit RawPersistentDeviceArena(RawDecodeLaneIdentifier lane_identifier = 0);
   ~RawPersistentDeviceArena();
+
+  // Hands a retired arena (its thread exited, no live binding) to a new lane,
+  // with its regions still allocated. Called under the lane map lock only.
+  void adopt_lane(RawDecodeLaneIdentifier lane_identifier) { lane_identifier_ = lane_identifier; }
+  RawDecodeLaneIdentifier lane_identifier() const { return lane_identifier_; }
 
   RawPersistentDeviceArena(const RawPersistentDeviceArena &) = delete;
   RawPersistentDeviceArena &operator=(const RawPersistentDeviceArena &) = delete;
@@ -363,6 +375,18 @@ void raw_persistent_device_arena_configure_lane_count(size_t lane_count);
 // warmup baseline. Safe to call with no lanes alive.
 CEYX_FFI_EXPORT void raw_persistent_device_arena_release_all_lanes();
 
+// Arms the calling thread's exit hook (once per thread; see LIFETIME above).
+// Called by raw_persistent_device_arena_for_current_lane() and
+// render_parameter_cache_for_current_lane() after device selection.
+void raw_persistent_device_arena_register_current_thread();
+
+// A render-parameter cache whose thread exited, for a new lane to adopt
+// (nullptr: none retired). Called by render_parameter_cache_for_current_lane()
+// only, with its own lane map lock held.
+class RenderParameterUploadCache;
+RenderParameterUploadCache *raw_persistent_device_arena_take_retired_render_parameter_cache(
+    RawDecodeLaneIdentifier lane_identifier);
+
 // What one shrink pass did. Reported rather than logged-only because the Dart
 // idle path logs the byte figure and the gate asserts on the lane
 // counts.
@@ -379,20 +403,19 @@ struct RawArenaShrinkOutcome {
 //
 // (a) FLOOR SEMANTICS: lanes in excess of the floor count — i.e. lanes whose
 //     `lane_index >= floor` — are candidates. Lanes below it are NEVER
-//     touched, whatever they hold. `lane_index` is assigned once at lane
-//     creation and never reused, so the same lanes are deterministically the
-//     candidates on every call.
+//     touched, whatever they hold. `lane_index` is fixed while the lane lives
+//     (an exited thread's index goes to the next new lane), so the same live
+//     lanes are deterministically the candidates on every call. Lanes whose
+//     threads exited are released whatever the floor and counted in
+//     lanes_released and bytes_released.
 // (b) `floor == 0` is legal and releases every quiescent lane.
 // (c) A call made when the number of lanes holding regions is already <= floor
 //     is a NO-OP RETURNING ALL ZEROS — that is SUCCESS, not failure. Callers
 //     must not treat a zero outcome as an error.
-// (d) Objects are never destroyed here, only regions released: no arena is
-//     deleted and no map entry is erased, so the deliberate-leak teardown
-//     ordering (see LIFETIME above) is untouched, and so is `lane_index`
-//     stability. Erasing released lanes to make a lane count drop would break
-//     both — `next_index` is the map size — and nothing needs it: residency is
-//     reported by raw_persistent_device_arena_resident_lane_count() below,
-//     which counts arenas actually holding bytes.
+// (d) Live lanes are never destroyed here, only their regions released: no map
+//     entry is erased, so `lane_index` stays fixed. Residency is reported by
+//     raw_persistent_device_arena_resident_lane_count() below, which counts
+//     arenas actually holding bytes.
 // (e) THE CALLER MUST GUARANTEE DECODE QUIESCENCE. The per-lane
 //     has_live_binding() check below is a BACKSTOP that refuses an obviously
 //     busy lane; it is not a lock and cannot exclude a binding that starts
@@ -428,6 +451,16 @@ uint64_t raw_persistent_device_arena_binding_count();
 uint64_t raw_persistent_device_arena_resident_device_bytes();
 
 size_t raw_persistent_device_arena_live_lane_count();
+
+// Lane requests refused (over the lane budget, or a surplus lane): each such
+// decode took the Halide upload instead of the arena. Each refusal kind also
+// logs one event=lane_budget_exceeded / event=surplus_lane line per thread.
+uint64_t raw_persistent_device_arena_lane_denied_count();
+
+// Bindings an existing arena could not give (the caller used the buffer
+// without the arena). Logs one event=binding_unavailable line per thread per
+// region.
+uint64_t raw_persistent_device_arena_binding_unavailable_count();
 
 // --- Idle-release counters -----------------------------------------------
 // Process-wide totals since process start, in the same shape as the five
