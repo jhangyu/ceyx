@@ -203,3 +203,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: the Stage 2 differ run on the float32 sample rows counts every differing sample; each must be either SDK-subnormal with GPU ±0 (probe counter differ_subnormal_flushed_to_zero) or SDK-NaN with GPU canonical NaN. Any other difference fails.
 - **對應測試名**: float32bayer active_area_odd_offset, default_crop_fractional_rational, white_level_above_one (subnormal, 36/32/72 samples); float32nan Linearization black_rational (NaN payload, 3 samples). Evidence: R2-1 report, docs/logs/2026-11-22/phase21-lin/evidence/r2-1/REPORT.md.
 - **裁決出處**: user ruling 2026-11-22, answer "3. a" to "Metal 浮點精度：接受並記錄成已知限制".
+
+## Rulings 2026-11-22 (macOS minimum: plugin 11.0, example app 12.0)
+
+- **行為**: The Ceyx plugin and the native decoder keep minimum macOS 11.0 (plugin/macos/ceyx.podspec, native/CMakeLists.txt CMAKE_OSX_DEPLOYMENT_TARGET). The example app (app/macos Podfile and Runner.xcodeproj) uses minimum macOS 12.0, because Flutter 3.50.1's macOS deployment-target migration rewrites any lower value to 12.0 on every build.
+- **適用平台**: macOS.
+- **驗證方式**: `flutter build macos --debug` RC=0 and `otool -l` on the app binary shows LC_BUILD_VERSION minos 12.0; the plugin podspec states 11.0. Evidence: docs/logs/2026-11-22/macos-floor/.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-11-22, answer "1. a" (example app at 12.0 as Flutter forces it; plugin stays 11.0).
