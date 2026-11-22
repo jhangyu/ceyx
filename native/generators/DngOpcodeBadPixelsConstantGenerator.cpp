@@ -5,7 +5,8 @@
 // same-colour pixels two away); with none it stays. The SDK reads every
 // neighbour from the unmodified image, so the kernel writes a new buffer.
 // Outside the image the SDK repeats the edge 2x2 phase (Get edge_repeat 2, 2),
-// which is map_repeat_coord. Integer only.
+// which is map_repeat_coord (computed without division, see near_repeat).
+// Integer only.
 #include "Halide.h"
 #include "dng_halide_utils.h"
 
@@ -29,9 +30,18 @@ public:
         src.dim(0).set_stride(1);
         dst.dim(0).set_stride(1);
 
+        // Division-free map_repeat_coord, valid because every offset is at most
+        // kCfaRepeat outside the image: for c in [-2, size + 1] it returns c + 2
+        // below zero and c - 2 past the end (the clamp covers size 1), the same
+        // value map_repeat_coord computes with four runtime-divisor modulos.
+        auto near_repeat = [](Expr coordinate, Expr size) {
+            return clamp(select(coordinate < 0, coordinate + kCfaRepeat,
+                                coordinate >= size, coordinate - kCfaRepeat, coordinate),
+                         0, size - 1);
+        };
         auto sample = [&](Expr sx, Expr sy) {
             return cast<uint32_t>(
-                src(map_repeat_coord(sx, image_width), map_repeat_coord(sy, image_height)));
+                src(near_repeat(sx, image_width), near_repeat(sy, image_height)));
         };
         const Expr green = ((x + y + green_parity) & 1) == 0;
         const Expr n0 = select(green, sample(x - 1, y - 1), sample(x, y - 2));

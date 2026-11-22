@@ -137,7 +137,6 @@ struct StageTiming {
     double read_stage1_ms = 0;
     double build_stage2_ms = 0;
     double build_stage3_ms = 0;
-    double stage3_extract_stage2_ms = 0;
     double stage3_make_image_ms = 0;
     double stage3_direct_tile_ms = 0;
     double stage3_halide_kernel_ms = 0;
@@ -588,7 +587,6 @@ StagePSNR testDNG(StageTimedHost& host,
                 cerr << "ERROR: shared Pipeline Stage3 failed\n";
                 return failedResult;
             }
-            timing.stage3_extract_stage2_ms = sharedTiming.extract_stage2_ms;
             timing.stage3_make_image_ms = sharedTiming.make_image_ms;
             timing.stage3_halide_kernel_ms = sharedTiming.demosaic_ms;
             timing.stage3_fused_demosaic_warp_ms = sharedTiming.fused_demosaic_warp_ms;
@@ -597,7 +595,6 @@ StagePSNR testDNG(StageTimedHost& host,
             timing.stage3_apply_opcode3_ms = sharedTiming.apply_opcode3_ms;
             timing.stage3_sdk_build_ms = sharedTiming.sdk_build_ms;
             const double sharedAccounted =
-                sharedTiming.extract_stage2_ms +
                 sharedTiming.make_image_ms +
                 sharedTiming.demosaic_ms +
                 sharedTiming.fused_demosaic_warp_ms +
@@ -637,7 +634,6 @@ StagePSNR testDNG(StageTimedHost& host,
         timing.build_stage3_ms = duration_cast<microseconds>(stage3End - stage3Start).count() / 1000.0;
         {
             const double accounted =
-                timing.stage3_extract_stage2_ms +
                 timing.stage3_make_image_ms +
                 timing.stage3_direct_tile_ms +
                 timing.stage3_halide_kernel_ms +
@@ -653,8 +649,8 @@ StagePSNR testDNG(StageTimedHost& host,
                 timing.stage3_direct_tile_ms += timing.stage3_probe_unaccounted_ms;
                 timing.stage3_probe_unaccounted_ms = 0.0;
             }
-            cerr << "[Stage3Probe] extractStage2=" << fixed << setprecision(3) << timing.stage3_extract_stage2_ms
-                 << " ms makeImage=" << timing.stage3_make_image_ms
+            cerr << "[Stage3Probe] makeImage=" << fixed << setprecision(3)
+                 << timing.stage3_make_image_ms
                  << " ms directTile=" << timing.stage3_direct_tile_ms
                  << " ms demosaic=" << timing.stage3_halide_kernel_ms
                  << " ms fused=" << timing.stage3_fused_demosaic_warp_ms
@@ -911,7 +907,6 @@ StagePSNR testDNG(StageTimedHost& host,
             timing.stage3_sdk_build_ms > 0) {
             cout << "    Stage3 detail:\n";
             if (timing.stage3_halide_kernel_ms > 0 || timing.stage3_fused_demosaic_warp_ms > 0) {
-                cout << "      Extract Stage2: " << fixed << setprecision(2) << timing.stage3_extract_stage2_ms << " ms\n";
                 cout << "      Make Stage3 img: " << fixed << setprecision(2) << timing.stage3_make_image_ms << " ms\n";
                 cout << "      Halide kernel:   " << fixed << setprecision(2) << timing.stage3_halide_kernel_ms << " ms\n";
                 cout << "      Fused demosaic+warp: " << fixed << setprecision(2) << timing.stage3_fused_demosaic_warp_ms << " ms\n";

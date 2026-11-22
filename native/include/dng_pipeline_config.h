@@ -25,7 +25,6 @@
 //        Envs: DNG_AREA_THREADS (tuning, see ThreadConfig),
 //              DNG_FUSED_DEMOSAIC_WARP,
 //              DNG_STAGE3_STAGE4_DEVICE_HANDOFF,
-//              DNG_STAGE2_STAGE4_DEVICE_HANDOFF,
 //              DNG_STAGE2_OL2_HALIDE (source-of-truth lives here; see
 //              stage2Opcodelist2HalideEnabled() and dng_opcodelist2_halide.cpp).
 //   2. DiagnosticConfig:
@@ -66,7 +65,6 @@ struct PipelineConfig {
   struct RouteConfig {
     bool fused_demosaic_warp = true;
     bool stage3_stage4_device_handoff = true;
-    bool stage2_stage4_device_handoff = true;
     // Enable Halide GPU dispatch for Stage 2 OpcodeList2
     // MapPolynomial. dng_opcodelist2_halide.cpp consults
     // PipelineConfig::stage2Opcodelist2HalideEnabled() for the canonical value
@@ -255,8 +253,6 @@ struct PipelineConfig {
         !envExplicitZero("DNG_FUSED_DEMOSAIC_WARP");
     config.route.stage3_stage4_device_handoff =
         !envExplicitZero("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-    config.route.stage2_stage4_device_handoff =
-        !envExplicitZero("DNG_STAGE2_STAGE4_DEVICE_HANDOFF");
     config.route.stage2_opcodelist2_halide = stage2Opcodelist2HalideEnabled();
 
     config.threads.area_threads = envPositiveU32("DNG_AREA_THREADS");

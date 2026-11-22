@@ -89,6 +89,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 #include "ceyx_ffi_export.h"
 
 struct halide_buffer_t;
@@ -222,7 +223,28 @@ class CEYX_FFI_EXPORT RawPersistentDeviceArena {
   bool bind_region(halide_buffer_t *halide_buffer, RawDeviceArenaRegion region,
                    size_t required_byte_count);
 
-  // halide_device_detach_native; NEVER halide_device_free.
+  // OPCODE CHAIN SLOTS: the device buffers of every GPU opcode chain
+  // (DngDeviceOpcodeChain::allocate: the linearize output, every opcode
+  // output and opcode scratch buffer). A chain keeps each of its buffers live
+  // until the chain ends, one chain can hold several at once (the
+  // FixBadPixelsList rectangle pass keeps four), and two chains can be live
+  // in one decode (the device Stage 2 chain while the Bayer Stage 3 chain runs
+  // OpcodeList3). So the chain region is a list of slots, each its own
+  // allocation bound to at most one buffer: a bind takes the lowest unbound
+  // slot (appending one when all are bound), detach_region frees it. A slot
+  // never aliases another slot, a fixed region or the Stage 2 seed upload. A
+  // decode binds its chain buffers in a fixed order, so a repeated decode of
+  // the same file finds every slot already at its size: zero new allocations.
+  // Sizing, counters, logging and release are the fixed regions' own
+  // (actual-size growth, release_all_regions). Residency role kReadback: a
+  // chain buffer is read back by the harness and the host-source Stage 4
+  // selector through halide_buffer_copy. Returns false with `halide_buffer`
+  // untouched when the buffer already has device memory, has a host pointer,
+  // or the allocation or wrap fails; there is no unavailable latch.
+  bool bind_opcode_chain_slot(halide_buffer_t *halide_buffer, size_t required_byte_count);
+
+  // halide_device_detach_native; NEVER halide_device_free. Covers the fixed
+  // regions and the opcode chain slots.
   void detach_region(halide_buffer_t *halide_buffer);
 
   // Read-side counterpart of bind_region, for
@@ -283,10 +305,19 @@ class CEYX_FFI_EXPORT RawPersistentDeviceArena {
   // visibility, (re)allocating as needed. False latches `unavailable`.
   bool ensure_region_allocation(RawDeviceArenaRegion region,
                                 size_t required_byte_count, bool host_visible);
+  // The allocation step of ensure_region_allocation for one storage (fixed
+  // region or chain slot), named `storage_name` in the log lines. No latch.
+  bool ensure_storage_allocation(ArenaRegionStorage &storage, const char *storage_name,
+                                 size_t required_byte_count, bool host_visible);
   // Drops the region's binding, if any (detach, never free).
   void drop_region_binding(ArenaRegionStorage &storage);
+  // Releases the storage's allocation, if any (after dropping its binding).
+  void release_storage(ArenaRegionStorage &storage, const char *storage_name);
 
   ArenaRegionStorage regions_[kRawDeviceArenaRegionCount];
+  // See bind_opcode_chain_slot. Only ever grows in count; released slots keep
+  // their entry with an empty allocation.
+  std::vector<ArenaRegionStorage> opcode_chain_slots_;
   RawDecodeLaneIdentifier lane_identifier_ = 0;
   // Count of regions with a non-null bound_halide_buffer. Updated only by the
   // owning lane (bind_region/detach_region/release_all_regions), read

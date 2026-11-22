@@ -298,7 +298,8 @@ class DeviceHandoffResult:
     psnr_db: Optional[float]
     gate_pass: bool
     byte_exact: bool
-    # "PASS" or "SKIP". A SKIP route ran nothing (e.g. lossy on a libjpeg-off
+    # "PASS" (PSNR gate), "ENGAGED" (lossy route: Stage 2 on-device engagement)
+    # or "SKIP". A SKIP route ran nothing (e.g. lossy on a libjpeg-off
     # build); it is recorded as a skip, never folded into a pass.
     status: str = "PASS"
     skip_reason: str = ""
@@ -434,10 +435,11 @@ _HANDOFF_PSNR_RE = re.compile(
     r"^\s*PSNR\(handoff ON vs OFF\):\s*([0-9]+(?:\.[0-9]+)?)\s+"
     r"dB\s+\[(PASS|FAIL)\]"
 )
-_HANDOFF_PSNR_SKIP_RE = re.compile(
-    r"^\s*PSNR\(handoff ON vs OFF\):\s*SKIP reason=(\S+)"
+# The lossy route has no host alternative to compare with: its verdict is the
+# Stage 2 on-device engagement line (PASS or an explicit SKIP).
+_HANDOFF_ENGAGEMENT_RE = re.compile(
+    r"^\s*Engagement\(Stage2 on device\):\s*(PASS|SKIP)(?: reason=(\S+)| lines=\d+)"
 )
-_CONTRACT_SKIP_RE = re.compile(r"^\s*\[Contract\] SKIP reason=\S+")
 _HANDOFF_SUMMARY_RE = re.compile(
     r"^\[DeviceHandoff SUMMARY\] executed=\d+ skipped=\d+ failed=\d+"
 )
@@ -1171,22 +1173,15 @@ def _parse_device_handoff_output(
     tag: str,
 ) -> list[DeviceHandoffResult]:
     """Shared by the macOS and Android handoff runs. Accepts exactly two
-    route results (lossless first, lossy second), each a numeric PSNR line or
-    an explicit SKIP line, plus the emitter's summary line. Rejects the
-    pre-2026-10-02 synthetic 999 dB PASS (no summary line, SYNTHETIC tag)."""
+    route results plus the emitter's summary line: the lossless route (first)
+    is a numeric PSNR line of handoff ON vs OFF, the lossy route (second) is
+    the Stage 2 on-device engagement line (PASS, or an explicit SKIP). Rejects
+    the pre-2026-10-02 synthetic 999 dB PASS (no summary line, SYNTHETIC tag)."""
     lines = output.splitlines()
     contract_passes = sum(1 for line in lines if _CONTRACT_PASS_RE.match(line))
-    contract_skips = sum(1 for line in lines if _CONTRACT_SKIP_RE.match(line))
     contract_failed = any(_CONTRACT_FAIL_RE.match(line) for line in lines)
-    verdicts: list[tuple[str, str]] = []
-    for line in lines:
-        numeric = _HANDOFF_PSNR_RE.match(line)
-        if numeric:
-            verdicts.append((numeric.group(2), numeric.group(1)))
-            continue
-        skipped = _HANDOFF_PSNR_SKIP_RE.match(line)
-        if skipped:
-            verdicts.append(("SKIP", skipped.group(1)))
+    psnr_verdicts = [m.groups() for m in map(_HANDOFF_PSNR_RE.match, lines) if m]
+    engagement_verdicts = [m.groups() for m in map(_HANDOFF_ENGAGEMENT_RE.match, lines) if m]
     synthetic = any("SYNTHETIC" in line for line in lines)
     has_summary = any(_HANDOFF_SUMMARY_RE.match(line) for line in lines)
     if (
@@ -1194,26 +1189,29 @@ def _parse_device_handoff_output(
         or contract_failed
         or synthetic
         or not has_summary
-        or contract_passes + contract_skips != 2
-        or len(verdicts) != 2
+        or contract_passes != 1
+        or len(psnr_verdicts) != 1
+        or len(engagement_verdicts) != 1
     ):
         raise RuntimeError(f"[{tag}] exit={return_code}\n{output}")
 
-    results: list[DeviceHandoffResult] = []
-    for index, (label, (verdict, value)) in enumerate(zip(labels, verdicts)):
-        if verdict == "SKIP":
-            if index == 0:
-                raise RuntimeError(f"[{tag}] lossless route may not skip\n{output}")
-            results.append(DeviceHandoffResult(
-                sample_name=label, psnr_db=None, gate_pass=False,
-                byte_exact=False, status="SKIP", skip_reason=value,
-            ))
-            continue
-        psnr = float(value)
-        if verdict != "PASS" or psnr < 99.0:
-            raise RuntimeError(f"[{tag}] gate failed\n{output}")
+    psnr_text, psnr_verdict = psnr_verdicts[0]
+    psnr = float(psnr_text)
+    if psnr_verdict != "PASS" or psnr < 99.0:
+        raise RuntimeError(f"[{tag}] gate failed\n{output}")
+    results = [DeviceHandoffResult(
+        sample_name=labels[0], psnr_db=psnr, gate_pass=True, byte_exact=psnr >= 998.0,
+    )]
+    engagement, skip_reason = engagement_verdicts[0]
+    if engagement == "SKIP":
         results.append(DeviceHandoffResult(
-            sample_name=label, psnr_db=psnr, gate_pass=True, byte_exact=psnr >= 998.0,
+            sample_name=labels[1], psnr_db=None, gate_pass=False,
+            byte_exact=False, status="SKIP", skip_reason=skip_reason,
+        ))
+    else:
+        results.append(DeviceHandoffResult(
+            sample_name=labels[1], psnr_db=None, gate_pass=True, byte_exact=False,
+            status="ENGAGED",
         ))
     return results
 
@@ -1634,6 +1632,9 @@ def _build_markdown(
         for r in handoff_results:
             if r.status == "SKIP":
                 L.append(f"| {r.sample_name} | — | SKIP ({r.skip_reason}) | no |")
+                continue
+            if r.status == "ENGAGED":
+                L.append(f"| {r.sample_name} | — | Stage 2 on device (engagement) | n/a |")
                 continue
             L.append(
                 f"| {r.sample_name} | {r.psnr_db:.2f} dB "

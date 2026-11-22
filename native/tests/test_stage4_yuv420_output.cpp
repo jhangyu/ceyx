@@ -1521,12 +1521,10 @@ void run_y11() {
         RouteOverride() {
             test_env::set("DNG_FUSED_DEMOSAIC_WARP", "0");
             test_env::set("DNG_STAGE3_STAGE4_DEVICE_HANDOFF", "0");
-            test_env::set("DNG_STAGE2_STAGE4_DEVICE_HANDOFF", "0");
         }
         ~RouteOverride() {
             test_env::unset("DNG_FUSED_DEMOSAIC_WARP");
             test_env::unset("DNG_STAGE3_STAGE4_DEVICE_HANDOFF");
-            test_env::unset("DNG_STAGE2_STAGE4_DEVICE_HANDOFF");
         }
     } route_override;
 

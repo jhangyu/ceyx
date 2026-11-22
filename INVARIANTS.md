@@ -229,3 +229,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: dng_opcode_gpu_differ run mode (image after OpcodeList1) and stage2 mode (after linearization) on the synthetic sample manifest give differ=0 for every float32 row.
 - **對應測試名**: float32bayer GainMap map_2x3_covering, DeltaPerColumn small_mixed_sign_deltas, ScalePerRow scale_above_one, ScalePerColumn scale_not_one, FixVignetteRadial centre_middle, WarpRectilinear params_1plane; float32nan ScalePerColumn scale_not_one, WarpRectilinear params_1plane; plus the four Linearization rows of the ruling above (dng_opcode_gpu_differ stage2 mode).
 - **裁決出處**: user ruling 2026-11-22, answer "確認 逐位元相同" to the question on 8 float32 OpcodeList1 rows, then answer "a" (make float32 linearization bit-exact) after the run mode showed that 6 of the 8 rows differ only in linearization and the 2 WarpRectilinear rows differ in the OpcodeList1 step.
+
+## Rulings 2026-11-22 (empty intersection of the active area and the image after OpcodeList1)
+
+- **行為**: When the DNG active area and the image that OpcodeList1 leaves do not intersect, Stage 2 fails with an error that names both rectangles (expected active area, actual image bounds). It does not decode and does not fall back. The error comes from one rule (`CeyxNegative::ClipActiveAreaToImage`, `native/src/pipeline/ceyx_negative.h`) used by the GPU Stage 2 build and by the SDK Stage 2 build.
+- **適用平台**: all GPU backends (Metal, Vulkan, CPU), one implementation.
+- **驗證方式**: one-off check: a TrimBounds sample whose ActiveArea lies fully outside the trimmed image fails on the GPU path with the `[Stage2]` message naming both rectangles.
+- **對應測試名**: one-off check (not in the suite).
+- **裁決出處**: user ruling 2026-11-22, phase21-lin round 4 (answer "2. 維持報錯").
