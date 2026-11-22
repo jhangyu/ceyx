@@ -3,13 +3,20 @@
 
 using namespace Halide;
 
-// Standalone WarpRectilinear for the GPU opcode chain (an OpcodeList3 that is
-// not a sole WarpRectilinear, and every warp in OpcodeList1/2). A sole
-// WarpRectilinear in OpcodeList3 is fused into Stage3 by DngDemosaicWarp; both
+// The standalone warps of the GPU opcode chain, both SDK lens models:
+// WarpRectilinear (an OpcodeList3 that is not a sole WarpRectilinear, and
+// every WarpRectilinear in OpcodeList1/2) and WarpFisheye (every list). A sole
+// WarpRectilinear in OpcodeList3 is fused into Stage3 by DngDemosaicWarp; all
 // use the one exact warp expression (build_exact_warp_expr), so the output
 // equals the DNG SDK's Apply.
 class RectilinearWarp : public Halide::Generator<RectilinearWarp> {
 public:
+    // The SDK's radial ratio: rectilinear (define_exact_warp, warp_mode picks
+    // the GetSrcPixelPosition branch) or fisheye (define_exact_fisheye_warp,
+    // always the radial-only branch; warp_mode is then unused).
+    GeneratorParam<WarpLensModel> lens{"lens", WarpLensModel::kRectilinear,
+                                       {{"rectilinear", WarpLensModel::kRectilinear},
+                                        {"fisheye", WarpLensModel::kFisheye}}};
     // 3: interleaved RGB (x, y, c). 1: the 2-D one-plane image (x, y) of the
     // chain; the SDK warps its single plane with plane 0's coefficients.
     GeneratorParam<int> planes{"planes", ceyx_exact_warp::kChannels};
@@ -33,6 +40,7 @@ public:
     Func src_clamped{"src_clamped"};
     Func one_plane_warp{"one_plane_warp"};  // planes == 1: the warp of plane 0
     ExactWarpSharedTerms shared_terms;
+    ExactFisheyeTerms fisheye_terms;  // lens == fisheye only
 
     void configure() {
         if (planes != 1 && planes != ceyx_exact_warp::kChannels) {
@@ -109,12 +117,19 @@ public:
         in.pixel_range = static_cast<uint32_t>(static_cast<int>(pixel_range));
         in.pixel = type;
         in.sample = [&](Expr sx, Expr sy, Expr sc) { return src_clamped(sx, sy, sc); };
+        auto define_warp = [&](Func output) {
+            if (lens == WarpLensModel::kFisheye) {
+                define_exact_fisheye_warp(output, x, y, c, in, shared_terms, fisheye_terms);
+            } else {
+                define_exact_warp(output, x, y, c, in, shared_terms);
+            }
+        };
         if (rgb) {
-            define_exact_warp(dst, x, y, c, in, shared_terms);
+            define_warp(dst);
         } else {
             // Plane 0's parameter block (the host propagates plane 0 to every
             // block, as the SDK's PropagateToAllPlanes does).
-            define_exact_warp(one_plane_warp, x, y, c, in, shared_terms);
+            define_warp(one_plane_warp);
             dst(x, y) = one_plane_warp(x, y, 0);
         }
     }
@@ -123,12 +138,38 @@ public:
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         const bool rgb = planes == ceyx_exact_warp::kChannels;
+        const bool fisheye = lens == WarpLensModel::kFisheye;
 
-        if (get_target().has_gpu_feature()) {
+        if (get_target().has_gpu_feature() && fisheye) {
+            Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
+            // GuardWithIf: an image may be smaller than one tile (the SDK
+            // accepts any size), where the default ShiftInwards tail would
+            // write outside the output buffer.
+            if (rgb) {
+                dst.bound(c, 0, 3)
+                   .reorder(c, x, y)
+                   .gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf)
+                   .unroll(c);
+            } else {
+                dst.gpu_tile(x, y, xo, yo, xi, yi, 8, 8, TailStrategy::GuardWithIf);
+            }
+            // Once per pixel for all planes, in the thread's registers.
+            fisheye_terms.radius.compute_at(dst, xi);
+            fisheye_terms.angle.compute_at(dst, xi);
+            shared_terms.clip_window.compute_at(dst, xi);
+            if (rgb) {
+                shared_terms.tap.compute_at(dst, xi).unroll(c);
+            } else {
+                shared_terms.tap.compute_at(dst, xi);
+            }
+        } else if (get_target().has_gpu_feature()) {
             Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
             if (rgb) {
                 // The 3-plane uint16 archive predates the tail-strategy rule
-                // and keeps its schedule; the float archive guards its tail.
+                // and keeps its schedule (ShiftInwards: an image smaller than
+                // one tile would be written out of bounds; open defect in the
+                // OL2 parking lot, kept so the archive's statement stays
+                // unchanged); the float archive guards its tail.
                 const TailStrategy tail = pixel == UInt(16) ? TailStrategy::Auto : TailStrategy::GuardWithIf;
                 dst.bound(c, 0, 3)
                    .reorder(c, x, y)
@@ -171,9 +212,12 @@ public:
         // boundary conditions; it finds none worth splitting and does not
         // finish in minutes.
         dst.never_partition_all();
-        // One kernel per SDK branch (GetSrcPixelPosition), chosen at run time.
-        dst.specialize(warp_mode == ceyx_exact_warp::kModeRadial);
-        dst.specialize(warp_mode == ceyx_exact_warp::kModeTangential);
+        // One kernel per SDK branch (GetSrcPixelPosition), chosen at run time;
+        // the fisheye has only the radial branch.
+        if (!fisheye) {
+            dst.specialize(warp_mode == ceyx_exact_warp::kModeRadial);
+            dst.specialize(warp_mode == ceyx_exact_warp::kModeTangential);
+        }
     }
 };
 

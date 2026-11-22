@@ -5,8 +5,14 @@
 #include <memory>
 
 class dng_negative;
+class dng_opcode_WarpFisheye;
 class dng_opcode_WarpRectilinear;
 class dng_rect;
+
+// The SDK warp model whose radial ratio the exact warp evaluates
+// (dng_lens_correction.cpp: dng_warp_params_rectilinear::EvaluateRatio,
+// dng_warp_params_fisheye::EvaluateRatio).
+enum class WarpLensModel { kRectilinear, kFisheye };
 
 struct WarpRectilinearParams {
     uint32_t planes = 0;
@@ -17,6 +23,10 @@ struct WarpRectilinearParams {
     double pixel_aspect_ratio64 = 1.0;
     bool is_rad_nop_all = false;
     bool is_tan_nop_all = false;
+    // kFisheye (dng_warp_params_fisheye): rad_params64 hold its K0..K3,
+    // tan_params64 stay 0, is_tan_nop_all is true, and the ratio is the
+    // fisheye one (dng_warp_halide.cpp sdkSrcPixelPosition).
+    WarpLensModel model = WarpLensModel::kRectilinear;
 };
 
 // False when the opcode cannot run as a warp exactly like the SDK: not valid
@@ -28,6 +38,10 @@ struct WarpRectilinearParams {
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
                                   const dng_negative& negative,
                                   WarpRectilinearParams& params);
+
+// The exact warp parameters of a WarpFisheye the SDK's reader and AboutToApply
+// accepted (fPlanes 1..kMaxColorPlanes; a fisheye is never a no-op).
+WarpRectilinearParams warpFisheyeParams(const dng_opcode_WarpFisheye& opcode, const dng_negative& negative);
 
 // No radial or tangential distortion. Drives the fused kernel at warmup.
 WarpRectilinearParams identityWarpRectilinearParams();
@@ -87,6 +101,8 @@ constexpr int kColWords = kColIdentityBinWord + 1;
 constexpr int kModeRadial = 0;      // fIsTanNOP
 constexpr int kModeTangential = 1;  // fIsRadNOP
 constexpr int kModeBoth = 2;
+// dng_warp_params_fisheye::EvaluateRatio's threshold: rSqr below it gives ratio 1.
+constexpr double kFisheyeRatioEpsilon = 1.0e-12;
 // dng_resample_weights_2d of the bicubic kernel (dng_resample.cpp:372-392):
 // the weight of phase (fract.v, fract.h), row i, column j is
 // RN(RN(K[fract.h][j] * K[fract.v][i]) * S[fract.v * 32 + fract.h]) in real32,

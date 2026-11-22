@@ -178,7 +178,6 @@ CEYX_FFI_EXPORT size_t dng_stage3_workspace_alias_events();
 CEYX_FFI_EXPORT size_t dng_stage3_workspace_registrations();
 
 struct DngPipelineStage3Timing {
-  double extract_stage2_ms = 0.0;
   double make_image_ms = 0.0;
   double demosaic_ms = 0.0;
   // The dng_demosaic_warp dispatch. 0 on the route that evaluates the warp

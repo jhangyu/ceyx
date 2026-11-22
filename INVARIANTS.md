@@ -213,6 +213,8 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 
 ## Rulings 2026-11-22 (Metal float32 linearization: subnormal flush and NaN payload)
 
+- **Superseded** by the ruling "float32 OpcodeList1 and linearization are bit-exact" below, landed in main d86de8ca (emulated float32 linearization, all 12 float32 value rows differ=0). The entries below record the earlier accepted limit.
+
 - **行為**: GPU Stage 2 linearization of float32 DNG data on Metal may differ from the Adobe DNG SDK in two ways only: (1) a result the SDK produces as a subnormal float becomes +0 or -0 on the GPU; (2) a NaN result keeps NaN-ness but the GPU returns the canonical NaN (0x7fc00000) instead of the SDK payload (e.g. 0x7fc00001). Every other float32 sample and every integer format stays bit-exact (differ=0). These two cases are accepted as a known limit, not a defect.
 - **適用平台**: macOS Metal (measured). Vulkan (Mali, Arc) is not covered by this ruling until measured.
 - **驗證方式**: the Stage 2 differ run on the float32 sample rows counts every differing sample; each must be either SDK-subnormal with GPU ±0 (probe counter differ_subnormal_flushed_to_zero) or SDK-NaN with GPU canonical NaN. Any other difference fails.
@@ -235,10 +237,26 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **對應測試名**: dng_opcode_gpu_differ stage2 mode, TrimBounds active-area-outside rows.
 - **裁決出處**: user ruling 2026-11-22, answer "2. b" (define the behavior, clip the active area to the image, GPU follows it) to the OpcodeList1 handover decision on an active area outside the post-OpcodeList1 image.
 
-## Rulings 2026-11-22 (OpcodeList1 float32 opcodes are bit-exact)
+## Rulings 2026-11-22 (float32 OpcodeList1 and linearization are bit-exact)
 
-- **行為**: GPU Stage 2 OpcodeList1 opcodes on float32 DNG data are bit-exact with the Adobe DNG SDK (differ=0), subnormal results included. The Metal subnormal flush and NaN payload limit accepted for linearization (ruling above) does not extend to any OpcodeList1 opcode. Kernels whose native float math flushes subnormals compute the result with integer-emulated float32 operations, one implementation on every GPU backend.
+- **行為**: GPU Stage 2 on float32 DNG data is bit-exact with the Adobe DNG SDK (differ=0), subnormal results and NaN payloads included, both for the OpcodeList1 opcodes and for linearization. Kernels whose native float math flushes subnormals compute the result with integer-emulated float32 operations, one implementation on every GPU backend. This ruling replaces the Metal float32 linearization limit above; the emulated float32 linearization landed in main d86de8ca.
 - **適用平台**: all GPU backends (Metal, Vulkan).
-- **驗證方式**: dng_opcode_gpu_differ stage2 mode on the synthetic sample manifest gives differ=0 for every float32 OpcodeList1 row.
-- **對應測試名**: float32bayer GainMap map_2x3_covering, DeltaPerColumn small_mixed_sign_deltas, ScalePerRow scale_above_one, ScalePerColumn scale_not_one, FixVignetteRadial centre_middle, WarpRectilinear params_1plane; float32nan ScalePerColumn scale_not_one, WarpRectilinear params_1plane (dng_opcode_gpu_differ stage2 mode).
-- **裁決出處**: user ruling 2026-11-22, answer "確認 逐位元相同" to the OpcodeList1 question on the 8 float32 rows that differ only by the Metal subnormal flush.
+- **驗證方式**: dng_opcode_gpu_differ run mode (image after OpcodeList1) and stage2 mode (after linearization) on the synthetic sample manifest give differ=0 for every float32 row.
+- **對應測試名**: float32bayer GainMap map_2x3_covering, DeltaPerColumn small_mixed_sign_deltas, ScalePerRow scale_above_one, ScalePerColumn scale_not_one, FixVignetteRadial centre_middle, WarpRectilinear params_1plane; float32nan ScalePerColumn scale_not_one, WarpRectilinear params_1plane; plus the four Linearization rows of the ruling above (dng_opcode_gpu_differ stage2 mode).
+- **裁決出處**: user ruling 2026-11-22, answer "確認 逐位元相同" to the question on 8 float32 OpcodeList1 rows, then answer "a" (make float32 linearization bit-exact) after the run mode showed that 6 of the 8 rows differ only in linearization and the 2 WarpRectilinear rows differ in the OpcodeList1 step.
+
+## Rulings 2026-11-22 (empty intersection of the active area and the image after OpcodeList1)
+
+- **行為**: When the DNG active area and the image that OpcodeList1 leaves do not intersect, Stage 2 fails with an error that names both rectangles (expected active area, actual image bounds). It does not decode and does not fall back. The error comes from one rule (`CeyxNegative::ClipActiveAreaToImage`, `native/src/pipeline/ceyx_negative.h`) used by the GPU Stage 2 build and by the SDK Stage 2 build.
+- **適用平台**: all GPU backends (Metal, Vulkan, CPU), one implementation.
+- **驗證方式**: one-off check: a TrimBounds sample whose ActiveArea lies fully outside the trimmed image fails on the GPU path with the `[Stage2]` message naming both rectangles.
+- **對應測試名**: one-off check (not in the suite).
+- **裁決出處**: user ruling 2026-11-22, phase21-lin round 4 (answer "2. 維持報錯").
+
+## Rulings 2026-11-22 (every DNG format and every opcode kind runs on the GPU)
+
+- **行為**: Every DNG format and every opcode kind runs on the GPU. There is no CPU path and no fail-loudly kind. Production decode applies OpcodeList1 (and OpcodeList2) on the device with zero extra device-to-host copies.
+- **適用平台**: all GPU backends (Metal, Vulkan), one implementation.
+- **驗證方式**: the synthetic OpcodeList1 samples give differ=0 against the Adobe DNG SDK, and a DNG with OpcodeList1 decodes with the same transfer counters as a DNG without it (no device-to-host bytes on a unified-memory GPU).
+- **對應測試名**: run_tests gpu-decode case opcode-gpu-differ; run_gpu_gates.py transfer-bytes route dng_opcode_list1 (native/tests/data/opcode_list1_scale_per_row_bayer16.dng); dng_opcode_gpu_differ run mode and stage2 mode over the synthetic sample manifest.
+- **裁決出處**: user ruling 2026-11-22, "every DNG format and every opcode kind runs on the GPU; no CPU path, no fail-loudly kind" (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md, in-scope item 10).
