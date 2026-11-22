@@ -195,9 +195,9 @@ public:
             // The packed first taps: fast path, then the real64 branch.
             // RGB: each channel's first tap in that channel's iteration.
             if (rgb) {
-                shared_terms.tap.compute_at(dst, c);
+                schedule_exact_warp_tap(shared_terms, LoopLevel(dst, c));
             } else {
-                shared_terms.tap.compute_at(dst, xi);
+                schedule_exact_warp_tap(shared_terms, LoopLevel(dst, xi));
             }
         } else {
             Var yo("yo"), yi("yi");
@@ -212,7 +212,11 @@ public:
                    .parallel(yo)
                    .vectorize(x, 4);
             }
-            shared_terms.tap.compute_at(dst, yi);
+            if (fisheye) {
+                shared_terms.tap.compute_at(dst, yi);
+            } else {
+                schedule_exact_warp_tap(shared_terms, LoopLevel(dst, yi));
+            }
         }
         // Loop partitioning would search the exact-arithmetic expression for
         // boundary conditions; it finds none worth splitting and does not

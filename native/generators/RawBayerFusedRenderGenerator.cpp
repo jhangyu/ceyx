@@ -242,14 +242,11 @@ private:
         } else {
             warped.compute_at(consumer, pixel_loop).bound(c, 0, 3);
         }
-        frame.schedule_pixel_terms(target, consumer, pixel_loop);
-        if (target.has_gpu_feature()) {
-            // Each channel's first tap is computed in that channel's iteration,
-            // just before its resample, so no channel's tap stays live across
-            // the other two (plain / tangential / radial stack 32 / 80 / 192 B
-            // vs 160 / 304 / 496 B unrolled, Halide 22 on Immortalis-G925).
-            frame.shared_terms.tap.compute_at(warped, c);
-        }
+        // Each channel's first tap is computed in that channel's iteration of
+        // `warped`, just before its resample, so no channel's tap stays live
+        // across the other two (plain / tangential / radial stack 32 / 80 /
+        // 192 B vs 160 / 304 / 496 B unrolled, Halide 22 on Immortalis-G925).
+        frame.schedule_pixel_terms(target, consumer, pixel_loop, warped);
     }
 };
 

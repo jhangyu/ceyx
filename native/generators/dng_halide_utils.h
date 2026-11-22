@@ -369,8 +369,10 @@ struct ExactWarpBindings {
 // kFastTapUndecided; b = kFastTapMarker. One value for both axes: Halide
 // lowers each Tuple element as its own expression, so the position chain the
 // axes share would otherwise run once per axis. Its update runs the real64
-// path (exact_rectilinear_packed_tap) only where a == kFastTapUndecided: an
-// RDom `where`, so a real branch in the kernel, not a select. It writes
+// path only where a == kFastTapUndecided (the radial loops of
+// define_exact_warp_radial_loops, or exact_rectilinear_packed_tap for the
+// other branches): an RDom `where`, so a real branch in the kernel, not a
+// select. It writes
 // (a, b) = the packed h and v taps (kPackedWholeLimit in dng_warp_halide.h;
 // never kFastTapMarker). Schedule both definitions per GPU thread.
 struct ExactWarpSharedTerms {
@@ -378,6 +380,10 @@ struct ExactWarpSharedTerms {
     Halide::Func tangential_sums{"exact_warp_tangential_sums"};  // rr + 2 dvdv, rr + 2 dhdh
     Halide::Func clip_window{"exact_warp_clip_window"};          // h_min, h_max, v_min, v_max
     Halide::Func tap{"exact_warp_tap"};                          // first tap, see above
+    Halide::Func fast_tap{"exact_warp_fast_tap"};                // tap's pure value: the fast path
+    // The radial branch of the real64 path in loops (define_exact_warp_radial_loops).
+    Halide::Func radial_ratio{"exact_warp_radial_ratio"};        // (hi, lo)
+    Halide::Func radial_position{"exact_warp_radial_position"};  // packed tap of axis 0 (h) or 1 (v)
 };
 
 constexpr int32_t kFastTapOffsetLimit = (1 << 15) - 1;
@@ -421,7 +427,8 @@ inline ceyx_f64::Builder::F64 exact_warp_radius_squared(ceyx_f64::Builder& b, Ha
 
 // ProcessArea's first-tap position of output pixel (x, y) and channel c by
 // the real64 GetSrcPixelPosition, packed: (int32) floor (sPos) and
-// (int32) ((sPos - floor) * 32), per axis.
+// (int32) ((sPos - floor) * 32), per axis. The tangential and combined
+// branches; the radial branch is define_exact_warp_radial_loops.
 inline ExactWarpPackedTap exact_rectilinear_packed_tap(ceyx_f64::Builder& b, Halide::Var x, Halide::Var y,
                                                        Halide::Var c, const ExactWarpBindings& in,
                                                        const ExactWarpSharedTerms& terms) {
@@ -464,15 +471,13 @@ inline ExactWarpPackedTap exact_rectilinear_packed_tap(ceyx_f64::Builder& b, Hal
     // EvaluateTangential(plane, rr, diffNormScaled, diffNormSqr).
     const F64 tan_v = b.add(b.mul(kt0, rr_plus_sqr2_v), b.mul(b.mul(kt1x2, norm_h), scaled_v));
     const F64 tan_h = b.add(b.mul(kt1, rr_plus_sqr2_h), b.mul(b.mul(kt0x2, norm_h), scaled_v));
-    const F64 radial_h = b.mul(diff_h, ratio);
-    const F64 radial_v = b.mul(diff_v, ratio);
     const F64 tangential_h = b.add(diff_h, b.mul(radius, tan_h));
     const F64 tangential_v = b.add(diff_v, b.mul(b.mul(radius, tan_v), scale_v_inv));
     const F64 both_h = b.mul(radius, b.add(b.mul(norm_h, ratio), tan_h));
     const F64 both_v = b.mul(radius, b.add(b.mul(norm_v, ratio), b.mul(tan_v, scale_v_inv)));
-    const Expr is_radial = in.mode == ew::kModeRadial, is_tangential = in.mode == ew::kModeTangential;
-    const F64 src_h = b.add(center_h, select64(is_radial, radial_h, select64(is_tangential, tangential_h, both_h)));
-    const F64 src_v = b.add(center_v, select64(is_radial, radial_v, select64(is_tangential, tangential_v, both_v)));
+    const Expr is_tangential = in.mode == ew::kModeTangential;
+    const F64 src_h = b.add(center_h, select64(is_tangential, tangential_h, both_h));
+    const F64 src_v = b.add(center_v, select64(is_tangential, tangential_v, both_v));
 
     return {pack_exact_warp_position(b, src_h), pack_exact_warp_position(b, src_v)};
 }
@@ -570,6 +575,67 @@ inline void define_exact_warp_clip_window(ExactWarpSharedTerms& terms, Halide::V
                                             in.tile_bounds(2, tile_x, tile_y), in.tile_bounds(3, tile_x, tile_y));
 }
 
+// The radial branch of GetSrcPixelPosition's real64 path as two loops instead
+// of one straight chain, with the same real64 operations on the same operands
+// in the same order as the SDK:
+//   radial_ratio:    t = k3, then t = k2, k1, k0 + rr * t (three iterations)
+//                    = k0 + rr * (k1 + rr * (k2 + rr * k3));
+//   radial_position: src = center + diff * ratio, then (int32) floor and the
+//                    subsample fraction, packed, for axis 0 (h) and 1 (v).
+// rr is radius_squared (the operations of the chain's own rr). The loops emit
+// the integer-emulated multiply, add and pack once each, where the chain
+// emitted five multiplies, five adds and two packs: those are most of an
+// exact-warp kernel's SPIR-V, and the first pipeline compile of a kernel
+// grows with its size.
+// Both loops run only where the fast path did not decide: each update's RDom
+// carries that predicate, so the kernel branches around them (a Func computed
+// at the tap's update would otherwise be produced for every pixel).
+inline void define_exact_warp_radial_loops(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
+                                           Halide::Var c, Halide::Var axis, const ExactWarpBindings& in) {
+    using Halide::Expr;
+    namespace ew = ceyx_exact_warp;
+    using Builder = ceyx_f64::Builder;
+    using F64 = Builder::F64;
+    Expr plane_base = c * ew::kPlaneWords;
+    auto plane_word = [&](Expr word) { return in.param(plane_base + word); };
+    auto global = [&](int i) {
+        return Builder::from_bits(in.param(ew::kGlobalWordOffset + 2 * i),
+                                  in.param(ew::kGlobalWordOffset + 2 * i + 1));
+    };
+    const Expr undecided = terms.fast_tap(x, y, c) == kFastTapUndecided;
+    {
+        terms.radial_ratio(x, y, c) = Halide::Tuple(Halide::cast<uint32_t>(plane_word(6)),
+                                                    Halide::cast<uint32_t>(plane_word(7)));
+        Halide::RDom step(0, 3, "exact_warp_radial_step");
+        step.where(undecided);
+        // Iteration i adds k(2 - i): plane words 4 - 2i and 5 - 2i.
+        const F64 k = Builder::from_bits(plane_word(4 - 2 * step.x), plane_word(5 - 2 * step.x));
+        const F64 t = Builder::from_bits(terms.radial_ratio(x, y, c)[0], terms.radial_ratio(x, y, c)[1]);
+        const F64 rr = Builder::from_bits(terms.radius_squared(x, y)[0], terms.radius_squared(x, y)[1]);
+        Builder b;
+        const F64 next = b.add(k, b.mul(rr, t));
+        terms.radial_ratio(x, y, c) = Halide::Tuple(b.wrap(next.hi), b.wrap(next.lo));
+    }
+    {
+        terms.radial_position(x, y, c, axis) = 0;
+        Halide::RDom once(0, 1, "exact_warp_radial_once");
+        once.where(undecided);
+        const Expr horizontal = axis == 0;
+        auto by_axis = [&](F64 h, F64 v) {
+            return F64{Halide::select(horizontal, h.hi, v.hi), Halide::select(horizontal, h.lo, v.lo)};
+        };
+        // diff_h: column word pair 0; diff_v: row word pair 0.
+        const F64 diff = by_axis(Builder::from_bits(in.col(0, x), in.col(1, x)),
+                                 Builder::from_bits(in.row(0, y), in.row(1, y)));
+        const F64 center = by_axis(global(0), global(1));
+        const F64 ratio = Builder::from_bits(terms.radial_ratio(x, y, c)[0], terms.radial_ratio(x, y, c)[1]);
+        Builder b;
+        // once.x (= 0) ties the update to the RDom and so to its predicate.
+        terms.radial_position(x, y, c, axis) =
+            b.wrap(pack_exact_warp_position(b, b.add(center, b.mul(diff, ratio)))) + once.x;
+    }
+}
+
 inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::Var x, Halide::Var y,
                                            Halide::Var c, const ExactWarpBindings& in) {
     namespace ew = ceyx_exact_warp;
@@ -594,14 +660,35 @@ inline void define_exact_warp_shared_terms(ExactWarpSharedTerms& terms, Halide::
     define_exact_warp_clip_window(terms, x, y, in);
     {
         // The fast path, then the real64 path where it did not decide.
-        terms.tap(x, y, c) = Halide::Tuple(exact_rectilinear_fast_tap(x, y, c, in), kFastTapMarker);
+        terms.fast_tap(x, y, c) = exact_rectilinear_fast_tap(x, y, c, in);
+        terms.tap(x, y, c) = Halide::Tuple(terms.fast_tap(x, y, c), kFastTapMarker);
         Halide::RDom fallback(0, 1, "exact_warp_fallback");
         fallback.where(terms.tap(x, y, c)[0] == kFastTapUndecided);
         ceyx_f64::Builder b;
         const ExactWarpPackedTap exact = exact_rectilinear_packed_tap(b, x, y, c, in, terms);
+        // The radial kernel takes the radial branch from the loops; the
+        // kernel specialization keeps one operand of each select.
+        Halide::Var axis("exact_warp_axis");
+        define_exact_warp_radial_loops(terms, x, y, c, axis, in);
+        const Halide::Expr is_radial = in.mode == ew::kModeRadial;
         // fallback.x (= 0) ties the update to the RDom and so to its predicate.
-        terms.tap(x, y, c) = Halide::Tuple(b.wrap(exact.h) + fallback.x, b.wrap(exact.v) + fallback.x);
+        terms.tap(x, y, c) =
+            Halide::Tuple(Halide::select(is_radial, terms.radial_position(x, y, c, 0), b.wrap(exact.h)) + fallback.x,
+                          Halide::select(is_radial, terms.radial_position(x, y, c, 1), b.wrap(exact.v)) + fallback.x);
+        // At the tap's update, the step and axis loops serial; no loop
+        // partitioning (it would split the loops at their selects).
+        terms.radial_ratio.compute_at(terms.tap, fallback.x).never_partition_all();
+        terms.radial_ratio.update().never_partition_all();
+        terms.radial_position.compute_at(terms.tap, fallback.x).bound(axis, 0, 2).never_partition_all();
+        terms.radial_position.update().never_partition_all();
     }
+}
+
+// Where a kernel computes the first tap: the fast path right before it, at the
+// same loop level (the tap and the radial loops' predicates read it).
+inline void schedule_exact_warp_tap(ExactWarpSharedTerms& terms, Halide::LoopLevel level) {
+    terms.fast_tap.compute_at(level);
+    terms.tap.compute_at(level);
 }
 
 // ProcessArea's first-tap position of output pixel (x, y) and channel c, in
@@ -972,19 +1059,23 @@ struct ExactWarpDemosaicFrame {
     }
 
     // The per-pixel warp terms at `pixel_loop` of `consumer`: on GPU once per
-    // pixel for all three channels, in the thread's registers.
+    // pixel for all three channels, in the thread's registers. The first tap
+    // (fast path, then the real64 branch) is computed on GPU in each
+    // iteration of `channel_consumer`'s serial channel loop c, just before
+    // that channel's resample: no channel's tap stays live across the others,
+    // and the exact-warp body exists once in the kernel, not once per channel
+    // (an unrolled channel loop tripled the SPIR-V, and the first pipeline
+    // compile of the radial dng_demosaic_warp kernel took 0.93 s on Adreno).
     void schedule_pixel_terms(const Halide::Target& target, Halide::Func consumer,
-                              Halide::Var pixel_loop) {
+                              Halide::Var pixel_loop, Halide::Func channel_consumer) {
         Halide::Var c("c");
         if (target.has_gpu_feature()) {
             shared_terms.radius_squared.compute_at(consumer, pixel_loop);
             shared_terms.tangential_sums.compute_at(consumer, pixel_loop);
             shared_terms.clip_window.compute_at(consumer, pixel_loop);
-            // The packed first taps: fast path, then the real64 branch.
-            shared_terms.tap.compute_at(consumer, pixel_loop).unroll(c);
-            shared_terms.tap.update().unroll(c);
+            schedule_exact_warp_tap(shared_terms, Halide::LoopLevel(channel_consumer, c));
         } else {
-            shared_terms.tap.compute_at(consumer, pixel_loop);
+            schedule_exact_warp_tap(shared_terms, Halide::LoopLevel(consumer, pixel_loop));
         }
     }
 
