@@ -186,3 +186,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: `native/deps/min_runtime_expected.toml` holds the declared floors. Each build leg runs `ci.py min-runtime --platform <platform>`, which calls `assert_min_runtime_matches_declared.py`. That script exits 1 when the measured floor differs from the declared one (`measured != declared`, any direction), so a rise fails the build and a floor change needs an edit of the toml in the same push. Version pins are checked against their registry by hand when they are changed (no mechanical check).
 - **對應測試名**: assert_min_runtime_matches_declared (CI build integrity check, not a suite test).
 - **裁決出處**: user ruling 2026-11-22 ("版本原則應該是，編譯出來給使用者用的版本支援度能夠越舊越好（支援範圍越廣越好），但開發環境則應該是越新越好，請計入invariants").
+
+## Rulings 2026-11-22 (library upgrade output changes)
+
+- **行為**: The library output changes from the 2026-11-22 dependency upgrade are accepted: HEIC encode (kvazaar 2.3.2), AVIF encode (aom 3.15.3), and the LibRaw 2ab63234 render of the Panasonic DC-S1M2, which now uses LibRaw's own DC-S1M2 colour matrix instead of the DC-S1 prefix match. The expected render hash of `natural_libraw_fallback` follows the new LibRaw output. An upgrade output change that is not a declared pass condition and is equal or better is accepted without a new ruling.
+- **適用平台**: macOS, Android, Windows, Linux.
+- **驗證方式**: `run_tests.py --group gpu-decode` (RawE2E `natural_libraw_fallback hash` and `bayer-unchanged` against `native/tests/raw_bayer_output_hashes.json`).
+- **對應測試名**: test_raw_end_to_end (RawE2E natural_libraw_fallback hash, bayer-unchanged).
+- **裁決出處**: user ruling 2026-11-22 ~02:00 ("我從來沒有要求要把編碼結果喔我當成通過條件，而且結果比之前更好，那為甚麼還要問？ 1. a").
