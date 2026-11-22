@@ -279,6 +279,15 @@ add_custom_command(
 )
 add_custom_target(dng_demosaic_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT})
+# Float Stage 2 (float and uint32 DNGs): the same generator with pixel=float32.
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32.h
+    COMMAND dng_demosaic_generator -g dng_demosaic_bilinear -f dng_demosaic_bilinear_f32 -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
+    DEPENDS dng_demosaic_generator
+    COMMENT "Generating Halide AOT Stage3 Demosaic (float32)..."
+)
+add_custom_target(dng_demosaic_f32_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT})
 
 # Generic-RAW fused normalize + Bayer demosaic AOT kernel.
 add_custom_command(
@@ -472,6 +481,14 @@ add_custom_command(
 )
 add_custom_target(dng_demosaic_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT})
+add_custom_command(
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32.h
+    COMMAND dng_demosaic_warp_generator -g dng_demosaic_warp -f dng_demosaic_warp_f32 -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} pixel=float32
+    DEPENDS dng_demosaic_warp_generator
+    COMMENT "Generating Halide AOT Stage3 Demosaic+Warp (float32)..."
+)
+add_custom_target(dng_demosaic_warp_f32_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT})
 
 # The fused Stage-4 kernel and its yuv420 sibling serve the non-split (Metal)
 # family only; Vulkan routes to the split kernels and never calls them.
@@ -740,6 +757,8 @@ set(DNG_PIPELINE_AOT_LIBS
     halide_runtime
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear_f32${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp_f32${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
@@ -772,6 +791,8 @@ set(DNG_PIPELINE_AOT_TARGETS
     halide_runtime_target
     dng_demosaic_aot_target
     dng_demosaic_warp_aot_target
+    dng_demosaic_f32_aot_target
+    dng_demosaic_warp_f32_aot_target
     dng_warp_aot_target
     ${DNG_OPCODE_AOT_TARGETS}
     dng_opcode_bad_pixels_constant_aot_target

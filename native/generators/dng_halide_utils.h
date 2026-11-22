@@ -185,6 +185,87 @@ inline Halide::Expr avg4_u16(Halide::Expr a, Halide::Expr b, Halide::Expr c,
 // GeneratorParams: the AOT kernels are compiled once but the phase is a
 // per-file property read from the DNG CFAPattern tag.  Passing (0, 0)
 // reproduces the pre-2026-08-16 hard-coded RGGB behaviour bit-exactly.
+//
+// The Stage 3 generators' `pixel` GeneratorParam: uint16, or float32 for a
+// float Stage 2; the 2-D mosaic and the 3-D interleaved RGB output carry it.
+template <typename Mosaic, typename Rgb>
+void configure_stage3_pixel(const Halide::Type& pixel, Mosaic& mosaic, Rgb& rgb, const char* generator) {
+    if (pixel != Halide::UInt(16) && pixel != Halide::Float(32)) {
+        std::ostringstream message;
+        message << generator << " pixel must be uint16 or float32, got " << pixel;
+        throw Halide::CompileError(message.str());
+    }
+    mosaic.set_type(pixel);
+    mosaic.set_dimensions(2);
+    rgb.set_type(pixel);
+    rgb.set_dimensions(3);
+}
+
+// A float32 `sample` (a float Stage 2) takes the DNG SDK's float form instead
+// (build_demosaic_expr_float32); the uint16 expression below is unchanged.
+inline Halide::Expr build_demosaic_expr_float32(
+    const Halide::Expr& center, const Halide::Expr& n, const Halide::Expr& s,
+    const Halide::Expr& w, const Halide::Expr& e, const Halide::Expr& nw,
+    const Halide::Expr& ne, const Halide::Expr& sw, const Halide::Expr& se,
+    const Halide::Expr& red_site, const Halide::Expr& blue_site,
+    const Halide::Expr& green_on_red_row, const Halide::Var& c) {
+    using Halide::Expr;
+    // SDK RefBilinearRow32 (dng_reference.cpp): total = 0.0f, then
+    // total += pixel * weight over the kernel taps in row-column scan order
+    // (dng_bilinear_kernel::Finalize, dng_mosaic_info.cpp); no clamp, no
+    // scale. The 2x2 Bayer kernels (dng_mosaic_info.cpp, the kernel.Add
+    // calls): the same colour is the centre with weight 1; the green at a red
+    // or blue site is n, w, e, s at 0.25; the red at a blue site (and the
+    // blue at a red site) is nw, ne, sw, se at 0.25; the pairs (w, e) and
+    // (n, s) are 0.5. The SDK float weights are weight16 / 256, the same
+    // values. Multiply and add are the integer-emulated real32 operations
+    // (sdk_f32_exact.h; subnormals kept on every backend), with the SDK
+    // reference CPU's NaN operand choice (f32_propagate_nan): the total is
+    // the Stage 3 image itself, so NaN payloads are part of the result.
+    // An unused slot adds +0 * 1 = +0, which leaves the total's bits
+    // unchanged: the total starts at +0 and is never -0 (only -0 + -0 gives
+    // -0), and a NaN total is kept by f32_propagate_nan.
+    constexpr int kSlots = 4;
+    constexpr uint32_t kWeightOne = 0x3F800000u;      // 1.0f
+    constexpr uint32_t kWeightHalf = 0x3F000000u;     // 0.5f
+    constexpr uint32_t kWeightQuarter = 0x3E800000u;  // 0.25f
+    auto bits = [](const Expr& value) { return Halide::reinterpret(Halide::UInt(32), value); };
+    struct Kernel {
+        std::vector<Expr> taps;  // float bits, scan order
+        uint32_t weight;
+        Expr tap(int slot) const { return slot < static_cast<int>(taps.size()) ? taps[slot] : ceyx_f32::u32(0); }
+        Expr weight_bits(int slot) const {
+            return ceyx_f32::u32(slot < static_cast<int>(taps.size()) ? weight : kWeightOne);
+        }
+    };
+    const Kernel centre{{bits(center)}, kWeightOne};
+    const Kernel cross{{bits(n), bits(w), bits(e), bits(s)}, kWeightQuarter};
+    const Kernel diagonal{{bits(nw), bits(ne), bits(sw), bits(se)}, kWeightQuarter};
+    const Kernel row_pair{{bits(w), bits(e)}, kWeightHalf};
+    const Kernel column_pair{{bits(n), bits(s)}, kWeightHalf};
+    // cases: (condition, kernel) in select order, then the kernel otherwise.
+    auto channel = [&](const std::vector<std::pair<Expr, const Kernel*>>& cases, const Kernel& otherwise) {
+        ceyx_f64::Builder b;
+        Expr total = ceyx_f32::u32(0);
+        for (int slot = 0; slot < kSlots; ++slot) {
+            Expr tap = otherwise.tap(slot), weight = otherwise.weight_bits(slot);
+            for (auto it = cases.rbegin(); it != cases.rend(); ++it) {
+                tap = Halide::select(it->first, it->second->tap(slot), tap);
+                weight = Halide::select(it->first, it->second->weight_bits(slot), weight);
+            }
+            tap = b.ops.bind(tap);
+            weight = b.ops.bind(weight);
+            Expr product = b.ops.bind(ceyx_f32::f32_propagate_nan(tap, weight, ceyx_f32::f32_mul(tap, weight)));
+            total = b.ops.bind(ceyx_f32::f32_propagate_nan(total, product, ceyx_f32::f32_add(total, product)));
+        }
+        return Halide::reinterpret(Halide::Float(32), b.wrap(total));
+    };
+    Expr r = channel({{red_site, &centre}, {blue_site, &diagonal}, {green_on_red_row, &row_pair}}, column_pair);
+    Expr g = channel({{red_site || blue_site, &cross}}, centre);
+    Expr b = channel({{red_site, &diagonal}, {blue_site, &centre}, {green_on_red_row, &column_pair}}, row_pair);
+    return Halide::select(c == 0, r, c == 1, g, b);
+}
+
 inline Halide::Expr build_demosaic_expr(
     Halide::Var x, Halide::Var y, Halide::Var c,
     std::function<Halide::Expr(Halide::Expr, Halide::Expr)> sample,
@@ -205,6 +286,16 @@ inline Halide::Expr build_demosaic_expr(
     Halide::Expr red_site        = red_row && red_col;
     Halide::Expr blue_site       = !red_row && !red_col;
     Halide::Expr green_on_red_row = red_row && !red_col;
+
+    if (center.type() == Halide::Float(32)) {
+        return build_demosaic_expr_float32(center, n, s, w, e, nw, ne, sw, se, red_site, blue_site,
+                                           green_on_red_row, c);
+    }
+    if (center.type() != Halide::UInt(16)) {
+        std::ostringstream message;
+        message << "build_demosaic_expr: sample must be uint16 or float32, got " << center.type();
+        throw Halide::CompileError(message.str());
+    }
 
     Halide::Expr r = Halide::select(red_site,
                         center,
@@ -922,7 +1013,8 @@ struct ExactWarpDemosaicFrame {
             Expr mosaic_y = map_repeat_coord(sample_y, mosaic_height);
             return mosaic(mosaic_x, mosaic_y);
         };
-        demosaic(x, y, c) = build_demosaic_expr(x, y, c, cfa_sample, red_x, red_y);
+        Expr frame_value = build_demosaic_expr(x, y, c, cfa_sample, red_x, red_y);
+        demosaic(x, y, c) = frame_value;
         // Local-origin view of the tap region: the materialized frame covers
         // only [x_min, x_max] x [y_min, y_max] and its allocation min stays
         // literal 0 (see the W6 H6 note in schedule_frame()). CFA parity still
@@ -930,10 +1022,15 @@ struct ExactWarpDemosaicFrame {
         demosaic_local(x, y, c) = demosaic(x + tap_region.x_min, y + tap_region.y_min, c);
         // The demosaiced image clamped to the tap region (equal to the clamp
         // to the whole frame, the SDK's edge_repeat read: see warpTapRect).
-        rgb_clamped(x, y, c) = cast<int32_t>(
-            demosaic_local(clamp(x, tap_region.x_min, tap_region.x_max) - tap_region.x_min,
-                           clamp(y, tap_region.y_min, tap_region.y_max) - tap_region.y_min,
-                           clamp(c, 0, 2)));
+        // A uint16 frame widens to int32; a float32 frame (float mosaic) is
+        // carried as its bits and selects the warp's float branch, as the
+        // SDK warps a float Stage 3 unscaled.
+        Expr frame_sample = demosaic_local(clamp(x, tap_region.x_min, tap_region.x_max) - tap_region.x_min,
+                                           clamp(y, tap_region.y_min, tap_region.y_max) - tap_region.y_min,
+                                           clamp(c, 0, 2));
+        const bool float_frame = frame_value.type() == Float(32);
+        rgb_clamped(x, y, c) = float_frame ? reinterpret(UInt(32), frame_sample) : cast<int32_t>(frame_sample);
+        bindings.pixel = frame_value.type();
         bindings.sample = [&](Expr sample_x, Expr sample_y, Expr sample_channel) {
             return rgb_clamped(sample_x, sample_y, sample_channel);
         };

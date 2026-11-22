@@ -10,7 +10,10 @@ using namespace Halide;
 // fused DNG render kernels use.
 class DngDemosaicWarp : public Halide::Generator<DngDemosaicWarp> {
 public:
-    Input<Buffer<uint16_t>> src{"src", 2};      // x, y Bayer CFA
+    // uint16, or float32 for a float Stage 2 (float frame and the warp's
+    // float branch: ExactWarpDemosaicFrame).
+    GeneratorParam<Type> pixel{"pixel", UInt(16)};
+    Input<Buffer<>> src{"src"};      // x, y Bayer CFA; type and dimensions: configure()
     // Argument words: ceyx_exact_warp in include/dng_warp_halide.h.
     Input<Buffer<uint32_t>> params{"params", 1};
     Input<int32_t> warp_mode{"warp_mode"};
@@ -35,9 +38,13 @@ public:
     Input<int32_t> tap_y_min{"tap_y_min"};
     Input<int32_t> tap_y_max{"tap_y_max"};
 
-    Output<Buffer<uint16_t>> dst{"dst", 3};
+    Output<Buffer<>> dst{"dst"};  // the pixel type
 
     ExactWarpDemosaicFrame frame;
+
+    void configure() {
+        configure_stage3_pixel(pixel, src, dst, "dng_demosaic_warp");
+    }
 
     void generate() {
         Var x("x"), y("y"), c("c");
