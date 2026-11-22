@@ -787,7 +787,10 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT}
-    ${DNG_WARP_FISHEYE_ARCHIVES}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_p1${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_r255${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye_p1_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render_yuv420${DNG_AOT_LIB_EXT}
