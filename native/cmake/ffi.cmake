@@ -183,6 +183,13 @@ elseif(UNIX AND NOT APPLE)
     # so a local RelWithDebInfo/Debug build stays debuggable.
     target_link_options(dng_decoder_native PRIVATE
         $<$<CONFIG:Release>:-Wl,--strip-debug>)
+
+    # Static C++ runtime (user ruling 2026-11-22): libstdc++/libgcc are linked in
+    # so the .so needs no GLIBCXX/CXXABI version from the system, and
+    # --exclude-libs,ALL keeps every archive symbol (libstdc++ included) out of
+    # the dynamic symbol table, so nothing leaks into the host process.
+    target_link_options(dng_decoder_native PRIVATE
+        -static-libstdc++ -static-libgcc LINKER:--exclude-libs,ALL)
 endif()
 
 # Re-guard (split mechanics): the enclosing `if(NOT DNG_HOST_GENERATORS_ONLY)`

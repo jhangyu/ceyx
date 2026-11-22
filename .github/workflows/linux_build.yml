@@ -293,31 +293,27 @@ jobs:
         # step also keeps working if the leg is ever moved back to a non-root
         # hosted runner.
         #
-        # gcc-12/g++-12 (2026-09-12, measured): ubuntu:22.04's default compiler
-        # is gcc 11.4.0, and RawSpeed3 hard-errors at configure time --
-        # "GNU C compiler version 11.4.0 is too old and is unsupported.
-        #  Version 12+ is required" (rawspeed/cmake/compiler-versions.cmake:34).
-        # The container does not ship a new enough gcc, so it is installed
-        # explicitly. gcc-12 is available from 22.04's own repositories and
-        # does NOT move the glibc floor: with gcc-12 selected, `ldd --version`
-        # in this image still reports GLIBC 2.35, so the WI-14 step 14.5 floor
-        # ruling is preserved exactly.
-        # gcc 12 is the NEWEST major that keeps the floor (2026-11-22, measured
-        # in the pinned image with a probe using threads, filesystem, iostream,
-        # containers: gcc-12 12.3.0 references at most GLIBCXX_3.4.29, while
-        # gcc-13/14/15 from ppa:ubuntu-toolchain-r/test reference
-        # GLIBCXX_3.4.32, newer than jammy's libstdc++6 provides, because the
-        # build links libstdc++ dynamically). A newer gcc needs
-        # -static-libstdc++ in the CMake link flags first.
+        # gcc 11.4.0 is ubuntu:22.04's default, and RawSpeed3 hard-errors at
+        # configure time ("GNU C compiler version 11.4.0 is too old ... Version
+        # 12+ is required", rawspeed/cmake/compiler-versions.cmake:34), so a
+        # newer gcc is installed explicitly; the glibc floor stays 2.35.
+        # gcc 15 (user ruling 2026-11-22): installed from ppa:ubuntu-toolchain-r/test
+        # (jammy: gcc-15 15.2.0-15ubuntu1~22~ppa2). gcc 13+ references
+        # GLIBCXX_3.4.32, newer than jammy's libstdc++6, so the shipped .so links
+        # libstdc++/libgcc statically (native/cmake/ffi.cmake) and the glibc 2.35
+        # floor stays. gcc-12 is no longer installed.
         # CC/CXX are NOT exported job-wide -- they are set only on the decoder
         # build step, which is the only consumer that needs 12+ (vcpkg and the
         # HEIF stack were both verified building fine with the default gcc-11).
         run: |
           if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
           $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends software-properties-common
+          $SUDO add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          $SUDO apt-get update
           $SUDO apt-get install -y --no-install-recommends \
             zip unzip pkg-config file \
-            gcc-12 g++-12 \
+            gcc-15 g++-15 \
             cmake ninja-build build-essential libjpeg-dev zlib1g-dev \
             libvulkan-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
             nasm yasm git curl python3 python3-pip ca-certificates clang
@@ -480,13 +476,13 @@ jobs:
         # why the two must not share a path).
         working-directory: ${{ github.workspace }}
         # CC/CXX are scoped to THIS step on purpose (2026-09-12). RawSpeed3,
-        # which only this step builds, refuses gcc < 12; vcpkg and the HEIF
+        # which only this step builds, refuses gcc < 12 (this step uses gcc 15); vcpkg and the HEIF
         # stack above were both verified building fine with the container's
         # default gcc-11, so they are deliberately left alone rather than
         # having the whole job's compiler swapped underneath them.
         env:
-          CC: gcc-12
-          CXX: g++-12
+          CC: gcc-15
+          CXX: g++-15
         run: |
           # The watchdog locates the vcpkg prefix ITSELF (via CEYX_VCPKG_PREFIX,
           # else a default path) and injects -DCMAKE_PREFIX_PATH; that resolver
