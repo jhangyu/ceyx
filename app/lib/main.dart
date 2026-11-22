@@ -106,7 +106,7 @@ class _DngHomePageState extends State<DngHomePage> {
     // Pick a RAW or DNG file. The accepted list is derived from
     // kSupportedDecodeExtensions (plugin/lib/src/raw_route.dart)
     // so the picker can never drift from the decoder's routing table.
-    final result = await FilePicker.platform.pickFiles(
+    final pickedFile = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: <String>[
         for (final ext in kSupportedDecodeExtensions) ...<String>[
@@ -117,9 +117,9 @@ class _DngHomePageState extends State<DngHomePage> {
       dialogTitle: 'Select a RAW or DNG file',
     );
 
-    if (result == null || result.files.isEmpty) return;
+    if (pickedFile == null) return;
 
-    final path = result.files.single.path;
+    final path = pickedFile.path;
     if (path == null) return;
 
     setState(() {
