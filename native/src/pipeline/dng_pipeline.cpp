@@ -486,14 +486,6 @@ bool requireStage3Stage2Storage(const DngDeviceImage &stage2) {
   return false;
 }
 
-// The Stage 4 source scale of a device image the entry check accepted: the
-// SDK reads a float Stage 3 unscaled (dng_render.cpp) and an integer one as
-// value / pixel range.
-float stage4SourceScale(const DngDeviceImage &image) {
-  if (image.storage_type == DngStorageType::kFloat32) return 1.0f;
-  return 1.0f / static_cast<float>(image.pixel_range);
-}
-
 // Stage3 of a Bayer negative, on the device. A sole WarpRectilinear in
 // OpcodeList3 is fused into the demosaic kernel, or, when Stage 4 renders
 // unscaled from the device, into the Stage-4 colour kernel (no Stage 3 is
@@ -911,7 +903,8 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.mosaic,
-          stage4SourceScale(stage2.chain.current()), config, result.rgba_ptr, result.rgba_size,
+          dng_opcode_gpu_stage4_source_scale(stage2.chain.current()), config, result.rgba_ptr,
+          result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer, &stage3.stage4_source);
     } else {
@@ -920,7 +913,8 @@ bool decodeStages(ConcurrentDngHost &host,
       dngRaceDelay();
       stage4Ok = render_stage4_halide_from_device_buffer(
           host, negative, renderer, stage3.chain->current().buf,
-          stage4SourceScale(stage3.chain->current()), config, result.rgba_ptr, result.rgba_size,
+          dng_opcode_gpu_stage4_source_scale(stage3.chain->current()), config, result.rgba_ptr,
+          result.rgba_size,
           result.width, result.height, exif_orientation, output_format,
           device_frame_consumer);
     }
@@ -938,7 +932,7 @@ bool decodeStages(ConcurrentDngHost &host,
       result.error_code = kDngErrStage3Failed;
       return false;
     }
-    const float srcScale = stage4SourceScale(chain.current());
+    const float srcScale = dng_opcode_gpu_stage4_source_scale(chain.current());
     const auto ol3Start = Clock::now();
     const bool ol3Ok =
         dng_opcode_gpu_apply_list(host, negative, negative.OpcodeList3(), chain);
