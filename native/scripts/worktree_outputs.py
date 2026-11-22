@@ -18,7 +18,7 @@ the paths stay symbolic links because Python, Dart and C++ consumers resolve
 whole git-ignored native/third_party/<name> directory, or the ignored entries of
 a directory whose only tracked file is PROVENANCE.md (heif-dist, libraw, ...).
 Every git-ignored test sample under image_samples/ (dotfiles excepted) is
-linked to the main tree's copy the same way.
+linked to the main tree's copy the same way, and so is native/vcpkg-installed.
 
 Every entry point that builds, fetches or writes artifacts calls
 ensure_worktree_output_links(); it also deletes the output directories of
@@ -41,6 +41,7 @@ OUTPUT_ROOT_NAME = "worktree-outputs"
 OWNER_FILE_NAME = ".owner"
 THIRD_PARTY = "native/third_party"
 SAMPLES = "image_samples"
+VCPKG_INSTALLED = "native/vcpkg-installed"  # build_native_watchdog.py's default vcpkg prefix root
 PROVENANCE_FILE_NAME = "PROVENANCE.md"
 # Repo-relative path in the worktree -> child directory of its output root.
 OUTPUT_LINKS = {
@@ -157,7 +158,10 @@ def ensure_worktree_output_links(repo: Path = REPO) -> Optional[Path]:
     for relative, child in OUTPUT_LINKS.items():
         (root / child).mkdir(exist_ok=True)
         _link(repo / relative, root / child)
-    for relative in fetched_third_party_entries(main) + sample_entries(main):
+    shared_inputs = fetched_third_party_entries(main) + sample_entries(main)
+    if (main / VCPKG_INSTALLED).is_dir():
+        shared_inputs.append(VCPKG_INSTALLED)
+    for relative in shared_inputs:
         _link(repo / relative, main / relative)
     return root
 
