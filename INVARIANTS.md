@@ -194,3 +194,19 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: `run_tests.py --group gpu-decode` (RawE2E `natural_libraw_fallback hash` and `bayer-unchanged` against `native/tests/raw_bayer_output_hashes.json`).
 - **對應測試名**: test_raw_end_to_end (RawE2E natural_libraw_fallback hash, bayer-unchanged).
 - **裁決出處**: user ruling 2026-11-22 ~02:00 ("我從來沒有要求要把編碼結果喔我當成通過條件，而且結果比之前更好，那為甚麼還要問？ 1. a").
+## Rulings 2026-11-22 (device verification for the Mali phone and the Intel Arc box)
+
+- **行為**: When a gate asks for a run on the Mali phone (Android, Mali-G925) or on the Intel Arc box (Windows, Arc 140V), a pass on the local Mac counts as passing that gate. The phone or Arc run is not required for acceptance. This relaxes, for these two devices, the rule in `.claude/CLAUDE.md` "多平台實作鐵律" that each platform must be run and verified before landing; the rule that every platform uses the same implementation stays.
+- **適用平台**: Android (Mali phone), Windows (Intel Arc box). Mac Metal remains the verifying run.
+- **驗證方式**: the gate's Mac run artifact (command, self-captured RC, commit hash) stands in for the phone or Arc run; phone or Arc runs, when made, are extra evidence.
+- **對應測試名**: run_tests.py phone group (not required for acceptance under this ruling); OpcodeList1 contract criteria that name Mali or Arc (docs/logs/2026-11-21/phase21-ol1/CONTRACT.md criteria 2, 3, 4(b), 5, 7).
+- **裁決出處**: user ruling 2026-11-22 "手機或是Arc就在本地驗證通過就好，請計入invariants.md".
+
+## Rulings 2026-11-22 (merged branches are deleted at once)
+
+- **行為**: A local branch whose work is in `main` is deleted as soon as that is confirmed by comparison, whichever session created it. "Work is in main" means: the branch tip is an ancestor of `main` (`git merge-base --is-ancestor <branch> main`), or every branch commit has a patch-equivalent commit in `main` (`git cherry main <branch>` prints no `+` line). A branch with no commits of its own (tip equal to or behind a `main` commit it was just cut from) is new work, not merged work, and is kept. A merged branch that is checked out in a worktree is deleted together with that worktree, after the worktree is checked for a live user (no process with files open in it, owning session asked when it is alive); a worktree is never removed while its member or session still runs.
+- **適用平台**: repository workflow (all platforms).
+- **驗證方式**: `git branch --format='%(refname:short)'` followed by the two comparisons above lists no merged branch other than ones checked out by a live worktree.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-11-22 "以合併的分支比對後立刻刪除，不管是不是自己的session，記入invariants".
+

@@ -15,20 +15,22 @@
 #include "Halide.h"
 #include "dng_halide_utils.h"
 #include "dng_area_spec_expr.h"
+#include "dng_opcode_planes.h"
 #include "sdk_f32_exact.h"
 
 using namespace Halide;
 
 namespace {
 
-constexpr int kPlanes = 3;
 constexpr int kConversionTableSize = 65536;
 
 }  // namespace
 
 class DngOpcodeRowColGenerator : public Generator<DngOpcodeRowColGenerator> {
 public:
-    Input<Buffer<uint16_t, 3>> src{"src"};  // x, y, c interleaved
+    GeneratorParam<int> planes{"planes", 3};  // 3: x, y, c interleaved; 1: 2-D x, y
+    GeneratorParam<int> pixel_range{"pixel_range", static_cast<int>(kSdkPixelRange16)};
+    Input<Buffer<uint16_t>> src{"src"};
     Input<Buffer<uint32_t, 1>> table{"table"};
     Input<Buffer<uint32_t, 1>> u16_to_f32{"u16_to_f32"};
     Input<int32_t> top{"top"};
@@ -41,46 +43,48 @@ public:
     Input<int32_t> col_pitch{"col_pitch"};
     Input<int32_t> is_scale{"is_scale"};      // 1 = Scale*, 0 = Delta*
     Input<int32_t> by_column{"by_column"};    // 1 = table indexed by x, 0 = by y
-    Output<Buffer<uint16_t, 3>> dst{"dst"};
+    Output<Buffer<uint16_t>> dst{"dst"};
+
+    void configure() { ceyx_planes::set_dimensions(planes, src, dst); }
 
     void generate() {
         Var x("x"), y("y"), c("c");
 
-        src.dim(0).set_stride(kPlanes);
-        src.dim(2).set_bounds(0, kPlanes);
-        src.dim(2).set_stride(1);
-        dst.dim(0).set_stride(kPlanes);
-        dst.dim(2).set_bounds(0, kPlanes);
-        dst.dim(2).set_stride(1);
+        ceyx_planes::constrain_layout(src, planes);
+        ceyx_planes::constrain_layout(dst, planes);
         u16_to_f32.dim(0).set_bounds(0, kConversionTableSize);
 
         ceyx_area::AreaSpecInputs area{top, left, bottom, right, plane_begin, plane_end,
                                        row_pitch, col_pitch};
 
         Expr operand = table(select(by_column != 0, x, y));
-        Expr value = u16_to_f32(cast<int32_t>(src(x, y, c)));
+        Expr pixel = ceyx_planes::pixel_at(src, planes, x, y, c);
+        Expr value = u16_to_f32(cast<int32_t>(pixel));
         Expr delta_result = ceyx_f32::f32_pin_sdk(ceyx_f32::u32(0), ceyx_f32::f32_add(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr scale_result = ceyx_f32::f32_min_sdk(ceyx_f32::f32_mul(value, operand),
                                                   ceyx_f32::u32(ceyx_f32::kOne));
         Expr result = select(is_scale != 0, scale_result, delta_result);
-        Expr stored = ceyx_f32::f32_to_u16_sdk_store(result);
-        dst(x, y, c) = select(ceyx_area::area_target(area, x, y, c), stored, src(x, y, c));
+        Expr stored = ceyx_f32::f32_to_u16_sdk_store_range(result, ceyx_planes::checked_pixel_range(pixel_range));
+        ceyx_planes::define_pixel(
+            dst, planes, x, y, c,
+            select(ceyx_area::area_target(area, x, y, ceyx_planes::plane_coordinate(planes, c)),
+                   stored, pixel));
     }
 
     void schedule() {
         widen_boolean_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
+        const bool rgb = planes == ceyx_planes::kRgbPlanes;
+        if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);
         if (get_target().has_gpu_feature()) {
-            dst.bound(c, 0, kPlanes)
-               .reorder(c, x, y)
-               // GuardWithIf: the default shift-inwards tail would compute edge
-               // pixels twice, and a second pass over the in-place buffer would
-               // apply the opcode twice.
-               .gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf)
-               .unroll(c);
+            // GuardWithIf: the default shift-inwards tail would compute edge
+            // pixels twice, and a second pass over the in-place buffer would
+            // apply the opcode twice.
+            dst.gpu_tile(x, y, xo, yo, xi, yi, 16, 16, TailStrategy::GuardWithIf);
+            if (rgb) dst.unroll(c);
         } else {
-            dst.bound(c, 0, kPlanes).reorder(c, x, y).parallel(y);
+            dst.parallel(y);
         }
     }
 };

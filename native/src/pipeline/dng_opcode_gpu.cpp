@@ -3,11 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
 #include <dng_area_task.h>
-#include <dng_bottlenecks.h>
 #include <dng_exceptions.h>
 #include <dng_host.h>
 #include <dng_image.h>
@@ -17,9 +15,11 @@
 #include <dng_opcodes.h>
 #include <dng_pixel_buffer.h>
 
+#include "device_source_upload.h"
 #include "dng_halide_device.h"
 #include "dng_opcode_gpu_harness.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_pixel_range.h"
 #include "gpu_transfer_counters.h"
 
 using Halide::Runtime::Buffer;
@@ -94,17 +94,9 @@ constexpr uint32_t kThreePlaneKernelPlanes = 3;
 // family that gains a 1-plane kernel changes only its own line.
 uint32_t kernelPlanes(uint32_t opcodeId) {
   switch (opcodeId) {
-    case dngOpcode_WarpRectilinear:
+    case dngOpcode_WarpRectilinear:  // 1- and 3-plane archives (dng_opcode_gpu_warp.cpp)
+      return 0;
     case dngOpcode_WarpFisheye:
-    case dngOpcode_FixVignetteRadial:
-    case dngOpcode_TrimBounds:
-    case dngOpcode_MapTable:
-    case dngOpcode_MapPolynomial:
-    case dngOpcode_GainMap:
-    case dngOpcode_DeltaPerRow:
-    case dngOpcode_DeltaPerColumn:
-    case dngOpcode_ScalePerRow:
-    case dngOpcode_ScalePerColumn:
       return kThreePlaneKernelPlanes;
     default:
       return 0;
@@ -114,7 +106,8 @@ uint32_t kernelPlanes(uint32_t opcodeId) {
 // One opcode on the chain. The bad-pixel opcodes accept only single-plane
 // images in the SDK (dng_bad_pixels.cpp: ThrowBadFormat otherwise), so on a
 // multi-plane image they fail exactly as the SDK does; single-plane images
-// reach them only in the OpcodeList1 phase. An opcode the SDK does not know
+// reach them through dng_opcode_gpu_apply_list, called from dng_pipeline.cpp
+// (OpcodeList3) and dng_opcode_gpu_run_list_on_image (harness). An opcode the SDK does not know
 // (dng_opcode_Unknown) is skipped when optional and a bad-format error
 // otherwise, as dng_opcode_Unknown::Apply does.
 bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
@@ -126,6 +119,11 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                  static_cast<unsigned>(chain.current().planes));
     return false;
   }
+  // The SDK runs nothing (and checks no pixel type) when an in-place opcode modifies no pixel
+  // (dng_inplace_opcode::Apply, dng_opcodes.cpp:542-555): one decision for every in-place family.
+  if (auto *inplace = dynamic_cast<dng_inplace_opcode *>(&opcode)) {
+    if (inplace->ModifiedBounds(chain.current().bounds).IsEmpty()) return true;
+  }
   switch (opcode.OpcodeID()) {
     case dngOpcode_WarpRectilinear:
       return dng_opcode_gpu_warp_rectilinear(host, negative, opcode, chain);
@@ -134,11 +132,9 @@ bool applyOne(dng_host &host, dng_negative &negative, dng_opcode &opcode,
     case dngOpcode_FixVignetteRadial:
       return dng_opcode_gpu_vignette(host, negative, opcode, chain);
     case dngOpcode_FixBadPixelsConstant:
+      return dng_opcode_gpu_fix_bad_pixels_constant(host, negative, opcode, chain);
     case dngOpcode_FixBadPixelsList:
-      if (chain.current().planes != 1) {
-        ThrowBadFormat();
-      }
-      return dng_opcode_gpu_unimplemented(opcode);
+      return dng_opcode_gpu_fix_bad_pixels_list(host, negative, opcode, chain);
     case dngOpcode_TrimBounds:
       return dng_opcode_gpu_trim(host, negative, opcode, chain);
     case dngOpcode_MapTable:
@@ -174,28 +170,6 @@ bool dng_opcode_gpu_apply_list(dng_host &host, dng_negative &negative,
     }
   }
   return true;
-}
-
-namespace {
-
-constexpr uint32_t kPixelRange16 = 0xFFFF;
-
-DngOpcodeGpuConversionTables *buildConversionTables() {
-  auto *tables = new DngOpcodeGpuConversionTables;
-  std::vector<uint16_t> all(65536);
-  std::vector<real32> read(65536);
-  for (uint32_t u = 0; u < 65536; ++u) all[u] = static_cast<uint16_t>(u);
-  DoCopyArea16_R32(all.data(), read.data(), 1, 65536, 1, 65536, 1, 1, 65536, 1, 1, kPixelRange16);
-  std::memcpy(tables->u16_to_f32, read.data(), sizeof(tables->u16_to_f32));
-  return tables;
-}
-
-}  // namespace
-
-const DngOpcodeGpuConversionTables &dng_opcode_gpu_conversion_tables() {
-  // Leaked on purpose: immutable, process lifetime.
-  static const DngOpcodeGpuConversionTables *const tables = buildConversionTables();
-  return *tables;
 }
 
 bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &image,
@@ -248,7 +222,8 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     gather.fColStep = static_cast<int32>(planes);
     gather.fPlaneStep = 1;
     image.Get(gather);
-    gathered.assign(bytes.begin(), bytes.end());
+    gathered.resize(count);
+    ceyx::widen_bytes_to_uint16(bytes.data(), count, count, 1, gathered.data());
     pixels = gathered.data();
   } else if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
       tile.fRowStep == static_cast<int32>(width * planes) &&
@@ -292,18 +267,24 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   result.bounds = image.Bounds();
   result.planes = planes;
   if (eight_bit) {
-    result.pixel_range = 255;
+    result.pixel_range = kSdkPixelRange8;
     result.source_pixel_type = ttByte;
   }
   return result;
 }
 
-bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
-                                 int32_t row_step_elements) {
+namespace {
+
+// The body of the dng_opcode_gpu_copy_to_host overloads: `dst_interleaved`
+// holds elements of `dst_type`, which must be the image's storage type.
+bool copyToHost(const DngDeviceImage &image, void *dst_interleaved, DngStorageType dst_type,
+                int32_t row_step_elements) {
   if (!image.buf || !dst_interleaved) return false;
-  if (image.storage_type != DngStorageType::kUint16) {
-    std::fprintf(stderr, "[OpcodeGpu] device-to-host copy needs uint16 storage (storage type %u)\n",
-                 static_cast<unsigned>(image.storage_type));
+  if (image.storage_type != dst_type) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] device-to-host copy: destination storage type %u, image storage "
+                 "type %u\n",
+                 static_cast<unsigned>(dst_type), static_cast<unsigned>(image.storage_type));
     return false;
   }
   const int width = image.buf->dim[0].extent;
@@ -321,13 +302,26 @@ bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_inte
       {0, height, row_step_elements, 0},
       {0, planes, 1, 0},
   };
-  Buffer<uint16_t> host_view(dst_interleaved, expected_dimensions, shape);
+  Buffer<void> host_view(storageHalideType(image.storage_type), dst_interleaved,
+                         expected_dimensions, shape);
   if (halide_buffer_copy(nullptr, image.buf, nullptr, host_view.raw_buffer()) != 0) {
     std::fprintf(stderr, "[OpcodeGpu] device-to-host copy failed\n");
     return false;
   }
   ceyx::gpu_transfer_note(ceyx::GpuTransferKind::kDeviceToHost, host_view.size_in_bytes());
   return true;
+}
+
+}  // namespace
+
+bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, uint16_t *dst_interleaved,
+                                 int32_t row_step_elements) {
+  return copyToHost(image, dst_interleaved, DngStorageType::kUint16, row_step_elements);
+}
+
+bool dng_opcode_gpu_copy_to_host(const DngDeviceImage &image, float *dst_interleaved,
+                                 int32_t row_step_elements) {
+  return copyToHost(image, dst_interleaved, DngStorageType::kFloat32, row_step_elements);
 }
 
 namespace {

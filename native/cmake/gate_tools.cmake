@@ -1,0 +1,34 @@
+# gate_tools.cmake - verification tools: built with the native build, driven by the
+# one run_tests.py opcode-differ case, never referenced by a CI workflow (user
+# decisions 2026-11-22). Sources live in native/tools/gate/.
+# Same source on every platform: host targets (macOS, Windows, Linux) link the
+# pipeline sources statically like test_decode, the Android cross build links the
+# shipped .so like test_decode_android (tests_early.cmake).
+
+# Per-sample GPU opcode chain vs Adobe DNG SDK differ (modes: parse, run).
+if(ANDROID AND DNG_CROSS_BUILD)
+add_executable(dng_opcode_gpu_differ_android tools/gate/dng_opcode_gpu_differ.cpp)
+target_include_directories(dng_opcode_gpu_differ_android PRIVATE
+    ${INC_DIR}
+    ${SRC_DIR}
+    ${SRC_DIR}/pipeline
+    ${DNG_SDK_DIR}
+    ${HALIDE_OUTPUT_DIR}
+    ${HALIDE_DIR}/include)
+target_link_libraries(dng_opcode_gpu_differ_android PRIVATE
+    dng_decoder_native
+    ${HALIDE_OUTPUT_DIR}/dng_render_stage4_split_probe${DNG_AOT_LIB_EXT})
+endif()
+
+if(NOT DNG_HOST_GENERATORS_ONLY AND NOT DNG_CROSS_BUILD)
+add_executable(dng_opcode_gpu_differ tools/gate/dng_opcode_gpu_differ.cpp
+    ${CEYX_PIPELINE_STATIC_SOURCES})
+target_include_directories(dng_opcode_gpu_differ PRIVATE
+    ${INC_DIR}
+    ${SRC_DIR}
+    ${SRC_DIR}/pipeline
+    ${DNG_SDK_DIR}
+    ${HALIDE_OUTPUT_DIR}
+    ${HALIDE_DIR}/include)
+ceyx_link_pipeline_static(dng_opcode_gpu_differ)
+endif()

@@ -29,9 +29,9 @@ from tempfile import TemporaryDirectory
 from typing import Optional, Tuple
 
 try:  # pragma: no cover - import style depends on how the caller invokes us
-    from .fetch import FetchError, fetch_tarball, reuse_worktree_dist
+    from .fetch import FetchError, fetch_tarball
 except ImportError:  # pragma: no cover - fallback for direct script execution
-    from fetch import FetchError, fetch_tarball, reuse_worktree_dist  # type: ignore[no-redef]
+    from fetch import FetchError, fetch_tarball  # type: ignore[no-redef]
 
 HALIDE_VERSION = "22.1.0"
 # Files and SHA-256 digests transcribed from https://pypi.org/pypi/halide-bin/22.1.0/json
@@ -173,15 +173,6 @@ def fetch(dest: Optional[Path] = None, *, force: bool = False, host_arch: Option
     dest = Path(dest) if dest is not None else native_dir / "third_party" / "halide"
     if not force and already_present(dest):
         _log(f"third_party/halide already present ({dest}) -- nothing to do.")
-        return dest
-
-    # 2026-09-20 parking-lot fix (item 2): a fresh `git worktree add` has no
-    # copy of this gitignored dist -- if the main tree already fetched the
-    # pinned one, symlink to that instead of re-downloading. No-ops (returns
-    # False) outside a linked worktree, or if the main tree has no valid dist
-    # of its own yet, in which case the normal download below still runs.
-    if not force and reuse_worktree_dist(dest, is_valid=already_present):
-        _log(f"third_party/halide symlinked from the main tree's dist ({dest} -> {dest.resolve()}) -- nothing to fetch.")
         return dest
 
     system = platform_module.system()

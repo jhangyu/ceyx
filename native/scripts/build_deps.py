@@ -360,10 +360,31 @@ def fetch_subcommand_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _shared_fetch_dest(name: str, arch: Optional[str]) -> Optional[Path]:
+    """In a linked worktree, fetch into the main tree's native/third_party (the
+    worktree then links to it, see worktree_outputs.py); None elsewhere, which
+    keeps each fetch module's own default."""
+    import worktree_outputs  # noqa: PLC0415
+
+    if worktree_outputs.worktree_id() is None:
+        return None
+    shared = worktree_outputs.shared_third_party_dir()
+    if name == "libjxl":
+        from deps import fetch_libjxl  # noqa: PLC0415
+
+        host_arch = platform_module.machine()
+        return fetch_libjxl.resolve_dist(shared.parent, arch or fetch_libjxl.resolve_arch(host_arch), host_arch)
+    return shared / name
+
+
 def _run_fetch(argv: list) -> int:
     """Handler for ``build_deps.py fetch <name> ...``."""
     args = fetch_subcommand_parser().parse_args(argv)
-    dest = Path(args.dest).resolve() if args.dest else None
+    dest = Path(args.dest).resolve() if args.dest else _shared_fetch_dest(args.name, args.arch)
+    if dest is not None:
+        import worktree_guard  # noqa: PLC0415
+
+        worktree_guard.require_under_main_third_party(dest)
     print(f"[build_deps] fetch name={args.name!r} dest={dest}", file=sys.stderr)
 
     # --arch and --force are documented above as "libjxl only" / "halide/libjxl
@@ -869,7 +890,12 @@ def main(argv: Optional[list] = None) -> int:
     if tokens and tokens[0] == "publish":
         return _run_publish(tokens[1:])
     if tokens and tokens[0] == "fetch":
-        return _run_fetch(tokens[1:])
+        returncode = _run_fetch(tokens[1:])
+        if returncode == 0:
+            import worktree_outputs  # noqa: PLC0415
+
+            worktree_outputs.ensure_worktree_output_links()
+        return returncode
 
     parser = build_arg_parser()
     args = parser.parse_args(tokens)

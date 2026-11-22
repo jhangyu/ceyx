@@ -23,13 +23,16 @@
 //                                  SDK dng_utils.h (comparison then select)
 //   f32_pin_overrange              Pin_Overrange of SDK dng_utils.h
 //   f32_from_small_uint            exact conversion of an integer < 2^24
-//   f32_to_u16_sdk_store           the SDK's float -> uint16 pixel store, in
+//   f32_to_u16_sdk_store(_range)   the SDK's float -> integer pixel store, in
 //                                  strict native float (see there)
 // The uint16 -> float conversion of the SDK pixel buffers is a table lookup
 // (table built on the host by the SDK's own routine, dng_opcode_gpu.h):
 //   u16 -> float bits: table(u)
 
+#include <cstring>
+
 #include "Halide.h"
+#include "../include/dng_pixel_range.h"
 
 namespace ceyx_f32 {
 
@@ -209,28 +212,43 @@ inline Expr f32_from_small_uint(Expr n) {
     return select(n == u32(0), u32(0), bits);
 }
 
-// The SDK's real32 store scale (real32) pixelRange for 16-bit output.
-constexpr float kSdkStoreScale16 = 65535.0f;
 constexpr float kSdkStoreRoundingOffset = 0.5f;
 
-// SDK float -> uint16 store of float bits y (dng_reference.cpp
-// RefCopyAreaR32_16, dng_sdk built with -ffp-contract=off):
-// (uint16) (Pin_Overrange (y) * 65535.0f + 0.5f) -- one rounded f32 multiply,
-// one rounded f32 add, each kept by strict_float (the Vulkan runtime fork
-// decorates them NoContraction, ceyx_spirv_strict_float.h), then a truncating
-// conversion of a value in [0.5, 65535.5]. Every f32 -> u16 store of an SDK
-// step goes through here.
+// SDK float -> integer pixel store of float bits y into an image of pixel
+// range `pixel_range` (dng_reference.cpp RefCopyAreaR32_16 / RefCopyAreaR32_8,
+// dng_sdk built with -ffp-contract=off):
+// (uint) (Pin_Overrange (y) * (real32) pixel_range + 0.5f) -- one rounded f32
+// multiply, one rounded f32 add, each kept by strict_float (the Vulkan runtime
+// fork decorates them NoContraction, ceyx_spirv_strict_float.h), then a
+// truncating conversion of a value in [0.5, pixel_range + 0.5]. The result is
+// held in uint16 storage (an 8-bit image is widened, pixel_range 255). Every
+// f32 -> integer store of an SDK step goes through here.
 // y is bound to a Let first, so strict_float wraps only a Variable: wrapped
 // around an unbound integer-emulated DAG (the opcode kernels' values), the
 // strict-float lowering expanded the shared DAG and the AOT generators grew
 // past 100 GiB (docs/logs/2026-11-20/mainmerge/PANIC/ROOT_CAUSE.md).
-inline Expr f32_to_u16_sdk_store(Expr y) {
+inline Expr f32_to_u16_sdk_store_range(Expr y, uint32_t pixel_range) {
     std::string input_name = Halide::Internal::unique_name('s');
     Expr input = Halide::Internal::Variable::make(Halide::UInt(32), input_name);
     Expr pinned = Halide::reinterpret(Halide::Float(32), f32_pin_overrange(input));
-    Expr scaled = Halide::strict_float(pinned * kSdkStoreScale16);
+    Expr scaled = Halide::strict_float(pinned * static_cast<float>(pixel_range));
     Expr rounded = Halide::strict_float(scaled + kSdkStoreRoundingOffset);
     return Halide::Internal::Let::make(input_name, cast<uint32_t>(y), cast<uint16_t>(cast<uint32_t>(rounded)));
+}
+
+// The 16-bit store (pixel range 65535).
+inline Expr f32_to_u16_sdk_store(Expr y) {
+    return f32_to_u16_sdk_store_range(y, kSdkPixelRange16);
+}
+
+// Float bits of the SDK's load scale 1.0f / (real32) pixel_range
+// (dng_reference.cpp RefCopyArea16_R32 / RefCopyArea8_R32), one IEEE division
+// on the generator host.
+inline uint32_t sdk_inverse_pixel_range_bits(uint32_t pixel_range) {
+    const float inverse = 1.0f / static_cast<float>(pixel_range);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &inverse, sizeof(bits));
+    return bits;
 }
 
 }  // namespace ceyx_f32

@@ -2,8 +2,11 @@
 #define DNG_WARP_HALIDE_H_
 
 #include <cstdint>
+#include <memory>
 
+class dng_negative;
 class dng_opcode_WarpRectilinear;
+class dng_rect;
 
 struct WarpRectilinearParams {
     uint32_t planes = 0;
@@ -16,12 +19,14 @@ struct WarpRectilinearParams {
     bool is_tan_nop_all = false;
 };
 
-// False when the opcode cannot run as a 3-plane warp exactly like the SDK:
-// plane count other than 1 or 3, or a no-op (the SDK skips a no-op opcode in
-// AboutToApply). The caller then leaves the opcode to the opcode chain, whose
-// AboutToApply gives the SDK's skip or error.
+// False when the opcode cannot run as a warp exactly like the SDK: not valid
+// for the negative (plane count other than 1 or its colour channels), or a
+// no-op (the SDK skips a no-op opcode in AboutToApply). The caller then leaves
+// the opcode to the opcode chain, whose AboutToApply gives the SDK's skip or
+// error. A 3-plane image uses blocks 0..2; a one-plane image uses block 0 (the
+// caller sets planes = 1).
 bool extractWarpRectilinearParams(const dng_opcode_WarpRectilinear& opcode,
-                                  double pixelAspectRatio,
+                                  const dng_negative& negative,
                                   WarpRectilinearParams& params);
 
 // No radial or tangential distortion. Drives the fused kernel at warmup.
@@ -158,20 +163,20 @@ struct halide_buffer_t;
 // output equals the DNG SDK's WarpRectilinear Apply on the demosaiced image
 // (SDK bounds origin 0). The output
 // is an interleaved RGB16 buffer that exists only on the device
-// (host == nullptr), owned by the handle. `src_bayer` must stay valid until
-// the handle is released. `red_x` / `red_y` are the CFA phase (see
-// dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
-// `arena` (the calling lane's, may be nullptr) holds the upload of the mosaic
-// and, when `stage3_stays_on_device` (Stage4 reads the output on the device,
-// no host step), the output itself; without it Halide allocates both.
+// (host == nullptr), owned by the handle. `mosaic` is the 2-D uint16 Stage2
+// mosaic, current on the device (ceyx::DeviceSourceUpload); its extents give
+// the width and height, and it must stay valid until the kernel has run (the
+// caller keeps it for the handle's life). `red_x` / `red_y` are the CFA phase
+// (see dng_mosaic_halide.h); they must come from the file's CFAPattern tag.
+// `arena` (the calling lane's, may be nullptr) holds the output when
+// `stage3_stays_on_device` (Stage4 reads the output on the device, no host
+// step); otherwise Halide allocates it.
 // Returns nullptr when the dispatch fails.
 struct DngStage3DeviceHandle;
 namespace ceyx {
 class RawPersistentDeviceArena;
 }
-DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
-                                                  int width,
-                                                  int height,
+DngStage3DeviceHandle* dng_stage3_device_dispatch(const halide_buffer_t* mosaic,
                                                   const WarpRectilinearParams* warp,
                                                   int red_x,
                                                   int red_y,
@@ -181,7 +186,7 @@ DngStage3DeviceHandle* dng_stage3_device_dispatch(const uint16_t* src_bayer,
 // The dispatch output: the device-resident Stage3 before OpcodeList3 (or
 // after it, when the sole WarpRectilinear was fused). It seeds the GPU opcode
 // chain (dng_opcode_gpu.h), whose warp step is dng_opcode_gpu_warp_rectilinear
-// (dng_opcode_gpu_kinds.h, defined in dng_warp_halide.cpp). Valid until
+// (dng_opcode_gpu_kinds.h, defined in dng_opcode_gpu_warp.cpp). Valid until
 // dng_stage3_device_release.
 halide_buffer_t* dng_stage3_device_buffer(DngStage3DeviceHandle* handle);
 
@@ -201,18 +206,12 @@ struct GpuRect;
 struct GpuSegmentRequest;
 }
 
-// Uploads the mosaic and builds the warp inputs; dispatches nothing, and the
+// Builds the warp inputs for the 2-D uint16 device `mosaic` (the frame the
+// colour kernel then reads; the caller keeps it); dispatches nothing, and the
 // handle has no Stage-3 buffer (dng_stage3_device_buffer is an empty view
-// on it). `src_bayer` must stay
-// valid until the handle is released. Returns nullptr on failure.
-DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const uint16_t* src_bayer,
-                                                             int width,
-                                                             int height,
-                                                             const WarpRectilinearParams& warp,
-                                                             ceyx::RawPersistentDeviceArena* arena);
-
-// The uploaded width x height mosaic of the handle (2-D, device side current).
-halide_buffer_t* dng_stage3_device_mosaic(DngStage3DeviceHandle* handle);
+// on it). Returns nullptr on failure.
+DngStage3DeviceHandle* dng_stage3_device_prepare_warp_render(const halide_buffer_t* mosaic,
+                                                             const WarpRectilinearParams& warp);
 
 // The warp inputs of a dng_stage3_device_prepare_warp_render handle.
 ExactWarpInputs* dng_stage3_device_warp_inputs(DngStage3DeviceHandle* handle);
@@ -225,6 +224,15 @@ struct ExactWarpTapRegion {
     int32_t x_min = 0, x_max = 0, y_min = 0, y_max = 0;
 };
 ExactWarpTapRegion exactWarpTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& region);
+
+// The same union for any output tile, the whole frame included (no
+// whole-frame shortcut): the source rows a standalone warp kernel binds.
+ExactWarpTapRegion exactWarpTileTapRegion(const ExactWarpInputs& inputs, const ceyx::GpuRect& tile);
+
+// The kernel inputs for a warp of an image with SDK bounds `bounds`;
+// nullptr when a bound or clip window is outside the packed tap range.
+std::shared_ptr<ExactWarpInputs> buildExactWarpInputs(const dng_rect& bounds,
+                                                      const WarpRectilinearParams& params);
 
 // The demosaiced frame a kernel materializes for `taps` (its align_bounds),
 // and that frame's device bytes (6 B/px).

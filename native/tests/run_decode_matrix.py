@@ -2163,6 +2163,18 @@ def _reset_artifact_dir(root: Path, artifact_dir: Path) -> None:
     artifact_dir.mkdir(parents=True, exist_ok=True)
 
 
+DECODED_IMAGE_SUFFIXES = (".raw", ".ppm", ".pgm")
+
+
+def _discard_decoded_images(artifact_dir: Path) -> None:
+    """A passing run keeps its reports but not its decoded images (about
+    1.6 GB per run); a failing run keeps everything for diagnosis."""
+    discarded = [path for path in artifact_dir.rglob("*") if path.is_file() and path.suffix in DECODED_IMAGE_SUFFIXES]
+    for path in discarded:
+        path.unlink()
+    print(f"[INFO] Passing run: discarded {len(discarded)} decoded image files under {artifact_dir}")
+
+
 def _clear_halide_case_outputs(artifact_dir: Path) -> None:
     """Avoid staging raw files emitted by an earlier Halide case."""
     for name in ("halide_demosaic_output.raw", "halide_render_output.raw"):
@@ -2799,6 +2811,11 @@ def main() -> int:
         ap.error("--repeat must be >= 1")
 
     root = Path(args.repo_root).resolve()
+    sys.path.insert(0, str(root / "native" / "scripts"))
+    import worktree_outputs
+    worktree_outputs.ensure_worktree_output_links(root)
+    import worktree_guard
+    worktree_guard.require_small_worktree_footprint()
 
     # --- Platform flags ---
     # One platform per run: the host matrix runs from the gpu-decode test
@@ -3509,7 +3526,10 @@ def main() -> int:
         failed = 1  # PSNR gate failure (the PSNR loop tracks a flag, not a count)
     if not sha_ok:
         failed += 1
-    return _summary_and_exit_code(executed, failed)
+    exit_code = _summary_and_exit_code(executed, failed)
+    if exit_code == 0:
+        _discard_decoded_images(artifact_dir)
+    return exit_code
 
 
 if __name__ == "__main__":

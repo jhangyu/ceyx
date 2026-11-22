@@ -23,10 +23,18 @@ bool dng_opcode_gpu_gainmap(dng_host &host, dng_negative &negative, dng_opcode &
 // FixVignetteRadial (dng_opcode_gpu_vignette.cpp).
 bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                              DngDeviceOpcodeChain &chain);
+// FixBadPixelsConstant (dng_opcode_gpu_badpixels_constant.cpp); single-plane
+// images, any opcode list; writes a new chain buffer.
+bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &negative,
+                                            dng_opcode &opcode, DngDeviceOpcodeChain &chain);
+// FixBadPixelsList (dng_opcode_gpu_badpixels_list.cpp); single-plane images,
+// any opcode list; writes a new chain buffer.
+bool dng_opcode_gpu_fix_bad_pixels_list(dng_host &host, dng_negative &negative,
+                                        dng_opcode &opcode, DngDeviceOpcodeChain &chain);
 // TrimBounds (dng_opcode_gpu_trim.cpp).
 bool dng_opcode_gpu_trim(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                          DngDeviceOpcodeChain &chain);
-// WarpRectilinear, WarpFisheye (dng_warp_halide.cpp).
+// WarpRectilinear, WarpFisheye (dng_opcode_gpu_warp.cpp).
 bool dng_opcode_gpu_warp_rectilinear(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                                      DngDeviceOpcodeChain &chain);
 bool dng_opcode_gpu_warp_fisheye(dng_host &host, dng_negative &negative, dng_opcode &opcode,

@@ -15,7 +15,11 @@
 #include "HalideBuffer.h"
 #include "dng_opcode_gpu.h"
 #include "dng_opcode_gpu_kinds.h"
+#include "dng_opcode_gpu_pixel_range.h"
 #include "dng_opcode_vignette.h"
+#include "dng_opcode_vignette_p1.h"
+#include "dng_opcode_vignette_p1_r255.h"
+#include "dng_opcode_vignette_r255.h"
 #include "gpu_segmented_dispatch.h"
 #include "stage3_segment_request.h"
 
@@ -23,7 +27,6 @@ using Halide::Runtime::Buffer;
 
 namespace {
 
-constexpr int kVignettePlanes = 3;
 constexpr uint32_t kMaskTableInputBits = 16;  // the kernel's index arithmetic assumes it
 constexpr uint32_t kFloatExponentShift = 23;
 constexpr int kFloatExponentBias = 127;
@@ -75,11 +78,14 @@ bool axisFitsKernel(const char *axis, int64_t origin, int64_t step, int64_t leng
 bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode &opcode,
                              DngDeviceOpcodeChain &chain) {
   const DngDeviceImage source = chain.current();
-  if (source.planes != kVignettePlanes) {
-    std::fprintf(stderr, "[Vignette] FixVignetteRadial needs a %d-plane image, got %u planes\n",
-                 kVignettePlanes, static_cast<unsigned>(source.planes));
-    return false;
-  }
+  // Whole image is modified (dng_inplace_opcode::ModifiedBounds), so the SDK always gets to its type rules.
+  dng_opcode_gpu_check_float_buffer_type(source.source_pixel_type, false);
+  if (!dng_opcode_gpu_planes_supported("FixVignetteRadial", source.planes)) return false;
+  const bool mosaic = source.planes == kOpcodeMosaicPlanes;
+  const uint32_t *const u16_to_f32_table =
+      dng_opcode_gpu_u16_to_f32_checked("FixVignetteRadial", source.pixel_range);
+  if (u16_to_f32_table == nullptr) return false;
+  const bool eight_bit = source.pixel_range == kSdkPixelRange8;
   auto &vignette = static_cast<dng_opcode_FixVignetteRadial &>(opcode);
   const int width = source.buf->dim[0].extent;
   const int height = source.buf->dim[1].extent;
@@ -108,8 +114,8 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
 
   auto inputs = std::make_shared<VignetteInputs>();
   chain.hold(inputs);
-  const DngOpcodeGpuConversionTables &tables = dng_opcode_gpu_conversion_tables();
-  std::memcpy(inputs->u16_to_f32.data(), tables.u16_to_f32, sizeof(tables.u16_to_f32));
+  std::memcpy(inputs->u16_to_f32.data(), u16_to_f32_table,
+              kOpcodeConversionEntries * sizeof(uint32_t));
   std::memcpy(inputs->gain_table.data(), vignette.GainTable16(), 65537 * sizeof(uint16_t));
   inputs->u16_to_f32.set_host_dirty();
   inputs->gain_table.set_host_dirty();
@@ -121,10 +127,11 @@ bool dng_opcode_gpu_vignette(dng_host &host, dng_negative &negative, dng_opcode 
   request.fixed.push_back(inputs->gain_table.raw_buffer());
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_vignette(crops[1], inputs->u16_to_f32.raw_buffer(),
-                                   inputs->gain_table.raw_buffer(), h.origin_hi, h.origin_lo,
-                                   h.step_hi, h.step_lo, v.origin_hi, v.origin_lo, v.step_hi,
-                                   v.step_lo, norm_bits, crops[0]);
+        const auto kernel = mosaic ? (eight_bit ? dng_opcode_vignette_p1_r255 : dng_opcode_vignette_p1)
+                                   : (eight_bit ? dng_opcode_vignette_r255 : dng_opcode_vignette);
+        return kernel(crops[1], inputs->u16_to_f32.raw_buffer(), inputs->gain_table.raw_buffer(),
+                      h.origin_hi, h.origin_lo, h.step_hi, h.step_lo, v.origin_hi, v.origin_lo,
+                      v.step_hi, v.step_lo, norm_bits, crops[0]);
       });
   if (rc != 0) {
     std::fprintf(stderr, "[Vignette] kernel dispatch failed rc=%d\n", rc);

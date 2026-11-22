@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import worktree_outputs
+
 
 def print_dependency_hints(native_dir: Path, build_dir: Path, last_step: str) -> None:
     cmake_file = native_dir / "CMakeLists.txt"
@@ -675,6 +677,9 @@ def build_android(args, native_dir: Path, cores: int) -> int:
         "dng_demosaic_bilinear.a", "dng_demosaic_bilinear.h",
         "dng_demosaic_warp.a", "dng_demosaic_warp.h",
         "rectilinear_warp.a", "rectilinear_warp.h",
+        "rectilinear_warp_p1.a", "rectilinear_warp_p1.h",
+        "rectilinear_warp_r255.a", "rectilinear_warp_r255.h",
+        "rectilinear_warp_p1_r255.a", "rectilinear_warp_p1_r255.h",
         "dng_render_stage4_split.a", "dng_render_stage4_split.h",
         "dng_opcode_polynomial.a", "dng_opcode_polynomial.h",
         "dng_opcode_polynomial3.a", "dng_opcode_polynomial3.h",
@@ -919,6 +924,11 @@ def main() -> int:
     native_dir = Path(args.native_dir).resolve()
     if not native_dir.exists():
         print(f"[ERROR] native dir not found: {native_dir}", file=sys.stderr)
+        return 2
+    try:
+        worktree_outputs.ensure_worktree_output_links(native_dir.parent)
+    except worktree_outputs.WorktreeOutputError as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
         return 2
     app_dir = app_dir_from_native_dir(native_dir)
 

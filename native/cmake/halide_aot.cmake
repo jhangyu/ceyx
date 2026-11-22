@@ -155,6 +155,42 @@ foreach(_dng_linearize_input IN LISTS DNG_LINEARIZE_AOT_INPUTS)
     endforeach()
 endforeach()
 
+# GPU opcode families: one archive per plane count. `dng_opcode_<family>` is the
+# 3-plane interleaved kernel, `dng_opcode_<family>_p1` the same generator with
+# planes=1 (2-D buffers); the host picks by the chain image's plane count.
+# The float-math families (rowcol gainmap vignette) also have `_r255` archives
+# (pixel_range=255, widened 8-bit images): their store scale is the pixel range.
+# Enumerated OUTSIDE the `if(NOT DNG_CROSS_BUILD)` block: the cross build links
+# DNG_OPCODE_AOT_LIBS from DNG_PREBUILT_AOT_DIR, so the names must exist there too;
+# the block below only adds the custom commands for these names.
+set(DNG_OPCODE_PIXEL_RANGE_FAMILIES rowcol gainmap vignette)
+set(DNG_OPCODE_AOT_ARCHIVES "")
+set(DNG_OPCODE_AOT_LIBS "")
+set(DNG_OPCODE_AOT_TARGETS "")
+foreach(opcode_family lut16 rowcol gainmap vignette trim_copy)
+    set(opcode_range_suffixes "")
+    if(opcode_family IN_LIST DNG_OPCODE_PIXEL_RANGE_FAMILIES)
+        list(APPEND opcode_range_suffixes "_r255")
+    endif()
+    foreach(plane_suffix "" "_p1")
+        foreach(range_suffix "" ${opcode_range_suffixes})
+            set(opcode_archive dng_opcode_${opcode_family}${plane_suffix}${range_suffix})
+            set(opcode_generator_args "")
+            if(NOT plane_suffix STREQUAL "")
+                list(APPEND opcode_generator_args planes=1)
+            endif()
+            if(NOT range_suffix STREQUAL "")
+                list(APPEND opcode_generator_args pixel_range=255)
+            endif()
+            list(APPEND DNG_OPCODE_AOT_ARCHIVES ${opcode_archive})
+            set(DNG_OPCODE_AOT_FAMILY_${opcode_archive} ${opcode_family})
+            set(DNG_OPCODE_AOT_GENERATOR_ARGS_${opcode_archive} ${opcode_generator_args})
+            list(APPEND DNG_OPCODE_AOT_LIBS ${HALIDE_OUTPUT_DIR}/${opcode_archive}${DNG_AOT_LIB_EXT})
+            list(APPEND DNG_OPCODE_AOT_TARGETS ${opcode_archive}_aot_target)
+        endforeach()
+    endforeach()
+endforeach()
+
 # =============================================================================
 # AOT custom commands (only when NOT cross-building — cross-build uses prebuilt)
 # =============================================================================
@@ -189,14 +225,30 @@ add_custom_command(
 add_custom_target(halide_runtime_target DEPENDS ${DNG_HALIDE_RUNTIME_OBJECT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_HALIDE_RUNTIME_OBJECT})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/rectilinear_warp.h
-    COMMAND rectilinear_warp_generator -g rectilinear_warp -f rectilinear_warp -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS rectilinear_warp_generator
-    COMMENT "Generating Halide AOT Rectilinear Warp..."
-)
-add_custom_target(dng_warp_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT})
+# One archive per plane count (3 interleaved, 1 = the 2-D CFA mosaic of a warp
+# in OpcodeList1/2) and pixel range (65535, 255 = a widened 8-bit image):
+# name|generator params.
+set(DNG_RECTILINEAR_WARP_INSTANCES
+    "rectilinear_warp|planes=3 pixel_range=65535"
+    "rectilinear_warp_p1|planes=1 pixel_range=65535"
+    "rectilinear_warp_r255|planes=3 pixel_range=255"
+    "rectilinear_warp_p1_r255|planes=1 pixel_range=255")
+set(DNG_RECTILINEAR_WARP_ARCHIVES)
+foreach(warp_instance IN LISTS DNG_RECTILINEAR_WARP_INSTANCES)
+    string(REPLACE "|" ";" warp_instance_fields "${warp_instance}")
+    list(GET warp_instance_fields 0 warp_name)
+    list(GET warp_instance_fields 1 warp_params)
+    separate_arguments(warp_params UNIX_COMMAND "${warp_params}")
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${warp_name}.h
+        COMMAND rectilinear_warp_generator -g rectilinear_warp -f ${warp_name} -o ${HALIDE_OUTPUT_DIR} target=${GPU_STRICT_FLOAT_AOT_TARGET} ${warp_params}
+        DEPENDS rectilinear_warp_generator
+        COMMENT "Generating Halide AOT ${warp_name}..."
+    )
+    list(APPEND DNG_RECTILINEAR_WARP_ARCHIVES ${HALIDE_OUTPUT_DIR}/${warp_name}${DNG_AOT_LIB_EXT})
+endforeach()
+add_custom_target(dng_warp_aot_target DEPENDS ${DNG_RECTILINEAR_WARP_ARCHIVES})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${DNG_RECTILINEAR_WARP_ARCHIVES})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear.h
@@ -547,55 +599,50 @@ add_custom_target(dng_opcode_polynomial3_aot_target
     DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT})
 
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16.h
-    COMMAND dng_opcode_lut16_generator -g dng_opcode_lut16 -f dng_opcode_lut16 -o ${HALIDE_OUTPUT_DIR}
-        target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_lut16_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_lut16..."
-)
-add_custom_target(dng_opcode_lut16_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT})
+# GPU opcode family archives: enumerated above the block (DNG_OPCODE_AOT_ARCHIVES).
+foreach(opcode_archive IN LISTS DNG_OPCODE_AOT_ARCHIVES)
+    set(opcode_family ${DNG_OPCODE_AOT_FAMILY_${opcode_archive}})
+    add_custom_command(
+        OUTPUT ${HALIDE_OUTPUT_DIR}/${opcode_archive}${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/${opcode_archive}.h
+        COMMAND dng_opcode_${opcode_family}_generator -g dng_opcode_${opcode_family}
+            -f ${opcode_archive} -o ${HALIDE_OUTPUT_DIR}
+            target=${GPU_STRICT_FLOAT_AOT_TARGET} ${DNG_OPCODE_AOT_GENERATOR_ARGS_${opcode_archive}}
+        DEPENDS dng_opcode_${opcode_family}_generator
+        COMMENT "Generating Halide AOT GPU opcode family ${opcode_archive}..."
+    )
+    add_custom_target(${opcode_archive}_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/${opcode_archive}${DNG_AOT_LIB_EXT})
+    list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/${opcode_archive}${DNG_AOT_LIB_EXT})
+endforeach()
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol.h
-    COMMAND dng_opcode_rowcol_generator -g dng_opcode_rowcol -f dng_opcode_rowcol -o ${HALIDE_OUTPUT_DIR}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant.h
+    COMMAND dng_opcode_bad_pixels_constant_generator -g dng_opcode_bad_pixels_constant -f dng_opcode_bad_pixels_constant -o ${HALIDE_OUTPUT_DIR}
         target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_rowcol_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_rowcol..."
+    DEPENDS dng_opcode_bad_pixels_constant_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_constant..."
 )
-add_custom_target(dng_opcode_rowcol_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT})
+add_custom_target(dng_opcode_bad_pixels_constant_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap.h
-    COMMAND dng_opcode_gainmap_generator -g dng_opcode_gainmap -f dng_opcode_gainmap -o ${HALIDE_OUTPUT_DIR}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points.h
+    COMMAND dng_opcode_bad_pixels_list_generator -g dng_opcode_bad_pixels_list_points -f dng_opcode_bad_pixels_list_points -o ${HALIDE_OUTPUT_DIR}
         target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_gainmap_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_gainmap..."
+    DEPENDS dng_opcode_bad_pixels_list_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_list_points..."
 )
-add_custom_target(dng_opcode_gainmap_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT})
+add_custom_target(dng_opcode_bad_pixels_list_points_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT})
 
 add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette.h
-    COMMAND dng_opcode_vignette_generator -g dng_opcode_vignette -f dng_opcode_vignette -o ${HALIDE_OUTPUT_DIR}
+    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects.h
+    COMMAND dng_opcode_bad_pixels_list_generator -g dng_opcode_bad_pixels_list_rects -f dng_opcode_bad_pixels_list_rects -o ${HALIDE_OUTPUT_DIR}
         target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_vignette_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_vignette..."
+    DEPENDS dng_opcode_bad_pixels_list_generator
+    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_bad_pixels_list_rects..."
 )
-add_custom_target(dng_opcode_vignette_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT})
-
-add_custom_command(
-    OUTPUT ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy.h
-    COMMAND dng_opcode_trim_copy_generator -g dng_opcode_trim_copy -f dng_opcode_trim_copy -o ${HALIDE_OUTPUT_DIR}
-        target=${GPU_STRICT_FLOAT_AOT_TARGET}
-    DEPENDS dng_opcode_trim_copy_generator
-    COMMENT "Generating Halide AOT GPU opcode family dng_opcode_trim_copy..."
-)
-add_custom_target(dng_opcode_trim_copy_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT})
-list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT})
+add_custom_target(dng_opcode_bad_pixels_list_rects_aot_target DEPENDS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
+list(APPEND DNG_AOT_DECLARED_OUTPUTS ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT})
 
 add_custom_command(
     OUTPUT ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT} ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye.h
@@ -708,13 +755,15 @@ set(DNG_PIPELINE_AOT_LIBS
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_bilinear${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_demosaic_warp${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/rectilinear_warp${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_r255${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/rectilinear_warp_p1_r255${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_opcode_polynomial3${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_lut16${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_rowcol${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_gainmap${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_vignette${DNG_AOT_LIB_EXT}
-    ${HALIDE_OUTPUT_DIR}/dng_opcode_trim_copy${DNG_AOT_LIB_EXT}
+    ${DNG_OPCODE_AOT_LIBS}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_constant${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_points${DNG_AOT_LIB_EXT}
+    ${HALIDE_OUTPUT_DIR}/dng_opcode_bad_pixels_list_rects${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/dng_warp_fisheye${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_demosaic${DNG_AOT_LIB_EXT}
     ${HALIDE_OUTPUT_DIR}/raw_bayer_fused_render${DNG_AOT_LIB_EXT}
@@ -735,11 +784,10 @@ set(DNG_PIPELINE_AOT_TARGETS
     dng_warp_aot_target
     dng_opcode_polynomial_aot_target
     dng_opcode_polynomial3_aot_target
-    dng_opcode_lut16_aot_target
-    dng_opcode_rowcol_aot_target
-    dng_opcode_gainmap_aot_target
-    dng_opcode_vignette_aot_target
-    dng_opcode_trim_copy_aot_target
+    ${DNG_OPCODE_AOT_TARGETS}
+    dng_opcode_bad_pixels_constant_aot_target
+    dng_opcode_bad_pixels_list_points_aot_target
+    dng_opcode_bad_pixels_list_rects_aot_target
     dng_warp_fisheye_aot_target
     raw_bayer_demosaic_aot_target
     raw_bayer_fused_render_aot_target

@@ -100,7 +100,9 @@ abstract final class DngErrorCode {
   static const int stage2HandoffRestoreFailed = -5;
   static const int gpuUnavailable = -6;
   static const int rgbaAllocFailed = -7; // FFI layer only
-  static const int ol2DispatchFailed = -8;
+  /// A malformed or SDK-rejected opcode, or an opcode-list GPU dispatch
+  /// failure. Never reported for a valid opcode kind.
+  static const int opcodeListGpuFailed = -8;
 
   /// The caller-provided destination buffer was null, zero-capacity,
   /// or shorter than width*height*4. Reported BEFORE any pixel work, with
@@ -1132,8 +1134,8 @@ class DngDecoderService {
         return 'GPU (Metal/Vulkan) unavailable';
       case DngErrorCode.rgbaAllocFailed:
         return 'RGBA buffer allocation failed';
-      case DngErrorCode.ol2DispatchFailed:
-        return 'OpcodeList2 GPU dispatch failed';
+      case DngErrorCode.opcodeListGpuFailed:
+        return 'Opcode-list GPU path failed';
       case DngErrorCode.stdException:
         return 'Internal C++ exception';
       case DngErrorCode.unknownException:
