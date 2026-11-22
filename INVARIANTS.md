@@ -219,3 +219,11 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: the differ stage2 mode on the TrimBounds rows whose active area lies outside the trimmed image (11 rows in the synthetic sample manifest, today marked `expected_gpu_refusal`) gives differ=0 against the clipped-area SDK reference.
 - **對應測試名**: dng_opcode_gpu_differ stage2 mode, TrimBounds active-area-outside rows.
 - **裁決出處**: user ruling 2026-11-22, answer "2. b" (define the behavior, clip the active area to the image, GPU follows it) to the OpcodeList1 handover decision on an active area outside the post-OpcodeList1 image.
+
+## Rulings 2026-11-22 (OpcodeList1 float32 opcodes are bit-exact)
+
+- **行為**: GPU Stage 2 OpcodeList1 opcodes on float32 DNG data are bit-exact with the Adobe DNG SDK (differ=0), subnormal results included. The Metal subnormal flush and NaN payload limit accepted for linearization (ruling above) does not extend to any OpcodeList1 opcode. Kernels whose native float math flushes subnormals compute the result with integer-emulated float32 operations, one implementation on every GPU backend.
+- **適用平台**: all GPU backends (Metal, Vulkan).
+- **驗證方式**: dng_opcode_gpu_differ stage2 mode on the synthetic sample manifest gives differ=0 for every float32 OpcodeList1 row.
+- **對應測試名**: float32bayer GainMap map_2x3_covering, DeltaPerColumn small_mixed_sign_deltas, ScalePerRow scale_above_one, ScalePerColumn scale_not_one, FixVignetteRadial centre_middle, WarpRectilinear params_1plane; float32nan ScalePerColumn scale_not_one, WarpRectilinear params_1plane (dng_opcode_gpu_differ stage2 mode).
+- **裁決出處**: user ruling 2026-11-22, answer "確認 逐位元相同" to the OpcodeList1 question on the 8 float32 rows that differ only by the Metal subnormal flush.
