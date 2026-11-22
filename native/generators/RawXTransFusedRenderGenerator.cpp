@@ -123,7 +123,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         // Nothing staged: see the header and RawBayerFusedRenderGenerator.cpp.
         // No loop partitioning on GPU: schedule_rgba8_output.
         schedule_rgba8_output(get_target(), guard_tail, dst);
@@ -258,7 +258,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         // NOTHING beyond the shared plane schedule (same as the Bayer sibling).
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,

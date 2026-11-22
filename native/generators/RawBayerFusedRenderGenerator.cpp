@@ -374,7 +374,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         // 16x16 is the production tile the tile-bench measured. 32x32 was
         // faster there but was never validated against threadgroup-memory
         // and occupancy limits on smaller Apple GPUs, so changing it is a
@@ -595,7 +595,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);

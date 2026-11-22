@@ -140,7 +140,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var xo("xo"), yo("yo"), xi("xi"), yi("yi");
         Func out = dst;
         if (interleaved()) {

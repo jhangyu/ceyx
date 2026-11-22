@@ -76,7 +76,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         const bool rgb = planes == ceyx_planes::kRgbPlanes;
         if (rgb) dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y);

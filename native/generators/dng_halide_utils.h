@@ -47,27 +47,31 @@
 
 namespace {
 
-// Halide's loop-invariant code motion lifts pure conditions such as
-// `has_table != 0` out of a GPU kernel, and the kernel then receives each one
-// as a scalar argument of type bool. The Vulkan backend packs scalar arguments
-// into a uniform block, where a bool member is invalid SPIR-V (spirv-val
-// rejects it) and drivers read it with an undefined width, so stale or
-// neighbouring bytes change the value. This lowering pass runs after
-// loop-invariant code motion and before the GPU loops are offloaded: every
-// scalar bool variable that a GPU kernel reads from outside the kernel is
-// widened to a 32-bit integer before the kernel and compared with zero inside
-// it, so no kernel argument is a bool. The values are unchanged, so the output
+// The Vulkan backend packs the scalar arguments of a GPU kernel into a uniform
+// block, and drivers misread members narrower than 32 bits. A bool member
+// (loop-invariant code motion lifts pure conditions such as `has_table != 0`
+// out of a kernel) is invalid SPIR-V that the Mali driver reads with the wrong
+// width, so neighbouring bytes change the value; a 16-bit member (a uint16
+// Input) is read by the Adreno driver as a different, run-to-run varying
+// value. This lowering pass runs after loop-invariant code motion and before
+// the GPU loops are offloaded: every scalar variable narrower than 32 bits that
+// a GPU kernel reads from outside the kernel is widened to 32 bits before the
+// kernel (bool to int32, integers keep their signedness, floats become
+// float32) and cast back inside it (a bool compares with zero), so no kernel
+// argument is narrower than 32 bits. Every widening is exact, so the output
 // is identical on every backend.
-class WidenBooleanKernelArguments : public Halide::Internal::IRMutator {
+class WidenNarrowScalarKernelArguments : public Halide::Internal::IRMutator {
     using Halide::Internal::IRMutator::visit;
 
-    class CollectFreeBooleanVariables : public Halide::Internal::IRVisitor {
+    static constexpr int kKernelArgumentBits = 32;
+
+    class CollectFreeNarrowScalarVariables : public Halide::Internal::IRVisitor {
         using Halide::Internal::IRVisitor::visit;
 
         std::set<std::string> bound_names;
 
         void visit(const Halide::Internal::Variable *variable) override {
-            if (variable->type == Halide::Bool() && bound_names.count(variable->name) == 0) {
+            if (variable->type.bits() < kKernelArgumentBits && bound_names.count(variable->name) == 0) {
                 free_variables.emplace(variable->name, variable);
             }
         }
@@ -93,23 +97,28 @@ class WidenBooleanKernelArguments : public Halide::Internal::IRMutator {
             return Halide::Internal::IRMutator::visit(loop);
         }
         // Outermost GPU loop: everything below it becomes one kernel.
-        CollectFreeBooleanVariables collector;
+        CollectFreeNarrowScalarVariables collector;
         loop->accept(&collector);
         Halide::Internal::Stmt kernel = loop;
         for (const auto &[name, variable] : collector.free_variables) {
-            const std::string widened_name = name + ".widened_to_int32";
-            Halide::Expr widened = Halide::Internal::Variable::make(Halide::Int(32), widened_name);
-            kernel = Halide::Internal::substitute(name, widened != 0, kernel);
-            kernel = Halide::Internal::LetStmt::make(widened_name, Halide::cast<int32_t>(variable), kernel);
+            const Halide::Type narrow_type = variable.type();
+            const Halide::Type widened_type = narrow_type.is_bool()    ? Halide::Int(kKernelArgumentBits)
+                                              : narrow_type.is_float() ? Halide::Float(kKernelArgumentBits)
+                                                                       : narrow_type.with_bits(kKernelArgumentBits);
+            const std::string widened_name = name + ".widened_to_32_bits";
+            Halide::Expr widened = Halide::Internal::Variable::make(widened_type, widened_name);
+            Halide::Expr restored = narrow_type.is_bool() ? widened != 0 : Halide::cast(narrow_type, widened);
+            kernel = Halide::Internal::substitute(name, restored, kernel);
+            kernel = Halide::Internal::LetStmt::make(widened_name, Halide::cast(widened_type, variable), kernel);
         }
         return kernel;
     }
 };
 
-// Registers WidenBooleanKernelArguments on a generator's pipeline. Call it
+// Registers WidenNarrowScalarKernelArguments on a generator's pipeline. Call it
 // from schedule() of every generator, on every target.
-inline void widen_boolean_kernel_arguments(Halide::Pipeline pipeline) {
-    pipeline.add_custom_lowering_pass(new WidenBooleanKernelArguments());
+inline void widen_narrow_scalar_kernel_arguments(Halide::Pipeline pipeline) {
+    pipeline.add_custom_lowering_pass(new WidenNarrowScalarKernelArguments());
 }
 
 // Bayer CFA repeats every 2 pixels in each axis; used by the edge-repeat

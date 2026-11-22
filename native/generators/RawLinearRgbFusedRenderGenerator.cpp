@@ -146,7 +146,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         schedule_rgba8_output(get_target(), guard_tail, dst);
     }
 };
@@ -257,7 +257,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y");
         ceyx::schedule_yuv420_planes(get_target(), guard_tail, x, y, colour_block,
                                      y_plane, cb_plane, cr_plane);

@@ -51,7 +51,7 @@ bool dng_opcode_gpu_fix_bad_pixels_constant(dng_host &host, dng_negative &, dng_
   request.segmented.push_back(ceyx::stage3_cfa_input(source.buf, 2, 2));
   const int rc = ceyx::gpu_run_segmented(
       request, [&](const ceyx::GpuRect &, halide_buffer_t *const *crops) {
-        return dng_opcode_bad_pixels_constant(crops[1], uint32_t{static_cast<uint16_t>(constant)},
+        return dng_opcode_bad_pixels_constant(crops[1], static_cast<uint16_t>(constant),
                                               green_parity, width, height, crops[0]);
       });
   if (rc != 0) {

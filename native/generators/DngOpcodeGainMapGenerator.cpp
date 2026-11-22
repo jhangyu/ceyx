@@ -72,7 +72,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c"), xo("xo"), yo("yo"), xi("xi"), yi("yi");
         if (planes == ceyx_planes::kRgbPlanes) {
             dst.bound(c, 0, ceyx_planes::kRgbPlanes).reorder(c, x, y).unroll(c);

@@ -55,7 +55,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         frame.schedule_frame(get_target());
         if (get_target().has_gpu_feature()) {

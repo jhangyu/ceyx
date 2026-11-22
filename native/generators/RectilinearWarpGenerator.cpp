@@ -135,7 +135,7 @@ public:
     }
 
     void schedule() {
-        widen_boolean_kernel_arguments(get_pipeline());
+        widen_narrow_scalar_kernel_arguments(get_pipeline());
         Var x("x"), y("y"), c("c");
         const bool rgb = planes == ceyx_exact_warp::kChannels;
         const bool fisheye = lens == WarpLensModel::kFisheye;
