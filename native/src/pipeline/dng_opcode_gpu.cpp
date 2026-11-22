@@ -195,18 +195,29 @@ bool dng_opcode_gpu_area_args(const dng_area_spec &spec, const DngDeviceImage &i
 
 DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChain &owner) {
   DngDeviceImage result;
-  const bool eight_bit = image.PixelType() == ttByte;
-  if ((image.PixelType() != ttShort && !eight_bit) || image.Bounds().IsEmpty()) {
-    std::fprintf(stderr, "[OpcodeGpu] upload needs a non-empty 8- or 16-bit image (pixel type %u)\n",
-                 static_cast<unsigned>(image.PixelType()));
+  const uint32_t pixel_type = image.PixelType();
+  const bool eight_bit = pixel_type == ttByte;
+  // Storage per SDK pixel type: 8/16-bit -> uint16, 32-bit integer -> uint32, float -> float32
+  // (values unconverted; the SDK PixelRange travels as pixel_range).
+  DngStorageType storage = DngStorageType::kUint16;
+  if (pixel_type == ttLong) storage = DngStorageType::kUint32;
+  if (pixel_type == ttFloat) storage = DngStorageType::kFloat32;
+  if ((pixel_type != ttShort && pixel_type != ttLong && pixel_type != ttFloat && !eight_bit) ||
+      image.Bounds().IsEmpty()) {
+    std::fprintf(stderr,
+                 "[OpcodeGpu] upload needs a non-empty 8-, 16-, 32-bit integer or float image "
+                 "(pixel type %u)\n",
+                 static_cast<unsigned>(pixel_type));
     return result;
   }
   const uint32_t width = image.Width(), height = image.Height(), planes = image.Planes();
+  const size_t element_bytes = dng_opcode_gpu_storage_bytes(storage);
+  const uint32_t element_type = eight_bit ? ttShort : pixel_type;  // the uploaded element's SDK type
   // A single-tile, densely interleaved host image is read in place; anything
   // else is gathered into one interleaved copy.
   const dng_const_tile_buffer tile(image, image.Bounds());
-  const uint16_t *pixels = nullptr;
-  std::vector<uint16_t> gathered;
+  const void *pixels = nullptr;
+  std::vector<uint8_t> gathered;  // element_bytes per sample
   if (eight_bit) {
     // Values 0..255 are widened as they are (pixel_range 255), not scaled to 16 bits.
     const size_t count = static_cast<size_t>(width) * height * planes;
@@ -222,22 +233,23 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     gather.fColStep = static_cast<int32>(planes);
     gather.fPlaneStep = 1;
     image.Get(gather);
-    gathered.resize(count);
-    ceyx::widen_bytes_to_uint16(bytes.data(), count, count, 1, gathered.data());
+    gathered.resize(count * element_bytes);
+    ceyx::widen_bytes_to_uint16(bytes.data(), count, count, 1,
+                                reinterpret_cast<uint16_t *>(gathered.data()));
     pixels = gathered.data();
-  } else if (tile.fPixelType == ttShort && tile.fPlanes == static_cast<int32>(planes) &&
+  } else if (tile.fPixelType == element_type && tile.fPlanes == static_cast<int32>(planes) &&
       tile.fRowStep == static_cast<int32>(width * planes) &&
       tile.fColStep == static_cast<int32>(planes) && tile.fPlaneStep == 1) {
-    pixels = tile.ConstPixel_uint16(image.Bounds().t, image.Bounds().l, 0);
+    pixels = tile.ConstPixel(image.Bounds().t, image.Bounds().l, 0);
   }
   if (pixels == nullptr) {
-    gathered.resize(static_cast<size_t>(width) * height * planes);
+    gathered.resize(static_cast<size_t>(width) * height * planes * element_bytes);
     dng_pixel_buffer gather;
     gather.fArea = image.Bounds();
     gather.fPlane = 0;
     gather.fPlanes = planes;
-    gather.fPixelType = ttShort;
-    gather.fPixelSize = sizeof(uint16_t);
+    gather.fPixelType = element_type;
+    gather.fPixelSize = static_cast<uint32>(element_bytes);
     gather.fData = gathered.data();
     gather.fRowStep = static_cast<int32>(width * planes);
     gather.fColStep = static_cast<int32>(planes);
@@ -245,16 +257,16 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
     image.Get(gather);
     pixels = gathered.data();
   }
-  Buffer<uint16_t> source =
-      planes == 1 ? Buffer<uint16_t>(const_cast<uint16_t *>(pixels), static_cast<int>(width),
-                                     static_cast<int>(height))
-                  : Buffer<uint16_t>::make_interleaved(const_cast<uint16_t *>(pixels),
-                                                       static_cast<int>(width),
-                                                       static_cast<int>(height),
-                                                       static_cast<int>(planes));
+  const halide_type_t type = storageHalideType(storage);
+  void *const data = const_cast<void *>(pixels);
+  Buffer<void> source =
+      planes == 1 ? Buffer<void>(type, data, static_cast<int>(width), static_cast<int>(height))
+                  : Buffer<void>::make_interleaved(type, data, static_cast<int>(width),
+                                                   static_cast<int>(height),
+                                                   static_cast<int>(planes));
   source.set_host_dirty();
   halide_buffer_t *device = owner.allocate(static_cast<int>(width), static_cast<int>(height),
-                                           static_cast<int>(planes));
+                                           static_cast<int>(planes), storage);
   if (device == nullptr) return result;
   const int rc = halide_buffer_copy(nullptr, source.raw_buffer(), dng_halide_gpu_device_interface(),
                                     device);
@@ -266,10 +278,9 @@ DngDeviceImage dng_opcode_gpu_upload(const dng_image &image, DngDeviceOpcodeChai
   result.buf = device;
   result.bounds = image.Bounds();
   result.planes = planes;
-  if (eight_bit) {
-    result.pixel_range = kSdkPixelRange8;
-    result.source_pixel_type = ttByte;
-  }
+  result.storage_type = storage;
+  result.pixel_range = image.PixelRange();  // 255, 65535, 0xFFFFFFFF, or 0 for float
+  result.source_pixel_type = pixel_type;
   return result;
 }
 
@@ -353,20 +364,25 @@ bool dng_opcode_gpu_run_list_on_image(dng_host &host, dng_negative &negative,
   }
   if (!applied) return false;
   const DngDeviceImage &result = chain.current();
-  output.Reset(host.Make_dng_image(result.bounds, result.planes, ttShort));
+  // The output's SDK pixel type follows the storage (uint16 storage -> ttShort).
+  const uint32_t pixel_type = result.storage_type == DngStorageType::kFloat32  ? ttFloat
+                              : result.storage_type == DngStorageType::kUint32 ? ttLong
+                                                                               : ttShort;
+  const size_t element_bytes = dng_opcode_gpu_storage_bytes(result.storage_type);
+  output.Reset(host.Make_dng_image(result.bounds, result.planes, pixel_type));
   dng_pixel_buffer pixels;
   pixels.fArea = result.bounds;
   pixels.fPlane = 0;
   pixels.fPlanes = result.planes;
-  pixels.fPixelType = ttShort;
-  pixels.fPixelSize = sizeof(uint16_t);
-  std::vector<uint16_t> data(static_cast<size_t>(result.bounds.W()) * result.bounds.H() *
-                             result.planes);
+  pixels.fPixelType = pixel_type;
+  pixels.fPixelSize = static_cast<uint32>(element_bytes);
+  std::vector<uint8_t> data(static_cast<size_t>(result.bounds.W()) * result.bounds.H() *
+                            result.planes * element_bytes);
   pixels.fData = data.data();
   pixels.fRowStep = static_cast<int32>(result.bounds.W() * result.planes);
   pixels.fColStep = static_cast<int32>(result.planes);
   pixels.fPlaneStep = 1;
-  if (!dng_opcode_gpu_copy_to_host(result, data.data(), pixels.fRowStep)) return false;
+  if (!copyToHost(result, data.data(), result.storage_type, pixels.fRowStep)) return false;
   output->Put(pixels);
   return true;
 }
