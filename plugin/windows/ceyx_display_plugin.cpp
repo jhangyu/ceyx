@@ -81,20 +81,19 @@ bool g_engine_adapter_known = false;
 LUID g_engine_adapter_luid{};
 
 void record_engine_adapter(flutter::PluginRegistrarWindows *registrar) {
-  // A plugin reaches the engine only through a view: the registrar exposes no
-  // engine handle, so FlutterDesktopEngineGetGraphicsAdapter is out of reach.
-  // Every view of an engine renders on the engine's one ANGLE device.
-  flutter::FlutterView *view = registrar->GetView();
-  IDXGIAdapter *adapter = view == nullptr ? nullptr : view->GetGraphicsAdapter();
+  // The registrar reads the engine's ANGLE device adapter directly
+  // (FlutterDesktopPluginRegistrarGetGraphicsAdapter, Flutter 3.50.1).
+  IDXGIAdapter *adapter = nullptr;
+  registrar->GetGraphicsAdapter(&adapter);
   DXGI_ADAPTER_DESC description{};
   const bool read = adapter != nullptr && SUCCEEDED(adapter->GetDesc(&description));
   if (adapter != nullptr) adapter->Release();
   if (!read) {
     char message[256];
     snprintf(message, sizeof(message),
-             "ceyx display: expected the engine's DXGI adapter from the implicit view, "
-             "got view=%p adapter=%p; the decoder cannot match the engine's GPU\n",
-             static_cast<void *>(view), static_cast<void *>(adapter));
+             "ceyx display: expected the engine's DXGI adapter from the plugin registrar, "
+             "got adapter=%p; the decoder cannot match the engine's GPU\n",
+             static_cast<void *>(adapter));
     OutputDebugStringA(message);
     fputs(message, stderr);
     return;
