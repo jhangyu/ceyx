@@ -79,6 +79,11 @@ PFN_vkGetInstanceProcAddr load_loader_entry_point() {
 
 uint32_t engine_queue_family() { return VK_QUEUE_FAMILY_EXTERNAL; }
 
+// ANGLE opens the share handle only when the texture format equals its EGL
+// config's render-target format (Renderer11::validateShareHandle); the
+// engine's RGBA8888 config resolves to ANGLE's first config, GL_BGRA8_EXT.
+int32_t surface_pixel_format() { return kCeyxDisplayPixelFormatBgra8; }
+
 int32_t create_external_image(const Device &device, int32_t width, int32_t height,
                               ExternalImage *out) {
   auto get_handle_properties = reinterpret_cast<PFN_vkGetMemoryWin32HandlePropertiesKHR>(
@@ -92,7 +97,7 @@ int32_t create_external_image(const Device &device, int32_t width, int32_t heigh
   description.Height = static_cast<UINT>(height);
   description.MipLevels = 1;
   description.ArraySize = 1;
-  description.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   description.SampleDesc.Count = 1;
   description.Usage = D3D11_USAGE_DEFAULT;
   description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;

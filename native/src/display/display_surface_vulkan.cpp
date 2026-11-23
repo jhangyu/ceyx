@@ -222,7 +222,9 @@ VkResult create_surface_image(const Device &device, int32_t width, int32_t heigh
   image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   image_info.pNext = &external_info;
   image_info.imageType = VK_IMAGE_TYPE_2D;
-  image_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+  image_info.format = surface_pixel_format() == kCeyxDisplayPixelFormatBgra8
+                          ? VK_FORMAT_B8G8R8A8_UNORM
+                          : VK_FORMAT_R8G8B8A8_UNORM;
   image_info.extent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1};
   image_info.mipLevels = 1;
   image_info.arrayLayers = 1;
@@ -317,7 +319,7 @@ void backend_destroy(BackendSurface *surface) {
   delete surface;
 }
 
-int32_t backend_pixel_format(const BackendSurface *) { return kCeyxDisplayPixelFormatRgba8; }
+int32_t backend_pixel_format(const BackendSurface *) { return vulkan::surface_pixel_format(); }
 
 int32_t backend_acquire_for_write(BackendSurface *surface, CeyxDisplayWriteTarget *target_out) {
   DeviceLease lease;
@@ -327,7 +329,7 @@ int32_t backend_acquire_for_write(BackendSurface *surface, CeyxDisplayWriteTarge
   target_out->gpu_image = reinterpret_cast<uint64_t>(surface->image.image);
   target_out->width = surface->width;
   target_out->height = surface->height;
-  target_out->pixel_format = kCeyxDisplayPixelFormatRgba8;
+  target_out->pixel_format = vulkan::surface_pixel_format();
   return kCeyxDisplayOk;
 }
 
@@ -361,7 +363,7 @@ int32_t backend_engine_handle(BackendSurface *surface, CeyxDisplayEngineHandle *
   if (lease.status() != kCeyxDisplayOk) return lease.status();
   if (surface->image.image == VK_NULL_HANDLE) return kCeyxDisplayNotBound;
   handle_out->allocation_size = surface->image.allocation_size;
-  handle_out->pixel_format = kCeyxDisplayPixelFormatRgba8;
+  handle_out->pixel_format = vulkan::surface_pixel_format();
   std::memcpy(handle_out->device_uuid, lease.device().identity.deviceUUID, VK_UUID_SIZE);
   std::memcpy(handle_out->driver_uuid, lease.device().identity.driverUUID, VK_UUID_SIZE);
   return vulkan::external_engine_handle(lease.device(), surface->image, handle_out);

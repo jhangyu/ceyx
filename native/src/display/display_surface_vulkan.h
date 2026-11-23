@@ -77,6 +77,8 @@ struct ExternalImage {
 PFN_vkGetInstanceProcAddr load_loader_entry_point();
 // Queue family the display engine owns the image in after present.
 uint32_t engine_queue_family();
+// Byte order of the surface pixels the engine expects (kCeyxDisplayPixelFormat*).
+int32_t surface_pixel_format();
 // Allocates the shareable image. Android returns kCeyxDisplayOk with an empty
 // image: its memory arrives through attach_platform_buffer.
 int32_t create_external_image(const Device &device, int32_t width, int32_t height,
@@ -95,7 +97,7 @@ int32_t external_engine_handle(const Device &device, const ExternalImage &image,
 // Index of a memory type in `type_bits` with all `required` flags, or -1.
 int32_t find_memory_type(const Device &device, uint32_t type_bits,
                          VkMemoryPropertyFlags required);
-// Creates the 2D RGBA8 surface image with the given external handle type.
+// Creates the 2D 8-bit surface image, in surface_pixel_format() order, with the given external handle type.
 VkResult create_surface_image(const Device &device, int32_t width, int32_t height,
                               VkExternalMemoryHandleTypeFlagBits handle_type,
                               VkImage *image_out);

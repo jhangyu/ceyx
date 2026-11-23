@@ -36,6 +36,8 @@ PFN_vkGetInstanceProcAddr load_loader_entry_point() {
 // engine and the buffer queue are foreign to this Vulkan instance.
 uint32_t engine_queue_family() { return VK_QUEUE_FAMILY_FOREIGN_EXT; }
 
+int32_t surface_pixel_format() { return kCeyxDisplayPixelFormatRgba8; }
+
 int32_t create_external_image(const Device &device, int32_t, int32_t, ExternalImage *out) {
   if (device.device_function("vkGetAndroidHardwareBufferPropertiesANDROID") == nullptr) {
     return kCeyxDisplayMissingGpuCapability;

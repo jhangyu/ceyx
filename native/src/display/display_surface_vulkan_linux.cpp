@@ -25,6 +25,8 @@ PFN_vkGetInstanceProcAddr load_loader_entry_point() {
 
 uint32_t engine_queue_family() { return VK_QUEUE_FAMILY_EXTERNAL; }
 
+int32_t surface_pixel_format() { return kCeyxDisplayPixelFormatRgba8; }
+
 int32_t create_external_image(const Device &device, int32_t width, int32_t height,
                               ExternalImage *out) {
   if (device.device_function("vkGetMemoryFdKHR") == nullptr) {
