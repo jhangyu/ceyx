@@ -20,6 +20,13 @@
 #include "ceyx_ffi_export.h"
 #include "gpu_capability.h"
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 // Types only: every Vulkan entry point is resolved through the loader the
 // Halide runtime itself uses (halide_vulkan_get_symbol), so ceyx calls no
 // Vulkan prototype and adds no link dependency. Included before the Halide
@@ -52,6 +59,43 @@ struct VulkanDeviceFacts {
     ceyx::GpuDeviceCandidate candidate;
     ceyx::GpuCapabilityRecord record;  // the adapter's raw facts for this device
 };
+
+// The adapter the display engine renders with, which the decode device must
+// equal: the display surface is created on the decode device's adapter and
+// the engine opens it on its own (docs: Windows display design, risk R1).
+// Windows adapter: the Ceyx Flutter plugin (ceyx_plugin.dll) records the
+// engine's DXGI adapter LUID at registration, before Dart loads this library.
+// False = no requirement (no plugin in the process: tests, command-line
+// tools). An unknown LUID with the plugin present is not a free choice:
+// *known is false and selection fails.
+bool engine_adapter_luid(uint8_t luid_out[VK_LUID_SIZE], bool *known) {
+#if defined(_WIN32)
+    HMODULE plugin = GetModuleHandleW(L"ceyx_plugin.dll");
+    if (plugin == nullptr) return false;
+    using LuidFunction = bool (*)(uint8_t *);
+    auto read_luid = reinterpret_cast<LuidFunction>(
+        reinterpret_cast<void (*)()>(GetProcAddress(plugin, "CeyxDisplayEngineAdapterLuid")));
+    *known = read_luid != nullptr && read_luid(luid_out);
+    if (!*known) {
+        std::fprintf(stderr,
+                     "ceyx gpu: expected ceyx_plugin.dll to report the engine's adapter LUID "
+                     "(CeyxDisplayEngineAdapterLuid), got %s; no Vulkan device is selected\n",
+                     read_luid == nullptr ? "no such export" : "no LUID");
+        std::fflush(stderr);
+    }
+    return true;
+#else
+    (void)luid_out;
+    (void)known;
+    return false;
+#endif
+}
+
+void format_luid(const uint8_t luid[VK_LUID_SIZE], char text[2 * VK_LUID_SIZE + 1]) {
+    for (int index = 0; index < VK_LUID_SIZE; ++index) {
+        std::snprintf(text + 2 * index, 3, "%02x", luid[index]);
+    }
+}
 
 template <typename Function>
 Function vulkan_instance_function(PFN_vkGetInstanceProcAddr get_instance_proc_address,
@@ -136,6 +180,8 @@ bool select_vulkan_device_and_publish() {
     }
 
     std::vector<VulkanDeviceFacts> devices(physical_devices.size());
+    // LUID per device; valid only where the driver reports one.
+    std::vector<std::vector<uint8_t>> device_luids(physical_devices.size());
     for (size_t index = 0; index < physical_devices.size(); ++index) {
         const VkPhysicalDevice physical_device = physical_devices[index];
         VulkanDeviceFacts &facts = devices[index];
@@ -171,6 +217,10 @@ bool select_vulkan_device_and_publish() {
             std::memcpy(facts.record.device_uuid, id_properties.deviceUUID, VK_UUID_SIZE);
             facts.record.device_uuid_valid = true;
             has_uuid = true;
+            if (id_properties.deviceLUIDValid) {
+                device_luids[index].assign(id_properties.deviceLUID,
+                                           id_properties.deviceLUID + VK_LUID_SIZE);
+            }
         }
         facts.candidate.has_compute = facts.candidate.has_compute && has_uuid;
 
@@ -247,9 +297,39 @@ bool select_vulkan_device_and_publish() {
 
     std::vector<ceyx::GpuDeviceCandidate> candidates;
     for (const VulkanDeviceFacts &facts : devices) candidates.push_back(facts.candidate);
+    // A device not on the engine's adapter is not selectable.
+    uint8_t required_luid[VK_LUID_SIZE] = {};
+    bool required_luid_known = false;
+    const bool engine_adapter_required = engine_adapter_luid(required_luid, &required_luid_known);
+    if (engine_adapter_required) {
+        if (!required_luid_known) return false;
+        for (size_t index = 0; index < candidates.size(); ++index) {
+            const std::vector<uint8_t> &luid = device_luids[index];
+            if (luid.empty() || std::memcmp(luid.data(), required_luid, VK_LUID_SIZE) != 0) {
+                candidates[index].has_compute = false;
+            }
+        }
+    }
     const int selected = ceyx::select_gpu_device(
         candidates.data(), static_cast<int>(candidates.size()), preference);
-    if (selected < 0) return false;
+    if (selected < 0) {
+        if (engine_adapter_required) {
+            char expected[2 * VK_LUID_SIZE + 1];
+            format_luid(required_luid, expected);
+            std::fprintf(stderr,
+                         "ceyx gpu: GPU device mismatch: expected a Vulkan compute device on the "
+                         "display engine's adapter LUID %s, actual devices:",
+                         expected);
+            for (size_t index = 0; index < devices.size(); ++index) {
+                char actual[2 * VK_LUID_SIZE + 1] = "none";
+                if (!device_luids[index].empty()) format_luid(device_luids[index].data(), actual);
+                std::fprintf(stderr, " [%s LUID %s]", devices[index].record.device_name, actual);
+            }
+            std::fprintf(stderr, "; no Vulkan device is selected\n");
+            std::fflush(stderr);
+        }
+        return false;
+    }
     ceyx::GpuCapabilityRecord record = devices[static_cast<size_t>(selected)].record;
     // Exact pick by deviceUUID (the Halide runtime fork's entry; a type string
     // cannot separate integrated from discrete in Halide v22.1.0's matcher, and an

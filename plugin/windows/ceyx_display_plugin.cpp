@@ -10,9 +10,11 @@
 #include <flutter/standard_method_codec.h>
 #include <flutter/texture_registrar.h>
 #include <windows.h>
+#include <dxgi.h>
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -70,6 +72,38 @@ EngineHandleFunction engine_handle_function() {
   return cached;
 }
 
+// LUID of the adapter the engine renders with (ANGLE's D3D11 device), read
+// once at plugin registration. The decoder library reads it through
+// CeyxDisplayEngineAdapterLuid when it selects its Vulkan device, so the
+// shared texture lives on the adapter the engine opens it on.
+std::mutex g_engine_adapter_lock;
+bool g_engine_adapter_known = false;
+LUID g_engine_adapter_luid{};
+
+void record_engine_adapter(flutter::PluginRegistrarWindows *registrar) {
+  // A plugin reaches the engine only through a view: the registrar exposes no
+  // engine handle, so FlutterDesktopEngineGetGraphicsAdapter is out of reach.
+  // Every view of an engine renders on the engine's one ANGLE device.
+  flutter::FlutterView *view = registrar->GetView();
+  IDXGIAdapter *adapter = view == nullptr ? nullptr : view->GetGraphicsAdapter();
+  DXGI_ADAPTER_DESC description{};
+  const bool read = adapter != nullptr && SUCCEEDED(adapter->GetDesc(&description));
+  if (adapter != nullptr) adapter->Release();
+  if (!read) {
+    char message[256];
+    snprintf(message, sizeof(message),
+             "ceyx display: expected the engine's DXGI adapter from the implicit view, "
+             "got view=%p adapter=%p; the decoder cannot match the engine's GPU\n",
+             static_cast<void *>(view), static_cast<void *>(adapter));
+    OutputDebugStringA(message);
+    fputs(message, stderr);
+    return;
+  }
+  std::lock_guard<std::mutex> guard(g_engine_adapter_lock);
+  g_engine_adapter_luid = description.AdapterLuid;
+  g_engine_adapter_known = true;
+}
+
 class DisplayTexture {
  public:
   explicit DisplayTexture(void *surface)
@@ -88,7 +122,7 @@ class DisplayTexture {
     descriptor.handle = reinterpret_cast<void *>(handle.handle);
     descriptor.width = descriptor.visible_width = static_cast<size_t>(handle.width);
     descriptor.height = descriptor.visible_height = static_cast<size_t>(handle.height);
-    descriptor.format = kFlutterDesktopPixelFormatRGBA8888;
+    descriptor.format = kFlutterDesktopPixelFormatBGRA8888;
     std::lock_guard<std::mutex> guard(lock_);
     latest_ = descriptor;
     return true;
@@ -176,6 +210,7 @@ void CeyxDisplayPluginCApiRegisterWithRegistrar(FlutterDesktopPluginRegistrarRef
   auto channel = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       registrar->messenger(), "ceyx/display_surface",
       &flutter::StandardMethodCodec::GetInstance());
+  record_engine_adapter(registrar);
   auto plugin = std::make_unique<CeyxDisplayPlugin>(registrar->texture_registrar());
   channel->SetMethodCallHandler([plugin_pointer = plugin.get()](const auto &call, auto result) {
     plugin_pointer->HandleMethodCall(call, std::move(result));
@@ -183,4 +218,12 @@ void CeyxDisplayPluginCApiRegisterWithRegistrar(FlutterDesktopPluginRegistrarRef
   // The handler stays registered with the messenger after `channel` goes out
   // of scope (same pattern as Flutter's plugin template).
   registrar->AddPlugin(std::move(plugin));
+}
+
+bool CeyxDisplayEngineAdapterLuid(uint8_t luid_out[8]) {
+  std::lock_guard<std::mutex> guard(g_engine_adapter_lock);
+  if (!g_engine_adapter_known) return false;
+  static_assert(sizeof(g_engine_adapter_luid) == 8, "LUID size");
+  std::memcpy(luid_out, &g_engine_adapter_luid, sizeof(g_engine_adapter_luid));
+  return true;
 }
