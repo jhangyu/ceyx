@@ -13,6 +13,7 @@
 #include <optional>
 
 #include "HalideBuffer.h"
+#include "decode_context.h"
 #include "decode_into.h"   // caller-buffer forwarding on the DNG route (internal, no FFI call)
 // THE sizing arithmetic for CeyxOutputFormat. The destination byte
 // count is format-dependent, and open-coding it here would be
@@ -1368,7 +1369,10 @@ RawErrorCode decodeFileImpl(const char* file_path,
     }
 
     const RawDecodeDiagnostics unpack_diag = out.diag;
-    const RawErrorCode rc = raw_pipeline_decode_to_rgba(input, effective, out);
+    const RawErrorCode rc = [&] {
+        const GpuPhaseGate::Permit gpuPhase = gpuPhaseGate().acquire();
+        return raw_pipeline_decode_to_rgba(input, effective, out);
+    }();
     out.diag.frontend = unpack_diag.frontend;
     out.diag.unpack_backend = unpack_diag.unpack_backend;
     out.diag.rawspeed_flags = unpack_diag.rawspeed_flags;

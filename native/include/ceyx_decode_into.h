@@ -39,6 +39,9 @@ enum CeyxDecodeIntoError {
   /// limit and no segmentation fits (gpu_segmented_dispatch.h). No pixels are
   /// written. -306..-310 are taken by HeifErrorCode (heif_error_codes.h).
   kCeyxErrGpuBindingLimit              = -311,
+  /// The GPU device was lost (a GPU reset). It stays lost for the process:
+  /// every later decode fails with this code. No pixels are delivered.
+  kCeyxErrGpuDeviceLost                = -312,
 };
 
 /// Format-agnostic. Probes the OUTPUT extent of a decode WITHOUT decoding.

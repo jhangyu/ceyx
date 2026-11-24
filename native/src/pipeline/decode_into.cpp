@@ -27,6 +27,7 @@
 #include "decode_context.h"
 #include "device_memory_admission.h"
 #include "dng_render_params.h"
+#include "gpu_capability.h"
 #include "gpu_segmented_dispatch.h"
 #include "raw_ffi_api.h"
 #include "raw_file_router.h"
@@ -148,7 +149,7 @@ bool decodeIntoPrepare(const char *file_path, int32_t max_dim,
 // entry / `RawDevelopParams::exif_orientation` on both routes; the plain
 // entry (`ceyx_decode_into_buffer`) calls this with 1, so the two entries
 // share one body and can never drift.
-void decodeIntoPhase3(const char *file_path, int32_t max_dim,
+static void decodeIntoPhase3Route(const char *file_path, int32_t max_dim,
                                  RawRoute route, uint8_t *dst,
                                  size_t dst_capacity,
                                  int32_t exif_orientation,
@@ -304,6 +305,19 @@ void decodeIntoPhase3(const char *file_path, int32_t max_dim,
   return;
 }
 
+void decodeIntoPhase3(const char *file_path, int32_t max_dim, RawRoute route,
+                      uint8_t *dst, size_t dst_capacity, int32_t exif_orientation,
+                      int32_t output_format, DngResult *result, DngProbedHeader *probed,
+                      const Stage4DeviceFrameConsumer *device_frame_consumer) {
+  decodeIntoPhase3Route(file_path, max_dim, route, dst, dst_capacity, exif_orientation,
+                        output_format, result, probed, device_frame_consumer);
+  // Every decode-into entry passes here: a failure on a lost GPU device is
+  // reported as the device loss, whatever stage noticed it (gpu_capability.h).
+  if (result->error_code != 0 && ceyx_gpu_device_is_lost()) {
+    result->error_code = kCeyxErrGpuDeviceLost;   // -312
+  }
+}
+
 DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
                             uint8_t *dst, size_t dst_capacity) {
   DngResult *result =
@@ -338,6 +352,8 @@ DngResult *decodeIntoBuffer(const char *file_path, int32_t max_dim,
 // the over-claiming bug this channel exists to prevent.
 void mapStage4FailureReason(DngResult *result) {
   if (result->error_code == 0) return;   // success: nothing to override
+  // The device-loss code from decodeIntoPhase3 is kept (gpu_capability.h).
+  if (result->error_code == kCeyxErrGpuDeviceLost) return;
   // A GPU kernel the shared segmentation helper refused (Stage 2, 3 or 4):
   // a binding exceeds the device limit and no segmentation fits.
   if (gpu_segment_refused()) {

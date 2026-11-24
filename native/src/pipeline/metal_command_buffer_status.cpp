@@ -34,6 +34,7 @@
 #include "metal_command_buffer_status.h"
 
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -44,6 +45,7 @@
 
 #include "HalideRuntime.h"
 #include "HalideRuntimeMetal.h"
+#include "gpu_capability.h"
 
 namespace Halide {
 namespace Runtime {
@@ -100,6 +102,22 @@ std::string error_text(void *error) {
     return text != nullptr ? text : "MTLCommandBuffer.error is set, no description";
 }
 
+// MTLCommandBufferErrorDeviceRemoved (Metal/MTLCommandBuffer.h): the Metal
+// counterpart of VK_ERROR_DEVICE_LOST (gpu_capability.h DEVICE LOSS).
+constexpr long kMetalCommandBufferErrorDeviceRemoved = 11;
+using MsgSendLong = long (*)(void *, SEL);
+
+bool is_device_removed(void *error) {
+    void *domain = reinterpret_cast<MsgSendObject>(objc_msgSend)(error, sel_registerName("domain"));
+    const char *domain_text = domain == nullptr
+                                  ? nullptr
+                                  : reinterpret_cast<MsgSendConstCharPointer>(objc_msgSend)(
+                                        domain, sel_registerName("UTF8String"));
+    return domain_text != nullptr && std::strcmp(domain_text, "MTLCommandBufferErrorDomain") == 0 &&
+           reinterpret_cast<MsgSendLong>(objc_msgSend)(error, sel_registerName("code")) ==
+               kMetalCommandBufferErrorDeviceRemoved;
+}
+
 }  // namespace
 
 namespace Halide {
@@ -122,6 +140,9 @@ void add_command_buffer_completed_handler(halide_metal_command_buffer *command_b
     void (^record)(void *) = ^(void *completed) {
         void *error = reinterpret_cast<MsgSendObject>(objc_msgSend)(completed, sel_registerName("error"));
         std::string text = error != nullptr ? error_text(error) : std::string();
+        if (error != nullptr && is_device_removed(error)) {
+            ceyx_gpu_device_mark_lost("metal:MTLCommandBufferErrorDeviceRemoved");
+        }
         {
             std::lock_guard<std::mutex> guard(state_lock());
             if (error != nullptr && !state->failed) {
@@ -152,6 +173,11 @@ void wait_until_completed(halide_metal_command_buffer *buffer) {
 namespace ceyx {
 
 int metal_take_command_buffer_failure(void *user_context) {
+    if (ceyx_gpu_device_is_lost()) {
+        halide_error(user_context, "Metal: the GPU device was lost earlier (MTLCommandBufferErrorDeviceRemoved); "
+                                   "no GPU result is valid until the process restarts\n");
+        return halide_error_code_device_run_failed;
+    }
     std::string message;
     {
         std::lock_guard<std::mutex> guard(state_lock());

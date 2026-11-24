@@ -38,6 +38,14 @@
 //      command buffer, which sets the lane's completion event after all
 //      earlier work on the queue; vk_submit_and_wait fails the call when the
 //      fence signals but the event is not set.
+//  10. Device loss is sticky (gpu_capability.h DEVICE LOSS). After a GPU
+//      reset a driver may report later submits, fences and events as
+//      successful without running the work (the spec allows VK_SUCCESS from a
+//      wait on a lost device), so the completion check of note 9 passes over
+//      an unwritten buffer. vk_submit_and_wait marks the loss on any
+//      VK_ERROR_DEVICE_LOST and fails with halide_error_code_device_run_failed
+//      before the submit and after the wait while the loss is marked, so no
+//      call returns success once any call has seen the loss.
 // =============================================================================
 
 #include "printer.h"
@@ -48,6 +56,10 @@
 #include "vulkan_internal.h"  // [CEYX-FORK] must precede vulkan_extensions.h (note 5)
 #include "vulkan_extensions.h"
 #include "vulkan_memory.h"
+
+// [CEYX-FORK] note 10. Ceyx's process device-loss state (src/pipeline/gpu_capability.cpp).
+extern "C" void ceyx_gpu_device_mark_lost(const char *source);
+extern "C" bool ceyx_gpu_device_is_lost();
 
 // --------------------------------------------------------------------------
 
@@ -315,10 +327,18 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
         error(user_context) << "Vulkan: Unable to submit ... no decode lane bound to the context!\n";
         return halide_error_code_internal_error;
     }
+    if (ceyx_gpu_device_is_lost()) {
+        error(user_context) << "Vulkan: " << work_name << " not submitted: the device was lost earlier"
+                            << " (VK_ERROR_DEVICE_LOST); no GPU work runs until the process restarts\n";
+        return halide_error_code_device_run_failed;
+    }
 
     // The completion event is reset here and set by the second buffer once all
     // earlier work on the queue has completed.
     VkResult result = vkResetEvent(ctx.device, ctx.lane->completion_event);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        ceyx_gpu_device_mark_lost("vulkan:vkResetEvent");
+    }
     if (result != VK_SUCCESS) {
         error(user_context) << "Vulkan: vkResetEvent returned " << vk_get_error_name(result) << "\n";
         return halide_error_code_generic_error;
@@ -341,6 +361,9 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
         ScopedMutexLock lock(&vulkan_queue_submit_locks[ctx.lane->index % vulkan_queue_count]);
         result = vkQueueSubmit(ctx.queue, 1, &submit_info, ctx.lane->fence);
     }
+    if (result == VK_ERROR_DEVICE_LOST) {
+        ceyx_gpu_device_mark_lost("vulkan:vkQueueSubmit");
+    }
     if (result != VK_SUCCESS) {
         error(user_context) << "Vulkan: vkQueueSubmit returned " << vk_get_error_name(result) << "\n";
         return halide_error_code_generic_error;
@@ -348,19 +371,34 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
 
     result = vkWaitForFences(ctx.device, 1, &(ctx.lane->fence), VK_TRUE, (uint64_t)(-1));
     VkResult reset_result = vkResetFences(ctx.device, 1, &(ctx.lane->fence));
+    if (result == VK_ERROR_DEVICE_LOST) {
+        ceyx_gpu_device_mark_lost("vulkan:vkWaitForFences");
+    }
     if (result != VK_SUCCESS) {
         error(user_context) << "Vulkan: vkWaitForFences returned " << vk_get_error_name(result) << "\n";
         return halide_error_code_generic_error;
+    }
+    if (reset_result == VK_ERROR_DEVICE_LOST) {
+        ceyx_gpu_device_mark_lost("vulkan:vkResetFences");
     }
     if (reset_result != VK_SUCCESS) {
         error(user_context) << "Vulkan: vkResetFences returned " << vk_get_error_name(reset_result) << "\n";
         return halide_error_code_generic_error;
     }
     const VkResult completion = vkGetEventStatus(ctx.device, ctx.lane->completion_event);
+    if (completion == VK_ERROR_DEVICE_LOST) {
+        ceyx_gpu_device_mark_lost("vulkan:vkGetEventStatus");
+    }
     if (completion != VK_EVENT_SET) {
         error(user_context) << "Vulkan: " << work_name << " did not run to completion: the fence signalled but the "
                             << "completion event is " << vk_get_error_name(completion)
                             << " (expected VK_EVENT_SET); the driver stopped the work, its output is invalid\n";
+        return halide_error_code_device_run_failed;
+    }
+    // Another lane may have seen the loss while this one waited (note 10).
+    if (ceyx_gpu_device_is_lost()) {
+        error(user_context) << "Vulkan: " << work_name << " reported completion on a lost device"
+                            << " (VK_ERROR_DEVICE_LOST); its output is invalid\n";
         return halide_error_code_device_run_failed;
     }
     return halide_error_code_success;
@@ -941,6 +979,9 @@ int vk_destroy_context(void *user_context, VulkanMemoryAllocator *allocator,
     // [CEYX-FORK] vkDeviceWaitIdle covers every lane queue; no per-queue wait (note 4).
     if (device != VK_NULL_HANDLE) {
         VkResult result = vkDeviceWaitIdle(device);
+        if (result == VK_ERROR_DEVICE_LOST) {
+            ceyx_gpu_device_mark_lost("vulkan:vkDeviceWaitIdle");
+        }
         if (result != VK_SUCCESS) {
             error(user_context) << "Vulkan: vkDeviceWaitIdle returned " << vk_get_error_name(result) << "\n";
             return halide_error_code_generic_error;

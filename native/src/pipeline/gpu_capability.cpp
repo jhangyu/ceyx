@@ -8,6 +8,7 @@
 #include "gpu_capability.h"
 
 #include "process_environment.h"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -122,3 +123,18 @@ GpuCapabilityRecord gpu_capability_record_snapshot() {
 }
 
 }  // namespace ceyx
+
+namespace {
+std::atomic<bool> g_gpu_device_lost{false};
+}  // namespace
+
+extern "C" CEYX_FFI_EXPORT void ceyx_gpu_device_mark_lost(const char *source) {
+  if (!g_gpu_device_lost.exchange(true)) {
+    std::fprintf(stderr, "gpu|ev=device_lost|source=%s\n", source);
+    std::fflush(stderr);
+  }
+}
+
+extern "C" CEYX_FFI_EXPORT bool ceyx_gpu_device_is_lost() {
+  return g_gpu_device_lost.load();
+}

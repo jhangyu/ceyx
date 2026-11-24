@@ -2552,6 +2552,14 @@ bool runRenderStage4HalideAotFromDevice(halide_buffer_t* stage3_device_buf,
             g_stage4_failure_reason = Stage4FailureReason::kKernel;
             return false;
         }
+        // A lost device may report the work above as done without running it
+        // (gpu_capability.h DEVICE LOSS): never deliver its buffer as a
+        // result. mapStage4FailureReason reports kCeyxErrGpuDeviceLost.
+        if (ceyx_gpu_device_is_lost()) {
+            fprintf(stderr, "[Stage4] GPU device lost; the output is not delivered\n");
+            g_stage4_failure_reason = Stage4FailureReason::kKernel;
+            return false;
+        }
     }
 
 #if defined(DNG_STAGE4_SPLIT_KERNEL)

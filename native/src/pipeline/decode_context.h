@@ -199,6 +199,57 @@ class DecodeSlotPool {
 // Defined in dng_pipeline.cpp (function-local static, thread-safe init).
 DecodeSlotPool &decodeSlotPool();
 
+// GPU phase gate. At most kMaxConcurrentGpuDecodePhases decodes run their GPU
+// phase (DNG: decodeStages; RAW: raw_pipeline_decode_to_rgba) at once, on
+// every backend; the CPU phases (parse, Stage 1, LibRaw unpack) of all decode
+// slots still overlap. Too many decode lanes submitting compute work at once
+// starved the Flutter engine's own GPU rendering on Windows (Intel Arc) until
+// the OS reset the GPU (TDR, device lost). A waiter already holds its decode
+// slot; a permit holder never waits for a slot, so the two cannot deadlock.
+// ponytail: one process-wide count; per-device counts if a process ever drives two GPUs.
+inline constexpr size_t kMaxConcurrentGpuDecodePhases = 3;
+
+class GpuPhaseGate {
+ public:
+  class Permit {
+   public:
+    explicit Permit(GpuPhaseGate *owner) : owner_(owner) {}
+    Permit(const Permit &) = delete;
+    Permit &operator=(const Permit &) = delete;
+    ~Permit() { owner_->release(); }
+
+   private:
+    GpuPhaseGate *owner_;
+  };
+
+  Permit acquire() {
+    std::unique_lock<std::mutex> lock(mu_);
+    cv_.wait(lock, [this] { return in_phase_ < kMaxConcurrentGpuDecodePhases; });
+    ++in_phase_;
+    return Permit(this);
+  }
+
+ private:
+  void release() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      --in_phase_;
+    }
+    cv_.notify_one();
+  }
+
+  std::mutex mu_;
+  std::condition_variable cv_;
+  size_t in_phase_ = 0;
+};
+
+// One gate per process (inline: one instance across every TU of a binary).
+// Deliberately leaked, like decodeSlotPool().
+inline GpuPhaseGate &gpuPhaseGate() {
+  static GpuPhaseGate *gate = new GpuPhaseGate();
+  return *gate;
+}
+
 // Reaches the context from any dng_host the SDK hands to a bridge. Returns
 // nullptr for a plain dng_host (the test_decode harness constructs one), and
 // callers MUST handle that by falling back to their pre-existing behaviour.

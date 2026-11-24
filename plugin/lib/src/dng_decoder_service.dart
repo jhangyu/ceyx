@@ -160,6 +160,10 @@ abstract final class CeyxDecodeIntoError {
   /// A GPU kernel's buffer exceeds the device per-binding limit and cannot be
   /// split into parts that fit. No pixels were written.
   static const int gpuBindingLimit = -311;
+
+  /// The GPU device was lost (a GPU reset). It stays lost for the process:
+  /// every later decode fails with this code. No pixels were delivered.
+  static const int gpuDeviceLost = -312;
 }
 
 /// The destination buffer handed to [DngDecoderService

@@ -11,6 +11,7 @@
 #include <new>
 
 #include "display_surface_backend.h"
+#include "gpu_capability.h"
 
 struct halide_vulkan_memory_allocator;
 // Halide Vulkan runtime (HalideRuntimeVulkan.h). Declared here instead of
@@ -178,10 +179,15 @@ int32_t submit_and_wait(const Device &device, Record &&record) {
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &command_buffer;
     if (functions.end_command_buffer(command_buffer) == VK_SUCCESS &&
-        functions.create_fence(device.device, &fence_info, nullptr, &fence) == VK_SUCCESS &&
-        functions.queue_submit(device.queue, 1, &submit_info, fence) == VK_SUCCESS &&
-        functions.wait_for_fences(device.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS) {
-      result = kCeyxDisplayOk;
+        functions.create_fence(device.device, &fence_info, nullptr, &fence) == VK_SUCCESS) {
+      VkResult done = functions.queue_submit(device.queue, 1, &submit_info, fence);
+      if (done == VK_SUCCESS) {
+        done = functions.wait_for_fences(device.device, 1, &fence, VK_TRUE, UINT64_MAX);
+      }
+      if (done == VK_ERROR_DEVICE_LOST) ceyx_gpu_device_mark_lost("vulkan:display_surface");
+      // A lost device may report the copy as done without running it
+      // (gpu_capability.h DEVICE LOSS).
+      if (done == VK_SUCCESS && !ceyx_gpu_device_is_lost()) result = kCeyxDisplayOk;
     }
   }
   if (fence != VK_NULL_HANDLE) functions.destroy_fence(device.device, fence, nullptr);

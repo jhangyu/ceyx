@@ -1489,6 +1489,7 @@ bool decodeToRgbSizedImpl(const char *file_path, int32_t max_dim,
     }
     const Clock::time_point decodeStart = Clock::now();
     parsed_header->negative->ReadStage1Image(host, stream, parsed_header->info);
+    const GpuPhaseGate::Permit gpuPhase = gpuPhaseGate().acquire();
     const bool ok =
         decodeStages(host, config, *parsed_header->negative, *parsed_header, max_dim, decodeStart,
                      result, exif_orientation, output_format,

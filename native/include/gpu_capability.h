@@ -170,4 +170,17 @@ int gpu_binding_limits(GpuBindingLimits *out);
 // or Vulkan without VK_EXT_memory_budget).
 extern "C" CEYX_FFI_EXPORT int32_t ceyx_debug_gpu_device_allocated_bytes(uint64_t *out);
 
+// DEVICE LOSS: once the GPU device is lost it stays lost for the process.
+// After a device loss (a GPU reset) a driver may report later fences and events
+// as signalled without running the work, so a decode would return success over
+// an unwritten buffer. Every backend marks the loss where it observes it
+// (Vulkan: any VK_ERROR_DEVICE_LOST in the runtime fork or the display surface;
+// Metal: a command buffer that fails with MTLCommandBufferErrorDeviceRemoved),
+// and every GPU submit and every decode fails while it is set
+// (kCeyxErrGpuDeviceLost, ceyx_decode_into.h). C linkage so the freestanding
+// Vulkan runtime fork can call them. The first mark prints one stderr line
+// `gpu|ev=device_lost|source=<source>`.
+extern "C" CEYX_FFI_EXPORT void ceyx_gpu_device_mark_lost(const char *source);
+extern "C" CEYX_FFI_EXPORT bool ceyx_gpu_device_is_lost();
+
 #endif  // CEYX_GPU_CAPABILITY_H
