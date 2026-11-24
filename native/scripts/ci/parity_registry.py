@@ -75,6 +75,9 @@ REGISTRY: dict[str, dict] = {
     "native/src/pipeline/raw_persistent_device_arena.cpp": {
         "guard_lines": 4, "role": "adapter",
         "contract": "device allocation of the per-lane arena, parameter cache and Vulkan pool slots (Metal newBufferWithLength Shared/Private, Vulkan vkCreateBuffer+vkAllocateMemory HOST_VISIBLE/DEVICE_LOCAL) and lane thread identity (pthread_self vs GetCurrentThreadId); released by funnel step 1"},
+    "native/src/pipeline/vulkan_engine_adapter.h": {
+        "guard_lines": 2, "role": "adapter",
+        "contract": "OS source of the display engine's GPU adapter LUID (Windows: ceyx_plugin.dll export; elsewhere no engine adapter is published) behind one shared selection call; the selector filters candidates by it identically on every platform"},
     "native/src/pipeline/vulkan_device_selection.cpp": {
         "guard_lines": 1, "role": "adapter",
         "contract": "Vulkan enumeration adapter of the one shared GPU device selector and capability record (Metal adapter: dng_metal_context.cpp), run before the runtime's first context in every image (fork note 12), plus the Vulkan VK_EXT_memory_budget usage reading"},

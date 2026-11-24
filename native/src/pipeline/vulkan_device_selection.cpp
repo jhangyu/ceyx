@@ -20,13 +20,6 @@
 #include "ceyx_ffi_export.h"
 #include "gpu_capability.h"
 
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 // Types only: every Vulkan entry point is resolved through the loader the
 // Halide runtime itself uses (halide_vulkan_get_symbol), so ceyx calls no
 // Vulkan prototype and adds no link dependency. Included before the Halide
@@ -34,6 +27,7 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include "HalideRuntimeVulkan.h"
+#include "vulkan_engine_adapter.h"
 // Not declared in any public Halide v22.1.0 header; extern "C" WEAK
 // definitions in the Vulkan runtime linked on every Vulkan leg
 // (halide_runtime_fork/upstream/vulkan_interface.h for the symbol loader).
@@ -59,37 +53,6 @@ struct VulkanDeviceFacts {
     ceyx::GpuDeviceCandidate candidate;
     ceyx::GpuCapabilityRecord record;  // the adapter's raw facts for this device
 };
-
-// The adapter the display engine renders with, which the decode device must
-// equal: the display surface is created on the decode device's adapter and
-// the engine opens it on its own (docs: Windows display design, risk R1).
-// Windows adapter: the Ceyx Flutter plugin (ceyx_plugin.dll) records the
-// engine's DXGI adapter LUID at registration, before Dart loads this library.
-// False = no requirement (no plugin in the process: tests, command-line
-// tools). An unknown LUID with the plugin present is not a free choice:
-// *known is false and selection fails.
-bool engine_adapter_luid(uint8_t luid_out[VK_LUID_SIZE], bool *known) {
-#if defined(_WIN32)
-    HMODULE plugin = GetModuleHandleW(L"ceyx_plugin.dll");
-    if (plugin == nullptr) return false;
-    using LuidFunction = bool (*)(uint8_t *);
-    auto read_luid = reinterpret_cast<LuidFunction>(
-        reinterpret_cast<void (*)()>(GetProcAddress(plugin, "CeyxDisplayEngineAdapterLuid")));
-    *known = read_luid != nullptr && read_luid(luid_out);
-    if (!*known) {
-        std::fprintf(stderr,
-                     "ceyx gpu: expected ceyx_plugin.dll to report the engine's adapter LUID "
-                     "(CeyxDisplayEngineAdapterLuid), got %s; no Vulkan device is selected\n",
-                     read_luid == nullptr ? "no such export" : "no LUID");
-        std::fflush(stderr);
-    }
-    return true;
-#else
-    (void)luid_out;
-    (void)known;
-    return false;
-#endif
-}
 
 void format_luid(const uint8_t luid[VK_LUID_SIZE], char text[2 * VK_LUID_SIZE + 1]) {
     for (int index = 0; index < VK_LUID_SIZE; ++index) {
@@ -300,7 +263,7 @@ bool select_vulkan_device_and_publish() {
     // A device not on the engine's adapter is not selectable.
     uint8_t required_luid[VK_LUID_SIZE] = {};
     bool required_luid_known = false;
-    const bool engine_adapter_required = engine_adapter_luid(required_luid, &required_luid_known);
+    const bool engine_adapter_required = ceyx::engine_adapter_luid(required_luid, &required_luid_known);
     if (engine_adapter_required) {
         if (!required_luid_known) return false;
         for (size_t index = 0; index < candidates.size(); ++index) {
