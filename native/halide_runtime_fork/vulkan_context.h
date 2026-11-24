@@ -46,6 +46,14 @@
 //      VK_ERROR_DEVICE_LOST and fails with halide_error_code_device_run_failed
 //      before the submit and after the wait while the loss is marked, so no
 //      call returns success once any call has seen the loss.
+//  11. One locked queue entry. VkQueue is externally synchronized (Vulkan spec,
+//      vkQueueSubmit "Host Synchronization": host access to queue must be
+//      externally synchronized). vk_queue_submit_locked is the only
+//      vkQueueSubmit of the process: it takes the queue's lock from
+//      vulkan_queue_submit_locks. The display surface submits through it
+//      too (ceyx_vulkan_queue_submit, vulkan.cpp), on the cached queue, which
+//      is lane queue 0. vkDeviceWaitIdle (also external sync of every queue)
+//      holds every queue lock.
 // =============================================================================
 
 #include "printer.h"
@@ -116,6 +124,22 @@ WEAK uint32_t vulkan_queue_count = 0;
 WEAK halide_mutex vulkan_queue_submit_locks[vulkan_maximum_lane_count];
 
 namespace {
+
+// [CEYX-FORK] note 11. Submits under the lock of the lane queue `queue` is.
+// A queue that is not a lane queue is refused (VK_ERROR_INITIALIZATION_FAILED): every
+// submitter must share the lanes' lock.
+VkResult vk_queue_submit_locked(void *user_context, VkQueue queue, uint32_t submit_count,
+                                const VkSubmitInfo *submits, VkFence fence) {
+    for (uint32_t n = 0; n < vulkan_queue_count; ++n) {
+        if (vulkan_queues[n] == queue) {
+            ScopedMutexLock lock(&vulkan_queue_submit_locks[n]);
+            return vkQueueSubmit(queue, submit_count, submits, fence);
+        }
+    }
+    error(user_context) << "Vulkan: submit refused: queue " << (void *)queue << " is not one of the "
+                        << vulkan_queue_count << " lane queues (expected a queue from the Halide context)\n";
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
 
 void vk_release_lane(VulkanLane *lane) {
     ScopedMutexLock lock(&vulkan_lane_lock);
@@ -357,10 +381,7 @@ int vk_submit_and_wait(void *user_context, VulkanContext &ctx, VkCommandBuffer c
             nullptr                         // the semaphores to signal
         };
 
-    {
-        ScopedMutexLock lock(&vulkan_queue_submit_locks[ctx.lane->index % vulkan_queue_count]);
-        result = vkQueueSubmit(ctx.queue, 1, &submit_info, ctx.lane->fence);
-    }
+    result = vk_queue_submit_locked(user_context, ctx.queue, 1, &submit_info, ctx.lane->fence);
     if (result == VK_ERROR_DEVICE_LOST) {
         ceyx_gpu_device_mark_lost("vulkan:vkQueueSubmit");
     }
@@ -977,8 +998,15 @@ int vk_destroy_context(void *user_context, VulkanMemoryAllocator *allocator,
     }
 
     // [CEYX-FORK] vkDeviceWaitIdle covers every lane queue; no per-queue wait (note 4).
+    // It needs external synchronization of every queue: hold every queue lock (note 11).
     if (device != VK_NULL_HANDLE) {
+        for (uint32_t n = 0; n < vulkan_queue_count; ++n) {
+            halide_mutex_lock(&vulkan_queue_submit_locks[n]);
+        }
         VkResult result = vkDeviceWaitIdle(device);
+        for (uint32_t n = vulkan_queue_count; n > 0; --n) {
+            halide_mutex_unlock(&vulkan_queue_submit_locks[n - 1]);
+        }
         if (result == VK_ERROR_DEVICE_LOST) {
             ceyx_gpu_device_mark_lost("vulkan:vkDeviceWaitIdle");
         }

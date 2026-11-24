@@ -205,6 +205,12 @@ WEAK void halide_vulkan_release_at_exit();
 // (src/pipeline/vulkan_device_selection.cpp). Not WEAK: an image that links
 // this runtime without the selection fails to link.
 bool ceyx_vulkan_select_device();
+
+// [CEYX-FORK] vulkan_context.h note 11. The display surface's queue submit:
+// the one locked entry every vkQueueSubmit of the process goes through.
+WEAK int ceyx_vulkan_queue_submit(VkQueue queue, uint32_t submit_count, const VkSubmitInfo *submits, VkFence fence) {
+    return vk_queue_submit_locked(nullptr, queue, submit_count, submits, fence);
+}
 WEAK bool halide_vulkan_release_at_exit_registered = false;
 
 // --------------------------------------------------------------------------

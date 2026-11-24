@@ -8,6 +8,7 @@
 #include "display_surface_vulkan.h"
 
 #include <cstring>
+#include <mutex>
 #include <new>
 
 #include "display_surface_backend.h"
@@ -28,6 +29,9 @@ extern "C" int halide_vulkan_release_context(void *user_context, VkInstance inst
 // The VkBuffer behind a runtime-allocated or wrapped buffer (Halide Vulkan
 // runtime fork, native/halide_runtime_fork/vulkan.cpp); 0 when it has none.
 extern "C" uintptr_t halide_vulkan_get_vk_buffer(void *user_context, halide_buffer_t *buffer);
+// The one locked vkQueueSubmit (halide_runtime_fork/vulkan.cpp). Returns a VkResult.
+extern "C" int ceyx_vulkan_queue_submit(VkQueue queue, uint32_t submit_count,
+                                        const VkSubmitInfo *submits, VkFence fence);
 
 namespace ceyx::display {
 namespace vulkan {
@@ -37,8 +41,11 @@ constexpr VkImageUsageFlags kSurfaceImageUsage =
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-// Loaded for the device Halide currently holds. Only touched while a lease is
-// held, and Halide's context lock serializes leases.
+// Loaded for the device Halide currently holds. A lease holds no lock past
+// halide_vulkan_acquire_context (halide_runtime_fork/vulkan.cpp), so leases
+// run concurrently: g_functions_lock guards the load below, and queue
+// submissions go through the fork's locked entry (ceyx_vulkan_queue_submit).
+std::mutex g_functions_lock;
 DeviceFunctions g_functions;
 VkDevice g_functions_device = VK_NULL_HANDLE;
 VkPhysicalDeviceIDProperties g_identity{};
@@ -73,7 +80,6 @@ bool load_device_functions(const Device &device) {
       load(get, handle, "vkCmdCopyBufferToImage", &functions.command_copy_buffer_to_image) &&
       load(get, handle, "vkCreateFence", &functions.create_fence) &&
       load(get, handle, "vkDestroyFence", &functions.destroy_fence) &&
-      load(get, handle, "vkQueueSubmit", &functions.queue_submit) &&
       load(get, handle, "vkWaitForFences", &functions.wait_for_fences);
   if (!loaded) return false;
 
@@ -115,9 +121,12 @@ class DeviceLease {
     }
     acquired_ = true;
     device_.get_instance_proc_address = loader;
-    if (g_functions_device != device_.device && !load_device_functions(device_)) {
-      status_ = kCeyxDisplayMissingGpuCapability;
-      return;
+    {
+      std::lock_guard<std::mutex> guard(g_functions_lock);
+      if (g_functions_device != device_.device && !load_device_functions(device_)) {
+        status_ = kCeyxDisplayMissingGpuCapability;
+        return;
+      }
     }
     device_.functions = &g_functions;
     device_.identity = g_identity;
@@ -180,7 +189,10 @@ int32_t submit_and_wait(const Device &device, Record &&record) {
     submit_info.pCommandBuffers = &command_buffer;
     if (functions.end_command_buffer(command_buffer) == VK_SUCCESS &&
         functions.create_fence(device.device, &fence_info, nullptr, &fence) == VK_SUCCESS) {
-      VkResult done = functions.queue_submit(device.queue, 1, &submit_info, fence);
+      // The lanes' queue lock: VkQueue is externally synchronized, and
+      // device.queue is lane queue 0 (halide_runtime_fork/vulkan_context.h note 11).
+      VkResult done =
+          static_cast<VkResult>(ceyx_vulkan_queue_submit(device.queue, 1, &submit_info, fence));
       if (done == VK_SUCCESS) {
         done = functions.wait_for_fences(device.device, 1, &fence, VK_TRUE, UINT64_MAX);
       }

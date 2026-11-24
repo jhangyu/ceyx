@@ -342,6 +342,11 @@ bool ensure_device_locked() {
 
 // Called under pool_lock(). Picks this thread's queue for the rest of its life:
 // a fresh queue while below cap, otherwise an existing one round-robin.
+// Sharing a queue across threads needs no lock, unlike a VkQueue
+// (halide_runtime_fork/vulkan_context.h note 11): Apple's MTLCommandQueue
+// reference (developer.apple.com/documentation/metal/mtlcommandqueue) states
+// that command queues are thread-safe and allow several command buffers to be
+// encoded at once.
 void *assign_queue_locked() {
   auto &qs = queues();
   if (static_cast<int>(qs.size()) < queue_cap()) {

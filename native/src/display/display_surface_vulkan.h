@@ -39,7 +39,6 @@ struct DeviceFunctions {
   PFN_vkCmdCopyBufferToImage command_copy_buffer_to_image = nullptr;
   PFN_vkCreateFence create_fence = nullptr;
   PFN_vkDestroyFence destroy_fence = nullptr;
-  PFN_vkQueueSubmit queue_submit = nullptr;
   PFN_vkWaitForFences wait_for_fences = nullptr;
 };
 
