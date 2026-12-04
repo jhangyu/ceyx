@@ -27,6 +27,11 @@ namespace ceyx {
 
 HeapPageReturn return_free_heap_pages() {
 #if defined(__APPLE__)
+  // macOS 27 xzone malloc: this call is a no-op (malloc_zone_pressure_relief_fallback
+  // returns 0) and freed blocks >= 128 KiB stay in the deferred-reclaim cache. The apps
+  // start with MallocLargeCache=0 (Info.plist LSEnvironment, user ruling G4,
+  // INVARIANTS.md) so free() returns those pages at once; this call still serves
+  // allocators that implement relief.
   (void)malloc_zone_pressure_relief(nullptr, 0);
   return HeapPageReturn::ran;
 #elif defined(__ANDROID__)

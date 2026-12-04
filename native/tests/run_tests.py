@@ -802,6 +802,11 @@ def over_limit_checks(ctx) -> int:
 
 
 PIPELINE_CACHE_ENV = "DNG_VK_PIPELINE_CACHE_PATH"  # Vulkan pipeline cache file (memory-only when unset)
+# The allocator setting the shipped apps start with (app/macos/Runner/Info.plist LSEnvironment,
+# user ruling G4, INVARIANTS.md): macOS 27 xzone malloc otherwise keeps freed blocks >= 128 KiB
+# and the idle funnel cannot return them. Set for every child on every platform; other
+# allocators ignore the name.
+PRODUCTION_ALLOCATOR_ENV = {"MallocLargeCache": "0"}
 
 
 def run_groups(ctx, names) -> int:
@@ -867,7 +872,7 @@ def context(args, **overrides) -> GroupContext:
     sys.path.insert(0, str(SCRIPTS))
     import prepush
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
-                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES}, python=args.python, adb_serial=args.adb_serial,
+                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES, **PRODUCTION_ALLOCATOR_ENV}, python=args.python, adb_serial=args.adb_serial,
                         dist_equivalence_args=args.dist_equivalence_args, **overrides)
 
 

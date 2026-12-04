@@ -350,3 +350,11 @@ Background: on Windows the Flutter engine raster thread presents through ANGLE (
 - **驗證方式**: `git branch -a` shows no `sidebar-cpu` branch; `git grep ceyx_still_decode_jpeg_bytes_rgba` finds nothing.
 - **對應測試名**: none.
 - **裁決出處**: user ruling 2026-12-04 K2 (contract `docs/logs/2026-12-04/windows-angle-crash-contract.md`).
+
+## Rulings 2026-12-04 23:14 (macOS 27 idle memory return: the apps start with MallocLargeCache=0)
+
+- **行為**: On macOS 27 the system allocator (xzone malloc) keeps freed blocks of 128 KiB and more in a deferred-reclaim cache, and `malloc_zone_pressure_relief` (idle funnel heap step, `native/src/ffi/heap_page_return.cpp`) returns 0. The macOS apps therefore start with the environment variable `MallocLargeCache=0` (Info.plist `LSEnvironment`, Ceyx `app/macos/Runner/Info.plist` and Halcyon `macos/Runner/Info.plist`), so `free()` returns those pages to the OS at once and idle memory comes back down. This is the macOS adapter of the one idle-return behaviour (OS mechanism, same observable behaviour on every platform). The test entry starts every child with the same variable (`native/tests/run_tests.py` `PRODUCTION_ALLOCATOR_ENV`); other allocators ignore it. Decode speed with the variable is unchanged within noise.
+- **適用平台**: macOS (the variable is set on every platform; only the macOS allocator reads it).
+- **驗證方式**: `python3 native/tests/run_tests.py --group memory` RC=0 on macOS 27; `ps -wwE` of the app started by `open` shows `MallocLargeCache=0`; evidence `docs/logs/2026-12-04/f12-evidence.md` (Round 3).
+- **對應測試名**: `IdleFunnel F9_allocator_trim_returns_free_pages`, `IdleFunnel F12_first_decode_memory_returned_after_idle`, `IdleFunnel F11_decode_memory_returned_after_idle`.
+- **裁決出處**: user ruling 2026-12-04 G4 (contract `docs/logs/2026-12-04/windows-angle-crash-contract.md`, round log).
