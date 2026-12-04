@@ -204,6 +204,14 @@ def strict_judge(item: str, rc: int, text: str, log: Path) -> int:
     return 1 if rc else 0
 
 
+# The allocator setting the shipped apps start with (app/macos/Runner/Info.plist LSEnvironment,
+# user ruling G4, INVARIANTS.md): macOS 27 xzone malloc otherwise keeps freed blocks >= 128 KiB
+# and the idle funnel cannot return them. Set for every child on every platform; other
+# allocators ignore the name. GroupContext applies it, so every caller (this CLI, ci.py
+# prepush) runs the children with it.
+PRODUCTION_ALLOCATOR_ENV = {"MallocLargeCache": "0"}
+
+
 @dataclass
 class GroupContext:
     repo_root: Path
@@ -219,6 +227,9 @@ class GroupContext:
     check_times: list = field(default_factory=list)  # (item, check name, seconds) of every timed check
     dist_equivalence_args: list = field(default_factory=list)  # library group: run_dist_equivalence.py argv
     last_command: str = ""  # the argv of the latest run(), for the case line
+
+    def __post_init__(self):
+        self.env = {**self.env, **PRODUCTION_ALLOCATOR_ENV}
 
     def binary(self, name: str) -> Path:
         return self.build_dir / (name + (".exe" if os.name == "nt" else ""))
@@ -802,11 +813,6 @@ def over_limit_checks(ctx) -> int:
 
 
 PIPELINE_CACHE_ENV = "DNG_VK_PIPELINE_CACHE_PATH"  # Vulkan pipeline cache file (memory-only when unset)
-# The allocator setting the shipped apps start with (app/macos/Runner/Info.plist LSEnvironment,
-# user ruling G4, INVARIANTS.md): macOS 27 xzone malloc otherwise keeps freed blocks >= 128 KiB
-# and the idle funnel cannot return them. Set for every child on every platform; other
-# allocators ignore the name.
-PRODUCTION_ALLOCATOR_ENV = {"MallocLargeCache": "0"}
 
 
 def run_groups(ctx, names) -> int:
@@ -872,7 +878,7 @@ def context(args, **overrides) -> GroupContext:
     sys.path.insert(0, str(SCRIPTS))
     import prepush
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
-                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES, **PRODUCTION_ALLOCATOR_ENV}, python=args.python, adb_serial=args.adb_serial,
+                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES}, python=args.python, adb_serial=args.adb_serial,
                         dist_equivalence_args=args.dist_equivalence_args, **overrides)
 
 
