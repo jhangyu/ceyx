@@ -308,3 +308,45 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 - **驗證方式**: one-time size sweep 1..24 x 1..24 per changed kernel against a CPU or Adobe SDK reference with a guard band that detects stray writes (red before the fix, 0 tail failures after); evidence `docs/logs/2026-11-22/gpu-small-image/` (gitignored, working tree only; RESULT.md, red/, green/, mali-final/, side1.md, xtrans-mali.md).
 - **對應測試名**: one-time check (not in the suite, user ruling 2026-11-22: no new run_tests.py case); `ceyx_kernel_tests --case test_cfa_phase` keeps the 8x8 small-image case.
 - **裁決出處**: user rulings 2026-11-22 「1a 2a 3a 4a」 (fix every GPU generator, no new suite case, verify on Mali) and 2026-11-23 「1. 沿用gpu做法 2. 接受」 (keep the GPU side-1 behaviour; accept the X-Trans 1-LSB difference on Mali).
+
+## Rulings 2026-11-24 (no UI operation without an explicit user request)
+
+- **行為**: No agent or tool operates any user interface without an explicit request from the user: no keystroke or mouse injection (osascript / System Events, cliclick, xdotool, SendInput, adb input), no driving an app's windows, and no screenshots of the user's desktop. UI steps (open a folder, switch photos, reproduce a crash) are done by the user; agents prepare launchers, logs and dumps and read them afterwards.
+- **適用平台**: every machine the agents reach (the macOS workstation, the Windows test machines, Android devices).
+- **驗證方式**: review of worker prompts and transcripts; any UI input sent without a user request is a violation to report to the user at once with the exact keys, text and times.
+- **對應測試名**: none (agent conduct rule).
+- **裁決出處**: user ruling 2026-11-24 「如果沒有user明確要求，禁止對ui介面進行操作」, after a member injected keystrokes into the user's terminal on 2026-11-24 21:28.
+
+## Rulings 2026-12-04 (Windows ANGLE D3D11 crash: Flutter pin)
+
+Background: on Windows the Flutter engine raster thread presents through ANGLE (D3D11) while the IO thread uploads images into the same D3D11 context without a shared lock; the Intel and AMD drivers then crash (flutter/flutter#196618). The engine fix enables D3D11 multithread protection (flutter/flutter PR #196991, cherry-pick to `flutter-3.50-candidate.0`). No tagged release contains it yet.
+
+- **行為**: Every build of the Ceyx plugin and the Halcyon app uses Flutter framework commit `585c4cfb06f0a5de26f31c5ae57ffca3a2146a25` (branch `flutter-3.50-candidate.0`, engine `243fd893673d44defeb76ee3f6d310a5f386b419`). CI installs this commit from git (`.github/workflows/build.yml` Set up Flutter: `channel: master`, `flutter-version: <commit>`). When Flutter 3.50.2 is tagged, the pin moves to 3.50.2 (ruling D1). The SDK on each development machine (macOS `~/project/flutter`, Windows `C:\tools\flutter`) is moved to the pinned commit in place; no second SDK copy is kept beside it (ruling K1).
+- **適用平台**: every platform (macOS, Windows, Linux, Android, iOS) and CI.
+- **驗證方式**: `flutter --version` reports framework revision 585c4cfb06 and engine revision 243fd89367 on the Mac and on win-arc; win-arc stress app before the pin crashed 3 of 5 runs in `igd10umt64xe.DLL`, after the pin 12 of 12 runs (1440 s) exited 0; the user's 10-minute Halcyon run on the pinned build had zero crash events and zero dumps; `python3 native/scripts/ci.py prepush` RC=0 on the pin commit. Evidence: `docs/logs/2026-12-04/fix-a-evidence.md`, `docs/logs/2026-12-04/pin-evidence.md` (gitignored, working tree only).
+- **對應測試名**: none in the suite (one-time stress and user runs).
+- **裁決出處**: user rulings 2026-12-04 D1 (pin the candidate commit now, 3.50.2 when tagged) and K1 (install in place, no side-by-side copy); contract `docs/logs/2026-12-04/windows-angle-crash-contract.md`.
+
+- **行為**: The Ceyx plugin declares the Flutter floor `>=3.51.0-1.0.pre-50` in `plugin/pubspec.yaml`, the version string that the pinned commit 585c4cfb reports. The floor moves again when 3.50.2 is tagged (rulings D5 and F1).
+- **適用平台**: every platform.
+- **驗證方式**: `flutter pub get` resolves on the pinned SDK in the prepush fresh clone (`ci.py prepush` RC=0); evidence `docs/logs/2026-12-04/pin-evidence.md`.
+- **對應測試名**: none.
+- **裁決出處**: user rulings 2026-12-04 D5 (raise the plugin floor with the pin) and F1 (floor = 3.51.0-1.0.pre-50 now).
+
+- **行為**: A remaining ANGLE `SwapChain11` state race (ANGLE state touched by Present without the ANGLE global lock) is accepted as a known limitation until upstream flutter/flutter#197238 ships the ANGLE-fork lock; then the pin moves to the Flutter release that contains it and the Windows stress check is run again (ruling D2).
+- **適用平台**: Windows.
+- **驗證方式**: track flutter/flutter#197238; rerun the stress protocol in `docs/logs/2026-12-04/fix-a-evidence.md` on the new release.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-12-04 D2.
+
+- **行為**: An agent may start a stress-test window app on the Windows test machine win-arc (it opens a window; no keystroke, mouse or other input is sent). This is the one explicit user request allowed under the 2026-11-24 no-UI-operation ruling; every other UI step stays with the user (ruling D4).
+- **適用平台**: the Windows test machine win-arc.
+- **驗證方式**: worker prompts and transcripts; stress runs started by a one-shot scheduled task (`docs/logs/2026-12-04/fix-a-evidence.md`, A3).
+- **對應測試名**: none (agent conduct rule).
+- **裁決出處**: user ruling 2026-12-04 D4.
+
+- **行為**: The sidebar CPU thumbnail experiment (branch `sidebar-cpu-thumbnail`: CPU JPEG decode entry point and the still-decode Dart refactor) is dropped entirely; nothing of it, the refactor included, is ported to main. It does not fix the ANGLE crash (ruling K2, replaces D3, which kept the refactor).
+- **適用平台**: every platform.
+- **驗證方式**: `git branch -a` shows no `sidebar-cpu` branch; `git grep ceyx_still_decode_jpeg_bytes_rgba` finds nothing.
+- **對應測試名**: none.
+- **裁決出處**: user ruling 2026-12-04 K2 (contract `docs/logs/2026-12-04/windows-angle-crash-contract.md`).

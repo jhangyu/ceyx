@@ -201,9 +201,14 @@ jobs:
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
+        # Pinned to framework commit 585c4cfb (flutter-3.50-candidate.0) for the
+        # Windows ANGLE D3D11 crash fix (flutter/flutter#196618, PR #196991);
+        # no tag contains it yet, so the action clones git (channel master)
+        # and checks the commit out. Move to "3.50.2" + stable when tagged
+        # (INVARIANTS.md Rulings 2026-12-04, D1). Must equal Halcyon's pin.
         with:
-          flutter-version: "3.50.1"
-          channel: stable
+          flutter-version: "585c4cfb06f0a5de26f31c5ae57ffca3a2146a25"
+          channel: master
           cache: true
 
       - name: Flutter pub get
