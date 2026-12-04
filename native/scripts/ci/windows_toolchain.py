@@ -13,10 +13,35 @@ grab-bag module as it did to the original stage.py.
 from __future__ import annotations
 
 import os
+import platform
+import re
 import shutil
+import sys
+import tarfile
 from pathlib import Path
 
+from deps.fetch import FetchError, fetch_tarball
+
 from . import report, run
+
+# MSVC 14.52's STL (VS 18) rejects older Clang with yvals_core.h
+# "error STL1000: Unexpected compiler version, expected Clang 22 or newer".
+# The windows-latest image shipped clang-cl 20.1.8 (CI run 47367798125).
+CLANG_CL_MIN_MAJOR = 22
+
+# Newest LLVM release on github.com/llvm/llvm-project at pin time (dev tool,
+# newest-from-registry rule). Same provisioning on both Windows arch legs;
+# only the asset differs per host machine. SHA-256 = the release's own
+# asset digest.
+LLVM_VERSION = "23.1.7"
+_LLVM_ASSETS = {
+    "AMD64": ("x86_64-pc-windows-msvc",
+              "525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322"),
+    "ARM64": ("aarch64-pc-windows-msvc",
+              "2e4f02678e1c895e9fcc86b2da544fb35b3622d8b2dc46a591b54980ed462d7b"),
+}
+# tarfile reads zstd from Python 3.14 on (compression.zstd).
+_ZSTD_TARFILE_MIN_PYTHON = (3, 14)
 
 _FALLBACK_CLANG_CL = "/c/Program Files/LLVM/bin/clang-cl.exe"
 # Emitted VERBATIM into $GITHUB_PATH on the fallback branch. Inside the
@@ -30,10 +55,9 @@ _FALLBACK_PATH_EXPORT = "C:\\Program Files\\LLVM\\bin"
 def locate_clang_cl(github_path: str | None = None) -> int:
     """Replaces windows_build.yml:119-132.
 
-    Returns the RC of the final `clang-cl --version` invocation (the shell
-    body has no `set -e`, so its own exit status is whatever that last
-    command's status is), or 1 if clang-cl could not be located at all by
-    either PATH lookup or the LLVM/bin fallback."""
+    Returns the RC of `clang-cl --version` when that fails, 1 if clang-cl
+    could not be located at all by either PATH lookup or the LLVM/bin
+    fallback, 1 if its major version is below CLANG_CL_MIN_MAJOR, else 0."""
     clang_cl = shutil.which("clang-cl")
     if not clang_cl:
         if os.access(_FALLBACK_CLANG_CL, os.X_OK):
@@ -64,7 +88,59 @@ def locate_clang_cl(github_path: str | None = None) -> int:
         report.plain(result.stdout.rstrip("\n"))
     if result.stderr:
         report.plain(result.stderr.rstrip("\n"))
-    return result.returncode
+    if result.returncode != 0:
+        return result.returncode
+    match = re.search(r"clang version (\d+)\.", result.stdout)
+    if not match:
+        report.error(f"locate_clang_cl: no 'clang version N.' line in {clang_cl} --version output.")
+        return 1
+    major = int(match.group(1))
+    if major < CLANG_CL_MIN_MAJOR:
+        report.error(
+            f"clang-cl at {clang_cl} is major version {major}, expected >= {CLANG_CL_MIN_MAJOR} "
+            f"(MSVC 14.52 STL error STL1000). Run `ci.py provision llvm` before this step."
+        )
+        return 1
+    return 0
+
+
+def install_llvm(runner_temp: str, github_path: str) -> int:
+    """Download the pinned LLVM release for this host machine, verify its
+    SHA-256, extract it under <runner_temp>/llvm and prepend its bin/ to
+    $GITHUB_PATH so the next step's clang-cl is this one."""
+    machine = platform.machine().upper()
+    if machine not in _LLVM_ASSETS:
+        report.error(f"install_llvm: no pinned LLVM asset for machine {machine!r}, expected one of {sorted(_LLVM_ASSETS)}.")
+        return 1
+    if sys.version_info < _ZSTD_TARFILE_MIN_PYTHON:
+        report.error(f"install_llvm: Python {sys.version.split()[0]} cannot read .tar.zst, expected >= 3.14.")
+        return 1
+    triple, sha256 = _LLVM_ASSETS[machine]
+    name = f"clang+llvm-{LLVM_VERSION}-{triple}"
+    url = f"https://github.com/llvm/llvm-project/releases/download/llvmorg-{LLVM_VERSION}/{name}.tar.zst"
+    root = Path(runner_temp) / "llvm"
+    archive = root / f"{name}.tar.zst"
+    report.plain(f"LLVM {LLVM_VERSION} ({machine}): {url}")
+    try:
+        fetch_tarball(url, sha256, archive)
+    except FetchError as exc:
+        report.error(str(exc))
+        return 1
+    # LLVM's release .tar.zst is compressed with a long window; the decoder's
+    # default limit rejects it ("Frame requires too much memory for decoding").
+    from compression.zstd import DecompressionParameter
+    window_log_max = DecompressionParameter.window_log_max
+    with tarfile.open(archive, "r:zst", options={window_log_max: window_log_max.bounds()[1]}) as tar:
+        tar.extractall(root, filter="data")
+    archive.unlink()
+    bin_dir = root / name / "bin"
+    if not (bin_dir / "clang-cl.exe").is_file():
+        report.error(f"install_llvm: {bin_dir / 'clang-cl.exe'} missing after extracting {name}.tar.zst.")
+        return 1
+    with open(github_path, "a", encoding="utf-8") as fh:
+        fh.write(str(bin_dir) + "\n")
+    report.plain(f"LLVM bin prepended to PATH: {bin_dir}")
+    return 0
 
 
 def verify_vulkan_lib(vulkan_sdk: str = "") -> int:

@@ -167,9 +167,15 @@ jobs:
 
       # clang-cl is MANDATORY, not a preference: native/cmake/pipeline.cmake
       # hard-fails on cl.exe because dng_sdk needs -ffp-contract=off for the
-      # byte-exact Stage4 colour contract, which cl.exe cannot express. LLVM is
-      # preinstalled on the windows runner image; this step proves it is on PATH
-      # and fails loudly (rather than at cmake configure) if the image changes.
+      # byte-exact Stage4 colour contract, which cl.exe cannot express. The
+      # image's LLVM can lag the image's MSVC STL (windows-latest: clang 20 vs
+      # MSVC 14.52, which needs Clang >= 22), so the pinned LLVM release is
+      # installed first on both arch rows; the locate step then fails loudly
+      # (rather than at cmake configure) on a clang-cl below the floor.
+      - name: Install LLVM (pinned release)
+        shell: bash
+        run: python native/scripts/ci.py provision llvm --runner-temp "$RUNNER_TEMP" --github-path "$GITHUB_PATH"
+
       # Migrated to native/scripts/ci/windows_toolchain.py's locate_clang_cl()
       # (WI-24, pyci python-ization campaign). PATH-then-LLVM/bin-fallback
       # order preserved exactly, including the single-backslash string

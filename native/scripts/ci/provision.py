@@ -389,3 +389,22 @@ def apt(packages: list[str]) -> int:
     if install_result.returncode != 0:
         report.error(f"apt-get install failed (rc={install_result.returncode}).")
     return install_result.returncode
+
+
+def git_safe_directory(workspace: str) -> int:
+    """A container job runs as root while actions/checkout leaves the tree
+    owned by the runner uid, so git refuses it ("detected dubious
+    ownership", CI run 47367798125, worktree_outputs.py's rev-parse). Mark
+    the checkout safe in the global config, then prove git accepts it."""
+    add_result = run.run(["git", "config", "--global", "--add", "safe.directory", workspace])
+    if add_result.returncode != 0:
+        report.error(f"git config --global --add safe.directory {workspace} failed "
+                     f"(rc={add_result.returncode}, expected 0): {add_result.stderr.strip()}")
+        return add_result.returncode
+    check_result = run.run(["git", "-C", workspace, "rev-parse", "--git-dir"])
+    if check_result.returncode != 0:
+        report.error(f"git -C {workspace} rev-parse still fails after safe.directory "
+                     f"(rc={check_result.returncode}, expected 0): {check_result.stderr.strip()}")
+    else:
+        report.plain(f"safe.directory: {workspace} (git rev-parse OK)")
+    return check_result.returncode

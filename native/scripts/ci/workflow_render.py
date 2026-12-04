@@ -961,6 +961,10 @@ jobs:
         with:
           arch: ${{{{ matrix.msvc_arch }}}}
 
+      - name: Install LLVM (pinned release)
+        shell: bash
+        run: python native/scripts/ci.py provision llvm --runner-temp "$RUNNER_TEMP" --github-path "$GITHUB_PATH"
+
       - name: Locate clang-cl
         shell: bash
         run: python3 native/scripts/ci.py provision locate-clang-cl --github-path "$GITHUB_PATH"
@@ -1023,6 +1027,10 @@ _LIBOMP_PLATFORM_STEPS = {
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.msvc_arch }}
+
+      - name: Install LLVM (pinned release)
+        shell: bash
+        run: python native/scripts/ci.py provision llvm --runner-temp "$RUNNER_TEMP" --github-path "$GITHUB_PATH"
 
       - name: Locate clang-cl
         shell: bash

@@ -144,6 +144,13 @@ jobs:
         with:
           submodules: recursive
 
+      # This job runs as root inside the container but the checkout is owned
+      # by the runner uid, so every later git call on the workspace (first:
+      # worktree_outputs.py via build_deps.py fetch halide) dies with
+      # "detected dubious ownership" (CI run 47367798125).
+      - name: Mark the checkout safe for git (container runs as root)
+        run: python3 native/scripts/ci.py provision git-safe-directory --workspace "$GITHUB_WORKSPACE"
+
       # Ruling 5 (2026-09-01): single-source the vcpkg baseline from
       # native/vcpkg/vcpkg.json's builtin-baseline instead of a hardcoded
       # 40-hex literal in this env: block (native/scripts/ci_conventions_check.py

@@ -45,6 +45,17 @@ if(WIN32 AND NOT ZLIB_FOUND)
             URL      https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz
             URL_HASH SHA256=02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584)
         FetchContent_MakeAvailable(dng_zlib)
+        # zlib 1.4 runs CMake's own include(GNUInstallDirs), which caches the
+        # DATAROOTDIR-relative install dirs as EMPTY strings and keeps their
+        # defaults in zlib's directory scope only. libjpeg-turbo's vendored
+        # GNUInstallDirs (added below) then sees them as defined-but-blank and
+        # fails "CMAKE_INSTALL_DOCDIR cannot be blank". Drop the empty cache
+        # entries so libjpeg-turbo computes its own defaults.
+        foreach(_dng_gnu_dir DATADIR INFODIR LOCALEDIR MANDIR DOCDIR)
+            if("$CACHE{CMAKE_INSTALL_${_dng_gnu_dir}}" STREQUAL "")
+                unset(CMAKE_INSTALL_${_dng_gnu_dir} CACHE)
+            endif()
+        endforeach()
         # zlib's own CMake exports `zlibstatic` (and `zlib` for the shared
         # build) but no namespaced target, and its build-tree include dirs are
         # not attached to the target. Supply both so the rest of this file can

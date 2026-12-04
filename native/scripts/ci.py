@@ -63,6 +63,8 @@ lead9-pyci-opus ruling), both modules' own functions unchanged.
     python3 native/scripts/ci.py provision ninja
     python3 native/scripts/ci.py provision apt --packages P [P ...]
     python3 native/scripts/ci.py provision locate-clang-cl [--github-path PATH]
+    python3 native/scripts/ci.py provision llvm --runner-temp D --github-path PATH
+    python3 native/scripts/ci.py provision git-safe-directory --workspace D
     python3 native/scripts/ci.py vcpkg baseline --manifest F --github-env PATH
     python3 native/scripts/ci.py vcpkg bootstrap --root D --baseline SHA
     python3 native/scripts/ci.py vcpkg install --manifest-root D --install-root D --triplet T [--feature F ...] --rc-marker TOKEN
@@ -747,6 +749,11 @@ def build_parser() -> argparse.ArgumentParser:
     prov_apt.add_argument("--packages", nargs="+", required=True)
     prov_locate = prov_sub.add_parser("locate-clang-cl", help="reuses windows_toolchain.locate_clang_cl")
     prov_locate.add_argument("--github-path", default=None)
+    prov_llvm = prov_sub.add_parser("llvm", help="install the pinned LLVM release (windows_toolchain.install_llvm)")
+    prov_llvm.add_argument("--runner-temp", required=True)
+    prov_llvm.add_argument("--github-path", required=True)
+    prov_safe = prov_sub.add_parser("git-safe-directory", help="mark the checkout safe for git run as another uid (containers)")
+    prov_safe.add_argument("--workspace", required=True)
 
     # `vcpkg <verb>`: WI-30's five Windows HEIF-dist steps. A distinct
     # top-level group from the flat `vcpkg-baseline`/`vcpkg-bootstrap`/
@@ -1181,6 +1188,14 @@ def dispatch(args: argparse.Namespace) -> int:
             import ci.windows_toolchain as windows_toolchain
 
             return windows_toolchain.locate_clang_cl(args.github_path)
+        if args.provision_command == "llvm":
+            import ci.windows_toolchain as windows_toolchain
+
+            return windows_toolchain.install_llvm(args.runner_temp, args.github_path)
+        if args.provision_command == "git-safe-directory":
+            import ci.provision as provision
+
+            return provision.git_safe_directory(args.workspace)
         return 2
     if args.command == "vcpkg":
         import ci.vcpkg as vcpkg_mod
