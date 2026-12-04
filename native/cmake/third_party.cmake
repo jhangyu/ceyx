@@ -59,9 +59,12 @@ if(WIN32 AND NOT ZLIB_FOUND)
         # zlib's own CMake exports `zlibstatic` (and `zlib` for the shared
         # build) but no namespaced target, and its build-tree include dirs are
         # not attached to the target. Supply both so the rest of this file can
-        # keep using ZLIB::ZLIB uniformly.
+        # keep using ZLIB::ZLIB uniformly. zlib 1.4 installs and exports
+        # zlibstatic, and an exported target must not carry build-tree paths,
+        # so both paths are BUILD_INTERFACE only.
         target_include_directories(zlibstatic PUBLIC
-            "${dng_zlib_SOURCE_DIR}" "${dng_zlib_BINARY_DIR}")
+            "$<BUILD_INTERFACE:${dng_zlib_SOURCE_DIR}>"
+            "$<BUILD_INTERFACE:${dng_zlib_BINARY_DIR}>")
         if(NOT TARGET ZLIB::ZLIB)
             add_library(ZLIB::ZLIB ALIAS zlibstatic)
         endif()
