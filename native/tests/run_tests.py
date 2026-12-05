@@ -613,6 +613,7 @@ def setup_tooling(ctx):
 
 def tooling_cases(ctx):
     return [script_case("python-tests", "native/scripts/run_python_tests.py"),
+            script_case("pure-dart-libraries", "native/tests/check_pure_dart_libraries.py"),
             script_case("ci-guards", "native/scripts/ci.py", "guards")]
 
 

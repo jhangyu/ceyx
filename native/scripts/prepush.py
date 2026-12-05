@@ -352,6 +352,7 @@ STEP_SCOPE: dict = {
         "Install Ninja": ("provision:ninja", OWN, "pip-installing into the host interpreter is a host change; presence is checked"),
         "Assert Visual Studio ARM64 VC tools are installed (vswhere)": ("derive", OWN, ""),
         "Set up MSVC developer environment (${{ matrix.msvc_arch }})": ("provision:msvc-env", OWN, "vcvars64 environment captured by the gate"),
+        "Install LLVM (pinned release)": ("provision:llvm", OWN, "host LLVM install; presence is checked, the next step enforces the version floor"),
         "Locate clang-cl": ("derive", OWN, ""),
         "Install Vulkan SDK (provides vulkan-1.lib)": ("provision:vulkan-sdk", OWN, "host Vulkan SDK; the next step verifies vulkan-1.lib"),
         "Verify vulkan-1.lib is present": ("derive", OWN, ""),
@@ -724,6 +725,9 @@ def p_check(ctx: Ctx, jr: JobRow, step, what: str) -> int:
     elif what == "ninja":
         ok = shutil.which("ninja", path=path) is not None
         hint = "python -m pip install ninja"
+    elif what == "llvm":
+        ok = shutil.which("clang-cl", path=path) is not None
+        hint = "install LLVM (clang-cl on PATH)"
     elif what == "msvc-env":
         ok = bool(ctx.env)
         hint = "install Visual Studio Build Tools with the x64 VC tools"

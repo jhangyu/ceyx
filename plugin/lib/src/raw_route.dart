@@ -10,6 +10,11 @@
 /// Whenever a new container is added to the native generic route, add its
 /// extension here too — otherwise the format decodes natively but is
 /// unreachable from the app.
+///
+/// PURE-DART RULE: this file is reached by `package:ceyx/supported_formats.dart`,
+/// which plain-Dart tools import. It must hold no `package:` import, no
+/// `dart:ui` import and no conditional directive (`if (`). The check is
+/// `PURE_DART_PUBLIC_LIBRARIES` in `native/tests/check_pure_dart_libraries.py`.
 library;
 
 /// Generic-RAW extensions handled by the native RAW route.

@@ -13,6 +13,7 @@ dependencies:
   flutter:
     sdk: flutter
   ffi: ^2.1.0
+  meta: ^1.19.0
 
 dev_dependencies:
   flutter_test:

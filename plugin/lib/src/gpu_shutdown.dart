@@ -3,9 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import 'dng_bindings.dart';
-import 'gpu_exit_hook_stub.dart'
-    if (dart.library.ui) 'gpu_exit_hook_ui.dart'
-    as exit_hook;
+import 'gpu_exit_hook_ui.dart' as exit_hook;
 
 /// Thrown by a direct (non-pool) decode/encode entry point once the app is
 /// closing: the native GPU context is released at exit and no work may start

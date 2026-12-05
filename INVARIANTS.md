@@ -358,3 +358,11 @@ Background: on Windows the Flutter engine raster thread presents through ANGLE (
 - **驗證方式**: `python3 native/tests/run_tests.py --group memory` RC=0 on macOS 27; `ps -wwE` of the app started by `open` shows `MallocLargeCache=0`; evidence `docs/logs/2026-12-04/f12-evidence.md` (Round 3).
 - **對應測試名**: `IdleFunnel F9_allocator_trim_returns_free_pages`, `IdleFunnel F12_first_decode_memory_returned_after_idle`, `IdleFunnel F11_decode_memory_returned_after_idle`.
 - **裁決出處**: user ruling 2026-12-04 G4 (contract `docs/logs/2026-12-04/windows-angle-crash-contract.md`, round log).
+
+## Rulings 2026-12-05 (dependency boundary: a pure-Dart public library, no Flutter-free stub)
+
+- **行為**: Ceyx has two public libraries. `package:ceyx/supported_formats.dart` is pure Dart: its import closure holds no `package:` URI, no `dart:ui` and no conditional directive, so a plain-Dart tool (Halcyon's Windows file-association generator) can import it. `package:ceyx/ceyx.dart` re-exports it and is Flutter-only by declaration. The plain-Dart exit-hook stub `plugin/lib/src/gpu_exit_hook_stub.dart` is deleted: `gpu_shutdown.dart` imports `gpu_exit_hook_ui.dart` unconditionally. Halcyon keeps its generator (ruling R2) and adds its own guard on its tools (ruling R4, Halcyon part).
+- **適用平台**: all platforms (one Dart code path).
+- **驗證方式**: `python3 native/tests/run_tests.py --group tooling` runs `pure-dart-libraries` (`native/tests/check_pure_dart_libraries.py`, list `PURE_DART_PUBLIC_LIBRARIES`) and fails with the full import chain when a listed library reaches a `package:` URI, `dart:ui` or an `if (` directive.
+- **對應測試名**: `tooling pure-dart-libraries`.
+- **裁決出處**: user ruling 2026-12-05 (R1, R3, and the Ceyx part of R4; contract `docs/logs/2026-12-05/dependency-boundary-contract.md`).

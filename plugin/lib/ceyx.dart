@@ -64,13 +64,7 @@ export 'src/decode_pool.dart'
         kMsgConfigSlots,
         kMsgSlotsAck;
 
-export 'src/raw_route.dart'
-    show
-        DecodeRoute,
-        decodeRouteForPath,
-        decodeExtensionOf,
-        kRawExtensions,
-        kSupportedDecodeExtensions;
+export 'supported_formats.dart';
 
 export 'src/raw_error_codes.dart'
     show RawErrorCode, RawDecodeException;

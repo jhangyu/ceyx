@@ -710,8 +710,17 @@ dependencies:
 system bundle the native library — CocoaPods embeds the dylib into
 `<App>.app/Contents/Frameworks/` on macOS, Gradle packs the `.so` into the APK on Android.
 
-Import `package:ceyx/ceyx.dart`; do not reach into `package:ceyx/src/...`. The public
-surface, grouped by area:
+There are two public libraries. Do not reach into `package:ceyx/src/...`.
+
+- `package:ceyx/ceyx.dart` is the full API. It needs the Flutter runtime (it imports
+  `dart:ui`), so only a Flutter app or `flutter test` can load it.
+- `package:ceyx/supported_formats.dart` is pure Dart (`DecodeRoute`, `decodeRouteForPath`,
+  `decodeExtensionOf`, `kRawExtensions`, `kSupportedDecodeExtensions`). A plain-Dart tool
+  run with `dart run` can import it. `ceyx.dart` re-exports it. `native/tests/run_tests.py` (tooling
+  group) fails when its import closure reaches a `package:` URI, `dart:ui` or a
+  conditional directive.
+
+The public surface of `ceyx.dart`, grouped by area:
 
 - **RAW decode**: `DngDecoderService`, `DngImage`, `DngErrorCode`, `DngDecodeException`,
   the routing helpers (`DecodeRoute`, `decodeRouteForPath`, `kSupportedDecodeExtensions`),
