@@ -8,12 +8,6 @@
 #include <cstdlib>
 
 #include "raw_ffi_api.h"
-#include "test_environment.h"
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
 
 namespace idle_funnel_support {
 
@@ -30,47 +24,16 @@ inline void touch_every_page(void *p, size_t bytes) {
 
 struct FunnelCounters {
   uint64_t funnel_calls = 0, runs = 0, skipped = 0, errors = 0, page = 0,
-           page_unavailable = 0, last = 0, cold_ran = 0, cold_unavailable = 0,
-           cold_refused = 0;
+           page_unavailable = 0, last = 0;
 };
 
 inline FunnelCounters read_counters() {
   FunnelCounters c;
   const int32_t rc = ceyx_debug_idle_funnel_counters(
       &c.funnel_calls, &c.runs, &c.skipped, &c.errors, &c.page,
-      &c.page_unavailable, &c.last, &c.cold_ran, &c.cold_unavailable,
-      &c.cold_refused);
+      &c.page_unavailable, &c.last);
   if (rc != 0) std::printf("[IdleFunnel] WARNING: probe rc=%d\n", (int)rc);
   return c;
-}
-
-// Pages newly obtained from the OS, so a timed write pays first-touch faults
-// (an allocator could hand back cached, already-faulted pages).
-inline void *os_fresh_pages(size_t bytes) {
-#if defined(_WIN32)
-  return VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-#else
-  void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-  return p == MAP_FAILED ? nullptr : p;
-#endif
-}
-
-inline void os_release_pages(void *p, size_t bytes) {
-#if defined(_WIN32)
-  (void)bytes;
-  VirtualFree(p, 0, MEM_RELEASE);
-#else
-  munmap(p, bytes);
-#endif
-}
-
-// Spec §9.1 Windows gate collision (option 1, layer isolation): cases that
-// measure the funnel without the cold-page handoff skip it through the debug-only
-// CEYX_DEBUG_SKIP_COLD_HANDOFF toggle (read by the library from the OS
-// environment block).
-inline void set_skip_cold_handoff(bool on) {
-  if (on) test_env::set("CEYX_DEBUG_SKIP_COLD_HANDOFF", "1");
-  else test_env::unset("CEYX_DEBUG_SKIP_COLD_HANDOFF");
 }
 
 }  // namespace idle_funnel_support

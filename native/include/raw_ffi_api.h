@@ -244,18 +244,15 @@ int32_t ceyx_debug_persistent_device_arena_counters(
 /*      memory: the Halide Vulkan pool's unused blocks, or the Metal      */
 /*      parameter cache);                                                 */
 /*   3. allocator free-page return.                                       */
-/*   4. cold-page handoff (Layer B): live pages to the OS, content kept;  */
-/*      macOS reports unavailable (approved exception).                   */
 /* Idle pooled slots are not passed in: the host pool frees them before   */
 /* it calls (shared pool idle floor 0), which returns their memory on     */
 /* every backend (user ruling 2026-10-25).                                */
 /*                                                                        */
-/* Returns the BYTE COUNT released by step 1. Steps 2, 3 and 4           */
+/* Returns the BYTE COUNT released by step 1. Steps 2 and 3              */
 /* contribute no byte count (the OS/backend does not report one); their   */
 /* outcomes are in                                                        */
 /* ceyx_debug_idle_funnel_counters below and in the one stderr line each  */
 /* call writes: "[IdleFunnel] event=funnel floor=<n> arena_bytes=<n>      */
-/* cold_handoff=<ran|unavailable|refused>                                 */
 /* device_release=<released|skipped_uninitialized|error>".                */
 /* A negative floor is clamped to 0 (itself a legal floor, meaning        */
 /* "release every quiescent lane"), so -1 is reserved and is not returned */
@@ -317,8 +314,7 @@ int32_t ceyx_debug_arena_shrink_counters(
 /* Process-wide totals since start, incremented ONLY in the shared funnel body */
 /* (dng_ffi_api.cpp) -- never inside a backend branch -- so every leg reports  */
 /* the same telemetry. out_page_return_calls / out_page_return_unavailable     */
-/* count step 3 outcomes; out_cold_handoff_ran / _unavailable / _refused       */
-/* count step 4 outcomes (macOS: always unavailable, approved exception).      */
+/* count step 3 outcomes.                                                      */
 /* out_last_funnel_bytes is the most recent funnel return value.               */
 /* Null-pointer convention as the probes above: -1 only when ALL are null.     */
 int32_t ceyx_debug_idle_funnel_counters(
@@ -328,10 +324,7 @@ int32_t ceyx_debug_idle_funnel_counters(
     uint64_t *out_device_release_errors,
     uint64_t *out_page_return_calls,
     uint64_t *out_page_return_unavailable,
-    uint64_t *out_last_funnel_bytes,
-    uint64_t *out_cold_handoff_ran,
-    uint64_t *out_cold_handoff_unavailable,
-    uint64_t *out_cold_handoff_refused);
+    uint64_t *out_last_funnel_bytes);
 
 /* ===================================================================== */
 /* Stage-4 RGBA8 destination-scratch probe.                              */

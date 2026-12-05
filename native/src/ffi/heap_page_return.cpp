@@ -5,17 +5,8 @@
 #include <cstdint>
 #include <cstdlib>
 
-#include "process_environment.h"
-
 #if defined(_WIN32)
 #include <windows.h>
-#else
-#include <sys/mman.h>
-#endif
-#if defined(__linux__)  // includes Android
-#include <cerrno>
-#include <cstdio>
-#include <cstring>
 #endif
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -54,50 +45,6 @@ HeapPageReturn return_free_heap_pages() {
 #else
 #error "heap_page_return needs an adapter for this platform"
 #endif
-}
-
-ColdHandoff handoff_cold_pages() {
-#if defined(_WIN32)
-  // User ruling: the working-set trim frees nothing and hides growth from Task
-  // Manager, and Windows has no other app-callable page-out of live pages.
-  return ColdHandoff::unavailable;
-#elif defined(__linux__)
-  // MADV_PAGEOUT (kernel >= 5.4); needs swap/zram or the pages stay resident
-  // (precondition for page-out). Selection = AOSP CachedAppOptimizer rule: private,
-  // writable, non-exec, anonymous (inode 0). No name filter: Android names heap
-  // VMAs [anon:...].
-  constexpr int kMadvPageout = 21;
-  std::FILE *maps = std::fopen("/proc/self/maps", "r");
-  if (maps == nullptr) return ColdHandoff::refused;
-  int ok = 0, einval = 0, other = 0;
-  char line[512];
-  while (std::fgets(line, sizeof line, maps) != nullptr) {
-    unsigned long lo = 0, hi = 0, inode = 0;
-    char perms[8] = {};
-    int path_at = 0;
-    if (std::sscanf(line, "%lx-%lx %7s %*s %*s %lu %n", &lo, &hi, perms, &inode, &path_at) < 4) continue;
-    if (perms[0] != 'r' || perms[1] != 'w' || perms[2] == 'x' || perms[3] != 'p') continue;
-    if (inode != 0) continue;  // file-backed
-    if (madvise(reinterpret_cast<void *>(lo), hi - lo, kMadvPageout) == 0) ++ok;
-    else if (errno == EINVAL) ++einval;
-    else ++other;  // e.g. ENOMEM: range vanished between read and call
-  }
-  std::fclose(maps);
-  if (ok > 0) return ColdHandoff::ran;
-  return (einval > 0 && other == 0) ? ColdHandoff::unavailable : ColdHandoff::refused;
-#elif defined(__APPLE__)
-  // APPROVED technically-unreachable exception: MADV_PAGEOUT is
-  // "internal only" (ENOTSUP), VM_BEHAVIOR_PAGEOUT "development only".
-  return ColdHandoff::unavailable;
-#else
-#error "heap_page_return needs an adapter for this platform"
-#endif
-}
-
-bool cold_handoff_skipped_for_debug() {
-  const std::optional<std::string> value =
-      process_environment_variable("CEYX_DEBUG_SKIP_COLD_HANDOFF");
-  return value.has_value() && *value == "1";
 }
 
 }  // namespace ceyx

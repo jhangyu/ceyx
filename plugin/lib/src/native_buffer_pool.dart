@@ -836,7 +836,7 @@ class CeyxNativeBufferPool {
     // The native funnel runs on EVERY quiescent shrink, including one that
     // freed no Dart buffer: native device memory (the GPU decode pool) is
     // independent of this pool's buffer count. The funnel owns arena release,
-    // device-pool release, page return and cold-page handoff, in that order. The
+    // device-pool release and page return, in that order. The
     // refusal above still guarantees decode quiescence.
     _nativeIdleShrink();
     return freed;

@@ -90,9 +90,6 @@ std::atomic<uint64_t> g_device_release_errors{0};
 std::atomic<uint64_t> g_page_return_calls{0};        // funnel step 3 (M4)
 std::atomic<uint64_t> g_page_return_unavailable{0};  // funnel step 3 (M4)
 std::atomic<uint64_t> g_last_funnel_bytes{0};
-std::atomic<uint64_t> g_cold_handoff_ran{0};          // funnel step 4
-std::atomic<uint64_t> g_cold_handoff_unavailable{0};  // funnel step 4
-std::atomic<uint64_t> g_cold_handoff_refused{0};      // funnel step 4
 
 const char *device_release_label(DngDeviceReleaseResult result) {
   switch (result) {
@@ -103,28 +100,6 @@ const char *device_release_label(DngDeviceReleaseResult result) {
   return "error";
 }
 
-void count_cold_handoff(ceyx::ColdHandoff outcome) {
-  switch (outcome) {
-    case ceyx::ColdHandoff::ran:
-      g_cold_handoff_ran.fetch_add(1, std::memory_order_relaxed);
-      return;
-    case ceyx::ColdHandoff::unavailable:
-      g_cold_handoff_unavailable.fetch_add(1, std::memory_order_relaxed);
-      return;
-    case ceyx::ColdHandoff::refused:
-      g_cold_handoff_refused.fetch_add(1, std::memory_order_relaxed);
-      return;
-  }
-}
-
-const char *cold_handoff_label(ceyx::ColdHandoff outcome) {
-  switch (outcome) {
-    case ceyx::ColdHandoff::ran: return "ran";
-    case ceyx::ColdHandoff::unavailable: return "unavailable";
-    case ceyx::ColdHandoff::refused: return "refused";
-  }
-  return "refused";
-}
 }  // namespace
 
 extern "C" {
@@ -386,7 +361,7 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_persistent_device_arena_counters(
 // one copy of it to keep true.
 //
 // Steps, in order, on every backend: 1 arena lanes, 2 backend device-memory
-// release, 3 allocator page return, 4 cold-page handoff.
+// release, 3 allocator page return.
 // ---------------------------------------------------------------------------
 
 CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
@@ -426,27 +401,16 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
     g_page_return_unavailable.fetch_add(1, std::memory_order_relaxed);
   }
 
-  // Step 4 (Layer B): cold live pages to the OS, content preserved. LAST: it
-  // moves what the steps above did not free. Outcome counted, never a constant.
-  // A debug-only env toggle skips it: the
-  // Layer-A residency cases need a funnel that does not empty the working set.
-  // Skipped = no OS call, no outcome counter, "skipped_debug" in the line below.
-  const bool cold_skipped = ceyx::cold_handoff_skipped_for_debug();
-  const ceyx::ColdHandoff cold =
-      cold_skipped ? ceyx::ColdHandoff::unavailable : ceyx::handoff_cold_pages();
-  if (!cold_skipped) count_cold_handoff(cold);
-
   // Bytes, not lanes: the arena bytes of step 1, the one step that counts
-  // bytes. Steps 2, 3 and 4 report no byte count; their outcomes are in the
+  // bytes. Steps 2 and 3 report no byte count; their outcomes are in the
   // counters and the line below.
   const int64_t total = static_cast<int64_t>(outcome.bytes_released);
   g_last_funnel_bytes.store(static_cast<uint64_t>(total), std::memory_order_relaxed);
   std::fprintf(stderr,
                "[IdleFunnel] event=funnel floor=%zu arena_bytes=%llu "
-               "cold_handoff=%s device_release=%s\n",
+               "device_release=%s\n",
                clamped_floor,
                static_cast<unsigned long long>(outcome.bytes_released),
-               cold_skipped ? "skipped_debug" : cold_handoff_label(cold),
                device_release_label(device));
   std::fflush(stderr);
   return total;
@@ -460,25 +424,12 @@ CEYX_FFI_EXPORT int32_t ceyx_debug_idle_funnel_counters(
     uint64_t *out_funnel_calls, uint64_t *out_device_release_runs,
     uint64_t *out_device_release_skipped_uninitialized,
     uint64_t *out_device_release_errors, uint64_t *out_page_return_calls,
-    uint64_t *out_page_return_unavailable, uint64_t *out_last_funnel_bytes,
-    uint64_t *out_cold_handoff_ran, uint64_t *out_cold_handoff_unavailable,
-    uint64_t *out_cold_handoff_refused) {
+    uint64_t *out_page_return_unavailable, uint64_t *out_last_funnel_bytes) {
   if (!out_funnel_calls && !out_device_release_runs &&
       !out_device_release_skipped_uninitialized && !out_device_release_errors &&
       !out_page_return_calls && !out_page_return_unavailable &&
-      !out_last_funnel_bytes && !out_cold_handoff_ran &&
-      !out_cold_handoff_unavailable && !out_cold_handoff_refused) {
+      !out_last_funnel_bytes) {
     return -1;
-  }
-  if (out_cold_handoff_ran) {
-    *out_cold_handoff_ran = g_cold_handoff_ran.load(std::memory_order_relaxed);
-  }
-  if (out_cold_handoff_unavailable) {
-    *out_cold_handoff_unavailable =
-        g_cold_handoff_unavailable.load(std::memory_order_relaxed);
-  }
-  if (out_cold_handoff_refused) {
-    *out_cold_handoff_refused = g_cold_handoff_refused.load(std::memory_order_relaxed);
   }
   if (out_funnel_calls) *out_funnel_calls = g_funnel_calls.load(std::memory_order_relaxed);
   if (out_device_release_runs) {

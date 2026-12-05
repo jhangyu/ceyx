@@ -406,9 +406,8 @@ production), `shrinkToFloor` releases idle slots down to a configurable `idleFlo
 through the normal `acquire` path when decoding resumes.
 
 The native idle funnel (`ceyx_native_idle_shrink`) then returns the memory to the OS.
-It runs four steps in a fixed order: arena release, device-pool release, page return,
-which follows them because the earlier steps are what free the heap pages, and finally
-cold-page handoff. Page return is one function on every platform
+It runs three steps in a fixed order: arena release, device-pool release, and page
+return, which follows them because the earlier steps are what free the heap pages. Page return is one function on every platform
 (`return_free_heap_pages`, `native/src/ffi/heap_page_return.h`) that asks the platform
 allocator to hand free pages back, and one counter records each call; the host app
 needs no platform-specific trim of its own. The allocator call differs only as an adapter:
@@ -417,7 +416,7 @@ needs no platform-specific trim of its own. The allocator call differs only as a
 |---|---|
 | Apple (macOS/iOS) | the malloc zone pressure-relief call |
 | Linux (glibc) | `malloc_trim(0)` |
-| Windows | `HeapCompact` on the process heap |
+| Windows | `HeapSetInformation(HeapOptimizeResources)` with a NULL heap, which decommits free memory of every low-fragmentation heap in the process |
 | Android (bionic) | `mallopt(M_PURGE)`, resolved at run time; below API 28 it is unavailable and is counted separately from successful calls |
 
 ---

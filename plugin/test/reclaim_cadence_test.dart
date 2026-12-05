@@ -3,8 +3,7 @@ import 'dart:async';
 import 'package:ceyx/ceyx.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Gate G1 (memreclaim spec §5): the idle funnel (and therefore layer-B step 5,
-/// which runs inside every funnel call) fires ONLY after decode quiescence —
+/// Gate G1 (memreclaim spec §5): the idle funnel fires ONLY after decode quiescence —
 /// 5 s normally, >= 1 s for a host request — never from navigation cadence.
 /// Fake clock + fake timers: logic, not elapsed real time.
 class _FakeTimer implements Timer {

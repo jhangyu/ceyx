@@ -17,7 +17,6 @@
 // The funnel performance gates (slot refault cost, funnel call duration) are
 // not in the suite: native/tools/perf/idle_funnel_perf.cpp (user ruling R15
 // 2026-10-24, TEST_SUITE_90S_CONTRACT.md).
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -37,10 +36,7 @@ namespace {
 
 using idle_funnel_support::FunnelCounters;
 using idle_funnel_support::kMiB;
-using idle_funnel_support::os_fresh_pages;
-using idle_funnel_support::os_release_pages;
 using idle_funnel_support::read_counters;
-using idle_funnel_support::set_skip_cold_handoff;
 using idle_funnel_support::touch_every_page;
 
 constexpr const char kReportPrefix[] = "IdleFunnel";
@@ -115,27 +111,12 @@ int main(int argc, char** argv) {
   // answers a positive byte count on every leg that runs native tests locally.
   report("F6_physical_memory_bytes_positive", ceyx_physical_memory_bytes() > 0, "");
 
-  // Layer A in isolation (spec §9.1): step 5 off for F7/F9 only, and the
-  // toggle itself is checked — a skipped pass must move no step-5 counter.
-  set_skip_cold_handoff(true);
-  {
-    const FunnelCounters s0 = read_counters();
-    (void)ceyx_native_idle_shrink(0);
-    const FunnelCounters s1 = read_counters();
-    report("F7s_debug_toggle_skips_step5",
-           s1.funnel_calls - s0.funnel_calls == 1 && s1.cold_ran == s0.cold_ran &&
-               s1.cold_unavailable == s0.cold_unavailable &&
-               s1.cold_refused == s0.cold_refused,
-           "");
-  }
-
   // F7 (user ruling 2026-10-25: memory returns 5 s after the app goes idle,
   // and the test measures the process memory used and proves its return). At
   // the 5 s idle mark the shared pool (idleFloor 0) frees every idle pooled
   // slot (CeyxNativeBufferPool.shrinkToFloor -> ceyx_pool_aligned_free), then
   // runs the funnel. Slots are GPU-visible memory wherever a device exists, so
-  // the reading counts driver mappings (test_memory_instrument.h). Step 5 is
-  // off here, so the drop is the slots' own memory, not a page-out. The return
+  // the reading counts driver mappings (test_memory_instrument.h). The return
   // is read through observe_process_memory_return (up to 3 s: the Mali driver
   // finishes returning freed slot memory about 1 s after the free).
   {
@@ -174,7 +155,7 @@ int main(int argc, char** argv) {
   // reading after the pass <= base + pinned blocks + tolerance. Fragmented on
   // purpose (every 3rd block stays allocated) so an allocator that keeps freed
   // blocks (macOS: 128 KiB blocks stay held after free) must be trimmed by
-  // step 4b. The setup must visibly allocate, so the check is never vacuous.
+  // step 3. The setup must visibly allocate, so the check is never vacuous.
   {
     constexpr size_t kBlock = 128 * 1024;
     constexpr int kCount = 512;
@@ -207,99 +188,6 @@ int main(int argc, char** argv) {
     report("F9_allocator_trim_returns_free_pages", used_visible && r1 <= limit, d);
     for (void *b : blocks) std::free(b);
   }
-  set_skip_cold_handoff(false);  // Layer B (F10/G5) measures the real handoff
-
-  // F10 (spec §5, Layer B): the cold-page handoff hands cold LIVE pages (not given to the
-  // funnel) to the OS with content preserved. Win/Linux/Android: bytes must drop
-  // and the pattern must survive the re-read. macOS/Windows: honest `unavailable`.
-  {
-    constexpr size_t kL = 256 * kMiB;
-    // Default-initialized: the pattern loop below writes every byte, so no zero-fill pass first.
-    std::unique_ptr<unsigned char[]> live(new unsigned char[kL]);
-    for (size_t i = 0; i < kL; ++i) live[i] = static_cast<unsigned char>((i * 2654435761u) >> 24);
-    const FunnelCounters c0 = read_counters();
-    const size_t r0 = process_resident_bytes();
-    const auto f10_t0 = std::chrono::steady_clock::now();
-    (void)ceyx_native_idle_shrink(0);
-    const double step5_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f10_t0).count();
-    const size_t r1 = process_resident_bytes();
-    const FunnelCounters c1 = read_counters();
-    bool intact = true;
-    for (size_t i = 0; i < kL; i += 4099) {
-      intact = intact && live[i] == static_cast<unsigned char>((i * 2654435761u) >> 24);
-    }
-    char d[200];
-#if defined(__APPLE__) || defined(_WIN32)
-    // Approved exception: step 5 must REPORT unavailable and move nothing.
-    const bool ok = c1.cold_unavailable - c0.cold_unavailable == 1 &&
-                    c1.cold_ran == c0.cold_ran && r0 < r1 + kL / 10 && intact;
-    std::snprintf(d, sizeof d, "step5=unavailable r0=%zu r1=%zu intact=%d", r0, r1,
-                  (int)intact);
-#else
-    // Linux/Android: swap/zram must exist or the pattern is not observable (FAIL, never SKIP).
-    const bool ok = c1.cold_ran - c0.cold_ran == 1 && intact && r0 >= r1 + kL * 9 / 10;
-    std::snprintf(d, sizeof d, "r0=%zu r1=%zu intact=%d ran=%llu step5_ms=%.2f", r0, r1, (int)intact,
-                  (unsigned long long)(c1.cold_ran - c0.cold_ran), step5_ms);
-#endif
-    report("F10_cold_pages_handoff", ok, d);
-  }
-
-#if !defined(__APPLE__) && !defined(_WIN32)
-  // Step 5 re-access gate (spec §5, frozen threshold).
-  {
-    using Clock = std::chrono::steady_clock;
-    const auto ms_since = [](Clock::time_point t0) {
-      return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    };
-    char d[240];
-    // G5 (Win/Linux/Android; macOS step 5 is `unavailable`): 256 MiB live data,
-    // step 5, read+write all pages <= 2.0x a fresh 256 MiB write; pattern intact.
-    {
-      constexpr size_t kL = 256 * kMiB;
-      // Default-initialized: the pattern loop below writes every byte, so no zero-fill pass first.
-      std::unique_ptr<unsigned char[]> live(new unsigned char[kL]);
-      for (size_t i = 0; i < kL; ++i) live[i] = static_cast<unsigned char>((i * 2654435761u) >> 24);
-      const FunnelCounters g5c0 = read_counters();
-      const size_t g5r0 = process_resident_bytes();
-      const Clock::time_point step5_t0 = Clock::now();
-      (void)ceyx_native_idle_shrink(0);
-      const double step5_ms = ms_since(step5_t0);
-      const size_t g5r1 = process_resident_bytes();
-      const FunnelCounters g5c1 = read_counters();
-      // User ruling R2: step 5 must have lowered resident memory by >= 0.9 x 256 MiB,
-      // else the re-access cost below measures nothing ("not observable" FAIL).
-      const bool step5_ran = g5c1.cold_ran - g5c0.cold_ran == 1;
-      const bool observable = !step5_ran || g5r0 >= g5r1 + kL * 9 / 10;
-      Clock::time_point t0 = Clock::now();
-      bool intact = true;
-      for (size_t i = 0; i < kL; i += 4096) {
-        intact = intact && live[i] == static_cast<unsigned char>((i * 2654435761u) >> 24);
-      }
-      std::memset(live.get(), 0xC3, kL);
-      const double reaccess = ms_since(t0);
-      // Baseline (spec §9.1 option 1 (c), instrument fix): the old malloc'd
-      // baseline read 0.00 ms on Windows -- stores into never-escaped malloc
-      // memory may legally sink past the clock read, and a heap block may be
-      // pre-faulted. Fresh OS pages make the timed write a real
-      // 256 MiB first-touch workload.
-      auto *f = static_cast<unsigned char *>(os_fresh_pages(kL));
-      t0 = Clock::now();
-      if (f != nullptr) std::memset(f, 0xC3, kL);
-      const double fresh = ms_since(t0);
-      const bool alloc_ok = f != nullptr && f[kL / 2] == 0xC3;
-      if (f != nullptr) os_release_pages(f, kL);
-      std::snprintf(d, sizeof d, "%sstep5_ms=%.2f fresh_ms=%.2f reaccess_ms=%.2f limit_ms=600 intact=%d g5r0=%zu g5r1=%zu",
-                    observable ? "" : "not observable (step 5 did not drop resident >= 0.9x256MiB) ", step5_ms,
-                    fresh, reaccess, (int)intact, g5r0, g5r1);
-      // User ruling 2026-10-04 (supersedes 180 ms): absolute criterion, re-access of the 256 MiB buffer
-      // <= 600 ms on every platform where step 5 runs; no ratio. fresh_ms is informational.
-      constexpr double kMaxReaccessMs = 600.0;
-      report("G5_cold_page_reaccess_cost",
-             observable && alloc_ok && intact && reaccess <= kMaxReaccessMs, d);
-    }
-  }
-#endif
-
   if (argc < 2) {
     test_report::reportSkip(kReportPrefix, "F2_F4", "no-raw-argument");
     return test_report::finish(kReportPrefix);
@@ -317,11 +205,6 @@ int main(int argc, char** argv) {
   // 60-61 MB Android Mali G925. A second decode does not grow it (F11).
   constexpr size_t kFirstDecodeKeptStateBytes = 80 * kMiB;
   // F2: after a real decode the GPU runtime exists -> the release step must RUN.
-  // Step 5 stays off from here, as in F7: it would page out live memory too
-  // (Linux/Android MADV_PAGEOUT), so a leak would
-  // read as returned. F10/G5 measure step 5 itself.
-  set_skip_cold_handoff(true);
-  (void)ceyx_native_idle_shrink(0);  // return the F10/G5 buffers the allocator still holds
   const size_t first_floor = process_resident_bytes();
   if (!decode_one(argv[1])) {
     std::printf("[IdleFunnel] decode of %s failed\n", argv[1]);

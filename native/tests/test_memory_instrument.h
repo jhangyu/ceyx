@@ -54,9 +54,8 @@ inline size_t process_backing_bytes() {
 #endif
 }
 
-// Resident pages. Windows reads WorkingSetSize (step 5 trims the working set
-// while the pages stay committed, so PrivateUsage would not move); elsewhere
-// the backing reading already counts resident pages.
+// Resident pages. Windows reads WorkingSetSize; elsewhere the backing reading
+// already counts resident pages.
 inline size_t process_resident_bytes() {
 #if defined(_WIN32)
   PROCESS_MEMORY_COUNTERS pmc{};

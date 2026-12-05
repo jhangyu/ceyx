@@ -25,8 +25,8 @@ REGISTRY: dict[str, dict] = {
         "guard_lines": 4, "role": "adapter",
         "contract": "physicalMemoryBytes: the single physical-RAM query (audit A7)"},
     "native/src/ffi/heap_page_return.cpp": {
-        "guard_lines": 11, "role": "adapter",
-        "contract": "funnel step 3: allocator page return; step 4 cold-page handoff (debug skip toggle read through process_environment_variable); ran/unavailable/refused telemetry (TC-1455)"},
+        "guard_lines": 7, "role": "adapter",
+        "contract": "funnel step 3: allocator page return; ran/unavailable telemetry (TC-1455)"},
     "native/include/process_environment.h": {
         "guard_lines": 2, "role": "adapter",
         "contract": "process_environment_variable: the one library-side read of the current process environment (Windows GetEnvironmentVariableA, because the /MT DLL has its own CRT environment copy; getenv elsewhere); same value and same not-set meaning on every platform"},
