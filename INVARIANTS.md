@@ -4,18 +4,13 @@ User rulings that affect program behavior (transcribed from the Task 6 remediati
 
 ## Rulings 2026-10-04 (memreclaim Task 6)
 
-- R1: G5 Linux/Android limit = option (a): per-platform limit set from real measured numbers (Android device number after the F10 fix is the primary input). Numbers come back to the user before any limit is written.
-- R2: Adopt the G5 precondition: step 5 must have lowered resident memory by >= 0.9 x 256 MiB, else G5 = "not observable" FAIL. Windows must be rerun after this change.
 - R3: OrbStack docker is an accepted vehicle for the one-time Linux run.
-- R4: Fix the ceyx_debug_idle_funnel_counters 7-vs-10 pointer mismatch in both callers (lib/perf/perf_driver.dart, tools/memgate/memgate.py).
 - R5: Android F9: if the pre-registered shape sweep finds no qualifying shape, Android gets a recorded exception in the Windows form (re-proven each run). Superseded by user ruling 2026-10-25, F9 option a (Rulings 2026-10-25 (idle memory return)).
 
 ## Rulings 2026-10-04 (later, memreclaim Task 6)
 
-- G5 limit: ONE unified limit of 6.0x for every platform where step 5 runs (supersedes Windows 5.0); macOS stays N/A (step 5 unavailable). The resident-drop precondition (R2) stays.
 - Android F9 (superseded by user ruling 2026-10-25, F9 option a; both the Android and the Windows exception are deleted): recorded exception, same form as Windows. The allocator self-returns at free(); F9 asserts "not observable" and re-proves the basis every run. Basis artifact: docs/logs/2026-10-04/memreclaim-android-adb-fix.txt (sweep: freed-retained 3-12 MiB across 16/64 KiB shapes).
 - Halide error handler: the approved design (docs/logs/2026-10-04/halide-error-handler-recommendation.md) proved unsafe on Vulkan: generated pipelines ignore failed GPU copies and segfault after a returning handler (evidence: docs/logs/2026-10-04/vulkan-segv-diagnosis.md). User ruled 2026-10-04: revert and park. Remediation options (ceyx pre-upload with rc checks / forked-runtime null guard + failure flag) are recorded in the diagnosis file for a future campaign.
-- G5 criterion = absolute re-access <= 600 ms (user ruling 2026-10-04, supersedes 180 ms of the same day); with this value all three step-5 platforms' measured numbers (Linux ~164 ms, Windows 273 ms, Android 422 ms) are within the gate.
 - Windows G4 limit = 150 ms (user ruling 2026-10-04, supersedes 60 ms; basis: 60 ms was never proven on Windows — the morning green ran at limit 100 in a console session measuring 61.7 ms, while ssh-session runs measure 121-137 ms on both v0.1.33 and the fix commits; environment sensitivity recorded, no regression from this campaign).
 
 ## Rulings 2026-10-23 (tech-debt cleanup)
@@ -263,7 +258,7 @@ Source for D-numbered rulings: `docs/logs/2026-10-23/dgpu_preflight/PLAN.md` (gi
 
 ## Rulings 2026-11-22 (DNG decode-slot idle release deleted)
 
-- **行為**: 2026-11-22 user ruling: the DNG decode-slot idle release step is deleted end to end (option a). Reason: after the OpcodeList2-only MapPolynomial route was deleted, the decode slot holds no buffer, so the step always released 0 bytes; the opcode chain buffers live in the per-lane persistent device arena and the arena step releases them at idle. The native idle funnel (`ceyx_native_idle_shrink`) runs four steps: arena lanes, backend device-memory release, allocator page return, cold-page handoff; its return value and the `[IdleFunnel]` line carry the arena bytes only. The decode slot pool (admission, concurrency bound, resize, trim) stays.
+- **行為**: 2026-11-22 user ruling: the DNG decode-slot idle release step is deleted end to end (option a). Reason: after the OpcodeList2-only MapPolynomial route was deleted, the decode slot holds no buffer, so the step always released 0 bytes; the opcode chain buffers live in the per-lane persistent device arena and the arena step releases them at idle. The native idle funnel (`ceyx_native_idle_shrink`) runs three steps: arena lanes, backend device-memory release, allocator page return; its return value and the `[IdleFunnel]` line carry the arena bytes only. The decode slot pool (admission, concurrency bound, resize, trim) stays.
 - **適用平台**: all platforms, one implementation.
 - **驗證方式**: the idle memory return checks of "Rulings 2026-10-25 (idle memory return)" stay green; no symbol of the deleted step remains in the tree.
 - **對應測試名**: run_tests memory group (test_idle_funnel, test_persistent_device_arena_shrink).
