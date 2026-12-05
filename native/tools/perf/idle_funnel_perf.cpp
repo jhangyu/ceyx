@@ -30,10 +30,8 @@ double ms_since(Clock::time_point t0) {
   return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
-// Spec §9.1 (Windows gate collision, option 1 (b)) allows "G4 measures the
-// funnel excluding the cold-page handoff": SetProcessWorkingSetSize's own
-// duration swings 60-115 ms run to run on Windows, so a handoff-inclusive limit
-// is flaky by construction. The handoff's real cost is gated by the test's F10/G5.
+// Spec §9.1 allows "G4 measures the funnel excluding the cold-page handoff": the
+// handoff's real cost is gated by the test's F10/G5.
 void funnel_call_duration() {
   constexpr int kN = 20;
   std::vector<unsigned char> live(512 * kMiB, 0x6C);

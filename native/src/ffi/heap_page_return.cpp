@@ -58,12 +58,9 @@ HeapPageReturn return_free_heap_pages() {
 
 ColdHandoff handoff_cold_pages() {
 #if defined(_WIN32)
-  // The exact v1.0.9-v1.0.17 call (577191b^:lib/services/platform/working_set_trim_io.dart):
-  // "removes as many pages as possible from the working set" (MS Learn).
-  return SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1),
-                                  static_cast<SIZE_T>(-1))
-             ? ColdHandoff::ran
-             : ColdHandoff::refused;
+  // User ruling: the working-set trim frees nothing and hides growth from Task
+  // Manager, and Windows has no other app-callable page-out of live pages.
+  return ColdHandoff::unavailable;
 #elif defined(__linux__)
   // MADV_PAGEOUT (kernel >= 5.4); needs swap/zram or the pages stay resident
   // (precondition for page-out). Selection = AOSP CachedAppOptimizer rule: private,

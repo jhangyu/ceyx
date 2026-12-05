@@ -211,7 +211,7 @@ int main(int argc, char** argv) {
 
   // F10 (spec §5, Layer B): the cold-page handoff hands cold LIVE pages (not given to the
   // funnel) to the OS with content preserved. Win/Linux/Android: bytes must drop
-  // and the pattern must survive the re-read. macOS: honest `unavailable`.
+  // and the pattern must survive the re-read. macOS/Windows: honest `unavailable`.
   {
     constexpr size_t kL = 256 * kMiB;
     // Default-initialized: the pattern loop below writes every byte, so no zero-fill pass first.
@@ -229,11 +229,11 @@ int main(int argc, char** argv) {
       intact = intact && live[i] == static_cast<unsigned char>((i * 2654435761u) >> 24);
     }
     char d[200];
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     // Approved exception: step 5 must REPORT unavailable and move nothing.
     const bool ok = c1.cold_unavailable - c0.cold_unavailable == 1 &&
                     c1.cold_ran == c0.cold_ran && r0 < r1 + kL / 10 && intact;
-    std::snprintf(d, sizeof d, "macOS step5=unavailable r0=%zu r1=%zu intact=%d", r0, r1,
+    std::snprintf(d, sizeof d, "step5=unavailable r0=%zu r1=%zu intact=%d", r0, r1,
                   (int)intact);
 #else
     // Linux/Android: swap/zram must exist or the pattern is not observable (FAIL, never SKIP).
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     report("F10_cold_pages_handoff", ok, d);
   }
 
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) && !defined(_WIN32)
   // Step 5 re-access gate (spec §5, frozen threshold).
   {
     using Clock = std::chrono::steady_clock;
@@ -318,7 +318,7 @@ int main(int argc, char** argv) {
   constexpr size_t kFirstDecodeKeptStateBytes = 80 * kMiB;
   // F2: after a real decode the GPU runtime exists -> the release step must RUN.
   // Step 5 stays off from here, as in F7: it would page out live memory too
-  // (Windows working-set trim, Linux/Android MADV_PAGEOUT), so a leak would
+  // (Linux/Android MADV_PAGEOUT), so a leak would
   // read as returned. F10/G5 measure step 5 itself.
   set_skip_cold_handoff(true);
   (void)ceyx_native_idle_shrink(0);  // return the F10/G5 buffers the allocator still holds

@@ -172,7 +172,21 @@ void destroy_external_image(const Device &device, ExternalImage *image) {
   if (image->image != VK_NULL_HANDLE) device.functions->destroy_image(device.device, image->image, nullptr);
   if (image->memory != VK_NULL_HANDLE) device.functions->free_memory(device.device, image->memory, nullptr);
   if (image->engine_handle != 0) CloseHandle(reinterpret_cast<HANDLE>(image->engine_handle));
-  if (image->platform_object != nullptr) static_cast<ID3D11Texture2D *>(image->platform_object)->Release();
+  if (image->platform_object != nullptr) {
+    auto *texture = static_cast<ID3D11Texture2D *>(image->platform_object);
+    ID3D11Device *texture_device = nullptr;
+    texture->GetDevice(&texture_device);
+    texture->Release();
+    // D3D11 defers destruction until Flush: https://learn.microsoft.com/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-flush
+    if (texture_device != nullptr) {
+      ID3D11DeviceContext *context = nullptr;
+      texture_device->GetImmediateContext(&context);
+      context->ClearState();
+      context->Flush();
+      context->Release();
+      texture_device->Release();
+    }
+  }
   *image = ExternalImage{};
 }
 
