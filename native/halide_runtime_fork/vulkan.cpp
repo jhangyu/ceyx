@@ -81,6 +81,12 @@
 //      time any caller asks for it. Upstream creates every kernel's module
 //      when the pipeline's kernels are initialized, also the ones the process
 //      never runs.
+//  15. Release when done (vulkan_memory.h note 11): new exports
+//      halide_vulkan_set_decode_active (the host's decode slot pool reports
+//      when the first decode starts waiting and when the last one finishes;
+//      the finish frees every empty block through
+//      halide_vulkan_release_unused_device_allocations) and
+//      halide_vulkan_debug_pool_census (block counts for the release test).
 // =============================================================================
 
 #include "HalideRuntimeVulkan.h"
@@ -1639,6 +1645,36 @@ WEAK int halide_vulkan_release_unused_device_allocations(void *user_context) {
         ctx.allocator->collect(user_context);
     }
     return halide_error_code_success;
+}
+
+// [CEYX-FORK] header note 15. Set when the first decode starts waiting for a
+// decode slot, cleared when the last one finishes (DecodeSlotPool,
+// src/pipeline/decode_context.h). Clearing it frees every empty block; it
+// never creates a context.
+WEAK int halide_vulkan_set_decode_active(void *user_context, bool active) {
+    __atomic_store_n(&vulkan_decode_active, active ? 1 : 0, __ATOMIC_RELEASE);
+    if (active || !halide_vulkan_is_initialized()) {
+        return halide_error_code_success;
+    }
+    return halide_vulkan_release_unused_device_allocations(user_context);
+}
+
+// [CEYX-FORK] header note 15. Block counts of the allocation pool, for the
+// release test (tests/test_vulkan_block_release.cpp). -1 without a context.
+WEAK int halide_vulkan_debug_pool_census(void *user_context, uint64_t *blocks, uint64_t *empty_blocks,
+                                         uint64_t *most_empty_blocks_of_one_kind) {
+    if (!halide_vulkan_is_initialized()) {
+        return -1;
+    }
+    VulkanContext ctx(user_context);
+    if ((ctx.error != halide_error_code_success) || (ctx.allocator == nullptr)) {
+        return -1;
+    }
+    const BlockAllocator::Census census = ctx.allocator->census();
+    *blocks = census.blocks;
+    *empty_blocks = census.empty_blocks;
+    *most_empty_blocks_of_one_kind = census.most_empty_blocks_of_one_kind;
+    return 0;
 }
 
 // [CEYX-FORK] FFI-facing pipeline-cache controls. New strong symbols (not

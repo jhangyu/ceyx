@@ -81,6 +81,26 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
    when its kernels are initialized; the fork creates a kernel's module the
    first time a dispatch or the background compile asks for its entry point,
    so a process pays only for the kernels it runs.
+12. **Release when done** (`vulkan_memory.h` note 11, `internal/block_allocator.h`,
+   `vulkan.cpp` note 15). Upstream keeps every freed region in its block and
+   frees a block's `VkDeviceMemory` only in `collect()`, which ceyx reached only
+   from the idle funnel, so the pool grew while decodes kept coming. The fork:
+   - destroys a block at the free that leaves it with no reserved bytes
+     (release, reclaim and crop release alike). While a decode waits for or
+     holds a decode slot, the largest empty block of each memory kind (usage,
+     caching, visibility) is kept for it;
+   - frees that kept block when the decode queue drains: the decode slot pool
+     (`src/pipeline/decode_context.h`, which every decode entry passes through,
+     display-surface decodes included) reports the first waiting decode and the
+     last finished one to `halide_vulkan_set_decode_active` (through
+     `dng_halide_set_decode_active`); a state event, no timer;
+   - merges the free regions of every suitable block before it creates a new
+     block, and destroys the empty blocks of the request's kind (none can hold
+     it) before the new block is allocated. Upstream merged only the best-fit
+     block.
+   `halide_vulkan_debug_pool_census` reports the block counts for
+   `tests/test_vulkan_block_release.cpp`. Metal needs no counterpart: its
+   `device_free` releases the buffer at once.
 
 ## Provenance & layout
 
@@ -93,6 +113,7 @@ module in every Vulkan build (Windows, Linux, Android). It adds:
 | `vulkan_extensions.h` | Patched copy of `upstream/vulkan_extensions.h` (device index entry, external-memory extensions). |
 | `vulkan_internal.h` | Patched copy of `upstream/vulkan_internal.h` (declarations only). |
 | `vulkan_resources.h` | Patched copy of `upstream/vulkan_resources.h` (per-lane kernel state, pipeline cache use). |
+| `internal/block_allocator.h` | Patched copy of `upstream/internal/block_allocator.h` (empty-block release, collect before grow, census). `vulkan_memory.h` fails the build (`#error`) if the upstream copy won. |
 | `dng_vk_pipeline_cache_persist.h` | **New file** — pipeline-cache persistence logic. |
 
 Every changed hunk is tagged `[CEYX-FORK]`; each patched file's header comment

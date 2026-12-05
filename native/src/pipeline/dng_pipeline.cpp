@@ -134,8 +134,10 @@ DecodeSlotPool &decodeSlotPool() {
   // teardown, and no gate covers that exit path for the dylib-inside-a-host-app
   // case. Nothing observable depends on running these destructors: the OS
   // reclaims the mapping and the device at process exit.
+  // The pool's waiting-or-running state drives the GPU allocation pool's
+  // release when done (dng_halide_set_decode_active).
   static DecodeSlotPool *pool =
-      new DecodeSlotPool(PipelineConfig::decodeSlotCount());
+      new DecodeSlotPool(PipelineConfig::decodeSlotCount(), dng_halide_set_decode_active);
   return *pool;
 }
 

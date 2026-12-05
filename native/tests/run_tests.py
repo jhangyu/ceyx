@@ -496,6 +496,7 @@ def gpu_decode_cases(ctx):
         }),
         binary_case("test_stage4_yuv420_output"),
         binary_case("test_render_parameter_cache", RAW_SAMPLE),
+        binary_case("test_vulkan_block_release"),
         script_case("opcode-gpu-differ", "native/tests/run_opcode_gpu_differ.py", built("dng_opcode_gpu_differ"),
                     out_dir("opcode_gpu_differ")),
     ]

@@ -63,7 +63,13 @@ class DecodeSlotPool {
     DecodeContext *ctx_;
   };
 
-  explicit DecodeSlotPool(size_t slots) {
+  // Called under the pool lock with true when the first decode starts waiting
+  // for a slot and with false when the last waiting or running decode
+  // finishes (the decode queue drained). A state event, no timer.
+  using ActivityHook = void (*)(bool active);
+
+  explicit DecodeSlotPool(size_t slots, ActivityHook on_activity = nullptr)
+      : on_activity_(on_activity) {
     if (slots < 1) slots = 1;
     target_ = slots;
     contexts_.reserve(slots);
@@ -89,7 +95,10 @@ class DecodeSlotPool {
   // uncancellable — so narrowing only ever restricts NEW admissions.
   Slot acquire() {
     std::unique_lock<std::mutex> lock(mu_);
+    if (waiting_ + in_flight_ == 0 && on_activity_) on_activity_(true);
+    ++waiting_;
     cv_.wait(lock, [this] { return !free_.empty() && in_flight_ < target_; });
+    --waiting_;
     DecodeContext *ctx = free_.back();
     free_.pop_back();
     ++in_flight_;
@@ -177,6 +186,7 @@ class DecodeSlotPool {
       std::lock_guard<std::mutex> lock(mu_);
       free_.push_back(ctx);
       --in_flight_;
+      if (in_flight_ + waiting_ == 0 && on_activity_) on_activity_(false);
       // A narrowing that could not reclaim this context earlier reclaims it
       // now, at the only moment it is provably not in use.
       trim_free_surplus_locked();
@@ -192,8 +202,10 @@ class DecodeSlotPool {
   std::vector<std::unique_ptr<DecodeContext>> contexts_;
   std::vector<DecodeContext *> free_;
   size_t in_flight_ = 0;
+  size_t waiting_ = 0;  // callers blocked in acquire()
   size_t high_water_in_flight_ = 0;
   size_t target_ = 1;
+  ActivityHook on_activity_ = nullptr;
 };
 
 // Defined in dng_pipeline.cpp (function-local static, thread-safe init).

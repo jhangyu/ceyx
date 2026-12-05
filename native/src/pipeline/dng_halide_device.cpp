@@ -33,6 +33,8 @@
 // WEAK definitions in the Vulkan runtime linked on every Vulkan leg.
 extern "C" bool halide_vulkan_is_initialized();
 extern "C" int halide_vulkan_release_unused_device_allocations(void *user_context);
+// Halide Vulkan runtime fork (native/halide_runtime_fork/vulkan.cpp note 15).
+extern "C" int halide_vulkan_set_decode_active(void *user_context, bool active);
 #endif
 #if defined(CEYX_HALIDE_METAL_BACKEND)
 // src/pipeline/metal_pipeline_archive.cpp (the Metal pipeline cache).
@@ -260,6 +262,25 @@ DngDeviceReleaseResult dng_halide_release_unused_device_memory() {
         // halide_metal_device_free releases the MTLBuffer at once (verified in
         // the Halide v21 and v22.1.0 Metal runtime sources).
         return DngDeviceReleaseResult::kReleased;
+    }
+}
+
+void dng_halide_set_decode_active(bool active) {
+    switch (cached_backend()) {
+#if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
+    case GpuBackend::kVulkan:
+        // Keeps one empty pool block per memory kind while active; inactive
+        // frees them all (halide_runtime_fork/vulkan_memory.h note 11).
+        // Called from a slot release (no caller to return to), so a failure is reported here.
+        if (const int rc = halide_vulkan_set_decode_active(nullptr, active); rc != 0) {
+            std::fprintf(stderr, "dng_halide_set_decode_active(%d): releasing the empty Vulkan pool "
+                                 "blocks returned %d (expected 0)\n", active ? 1 : 0, rc);
+        }
+        return;
+#endif
+    default:
+        // Halide's Metal runtime frees at device_free; it has no pool to keep.
+        return;
     }
 }
 

@@ -36,11 +36,25 @@
 //  10. (No change left: upstream sets a new region's usage_count to 1,
 //      Halide #9237, so destroy_crop's release leaves the live owner's count
 //      above 0 and release_block_region keeps it in use.)
+//  11. Release when done. release, reclaim and destroy_crop end with
+//      BlockAllocator::release_empty_blocks (internal/block_allocator.h, the
+//      forked copy): a block left with no reserved bytes is destroyed and its
+//      VkDeviceMemory freed at once. While a decode is waiting or running
+//      (vulkan_decode_active, set through halide_vulkan_set_decode_active,
+//      vulkan.cpp note 15) the largest empty block of each memory kind is kept
+//      for it; when the decode queue drains that block is freed too. reserve
+//      merges free regions before it creates a block. census() reports the
+//      block counts for the release test.
 // =============================================================================
 
 #include "internal/block_allocator.h"
 #include "internal/memory_resources.h"
 #include "vulkan_internal.h"
+
+// [CEYX-FORK] note 11: the forked block allocator, not the upstream copy.
+#if !defined(HALIDE_RUNTIME_BLOCK_ALLOCATOR_IS_CEYX_FORK)
+#error "upstream/internal/block_allocator.h was included instead of the fork copy"
+#endif
 
 // Uncomment to enable verbose memory allocation debugging
 // #define HL_VK_DEBUG_MEM 1
@@ -63,6 +77,11 @@ WEAK const VkAllocationCallbacks *custom_allocation_callbacks = nullptr;  // nul
 // halide_vulkan_set_unified_memory_model when the GPU capability record is
 // published (vulkan_device_selection.cpp), before any decode allocates staging.
 WEAK int vulkan_unified_memory_model = -1;
+
+// [CEYX-FORK] header note 11. 1 while a decode is waiting or running (the
+// host's decode slot pool reports it through halide_vulkan_set_decode_active),
+// else 0: then no empty block is kept.
+WEAK int vulkan_decode_active = 0;
 
 // [CEYX-FORK] header note 7. The one rule for host-visible memory types, used
 // by this allocator's staging and by the decode arena
@@ -128,6 +147,8 @@ public:
     int retain(void *user_context, MemoryRegion *region);     //< retain the region and increase its use count
     bool collect(void *user_context);                         //< returns true if any blocks were removed
     int destroy(void *user_context);
+    // [CEYX-FORK] header note 11
+    BlockAllocator::Census census();
 
     void *map(void *user_context, MemoryRegion *region);
     // [CEYX-FORK] map() for a CPU read of GPU-written memory (header note 6).
@@ -204,6 +225,11 @@ private:
 
     // [CEYX-FORK] flush (true) or invalidate (false) the mapped bytes of a region (notes 6, 8).
     VkResult host_cache_operation(void *user_context, MemoryRegion *region, bool flush);
+
+    // [CEYX-FORK] header note 11. After a region is given back: destroys the
+    // blocks left empty (keeping one per kind while a decode is active).
+    // Caller holds `mutex`.
+    int release_empty_blocks();
 
     size_t block_byte_count = 0;
     size_t block_count = 0;
@@ -607,7 +633,7 @@ int VulkanMemoryAllocator::destroy_crop(void *user_context, MemoryRegion *region
         return halide_error_code_internal_error;
     }
     allocators.system.deallocate(user_context, region);
-    return halide_error_code_success;
+    return release_empty_blocks();  // [CEYX-FORK] header note 11
 }
 
 MemoryRegion *VulkanMemoryAllocator::owner_of(void *user_context, MemoryRegion *region) {
@@ -636,7 +662,9 @@ int VulkanMemoryAllocator::release(void *user_context, MemoryRegion *region) {
         return halide_error_code_generic_error;
     }
     ScopedMutexLock lock(&mutex);  // [CEYX-FORK]
-    return block_allocator->release(this, region);
+    const int error_code = block_allocator->release(this, region);
+    // [CEYX-FORK] header note 11
+    return (error_code != halide_error_code_success) ? error_code : release_empty_blocks();
 }
 
 int VulkanMemoryAllocator::reclaim(void *user_context, MemoryRegion *region) {
@@ -656,7 +684,9 @@ int VulkanMemoryAllocator::reclaim(void *user_context, MemoryRegion *region) {
         return halide_error_code_generic_error;
     }
     ScopedMutexLock lock(&mutex);  // [CEYX-FORK]
-    return block_allocator->reclaim(this, region);
+    const int error_code = block_allocator->reclaim(this, region);
+    // [CEYX-FORK] header note 11
+    return (error_code != halide_error_code_success) ? error_code : release_empty_blocks();
 }
 
 int VulkanMemoryAllocator::retain(void *user_context, MemoryRegion *region) {
@@ -689,6 +719,18 @@ bool VulkanMemoryAllocator::collect(void *user_context) {
     }
     ScopedMutexLock lock(&mutex);  // [CEYX-FORK]
     return block_allocator->collect(this);
+}
+
+// [CEYX-FORK] header note 11
+int VulkanMemoryAllocator::release_empty_blocks() {
+    const bool decode_active = __atomic_load_n(&vulkan_decode_active, __ATOMIC_ACQUIRE) != 0;
+    return block_allocator->release_empty_blocks(this, decode_active);
+}
+
+// [CEYX-FORK] header note 11
+BlockAllocator::Census VulkanMemoryAllocator::census() {
+    ScopedMutexLock lock(&mutex);
+    return (block_allocator != nullptr) ? block_allocator->census() : BlockAllocator::Census();
 }
 
 int VulkanMemoryAllocator::destroy(void *user_context) {

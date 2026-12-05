@@ -268,6 +268,21 @@ if(DNG_LINUX_TEST_LIBS)
     target_link_libraries(ceyx_kernel_tests ${DNG_LINUX_TEST_LIBS})
 endif()
 
+# The Halide Vulkan allocation pool returns memory when done
+# (halide_runtime_fork/vulkan_memory.h note 11): device_malloc/device_free on
+# the selected device, block counts read back from the runtime. Links the
+# runtime statically, with the two selection sources the fork calls before its
+# first context (as ceyx_kernel_tests). A Metal build compiles a declared skip.
+add_executable(test_vulkan_block_release tests/test_vulkan_block_release.cpp
+    src/pipeline/gpu_capability.cpp
+    src/pipeline/vulkan_device_selection.cpp)
+target_include_directories(test_vulkan_block_release PRIVATE ${INC_DIR} ${HALIDE_DIR}/include)
+target_link_libraries(test_vulkan_block_release halide_runtime)
+add_dependencies(test_vulkan_block_release halide_runtime_target)
+if(DNG_LINUX_TEST_LIBS)
+    target_link_libraries(test_vulkan_block_release ${DNG_LINUX_TEST_LIBS})
+endif()
+
 # --- Codec expansion (2026-08-30) ------------------------------------------
 # test_abi_layout has no external codec dependency: it only pins struct layouts
 # and error-code values, so it builds even on a platform with no dist at all.

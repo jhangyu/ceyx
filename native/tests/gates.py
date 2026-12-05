@@ -32,6 +32,7 @@ GATES: dict[str, str] = {
     "dng_ffi_harness": GPU_DECODE,
     "test_device_handoff": GPU_DECODE,
     "ceyx_kernel_tests": GPU_DECODE,
+    "test_vulkan_block_release": GPU_DECODE,
     "ceyx_decode_tests": GPU_DECODE,
     "test_cfa_color": GPU_DECODE,
     "test_stage4_oriented": GPU_DECODE,

@@ -38,6 +38,13 @@ enum class DngDeviceReleaseResult : int32_t {
 // (raw_ffi_api.h clause (e)). Never creates a GPU instance or device.
 DngDeviceReleaseResult dng_halide_release_unused_device_memory();
 
+// Decode-queue state from the decode slot pool (decode_context.h): true when
+// the first decode starts waiting for a slot, false when the last one
+// finishes. Vulkan keeps one empty pool block per memory kind while true and
+// frees every empty block on false; Metal frees at device_free and ignores it.
+// Never creates a GPU instance or device.
+void dng_halide_set_decode_active(bool active);
+
 // Destroys this process's GPU device context (ceyx_native_release_gpu, the
 // contract is in raw_ffi_api.h), after releasing the arena lanes and the
 // parameter cache that live on it. Same call on every backend; a no-op that
