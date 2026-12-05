@@ -723,10 +723,9 @@ There are two public libraries. Do not reach into `package:ceyx/src/...`.
 The public surface of `ceyx.dart`, grouped by area:
 
 - **RAW decode**: `DngDecoderService`, `DngImage`, `DngErrorCode`, `DngDecodeException`,
-  the routing helpers (`DecodeRoute`, `decodeRouteForPath`, `kSupportedDecodeExtensions`),
-  the generic-RAW error types (`RawErrorCode`, `RawDecodeException`) and the
-  diagnostic enums (`RawDiagnostics`, `RawFrontend`,
-  `RawDecoderBackend`, `RawGpuBackend`, `RawSampleModel`).
+  the routing helpers (`DecodeRoute`, `decodeRouteForPath`, `decodeExtensionOf`,
+  `kRawExtensions`, `kSupportedDecodeExtensions`) and the generic-RAW error types
+  (`RawErrorCode`, `RawDecodeException`).
 - **Still decode**: `CeyxStillDecoderService`, `CeyxStillImage`, `CeyxStillProbe` and
   `CeyxStillErrorCode`/`CeyxStillDecodeException`/`CeyxStillUnavailableException` for
   HEIC/AVIF/WebP/JPEG XL.
