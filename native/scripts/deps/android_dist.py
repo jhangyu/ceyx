@@ -118,7 +118,7 @@ EXPECTATIONS: dict[str, dict[str, Any]] = {
 }
 
 # ELF machine name llvm-readelf prints for arm64-v8a.
-ANDROID_MACHINE = {"arm64-v8a": "AArch64"}
+ANDROID_MACHINE = {"arm64-v8a": "AArch64", "x86_64": "Advanced Micro Devices X86-64"}
 
 
 class AndroidDistError(RuntimeError):

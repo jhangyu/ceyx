@@ -23,7 +23,7 @@ _ARCH_REF_RE = re.compile(r"\{arch\.([a-zA-Z0-9_]+)\}")
 # arch_map.toml's [arm64-v8a] comment records why the two must not collapse:
 # publish_release.py's asset naming consumes the ABI spelling verbatim.
 _PLATFORMS = ("macos", "linux", "windows", "android")
-_ANDROID_ARCHES = ("arm64-v8a",)
+_ANDROID_ARCHES = ("arm64-v8a", "x86_64")
 
 # CMAKE_*_FLAGS values are stored as a structured list in the manifest (spec
 # §4.2 rule 2) and joined with a SPACE, because they render into a single

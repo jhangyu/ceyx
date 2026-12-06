@@ -115,7 +115,7 @@ which would report on the wrong object format.
 | Run | https://github.com/jhangyu/ceyx/actions/runs/33454853873 (`webp_dist_android.yml`, `workflow_dispatch`) |
 | Commit built | `0061ef120bfaa0a422e10528a29c93a701a6457c` |
 | Runner | `ubuntu-latest`, CMake 3.31.6 |
-| NDK | **r27c**, pinned in the workflow (`nttld/setup-ndk`), resolved to `/opt/hostedtoolcache/ndk/r27c/x64` — not the runner image's preinstalled NDK, which can drift when GitHub bumps the image |
+| NDK | **r30** (30.0.16248370), resolved by `native/scripts/pinned_ndk.py` — rebuilt 2026-12-06; same NDK for both ABIs |
 | Build step exit code | `WEBP_DIST_ANDROID_RC=0`, self-captured on the line after the command inside the step |
 | Assertions | `[android-dist] ok: 1 licence file(s) vendored, assertions green` |
 

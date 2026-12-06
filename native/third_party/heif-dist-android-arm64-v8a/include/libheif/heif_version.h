@@ -28,11 +28,11 @@
 #define LIBHEIF_HEIF_VERSION_H
 
 /* Numeric representation of the version */
-#define LIBHEIF_NUMERIC_VERSION ((1<<24) | (23<<16) | (2<<8) | 0)
+#define LIBHEIF_NUMERIC_VERSION ((1<<24) | (23<<16) | (7<<8) | 0)
 
 /* Version string */
-#define LIBHEIF_VERSION "1.23.2"
+#define LIBHEIF_VERSION "1.23.7"
 
-#define LIBHEIF_PLUGIN_DIRECTORY "/home/runner/work/ceyx/ceyx/native/third_party/heif-dist-android-arm64-v8a/lib/libheif"
+#define LIBHEIF_PLUGIN_DIRECTORY "/Users/jhangyu/project/ceyx/native/third_party/heif-dist-android-arm64-v8a/lib/libheif"
 
 #endif  // LIBHEIF_HEIF_VERSION_H

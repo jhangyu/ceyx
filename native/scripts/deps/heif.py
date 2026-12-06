@@ -800,12 +800,14 @@ def assert_arch(
                 (line for line in header.splitlines() if line.strip().startswith("Machine:")),
                 "",
             )
-            if "AArch64" not in machine:
+            from .android_dist import ANDROID_MACHINE  # noqa: PLC0415 - android_dist imports heif lazily; keep the cycle out of module load
+            expected_machine = ANDROID_MACHINE[arch]
+            if expected_machine not in machine:
                 raise _fail(
-                    f"{library.name} is not an AArch64 object (arch {arch!r} requested): "
+                    f"{library.name} is not a {expected_machine} object (arch {arch!r} requested): "
                     f"{machine.strip()!r}"
                 )
-            _log(f"ASSERT ok      {library.name} is a 64-bit AArch64 ELF ({arch})")
+            _log(f"ASSERT ok      {library.name} is a 64-bit {expected_machine} ELF ({arch})")
         else:
             # Linux has no lipo/universal-binary concept; prove each output is
             # a real 64-bit ELF instead.

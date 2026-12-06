@@ -71,7 +71,9 @@ _PLATFORM_CHOICES = ("auto", "macos", "linux", "windows", "android")
 # publish_release.py parses the ABI spelling verbatim out of dist/asset names
 # (native/deps/arch_map.toml [arm64-v8a]).
 _ARCH_CHOICES = ("auto", "arm64", "x86_64", "arm64-v8a")
-_ANDROID_ARCH_CHOICES = ("arm64-v8a",)
+_ANDROID_ARCH_CHOICES = ("arm64-v8a", "x86_64")
+# Android ABI spellings that are NOT also a host arch spelling.
+_ANDROID_ONLY_ARCH_CHOICES = ("arm64-v8a",)
 
 # Pseudo-component migrating the Windows libjxl dist build off
 # The former Windows libjxl shell script (2026-09-01 contract item 10 / ENTRY-POINT
@@ -168,11 +170,11 @@ def resolve_target(args, *, require_ndk: bool) -> tuple:
             )
         return resolved_platform, args.arch
 
-    if args.arch in _ANDROID_ARCH_CHOICES:
+    if args.arch in _ANDROID_ONLY_ARCH_CHOICES:
         raise TargetError(
             f"--arch {args.arch!r} is the Android ABI vocabulary and is only valid "
             f"with --platform android; {resolved_platform} uses "
-            f"{tuple(a for a in _ARCH_CHOICES if a not in _ANDROID_ARCH_CHOICES)}."
+            f"{tuple(a for a in _ARCH_CHOICES if a not in _ANDROID_ONLY_ARCH_CHOICES)}."
         )
     if getattr(args, "android_ndk", None):
         raise TargetError(

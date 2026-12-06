@@ -1,4 +1,4 @@
-prefix=/home/runner/work/ceyx/ceyx/native/third_party/libwebp-dist-android-arm64-v8a
+prefix=/Users/jhangyu/project/ceyx/native/third_party/libwebp-dist-android-arm64-v8a
 exec_prefix=${prefix}
 libdir=${exec_prefix}/lib
 includedir=${prefix}/include/webp

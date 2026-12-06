@@ -48,6 +48,11 @@ cmake_system = "x86_64"
 # See [arm64]'s comment on these two fields.
 clang_cl_sse41 = "/clang:-msse4.1"
 clang_cl_avx2 = "/clang:-mavx2"
+# Android x86_64 ABI: the ABI name equals the canonical key, so the android
+# overlays render {arch.android_abi}/{arch.android_platform} from this entry
+# (dist dir heif-dist-android-x86_64). Same API level as [arm64-v8a].
+android_abi = "x86_64"
+android_platform = "android-24"
 
 [arm64-v8a]
 # Android ABI directory name (round-6 CI convention: canonical release

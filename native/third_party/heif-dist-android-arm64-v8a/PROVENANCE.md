@@ -34,10 +34,10 @@ one of them is lying.
 
 | Component | Version | Acquisition | Pin |
 |---|---|---|---|
-| libheif | 1.23.2 | tarball | `8bd5d41d19dc84536d118b04774709f244df6104ef66d623dad5fa4650143405` |
-| libde265 | 1.1.1 | tarball | `fd48a927e94ed74fc7ce8829d222b9d8599fcbfe8b6448ba66705babc56ab219` |
-| kvazaar | 2.3.1 | **git clone**, tag `v2.3.1` | tag (see below) |
-| libaom | 3.15.0 | tarball | `ea08c38ecc078bc85bb1b691020e52b06250f1a81fe7ca5b624629225081af96` |
+| libheif | 1.23.7 | tarball | `f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475` |
+| libde265 | 1.1.3 | tarball | `554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905` |
+| kvazaar | 2.3.2 | **git clone**, tag `v2.3.2` | tag (see below) |
+| libaom | 3.15.3 | tarball | `12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04` |
 
 Every value above is read from `native/deps/manifest.toml`'s **android** source
 blocks by the carrier; this table is a transcription for readers, not a second
@@ -75,7 +75,7 @@ Three acquisition facts that are not obvious and are load-bearing:
   `native/deps/arch_map.toml [arm64-v8a]`, the same table
   `native/CMakePresets.json`'s `android-vulkan` preset is aligned with — the
   dist and its consumer must not drift apart on API level.
-- **NDK**: r27c, pinned by the producer workflow, never the runner image's
+- **NDK**: r30 (30.0.16248370, rebuilt 2026-12-06; earlier text below about r27c is historical build evidence), pinned by the producer workflow, never the runner image's
   preinstalled copy. The NDK's recorded `Pkg.Revision` is part of the `.pins`
   stamp: two dists with identical component pins built by different NDKs are
   not interchangeable.
