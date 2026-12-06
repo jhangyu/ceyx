@@ -29,7 +29,7 @@ docs/logs/2026-09-13/pyci-plan.md WI-1):
     python3 native/scripts/ci.py assert-exports    --platform linux|windows [--arch A]
     python3 native/scripts/ci.py assert-exports    --platform macos --arch A --dylib-path D
     python3 native/scripts/ci.py assert-exports    --platform android --artifact-dir D --ndk-home H
-    python3 native/scripts/ci.py assert-no-avx512  --platform P
+    python3 native/scripts/ci.py assert-no-avx512  --platform P   (android: --arch x86_64 --artifact-dir D --ndk-home H)
     python3 native/scripts/ci.py assert-orientation --platform P
     python3 native/scripts/ci.py codec-probe       --platform P --workspace W [--dist-dir D]   (--dist-dir: macos|windows)
     python3 native/scripts/ci.py capability-vector --platform P --kind codec|build [--source probe|configure-log]
@@ -526,7 +526,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_platform_command(
         sub, "assert-exports", "assert exported FFI symbols", _assert_exports_extra
     )
-    _add_platform_command(sub, "assert-no-avx512", "assert no AVX-512 codepath")
+    def _assert_no_avx512_extra(sp):
+        # android only: the staged decoder's directory and the NDK whose
+        # llvm-objdump disassembles it (workflow context, same as assert-exports).
+        sp.add_argument("--artifact-dir", default=None)
+        sp.add_argument("--ndk-home", default=None)
+
+    _add_platform_command(
+        sub, "assert-no-avx512", "assert no AVX-512 codepath", _assert_no_avx512_extra
+    )
 
     def _orientation_extra(sp):
         # Platform-specific, not global: --dylib-path is macOS-only,
@@ -919,21 +927,41 @@ def dispatch(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    # `assert-no-avx512`: linux and windows (the two legs that build x86-64
-    # natively on a GitHub runner, i.e. can inherit the runner's ISA). The
-    # old "permanently linux-only" ruling searched the workflows for -march
-    # steps; the -march=native on Windows came from RawSpeed3's CpuMarch.cmake
-    # under clang-cl, invisible to a workflow search, and shipped EVEX in
-    # v0.1.13/18/24/28. macOS (arm64/Metal) and android (arm64) stay out.
-    _AVX512_PLATFORMS = frozenset({"linux", "windows"})
-    if args.command == "assert-no-avx512" and args.platform not in _AVX512_PLATFORMS:
-        print(
-            f"::error::assert-no-avx512 has no --platform {args.platform!r} leg -- this "
-            "portable-baseline gate is meaningful only on the x86-64 native legs "
-            "(linux, windows)",
-            file=sys.stderr,
-        )
-        return 2
+    # `assert-no-avx512`: the gate is about the x86-64 instruction set, so it
+    # applies to every x86-64 artifact: linux and windows (built natively on a
+    # GitHub runner, which can inherit the runner's ISA: the -march=native on
+    # Windows came from RawSpeed3's CpuMarch.cmake under clang-cl and shipped
+    # EVEX in v0.1.13/18/24/28) and android when the ABI is x86_64. macOS
+    # (arm64/Metal) and android arm64-v8a stay out by architecture.
+    if args.command == "assert-no-avx512":
+        _AVX512_PLATFORMS = frozenset({"linux", "windows", "android"})
+        if args.platform not in _AVX512_PLATFORMS:
+            print(
+                f"::error::assert-no-avx512 has no --platform {args.platform!r} leg -- this "
+                "portable-baseline gate is meaningful only for x86-64 artifacts "
+                "(linux, windows, android x86_64)",
+                file=sys.stderr,
+            )
+            return 2
+        if args.platform == "android" and args.arch != "x86_64":
+            print(
+                f"::error::assert-no-avx512 --platform android needs --arch x86_64, got "
+                f"{args.arch!r}: the gate is x86-64 only and arm64-v8a is exempt by architecture",
+                file=sys.stderr,
+            )
+            return 2
+        if args.platform == "android" and (args.artifact_dir is None or args.ndk_home is None):
+            print(
+                "::error::assert-no-avx512 --platform android requires --artifact-dir and --ndk-home",
+                file=sys.stderr,
+            )
+            return 2
+        if args.platform != "android" and (args.artifact_dir is not None or args.ndk_home is not None):
+            print(
+                f"::error::--artifact-dir/--ndk-home are not accepted for --platform {args.platform!r}",
+                file=sys.stderr,
+            )
+            return 2
     # `dt-needed` is explicitly narrowed to {linux, android} (not widened to
     # all four): impl-18 confirmed via `grep -l DT_NEEDED .github/workflows/
     # *.yml` that only linux_build.yml and android_build.yml have this step
@@ -992,7 +1020,9 @@ def dispatch(args: argparse.Namespace) -> int:
     if args.command == "assert-no-avx512":
         import ci.verify_artifact as verify_artifact
 
-        return verify_artifact.assert_no_avx512(args.platform)
+        return verify_artifact.assert_no_avx512(
+            args.platform, artifact_dir=args.artifact_dir, ndk_home=args.ndk_home
+        )
     if args.command == "assert-staged-companions":
         import ci.verify_artifact as verify_artifact
 

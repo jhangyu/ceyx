@@ -865,19 +865,44 @@ def verify_staged_companions(platform: str, dylib_path: str, artifact_dir: str, 
     return 0
 
 
-def assert_no_avx512(platform: str) -> int:
+def assert_no_avx512(
+    platform: str, *, artifact_dir: str | None = None, ndk_home: str | None = None
+) -> int:
     """Portable-baseline gate: the published .so must contain no AVX-512
     codepath. Replaces `linux_build.yml:671-681`. C-G3: `assert_no_avx512.py`
     keeps its logic inline in its own `main()` -- called through `run.run()`,
     never refactored into this module."""
     if platform == "windows":
         return _assert_no_avx512_windows()
-    so = _artifact_path(platform)
+    extra_args: list[str] = []
+    if platform == "android":
+        # Caller-supplied artifact_dir/ndk_home (workflow context, as in
+        # assert_exports); the NDK's llvm-objdump disassembles the foreign ELF.
+        if not artifact_dir or not ndk_home:
+            raise ValueError("assert_no_avx512(platform='android') requires artifact_dir and ndk_home")
+        matches = sorted(glob.glob(os.path.join(artifact_dir, "native", "libdng_decoder_native*.so")))
+        if not matches:
+            report.error(f"no libdng_decoder_native*.so found under {artifact_dir}/native")
+            return 1
+        so = matches[0]
+        try:
+            extra_args = ["--objdump", str(ndk_tool(ndk_home, "llvm-objdump"))]
+        except AssertionFailed:
+            report.error(
+                f"llvm-objdump not found at {ndk_home}/toolchains/llvm/prebuilt/*/bin "
+                "-- NDK layout may have changed (r30 expected)."
+            )
+            return 1
+        dump = os.path.join(artifact_dir, "avx512-gate-objdump.txt")
+    else:
+        so = _artifact_path(platform)
+        dump = "native/build-linux/avx512-gate-objdump.txt"
 
     rc, out = run.capture([
         sys.executable, "native/scripts/assert_no_avx512.py",
         so,
-        "--dump", "native/build-linux/avx512-gate-objdump.txt",
+        "--dump", dump,
+        *extra_args,
     ])
     if out:
         report.plain(out.rstrip("\n"))

@@ -294,6 +294,12 @@ jobs:
         run: |
           python3 native/scripts/ci.py assert-exports --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
 
+      - name: Assert no AVX-512 in the Android .so (portable-baseline gate, x86_64 only)
+        if: matrix.arch_tag == 'x86_64'
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
+        run: python3 native/scripts/ci.py assert-no-avx512 --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
+
       - name: Assert fused-orientation kernel signals present in Android .so (Task 11 / G-E)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
