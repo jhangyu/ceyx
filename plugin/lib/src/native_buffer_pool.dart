@@ -370,27 +370,21 @@ class CeyxNativeBufferPool {
   @visibleForTesting
   int debugArenaIdleShrinkSkips = 0;
 
-  /// Shrink batches that refused because the pool was not idle
-  /// (`_waiting` non-empty or something still checked out).
+  /// Shrink batches that refused because an acquirer was waiting.
   @visibleForTesting
   int debugShrinkRefusals = 0;
 
-  /// True while ANY buffer of this pool is checked out. The quiescence
-  /// predicate's buffer-side half: a borrowed buffer may still be written by a
-  /// worker isolate, so "no decode running" is not enough on its own.
+  /// True while ANY buffer of this pool is checked out. The exit-time GPU
+  /// release waits for this to clear (`CeyxDecodePool._drainedForExit`); the
+  /// idle shrink does not need it, because it frees idle-list buffers only.
   ///
   /// DERIVED from [_byAddress] (the same source as [debugLiveAddresses]),
   /// deliberately NOT from the [debugCheckedOut] counter: two structures that
-  /// must agree eventually disagree, and this one gates freeing memory
-  /// somebody may be reading.
+  /// must agree eventually disagree.
   ///
-  /// RULING (agreed with the quiescence owner): adopted and oversize-unpooled
-  /// buffers COUNT as outstanding — no `pooled` filter here. Both register in
-  /// [_byAddress], both are live RGBA a `DngImage` is still reading, and an
-  /// in-flight degradation path is not "the app has stopped decoding".
-  /// [shrinkToFloor] would never free them anyway (it walks `_idle` only), but
-  /// quiescence is a broader signal than the shrink precondition, and the only
-  /// cost of being strict is that a shrink waits.
+  /// Adopted and oversize-unpooled buffers COUNT as outstanding — no `pooled`
+  /// filter here. Both register in [_byAddress] and both are live RGBA a
+  /// `DngImage` is still reading.
   bool get hasOutstandingCheckouts =>
       _byAddress.values.any((CeyxNativeBuffer b) => !b.released);
 
@@ -791,16 +785,19 @@ class CeyxNativeBufferPool {
   /// Releases idle pooled buffers until only [idleFloor] live pooled buffers
   /// remain, and returns how many were freed.
   ///
-  /// The production sibling of [debugDisposeIdle]: same traversal, same
-  /// refusal to touch anything checked out, but it stops at the floor and it
-  /// is safe to call on a live pool.
+  /// The production sibling of [debugDisposeIdle]: same traversal, never
+  /// touches anything checked out, but it stops at the floor and it is safe to
+  /// call on a live pool.
   ///
-  /// REFUSES (frees nothing, returns 0) whenever the pool is not fully idle —
-  /// a queued waiter means someone is blocked on capacity this would destroy,
-  /// and a non-zero checkout means a decode may still be WRITING into a buffer
-  /// (workers run on other isolates and cannot see this free list, so
-  /// "it is on `_idle`" is the only safe predicate, and it is only safe when
-  /// nothing at all is outstanding).
+  /// Frees idle-list buffers whatever is checked out: a buffer on `_idle` has
+  /// no writer (a decode writes only into the buffer acquired for its own job,
+  /// and a `DngImage` only reads its own), so a held image never pins the
+  /// others. REFUSES (frees nothing, returns 0) only while an acquirer waits —
+  /// its capacity is already spoken for.
+  ///
+  /// The native funnel at the end needs "no native decode in flight"; the
+  /// caller guarantees it (`CeyxPoolShrinkPolicy` re-checks
+  /// `CeyxDecodePool.isQuiescent` at fire time).
   ///
   /// On a batch that freed something: invalidates the [warmUpFor] memo (the
   /// warmed pages are gone with the buffer, so the next warm must really
@@ -808,12 +805,9 @@ class CeyxNativeBufferPool {
   int shrinkToFloor() {
     // After the terminal exit-time GPU release no native funnel call may follow.
     if (CeyxGpuShutdown.isReleased) return 0;
-    // Reads the PRODUCTION predicates, not the `@visibleForTesting` counters:
-    // `hasOutstandingCheckouts` is derived from `_byAddress`, which is the
-    // authoritative ownership record, and the same two getters are what
-    // `CeyxDecodePool.isQuiescent` consults — one definition of "busy", not
-    // two that can drift.
-    if (hasWaiters || hasOutstandingCheckouts) {
+    // The same waiter getter `CeyxDecodePool.isQuiescent` consults — one
+    // definition of "spoken for", not two that can drift.
+    if (hasWaiters) {
       debugShrinkRefusals++;
       return 0;
     }
@@ -836,18 +830,18 @@ class CeyxNativeBufferPool {
     // The native funnel runs on EVERY quiescent shrink, including one that
     // freed no Dart buffer: native device memory (the GPU decode pool) is
     // independent of this pool's buffer count. The funnel owns arena release,
-    // device-pool release and page return, in that order. The
-    // refusal above still guarantees decode quiescence.
+    // device-pool release and page return, in that order. Decode quiescence
+    // is the caller's guarantee (see the doc above).
     _nativeIdleShrink();
     return freed;
   }
 
   /// Asks the native side (the single idle funnel) to release arena device
-  /// regions above [idleFloor]. Called from [shrinkToFloor] on every quiescent
-  /// shrink, whether or not Dart buffers were freed, so
-  /// the pool is provably quiescent — which is clause (e) of the native
-  /// contract: the per-lane live-binding refusal there is a backstop, not a
-  /// lock, and this pool's quiescence window is the only clock.
+  /// regions above [idleFloor]. Called from [shrinkToFloor] on every
+  /// non-refused shrink, whether or not Dart buffers were freed. Clause (e) of
+  /// the native contract — no native decode in flight — is the caller's
+  /// guarantee (`CeyxDecodePool.isQuiescent`): the per-lane live-binding
+  /// refusal there is a backstop, not a lock.
   ///
   /// A library that fails to load (a plain Dart test process) counts a skip
   /// and returns: without a library there are no arena regions to release.

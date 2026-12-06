@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 
 import 'package:ceyx/ceyx.dart';
@@ -118,43 +119,29 @@ void main() {
     },
   );
 
-  test(
-    'AC-S2/Q4 (THE ONE THAT MATTERS): a CHECKED-OUT BUFFER defeats quiescence '
-    'even though no decode is queued or in flight',
-    () async {
-      // On success the decode pool deliberately does NOT release the slot —
-      // ownership passes to the DngImage and returns at releaseToPool(),
-      // arbitrarily later. The synchronous DngDecoderService.decode route
-      // borrows without touching the decode pool at all. In both states the
-      // decode pool's own counters read "idle" while memory is live.
-      final buffers = CeyxNativeBufferPool(maxBuffers: 2);
-      CeyxDecodePool.nativeBufferPool = buffers;
-      addTearDown(buffers.debugDisposeIdle);
+  test('AC-S2/Q4: a CHECKED-OUT BUFFER does not defeat quiescence — no decode '
+      'writes into it, and the shrink frees idle-list buffers only', () async {
+    // On success the decode pool deliberately does NOT release the slot —
+    // ownership passes to the DngImage, which only reads it, and returns at
+    // releaseToPool(), arbitrarily later. A held image must not stop the
+    // idle release of everything else; the exit-time GPU release still
+    // waits for it (gpu_exit_release_test TC-1436).
+    final buffers = CeyxNativeBufferPool(maxBuffers: 2);
+    CeyxDecodePool.nativeBufferPool = buffers;
+    addTearDown(buffers.debugDisposeIdle);
 
-      final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
-      addTearDown(pool.dispose);
+    final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
+    addTearDown(pool.dispose);
 
-      expect(pool.isQuiescent, isTrue, reason: 'precondition: nothing held');
+    expect(pool.isQuiescent, isTrue, reason: 'precondition: nothing held');
 
-      final borrowed = buffers.acquireOrNull(64 * 1024)!;
-      expect(
-        pool.queuedCount,
-        0,
-        reason: 'instrument check: the naive predicate sees an idle pool…',
-      );
-      expect(pool.inFlightCount, 0);
-      expect(
-        pool.isQuiescent,
-        isFalse,
-        reason:
-            '…but a borrowed buffer is exactly the memory the shrink would '
-            'free; freeing it under its owner is the frame-corruption path',
-      );
+    final borrowed = buffers.acquireOrNull(64 * 1024)!;
+    expect(buffers.hasOutstandingCheckouts, isTrue);
+    expect(pool.isQuiescent, isTrue);
 
-      buffers.release(borrowed);
-      expect(pool.isQuiescent, isTrue);
-    },
-  );
+    buffers.release(borrowed);
+    expect(pool.isQuiescent, isTrue);
+  });
 
   test(
     'AC-S2/Q5: a buffer-pool WAITER defeats quiescence — capacity is already '
@@ -175,7 +162,11 @@ void main() {
 
       buffers.release(held);
       final served = await blocked;
-      expect(pool.isQuiescent, isFalse, reason: 'the waiter now holds it');
+      expect(
+        pool.isQuiescent,
+        isTrue,
+        reason: 'the waiter was served; a checkout alone is not activity',
+      );
       buffers.release(served);
       expect(pool.isQuiescent, isTrue);
     },
@@ -183,7 +174,7 @@ void main() {
 
   test(
     'AC-S2/Q6: quiescenceChanges emits TRANSITIONS only — false on admission, '
-    'true when the last job and the last buffer are gone',
+    'true when the last job is gone; a checkout outside a decode is no edge',
     () async {
       final buffers = CeyxNativeBufferPool(maxBuffers: 2);
       CeyxDecodePool.nativeBufferPool = buffers;
@@ -212,16 +203,14 @@ void main() {
         reason: 'exactly one leave and one return, no intermediate chatter',
       );
 
-      // A buffer taken OUTSIDE any decode must still move the signal — this is
-      // the edge the decode pool cannot see on its own, and the reason the
-      // buffer pool carries a checkout hook.
+      // A buffer taken OUTSIDE any decode has no writer: no edge.
       final borrowed = buffers.acquireOrNull(64 * 1024)!;
       await _settle();
-      expect(events, <bool>[false, true, false]);
+      expect(events, <bool>[false, true]);
 
       buffers.release(borrowed);
       await _settle();
-      expect(events, <bool>[false, true, false, true]);
+      expect(events, <bool>[false, true]);
     },
   );
 
@@ -274,13 +263,94 @@ void main() {
         pool.debugShrinkPolicy!.debugArmed,
         isTrue,
         reason:
-            'the job finished and nothing is checked out, so the quiet window '
+            'the job finished, so the quiet window '
             'must be running — this is the end-to-end proof that the stream '
             'reaches the policy with no Halcyon-side wiring',
       );
       expect(identical(pool.debugShrinkPolicy!.pool, buffers), isTrue);
     },
   );
+
+  group('native work outside the pool (display-surface decode, warm-up)', () {
+    late _FakeTimerScheduler scheduler;
+    late int funnelCalls;
+    late CeyxNativeBufferPool buffers;
+
+    setUp(() {
+      scheduler = _FakeTimerScheduler();
+      funnelCalls = 0;
+      CeyxDecodePool.debugShrinkTimerFactory = scheduler.create;
+      CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (int floor) {
+        funnelCalls++;
+        return 0;
+      };
+      buffers = CeyxNativeBufferPool(maxBuffers: 2, idleFloor: 1);
+      CeyxDecodePool.nativeBufferPool = buffers;
+    });
+
+    tearDown(() {
+      CeyxDecodePool.debugShrinkTimerFactory = null;
+      CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null;
+      buffers.debugDisposeIdle();
+    });
+
+    test('native work in flight blocks the idle release, and the release runs '
+        'once 5 s after it ends', () async {
+      final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
+      addTearDown(pool.dispose);
+      // A finished pool job leaves the policy armed: the state in which a
+      // display-surface decode used to start under a running quiet window.
+      await pool.submit(CeyxPoolJobType.probe, 'a.dng');
+      await _settle();
+      expect(scheduler.activeTimer, isNotNull, reason: 'precondition: armed');
+
+      final work = Completer<void>();
+      final tracked = pool.trackNativeWork(() => work.future);
+      await _settle();
+
+      scheduler.activeTimer?.fire();
+      expect(
+        funnelCalls,
+        0,
+        reason:
+            'the native funnel deletes every lane parameter cache; running '
+            'it under a live native decode is a use-after-free',
+      );
+      expect(pool.isQuiescent, isFalse);
+
+      work.complete();
+      await tracked;
+      await _settle();
+
+      expect(pool.isQuiescent, isTrue);
+      final timer = scheduler.activeTimer;
+      expect(timer, isNotNull, reason: 'the end of the work arms the window');
+      expect(timer!.duration, kPoolShrinkQuietWindow);
+      timer.fire();
+      expect(funnelCalls, 1);
+    });
+
+    test(
+      'native work alone, with no pool submit ever, arms the idle release',
+      () async {
+        final pool = CeyxDecodePool(width: 1, entryPoint: fakePoolWorker);
+        addTearDown(pool.dispose);
+
+        await pool.trackNativeWork(() async {});
+        await _settle();
+
+        expect(
+          pool.debugShrinkPolicy?.debugArmed,
+          isTrue,
+          reason:
+              'a host that only warms up or only decodes into a display '
+              'surface never submits; its memory must still go back',
+        );
+        scheduler.activeTimer!.fire();
+        expect(funnelCalls, 1);
+      },
+    );
+  });
 }
 
 /// Drains pending microtasks AND the event-loop turn, so a
@@ -289,4 +359,43 @@ void main() {
 Future<void> _settle() async {
   await Future<void>.delayed(Duration.zero);
   await Future<void>.delayed(Duration.zero);
+}
+
+class _FakeTimer implements Timer {
+  _FakeTimer(this.duration, this._callback);
+
+  final Duration duration;
+  final void Function() _callback;
+  bool _active = true;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => 0;
+
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    if (!_active) return;
+    _active = false;
+    _callback();
+  }
+}
+
+class _FakeTimerScheduler {
+  final List<_FakeTimer> timers = <_FakeTimer>[];
+
+  Timer create(Duration duration, void Function() callback) {
+    final timer = _FakeTimer(duration, callback);
+    timers.add(timer);
+    return timer;
+  }
+
+  /// The one timer still pending, or null when the policy is not armed.
+  _FakeTimer? get activeTimer {
+    final active = timers.where((timer) => timer.isActive).toList();
+    return active.isEmpty ? null : active.single;
+  }
 }

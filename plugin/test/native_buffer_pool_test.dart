@@ -391,44 +391,79 @@ void main() {
       expect(pool.debugShrinkEvents, 1);
     });
 
-    test('TC-1251: a shrink never frees a checked-out buffer', () async {
-      final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
-      addTearDown(pool.debugDisposeIdle);
-      await fillIdle(pool, 4);
-      final held = await pool.acquire(4096);
-      addTearDown(() => pool.release(held));
+    test(
+      'TC-1251: a shrink never frees a checked-out buffer, frees idle ones',
+      () async {
+        final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
+        addTearDown(pool.debugDisposeIdle);
+        await fillIdle(pool, 4);
+        final held = await pool.acquire(4096);
+        addTearDown(() => pool.release(held));
 
-      final freed = pool.shrinkToFloor();
+        final freed = pool.shrinkToFloor();
 
-      // Refused outright: something is checked out, and a worker isolate may
-      // still be writing into it.
-      expect(freed, 0);
-      expect(pool.debugShrinkRefusals, 1);
-      expect(pool.debugShrinkEvents, 0);
-      expect(pool.debugLiveBuffers, 4);
-      expect(pool.debugLiveAddresses, contains(held.address));
-      expect(held.released, isFalse);
-    });
+        // 3 idle + 1 held = 4 live; the floor counts live buffers, so 2 idle go
+        // and the held one stays.
+        expect(freed, 2);
+        expect(pool.debugShrinkRefusals, 0);
+        expect(pool.debugShrinkEvents, 1);
+        expect(pool.debugLiveBuffers, 2);
+        expect(pool.debugLiveAddresses, contains(held.address));
+        expect(held.released, isFalse);
+      },
+    );
 
     test(
-      'TC-1260: an adopted buffer counts as outstanding and blocks a shrink',
+      'TC-1260: an adopted buffer counts as outstanding but does not block a '
+      'shrink',
       () async {
         final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
         addTearDown(pool.debugDisposeIdle);
         await fillIdle(pool, 4);
         // The worker-allocated escape hatch: not pooled, occupies no slot, but
-        // it IS live RGBA a DngImage is still reading. Agreed ruling: strict —
-        // it counts as outstanding for both quiescence and the shrink guard.
+        // it IS live RGBA a DngImage is still reading. It counts as
+        // outstanding (the exit-time GPU release waits for it), but it is not
+        // on the idle list, so the shrink frees the idle buffers around it.
         final adopted = pool.adoptUnpooled(malloc<Uint8>(4096).address, 4096);
         expect(pool.hasOutstandingCheckouts, isTrue);
 
-        expect(pool.shrinkToFloor(), 0);
-        expect(pool.debugShrinkRefusals, 1);
-        expect(pool.debugIdleCount, 4);
+        expect(pool.shrinkToFloor(), 2);
+        expect(pool.debugShrinkRefusals, 0);
+        expect(pool.debugIdleCount, 2);
+        expect(pool.debugLiveAddresses, contains(adopted.address));
 
         pool.release(adopted); // frees it: unpooled buffers are not idled
         expect(pool.hasOutstandingCheckouts, isFalse);
-        expect(pool.shrinkToFloor(), 2);
+        expect(pool.shrinkToFloor(), 0);
+      },
+    );
+
+    test(
+      'a shrink frees every idle buffer while another one is checked out',
+      () async {
+        var funnelCalls = 0;
+        CeyxNativeBufferPool.debugArenaIdleShrinkOverride = (int floor) {
+          funnelCalls++;
+          return 0;
+        };
+        addTearDown(
+          () => CeyxNativeBufferPool.debugArenaIdleShrinkOverride = null,
+        );
+        final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 0);
+        addTearDown(pool.debugDisposeIdle);
+        await fillIdle(pool, 4);
+        final held = await pool.acquire(4096);
+        addTearDown(() => pool.release(held));
+        expect(pool.debugIdleCount, 3, reason: 'precondition: 3 idle, 1 held');
+
+        // Idle-list buffers have no writer: only a checked-out buffer can
+        // still be written, so one held image must not pin the other three.
+        expect(pool.shrinkToFloor(), 3);
+        expect(pool.debugShrinkRefusals, 0);
+        expect(pool.debugIdleCount, 0);
+        expect(pool.debugLiveAddresses, <int>{held.address});
+        expect(held.released, isFalse);
+        expect(funnelCalls, 1);
       },
     );
 

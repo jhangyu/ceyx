@@ -373,8 +373,9 @@ CEYX_FFI_EXPORT int64_t ceyx_native_idle_shrink(int32_t floor) {
   const size_t clamped_floor =
       floor < 0 ? size_t{0} : static_cast<size_t>(floor);
 
-  // Step 1: arena lanes above the floor. The arena is the Metal zero-copy
-  // accelerator; off Metal it never binds a region and holds nothing.
+  // Step 1: arena lanes above the floor. The arena holds per-lane device
+  // regions on every GPU backend (Metal zero-copy wrap, Vulkan
+  // vkAllocateMemory); this step releases the lanes above the floor.
   const ceyx::RawArenaShrinkOutcome outcome =
       ceyx::raw_persistent_device_arena_shrink_to_lane_floor(clamped_floor);
 

@@ -5,6 +5,7 @@ import 'package:ffi/ffi.dart';
 import 'package:meta/meta.dart';
 
 import 'codec_format.dart';
+import 'decode_pool.dart' show CeyxDecodePool;
 import 'dng_bindings.dart';
 import 'gpu_shutdown.dart';
 import 'native_buffer_pool.dart';
@@ -320,8 +321,18 @@ class DngDecoderService {
   }
 
   /// Warm native resources for the common 24MP decode path off the UI isolate.
+  ///
+  /// Counted as native work, so the idle release never runs under it and its
+  /// end starts the quiet window that returns the warm-up memory if no decode
+  /// follows.
   Future<void> warmupForSize({int width = 6000, int height = 4000}) async {
     CeyxGpuShutdown.guardWork('warmupForSize');
+    await CeyxDecodePool.shared.trackNativeWork(
+      () => _warmupForSize(width, height),
+    );
+  }
+
+  Future<void> _warmupForSize(int width, int height) async {
     final result = await Isolate.run(() {
       final bindings = DngNativeBindings.load();
       return bindings.dngDecoderWarmupForSize(width, height);

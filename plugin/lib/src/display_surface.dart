@@ -33,6 +33,7 @@ import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'decode_pool.dart' show CeyxDecodePool;
 import 'dng_bindings.dart';
 import 'dng_decoder_service.dart'
     show CeyxDecodeIntoError, DngDecodeException, DngErrorCode;
@@ -224,7 +225,11 @@ class CeyxDisplaySurface {
     if (_decodeInFlight != null) {
       throw StateError('CeyxDisplaySurface.decodeFile already in flight');
     }
-    final decode = _decodeAndPresent(filePath, exifOrientation);
+    // Counted as native work so the idle release never runs under this decode
+    // and its end starts the quiet window.
+    final decode = CeyxDecodePool.shared.trackNativeWork(
+      () => _decodeAndPresent(filePath, exifOrientation),
+    );
     _decodeInFlight = decode;
     _decodesInFlight.add(decode);
     _ensureShutdownWaiter();

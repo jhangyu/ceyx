@@ -8,12 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 /// WHAT IS BEING PROVED: the native idle funnel `ceyx_native_idle_shrink`
 /// (mem8 T1) is reached from exactly one place — the tail of
 /// [CeyxNativeBufferPool.shrinkToFloor] — with the pool's own `idleFloor`,
-/// on every quiescent shrink (even one that frees no Dart buffer), and never on
-/// the refusal path.
+/// on every quiescent shrink (even one that frees no Dart buffer), and never
+/// while a native decode is in flight.
 ///
-/// The highest-severity failure this wiring can have is A3's: a call placed
-/// above the refusal guard would release arena device regions while a decode
-/// may still hold a slot, and the native per-lane refusal is documented as a
+/// The highest-severity failure this wiring can have is A3's: a shrink that
+/// runs past the fire-time quiescence re-check would release arena device
+/// regions while a native decode runs, and the native per-lane refusal is documented as a
 /// backstop, not a lock (native/include/raw_ffi_api.h — "the caller must
 /// guarantee decode quiescence").
 ///
@@ -85,45 +85,42 @@ void main() {
     expect(pool.debugArenaIdleShrinkSkips, 0);
   });
 
-  test(
-    'TC-1312 (A3): the refusal path never reaches the arena — an outstanding '
-    'checkout means a decode may still be live',
-    () async {
-      var calls = 0;
-      CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
-          (int floor) {
-            calls++;
-            return 0;
-          };
-      final scheduler = _FakeTimerScheduler();
-      final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
-      addTearDown(pool.debugDisposeIdle);
-      await fillIdle(pool, 4);
-      final held = await pool.acquire(4096);
-      addTearDown(() => pool.release(held));
-      final policy = CeyxPoolShrinkPolicy(
-        pool,
-        quietWindow: const Duration(seconds: 5),
-        timerFactory: scheduler.create,
-      );
-      addTearDown(policy.dispose);
+  test('TC-1312 (A3): a native decode in flight at fire time never reaches the '
+      'arena and frees nothing', () async {
+    var calls = 0;
+    CeyxNativeBufferPool.debugArenaIdleShrinkOverride =
+        (int floor) {
+          calls++;
+          return 0;
+        };
+    final scheduler = _FakeTimerScheduler();
+    final pool = CeyxNativeBufferPool(maxBuffers: 4, idleFloor: 2);
+    addTearDown(pool.debugDisposeIdle);
+    await fillIdle(pool, 4);
+    final policy = CeyxPoolShrinkPolicy(
+      pool,
+      quietWindow: const Duration(seconds: 5),
+      timerFactory: scheduler.create,
+      // Stands in for CeyxDecodePool.isQuiescent seeing a native decode.
+      isQuiescentNow: () => false,
+    );
+    addTearDown(policy.dispose);
 
-      policy.onQuiescenceChanged(true);
-      fakeNow = fakeNow.add(const Duration(seconds: 5));
-      scheduler.fireLast();
+    policy.onQuiescenceChanged(true);
+    fakeNow = fakeNow.add(const Duration(seconds: 5));
+    scheduler.fireLast();
 
-      expect(pool.debugShrinkRefusals, 1);
-      expect(pool.debugShrinkEvents, 0);
-      expect(
-        calls,
-        0,
-        reason:
-            'releasing arena regions under a live checkout is the '
-            'frame-corruption path this guard exists for',
-      );
-      expect(pool.debugArenaIdleShrinkSkips, 0);
-    },
-  );
+    expect(pool.debugShrinkEvents, 0);
+    expect(pool.debugIdleCount, 4);
+    expect(
+      calls,
+      0,
+      reason:
+          'the native funnel deletes every lane parameter cache; running it '
+          'under a live native decode is a use-after-free',
+    );
+    expect(pool.debugArenaIdleShrinkSkips, 0);
+  });
 
   test(
     'TC-1431 a shrink that frees no Dart buffer still runs the native funnel '

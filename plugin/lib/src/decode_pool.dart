@@ -280,6 +280,7 @@ class CeyxDecodePool {
   }) : _width = width < 1 ? 1 : width,
        _libraryPath = libraryPath,
        _entryPoint = entryPoint {
+    _livePools.add(this);
     CeyxGpuShutdown.register(_waitQuiescent);
   }
 
@@ -340,6 +341,14 @@ class CeyxDecodePool {
   /// through without attaching any finalizer and without freeing, so every
   /// decode stranded one full-size buffer for the life of the process.
   static CeyxNativeBufferPool nativeBufferPool = CeyxNativeBufferPool.shared;
+
+  /// Native decodes running outside every pool's job bookkeeping on this
+  /// isolate: display-surface decodes and warm-up ([trackNativeWork]).
+  static int _nativeWorkOutsidePools = 0;
+
+  /// Every undisposed pool. They all share [nativeBufferPool], so each pool's
+  /// [isQuiescent] must see every other pool's jobs.
+  static final Set<CeyxDecodePool> _livePools = <CeyxDecodePool>{};
 
   /// Test-only: how many isolates this pool has spawned, ever. After warmup
   /// this must NOT grow per decode — that is the whole point of the pool.
@@ -500,73 +509,113 @@ class CeyxDecodePool {
   /// Jobs admitted-but-not-yet-dispatched.
   int get queuedCount => _queue.length;
 
-  /// True ONLY when no decode work of any kind is outstanding AND no pooled
-  /// buffer is checked out anywhere.
+  /// True ONLY when no native decode is in flight anywhere this isolate can
+  /// see and no buffer-pool acquirer is waiting.
   ///
-  /// This is the trigger source for the idle buffer-pool shrink. It is
-  /// deliberately STRICT — a false "quiescent" while a worker isolate can
-  /// still write into a borrowed buffer is the one way the shrink can corrupt
-  /// a frame — so it answers false on every state that is not provably empty:
+  /// This is the trigger source for the idle shrink, whose native funnel
+  /// releases arena regions and deletes every lane's parameter cache. A false
+  /// "quiescent" while any native decode runs is therefore a use-after-free,
+  /// so it answers false on every state that is not provably empty:
   ///
-  /// * [_byKey] — the SUPERSET of admitted work. Neither [queuedCount] nor
-  ///   [inFlightCount] covers `_prepareAndEnqueue`: between the `await` on the
-  ///   size probe and the `_queue.add` a decode job lives in `_byKey` alone,
-  ///   and it may ALREADY hold a buffer acquired at [_prepareAndEnqueue]'s
-  ///   `nativeBufferPool.acquire`. `_byKey` is checked first for that reason.
-  /// * [_queue] / [_byRequestId] / a worker's `currentJob` — the three states
-  ///   an admitted job passes through. Redundant with `_byKey` by
-  ///   construction; kept because "redundant" is a claim about invariants and
-  ///   the cost of being wrong here is a corrupted frame, not a slow one.
-  /// * the buffer pool's own checkouts — NOT implied by "no decode running".
-  ///   On success a slot is deliberately NOT released when the job completes
-  ///   (see [_completeJob]); ownership passes to the `DngImage`, which returns
-  ///   it at `releaseToPool()` — arbitrarily later. The synchronous
-  ///   `DngDecoderService.decode` route borrows without going through this
-  ///   pool at all. Either one can hold a buffer while this pool is idle.
-  ///
-  ///   Counted here for `adoptUnpooled` and oversize escapes TOO, deliberately
-  ///   (deliberate ruling): an adopted address is memory a WORKER
-  ///   ISOLATE allocated and wrote on the self-allocating fallback, owned by
-  ///   the resulting `DngImage` until `releaseToPool()`. `shrinkToFloor` would
-  ///   never free such a buffer (it walks the idle list, and an unpooled
-  ///   buffer is disposed rather than idled on return), but quiescence is not
-  ///   only a shrink precondition — it means "the app has stopped decoding",
-  ///   and a degradation path in flight is not that. The only cost of counting
-  ///   it is that a shrink waits.
+  /// * the jobs of THIS pool and of every other live pool (they all share
+  ///   [nativeBufferPool]): [_byKey] first — between the `await` on the size
+  ///   probe and the `_queue.add` a decode job lives in `_byKey` alone — then
+  ///   [_queue] / [_byRequestId] / a worker's `currentJob`, redundant with
+  ///   `_byKey` by construction and kept because being wrong is a crash.
+  /// * native work outside every pool: display-surface decodes and warm-up,
+  ///   counted by [trackNativeWork].
   /// * the buffer pool's waiters — a queued acquirer means capacity is already
   ///   spoken for; shrinking under it would free what someone is blocked on.
   ///
-  /// A disposed pool with nothing outstanding IS quiescent: there is no work
-  /// and no borrowed memory, which is exactly what the shrink needs to know.
+  /// Checked-out buffers do NOT count. A checked-out buffer has no writer once
+  /// its job completed (see [_completeJob]; the `DngImage` only reads it), and
+  /// the shrink frees idle-list buffers only, which have no writer at all. The
+  /// exit-time GPU release still waits for checkouts ([_drainedForExit]).
+  ///
+  /// The synchronous `DngDecoderService.decode` is not counted: on this
+  /// isolate no timer can fire while it runs, and on another isolate a Dart
+  /// counter would be invisible here.
+  ///
+  /// A disposed pool with nothing outstanding IS quiescent.
   bool get isQuiescent {
+    if (_nativeWorkOutsidePools > 0) return false;
+    if (!_hasNoJobs) return false;
+    for (final pool in _livePools) {
+      if (!pool._hasNoJobs) return false;
+    }
+    return !nativeBufferPool.hasWaiters;
+  }
+
+  bool get _hasNoJobs {
     if (_byKey.isNotEmpty) return false;
     if (_queue.isNotEmpty) return false;
     if (_byRequestId.isNotEmpty) return false;
     for (final worker in _workers) {
       if (worker.currentJob != null) return false;
     }
-    final buffers = nativeBufferPool;
-    if (buffers.hasOutstandingCheckouts || buffers.hasWaiters) {
-      return false;
-    }
     return true;
+  }
+
+  /// The exit-time GPU release's precondition: quiescent AND nothing checked
+  /// out, so no image still reads memory the release tears down.
+  bool get _drainedForExit =>
+      isQuiescent && !nativeBufferPool.hasOutstandingCheckouts;
+
+  /// Runs [work] — a native decode that bypasses every pool's jobs, such as a
+  /// display-surface decode or warm-up — counted as in flight, so the idle
+  /// release never runs under it and its end starts the quiet window.
+  ///
+  /// Called on [shared] by production code so the shared pool, and with it
+  /// the idle-release policy, exists even in a host that never submits.
+  Future<T> trackNativeWork<T>(Future<T> Function() work) async {
+    _nativeWorkOutsidePools++;
+    _noteAllPools();
+    _ensureShrinkPolicy();
+    try {
+      return await work();
+    } finally {
+      _nativeWorkOutsidePools--;
+      _noteAllPools();
+      _ensureShrinkPolicy();
+    }
+  }
+
+  static void _noteAllPools() {
+    for (final pool in _livePools) {
+      pool._noteQuiescenceMayHaveChanged();
+    }
   }
 
   /// Completes true once [isQuiescent] holds, false when [bound] elapses first.
   /// The exit-time GPU release's precondition (`CeyxGpuShutdown`).
   Future<bool> _waitQuiescent(Duration bound) async {
-    if (isQuiescent) return true;
+    if (_drainedForExit) return true;
     final done = Completer<bool>();
-    final sub = quiescenceChanges.listen((_) {
-      if (isQuiescent && !done.isCompleted) done.complete(true);
-    });
+    void check() {
+      if (_drainedForExit && !done.isCompleted) done.complete(true);
+    }
+
+    // A checkout change no longer moves [isQuiescent], so it is heard on its
+    // own stream; job-side edges arrive on [quiescenceChanges], whose listener
+    // also installs the buffer pool's checkout hook.
+    final edges = quiescenceChanges.listen((_) => check());
+    final checkouts = _checkoutChanges.stream.listen((_) => check());
     final timer = Timer(bound, () {
       if (!done.isCompleted) done.complete(false);
     });
     final reached = await done.future;
     timer.cancel();
-    await sub.cancel();
+    await edges.cancel();
+    await checkouts.cancel();
     return reached;
+  }
+
+  final StreamController<void> _checkoutChanges =
+      StreamController<void>.broadcast();
+
+  void _onBufferCheckoutChange() {
+    _noteQuiescenceMayHaveChanged();
+    _checkoutChanges.add(null);
   }
 
   /// Broadcast notification of [isQuiescent] TRANSITIONS, the seam the idle
@@ -578,11 +627,11 @@ class CeyxDecodePool {
   /// the event says "was quiescent when observed", and the timer they arm
   /// fires seconds later.
   ///
-  /// Edges are observed from two sides, because neither alone is complete:
-  /// this pool's own job bookkeeping, and the buffer pool's checkout hook
-  /// (a buffer returned by `DngImage.releaseToPool()` is invisible here).
-  /// The buffer hook is installed on first listener and removed on last
-  /// cancel, so a pool nobody watches costs nothing.
+  /// Edges are observed from every site that changes the answer: this and
+  /// every other live pool's job bookkeeping, [trackNativeWork], and the
+  /// buffer pool's checkout hook (waiters; the exit drain also listens to it
+  /// for checkouts). The buffer hook is installed on first listener and
+  /// removed on last cancel, so a pool nobody watches costs nothing.
   Stream<bool> get quiescenceChanges => _quiescenceController.stream;
 
   late final StreamController<bool> _quiescenceController =
@@ -625,6 +674,11 @@ class CeyxDecodePool {
   @visibleForTesting
   CeyxPoolShrinkPolicy? get debugShrinkPolicy => _shrinkPolicy;
 
+  /// Test-only: the timer factory handed to every shrink policy this class
+  /// builds, so a test fires the quiet window instead of waiting through it.
+  @visibleForTesting
+  static PoolShrinkTimerFactory? debugShrinkTimerFactory;
+
   CeyxPoolShrinkPolicy? _shrinkPolicy;
   CeyxNativeBufferPool? _shrinkPolicyPool;
   StreamSubscription<bool>? _shrinkSubscription;
@@ -641,6 +695,7 @@ class CeyxDecodePool {
       // getter rather than trusting the last edge it was handed, so a dropped
       // notification degrades into "no shrink", never into "shrink anyway".
       isQuiescentNow: () => isQuiescent,
+      timerFactory: debugShrinkTimerFactory,
     );
     _shrinkPolicy = policy;
     _shrinkSubscription = quiescenceChanges.listen(policy.onQuiescenceChanged);
@@ -669,13 +724,13 @@ class CeyxDecodePool {
     _lastPublishedQuiescence = isQuiescent;
     final buffers = nativeBufferPool;
     _watchedBufferPool = buffers;
-    buffers.onCheckoutChange = _noteQuiescenceMayHaveChanged;
+    buffers.onCheckoutChange = _onBufferCheckoutChange;
   }
 
   void _detachQuiescenceWatch() {
     final watched = _watchedBufferPool;
     if (watched != null &&
-        identical(watched.onCheckoutChange, _noteQuiescenceMayHaveChanged)) {
+        watched.onCheckoutChange == _onBufferCheckoutChange) {
       watched.onCheckoutChange = null;
     }
     _watchedBufferPool = null;
@@ -815,11 +870,12 @@ class CeyxDecodePool {
       format: format,
     );
     _byKey[key] = job;
-    // Admission is the ONLY way to leave quiescence, so this note is what
-    // cancels a pending shrink timer. `_ensureShrinkPolicy` runs AFTER it, so
-    // a policy created on the very first submit is handed `false` as its
-    // opening level rather than arming a window this job is about to break.
-    _noteQuiescenceMayHaveChanged();
+    // Admission leaves quiescence for every live pool (they share one buffer
+    // pool), so this note is what cancels a pending shrink timer.
+    // `_ensureShrinkPolicy` runs AFTER it, so a policy created on the very
+    // first submit is handed `false` as its opening level rather than arming
+    // a window this job is about to break.
+    _noteAllPools();
     _ensureShrinkPolicy();
     if (type == CeyxPoolJobType.decode && _pooledRouteEnabled) {
       // the slot is acquired HERE, on the pool's own isolate, because
@@ -1221,6 +1277,7 @@ class CeyxDecodePool {
   /// Stops every worker. In-flight jobs fail rather than hang.
   Future<void> dispose() async {
     _disposed = true;
+    _livePools.remove(this);
     CeyxGpuShutdown.unregister(_waitQuiescent);
     for (final worker in List<_PoolWorker>.from(_workers)) {
       _shutdown(worker);
@@ -1289,7 +1346,7 @@ class CeyxDecodePool {
     // Every completion, worker loss and enqueue path funnels through `_pump`,
     // so noting here covers the whole family without decorating each site.
     // The note is microtask-coalesced, so a nested pump costs nothing.
-    _noteQuiescenceMayHaveChanged();
+    _noteAllPools();
   }
 
   _PoolWorker? _idleReadyWorker() {
