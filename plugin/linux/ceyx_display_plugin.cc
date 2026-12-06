@@ -2,17 +2,18 @@
 // composites with OpenGL only, so the surface's Vulkan memory (exported by
 // native as an opaque file descriptor) is imported into the engine's GL
 // context with GL_EXT_memory_object_fd inside FlTextureGL::populate, where
-// that context is current.
+// that context is current. Unregistering deletes the GL objects at once in a
+// plugin-owned EGL context shared with the engine's.
 
 #include "include/ceyx/ceyx_display_plugin.h"
 
 #include <dlfcn.h>
+#include <epoxy/egl.h>
 #include <epoxy/gl.h>
 #include <unistd.h>
 
 #include <cstdint>
 #include <cstring>
-#include <vector>
 
 namespace {
 
@@ -63,26 +64,88 @@ EngineHandleFunction engine_handle_function() {
   return function;
 }
 
-// GL objects of unregistered textures. GL calls need the engine's context,
-// which is current only inside populate, so they are deleted there.
-// ponytail: freed on the next populate of any surface; add an engine-side
-// destruction hook if surfaces ever stop being shown one after another.
-GMutex g_retired_lock;
-std::vector<GLuint> g_retired_textures;
-std::vector<GLuint> g_retired_memory_objects;
+// Unregistered textures delete their GL objects at once. The engine's GL
+// context is current only inside populate, and the embedder gives plugins no
+// way to make it current elsewhere. So populate records the engine's EGL
+// display and context, and the plugin owns one more EGL context in the same
+// share group (EGL 1.5 spec 3.7.3: textures and, per EXT_external_objects,
+// memory objects are shared objects) that is made current to delete.
+GMutex g_cleanup_lock;
+EGLDisplay g_engine_display = EGL_NO_DISPLAY;
+EGLContext g_engine_context = EGL_NO_CONTEXT;
+EGLContext g_cleanup_context = EGL_NO_CONTEXT;
 
-void delete_retired_gl_objects() {
-  g_mutex_lock(&g_retired_lock);
-  if (!g_retired_textures.empty()) {
-    glDeleteTextures(static_cast<GLsizei>(g_retired_textures.size()), g_retired_textures.data());
+// Raster thread, engine context current.
+void record_engine_context() {
+  g_mutex_lock(&g_cleanup_lock);
+  if (g_engine_context == EGL_NO_CONTEXT) {
+    g_engine_display = eglGetCurrentDisplay();
+    g_engine_context = eglGetCurrentContext();
   }
-  if (!g_retired_memory_objects.empty()) {
-    glDeleteMemoryObjectsEXT(static_cast<GLsizei>(g_retired_memory_objects.size()),
-                             g_retired_memory_objects.data());
+  g_mutex_unlock(&g_cleanup_lock);
+}
+
+// Caller holds g_cleanup_lock and has a recorded engine context.
+bool ensure_cleanup_context() {
+  if (g_cleanup_context != EGL_NO_CONTEXT) return true;
+  EGLint config_identifier = 0;
+  EGLConfig config = nullptr;
+  EGLint config_count = 0;
+  const EGLint context_attributes[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+  if (eglQueryContext(g_engine_display, g_engine_context, EGL_CONFIG_ID, &config_identifier) ==
+      EGL_TRUE) {
+    const EGLint config_attributes[] = {EGL_CONFIG_ID, config_identifier, EGL_NONE};
+    eglChooseConfig(g_engine_display, config_attributes, &config, 1, &config_count);
   }
-  g_retired_textures.clear();
-  g_retired_memory_objects.clear();
-  g_mutex_unlock(&g_retired_lock);
+  if (config_count == 1) {
+    g_cleanup_context =
+        eglCreateContext(g_engine_display, config, g_engine_context, context_attributes);
+  }
+  if (g_cleanup_context == EGL_NO_CONTEXT) {
+    g_warning("ceyx display: creating the plugin EGL context shared with the engine failed, "
+              "EGL error 0x%x", eglGetError());
+    return false;
+  }
+  return true;
+}
+
+void delete_gl_objects_in_current_context(GLuint texture_name, GLuint memory_object) {
+  if (texture_name != 0) glDeleteTextures(1, &texture_name);
+  if (memory_object != 0) glDeleteMemoryObjectsEXT(1, &memory_object);
+}
+
+// Platform thread: deletes through the plugin context, then restores the
+// thread's previous EGL binding.
+void delete_gl_objects_at_unregister(GLuint texture_name, GLuint memory_object) {
+  if (texture_name == 0 && memory_object == 0) return;
+  g_mutex_lock(&g_cleanup_lock);
+  if (g_engine_context == EGL_NO_CONTEXT) {
+    g_mutex_unlock(&g_cleanup_lock);
+    g_warning("ceyx display: GL texture %u and memory object %u were not deleted, "
+              "the engine's EGL context was never recorded", texture_name, memory_object);
+    return;
+  }
+  if (ensure_cleanup_context()) {
+    const EGLContext previous_context = eglGetCurrentContext();
+    const EGLDisplay previous_display = eglGetCurrentDisplay();
+    const EGLSurface previous_draw = eglGetCurrentSurface(EGL_DRAW);
+    const EGLSurface previous_read = eglGetCurrentSurface(EGL_READ);
+    if (eglMakeCurrent(g_engine_display, EGL_NO_SURFACE, EGL_NO_SURFACE, g_cleanup_context) ==
+        EGL_TRUE) {
+      delete_gl_objects_in_current_context(texture_name, memory_object);
+      glFlush();
+      if (previous_context == EGL_NO_CONTEXT) {
+        eglMakeCurrent(g_engine_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+      } else {
+        eglMakeCurrent(previous_display, previous_draw, previous_read, previous_context);
+      }
+    } else {
+      g_warning("ceyx display: GL texture %u and memory object %u were not deleted, "
+                "making the plugin EGL context current failed, EGL error 0x%x",
+                texture_name, memory_object, eglGetError());
+    }
+  }
+  g_mutex_unlock(&g_cleanup_lock);
 }
 
 }  // namespace
@@ -107,11 +170,9 @@ struct _CeyxDisplayTexture {
 
 G_DEFINE_TYPE(CeyxDisplayTexture, ceyx_display_texture, fl_texture_gl_get_type())
 
-static void retire_gl_objects(CeyxDisplayTexture* self) {
-  g_mutex_lock(&g_retired_lock);
-  if (self->texture_name != 0) g_retired_textures.push_back(self->texture_name);
-  if (self->memory_object != 0) g_retired_memory_objects.push_back(self->memory_object);
-  g_mutex_unlock(&g_retired_lock);
+// Raster thread, engine context current.
+static void delete_gl_objects(CeyxDisplayTexture* self) {
+  delete_gl_objects_in_current_context(self->texture_name, self->memory_object);
   self->texture_name = 0;
   self->memory_object = 0;
 }
@@ -120,7 +181,7 @@ static gboolean ceyx_display_texture_populate(FlTextureGL* texture, uint32_t* ta
                                               uint32_t* name, uint32_t* width,
                                               uint32_t* height, GError** error) {
   CeyxDisplayTexture* self = CEYX_DISPLAY_TEXTURE(texture);
-  delete_retired_gl_objects();
+  record_engine_context();
   g_mutex_lock(&self->lock);
   const int descriptor = self->pending_descriptor;
   const CeyxDisplayEngineHandle handle = self->pending;
@@ -142,8 +203,7 @@ static gboolean ceyx_display_texture_populate(FlTextureGL* texture, uint32_t* ta
                   "The engine's GL device is not the GPU that owns the display surface");
       return FALSE;
     }
-    retire_gl_objects(self);
-    delete_retired_gl_objects();
+    delete_gl_objects(self);
     glCreateMemoryObjectsEXT(1, &self->memory_object);
     // Native allocates the image memory as a dedicated allocation.
     const GLint dedicated = GL_TRUE;
@@ -160,7 +220,7 @@ static gboolean ceyx_display_texture_populate(FlTextureGL* texture, uint32_t* ta
     self->width = handle.width;
     self->height = handle.height;
     if (glGetError() != GL_NO_ERROR) {
-      retire_gl_objects(self);
+      delete_gl_objects(self);
       g_set_error(error, g_quark_from_static_string("ceyx_display"), 3,
                   "Importing the display surface memory into GL failed");
       return FALSE;
@@ -182,7 +242,9 @@ static void ceyx_display_texture_dispose(GObject* object) {
   CeyxDisplayTexture* self = CEYX_DISPLAY_TEXTURE(object);
   if (self->pending_descriptor >= 0) close(self->pending_descriptor);
   self->pending_descriptor = -1;
-  retire_gl_objects(self);
+  delete_gl_objects_at_unregister(self->texture_name, self->memory_object);
+  self->texture_name = 0;
+  self->memory_object = 0;
   G_OBJECT_CLASS(ceyx_display_texture_parent_class)->dispose(object);
 }
 
