@@ -529,12 +529,17 @@ if(ANDROID)
         # Host toolchain directory name varies (linux-x86_64, darwin-x86_64),
         # so glob it rather than hardcoding -- same approach as
         # native/tests/run_decode_matrix.py's _libcxx_path() for the same file.
+        # CMAKE_ANDROID_ARCH_TRIPLE (aarch64-linux-android, x86_64-linux-android)
+        # names the sysroot library directory of the ABI being built.
+        if(NOT CMAKE_ANDROID_ARCH_TRIPLE)
+            message(FATAL_ERROR "CMAKE_ANDROID_ARCH_TRIPLE is empty for ANDROID_ABI='${ANDROID_ABI}' -- cannot locate the ABI's libc++_shared.so in the NDK sysroot.")
+        endif()
         file(GLOB CEYX_ANDROID_LIBCXX_SHARED
-             "${ANDROID_NDK}/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so")
+             "${ANDROID_NDK}/toolchains/llvm/prebuilt/*/sysroot/usr/lib/${CMAKE_ANDROID_ARCH_TRIPLE}/libc++_shared.so")
         list(LENGTH CEYX_ANDROID_LIBCXX_SHARED _ceyx_libcxx_count)
         if(_ceyx_libcxx_count EQUAL 0)
             message(FATAL_ERROR
-                "libc++_shared.so not found under ${ANDROID_NDK}/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/ "
+                "libc++_shared.so not found under ${ANDROID_NDK}/toolchains/llvm/prebuilt/*/sysroot/usr/lib/${CMAKE_ANDROID_ARCH_TRIPLE}/ "
                 "-- dng_decoder_native is built with ANDROID_STL=c++_shared and "
                 "cannot load without this file staged alongside it.")
         endif()

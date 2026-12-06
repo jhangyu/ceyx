@@ -46,6 +46,27 @@
       }
     },
     {
+      "name": "android-vulkan-x86_64-stage1",
+      "inherits": "android-vulkan-stage1",
+      "displayName": "Android Vulkan x86_64 Stage 1 (host generators)",
+      "description": "Same as android-vulkan-stage1 for the x86_64 ABI: AOT kernels for the strict Android x86-64 Vulkan target",
+      "binaryDir": "${sourceDir}/build-android/host-generators-x86_64",
+      "cacheVariables": {
+        "DNG_AOT_TARGET_OVERRIDE": "x86-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts"
+      }
+    },
+    {
+      "name": "android-vulkan-x86_64",
+      "inherits": "android-vulkan",
+      "displayName": "Android Vulkan x86_64 (cross-compile)",
+      "description": "Same as android-vulkan for the x86_64 ABI (Stage 2 requires android-vulkan-x86_64-stage1 first)",
+      "binaryDir": "${sourceDir}/build-android/android-x86_64",
+      "cacheVariables": {
+        "ANDROID_ABI": "x86_64",
+        "DNG_PREBUILT_AOT_DIR": "${sourceDir}/build-android/host-generators-x86_64/halide_generated"
+      }
+    },
+    {
       "name": "windows-vulkan",
       "displayName": "Windows Vulkan (native, clang-cl)",
       "description": "Single-stage native Windows x64 build with the Halide Vulkan GPU backend. Generators run natively, so no host/target split is needed (unlike Android). Run from a Developer Command Prompt / after vcvars64.bat so Ninja can find the MSVC headers and libs, with LLVM's clang-cl on PATH and the LunarG Vulkan SDK installed (VULKAN_SDK set). clang-cl is mandatory: dng_sdk needs -ffp-contract=off for the byte-exact Stage4 colour contract, which cl.exe cannot express.",
@@ -82,6 +103,15 @@
     {
       "name": "android-vulkan",
       "configurePreset": "android-vulkan",
+      "targets": ["dng_decoder_native"]
+    },
+    {
+      "name": "android-vulkan-x86_64-stage1",
+      "configurePreset": "android-vulkan-x86_64-stage1"
+    },
+    {
+      "name": "android-vulkan-x86_64",
+      "configurePreset": "android-vulkan-x86_64",
       "targets": ["dng_decoder_native"]
     },
     {

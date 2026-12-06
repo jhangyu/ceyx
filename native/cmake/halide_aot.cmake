@@ -24,8 +24,16 @@ else()
     if(APPLE)
         set(AOT_TARGET "host-metal-no_asserts")
     elseif(ANDROID)
-        # Strict Android Vulkan device contract: arm64-v8a Vulkan with Halide vk_int8/vk_int16/vk_int64/vk_float16.
-        set(AOT_TARGET "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
+        # Strict Android Vulkan device contract, the same for every shipped ABI
+        # (arm64-v8a, x86_64): Halide vk_int8/vk_int16/vk_int64/vk_float16.
+        if(CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+            set(DNG_ANDROID_HALIDE_ARCHITECTURE "arm-64")
+        elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+            set(DNG_ANDROID_HALIDE_ARCHITECTURE "x86-64")
+        else()
+            message(FATAL_ERROR "No Halide Android AOT architecture for CMAKE_SYSTEM_PROCESSOR='${CMAKE_SYSTEM_PROCESSOR}' (ANDROID_ABI='${ANDROID_ABI}'); shipped ABIs are arm64-v8a (aarch64) and x86_64")
+        endif()
+        set(AOT_TARGET "${DNG_ANDROID_HALIDE_ARCHITECTURE}-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts")
     elseif(WIN32)
         # W6a (2026-08-21, Windows port): same strict Vulkan device contract as
         # Android, x86-64 host. The pipeline has no CPU fallback route

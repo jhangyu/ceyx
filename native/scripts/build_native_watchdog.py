@@ -632,12 +632,36 @@ def publish_web_dist(app_dir: Path) -> int:
     return 0
 
 
+# One entry per shipped Android ABI: the Halide architecture token for the
+# Vulkan AOT target, and the Stage 1 (host generators + AOT kernels) and
+# Stage 2 (NDK cross-compile) build directory names under native/build-android.
+# Every ABI runs the same two-stage pipeline with the same Vulkan feature set;
+# each ABI gets its own Stage 1 directory because the AOT kernels are compiled
+# for the target architecture. arm64-v8a keeps its historical directory names,
+# which other tools read (android_device_gates.py, run_decode_matrix.py,
+# app/android/app/build.gradle.kts).
+ANDROID_ABI_LAYOUT = {
+    "arm64-v8a": {
+        "halide_architecture": "arm-64",
+        "host_generators_directory": "host-generators",
+        "cross_directory": "android-arm64",
+    },
+    "x86_64": {
+        "halide_architecture": "x86-64",
+        "host_generators_directory": "host-generators-x86_64",
+        "cross_directory": "android-x86_64",
+    },
+}
+ANDROID_VULKAN_AOT_FEATURES = "android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts"
+
+
 def build_android(args, native_dir: Path, cores: int) -> int:
+    abi_layout = ANDROID_ABI_LAYOUT[args.android_abi]
     android_build_dir = (native_dir / "build-android").resolve()
-    host_gen_dir = (android_build_dir / "host-generators").resolve()
+    host_gen_dir = (android_build_dir / abi_layout["host_generators_directory"]).resolve()
     aot_dir = host_gen_dir / "halide_generated"
 
-    aot_target = "arm-64-android-vulkan-vk_int8-vk_int16-vk_int64-vk_float16-no_asserts"
+    aot_target = f"{abi_layout['halide_architecture']}-{ANDROID_VULKAN_AOT_FEATURES}"
 
     # --- Stage 1: Host generators + AOT ---
     print("[INFO] === Stage 1: Host generators + AOT ===")
@@ -714,7 +738,7 @@ def build_android(args, native_dir: Path, cores: int) -> int:
     if not toolchain_file.exists():
         print(f"[ERROR] NDK toolchain not found: {toolchain_file}", file=sys.stderr)
         return 1
-    cross_dir = (android_build_dir / "android-arm64").resolve()
+    cross_dir = (android_build_dir / abi_layout["cross_directory"]).resolve()
 
     print("[INFO] === Stage 2: NDK cross-compile ===")
     if not args.skip_configure:
@@ -901,6 +925,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--android-abi",
+        choices=sorted(ANDROID_ABI_LAYOUT),
         default="arm64-v8a",
         help="Android ABI (default: arm64-v8a).",
     )
