@@ -21,8 +21,13 @@ constexpr int32_t kMaximumEdge = 16384;
 
 struct Surface {
   std::mutex lock;
+  // The frame extent: the top-left width x height of the backing image.
   int32_t width = 0;
   int32_t height = 0;
+  // The backing image extent; it changes (with the engine handle) only when a
+  // resize does not fit.
+  int32_t texture_width = 0;
+  int32_t texture_height = 0;
   uint32_t generation = 0;
   BackendSurface *backend = nullptr;
 };
@@ -110,8 +115,8 @@ int32_t ceyx_display_surface_create(int32_t width, int32_t height, void **surfac
     delete surface;
     return result;
   }
-  surface->width = width;
-  surface->height = height;
+  surface->width = surface->texture_width = width;
+  surface->height = surface->texture_height = height;
   *surface_out = surface;
   return kCeyxDisplayOk;
 }
@@ -123,15 +128,18 @@ int32_t ceyx_display_surface_resize(void *surface_pointer, int32_t width, int32_
     return kCeyxDisplayInvalidArgument;
   }
   std::lock_guard<std::mutex> guard(surface->lock);
-  if (width == surface->width && height == surface->height) return kCeyxDisplayOk;
-  ceyx::display::BackendSurface *replacement = nullptr;
-  const int32_t result = ceyx::display::backend_create(width, height, &replacement);
-  if (result != kCeyxDisplayOk) return result;
-  ceyx::display::backend_destroy(surface->backend);
-  surface->backend = replacement;
+  if (width > surface->texture_width || height > surface->texture_height) {
+    ceyx::display::BackendSurface *replacement = nullptr;
+    const int32_t result = ceyx::display::backend_create(width, height, &replacement);
+    if (result != kCeyxDisplayOk) return result;
+    ceyx::display::backend_destroy(surface->backend);
+    surface->backend = replacement;
+    surface->texture_width = width;
+    surface->texture_height = height;
+    ++surface->generation;
+  }
   surface->width = width;
   surface->height = height;
-  ++surface->generation;
   return kCeyxDisplayOk;
 }
 
@@ -140,7 +148,10 @@ int32_t ceyx_display_surface_acquire_for_write(void *surface_pointer,
   auto *surface = static_cast<Surface *>(surface_pointer);
   if (surface == nullptr || target_out == nullptr) return kCeyxDisplayInvalidArgument;
   std::lock_guard<std::mutex> guard(surface->lock);
-  return ceyx::display::backend_acquire_for_write(surface->backend, target_out);
+  const int32_t result = ceyx::display::backend_acquire_for_write(surface->backend, target_out);
+  target_out->width = surface->width;
+  target_out->height = surface->height;
+  return result;
 }
 
 int32_t ceyx_display_surface_present(void *surface_pointer) {
@@ -164,8 +175,8 @@ int32_t ceyx_display_surface_engine_handle(void *surface_pointer,
   std::lock_guard<std::mutex> guard(surface->lock);
   *handle_out = CeyxDisplayEngineHandle{};
   const int32_t result = ceyx::display::backend_engine_handle(surface->backend, handle_out);
-  handle_out->width = surface->width;
-  handle_out->height = surface->height;
+  handle_out->width = surface->texture_width;
+  handle_out->height = surface->texture_height;
   handle_out->generation = surface->generation;
   return result;
 }

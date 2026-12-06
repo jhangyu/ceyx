@@ -15,10 +15,19 @@
 ///
 /// After [present] the image belongs to the display engine; the next write
 /// must rewrite the whole frame (its prior contents are undefined).
+///
+/// A surface can be reused for successive images: [decodeFile] (through
+/// [resize]) keeps the backing image, and so the engine handle, whenever the
+/// new frame fits it; the frame is the top-left [width] x [height] of the
+/// [textureWidth] x [textureHeight] image, and [CeyxDisplaySurfaceView] shows
+/// only that part. The engine opens one GPU image per handle, so reusing a
+/// surface costs no new engine allocation.
 library;
 
 import 'dart:ffi' as ffi;
+import 'dart:io' show stderr;
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
@@ -127,7 +136,9 @@ class CeyxDisplaySurfaceException implements Exception {
 
 /// One native GPU display surface registered as a Flutter texture.
 class CeyxDisplaySurface {
-  CeyxDisplaySurface._(this._handle, this.textureId, this._width, this._height);
+  CeyxDisplaySurface._(this._handle, this.textureId, this._width, this._height)
+    : _textureWidth = _width,
+      _textureHeight = _height;
 
   static const MethodChannel _channel = MethodChannel('ceyx/display_surface');
   static CeyxDisplaySurfaceBindings? _bindingsInstance;
@@ -140,10 +151,18 @@ class CeyxDisplaySurface {
   final int textureId;
   int _width;
   int _height;
+  int _textureWidth;
+  int _textureHeight;
   bool _disposed = false;
 
+  /// The frame extent: the top-left part of the backing image that is shown.
   int get width => _width;
   int get height => _height;
+
+  /// The backing image extent; it changes (with a new engine handle) only
+  /// when [resize] gets a frame that does not fit.
+  int get textureWidth => _textureWidth;
+  int get textureHeight => _textureHeight;
 
   /// Address of the native surface, for native producers that write into it.
   int get address => _handle.address;
@@ -164,6 +183,8 @@ class CeyxDisplaySurface {
       });
       final surface = CeyxDisplaySurface._(handle, textureId!, width, height);
       _live.add(surface);
+      _engineHandles++;
+      _logHandle('create', surface);
       return surface;
     } catch (_) {
       _bindings.release(handle);
@@ -261,14 +282,42 @@ class CeyxDisplaySurface {
     await _channel.invokeMethod<void>('frameAvailable', {'textureId': textureId});
   }
 
-  /// Replaces the backing image with one of the new size; contents are
-  /// undefined until the next write and [present].
+  /// Sets the frame extent; contents are undefined until the next write and
+  /// [present]. A frame that fits the backing image keeps it (same engine
+  /// handle, no engine call). Otherwise the image is replaced by one whose
+  /// each edge is the larger of the old and the new, so frames of both
+  /// orientations settle on one image, and the engine re-reads the handle.
   Future<void> resize(int width, int height) async {
     _checkAlive();
+    final grows = width > _textureWidth || height > _textureHeight;
+    if (grows) {
+      final textureWidth = math.max(width, _textureWidth);
+      final textureHeight = math.max(height, _textureHeight);
+      _check('resize', _bindings.resize(_handle, textureWidth, textureHeight));
+      _textureWidth = textureWidth;
+      _textureHeight = textureHeight;
+    }
+    // Fits the backing image now: native only records the frame extent.
     _check('resize', _bindings.resize(_handle, width, height));
     _width = width;
     _height = height;
-    await _channel.invokeMethod<void>('refresh', {'textureId': textureId});
+    if (grows) {
+      _engineHandles++;
+      _logHandle('grow', this);
+      await _channel.invokeMethod<void>('refresh', {'textureId': textureId});
+    }
+  }
+
+  /// Engine handles handed out on this isolate (one per [create], one per
+  /// growing [resize]); the engine opens one GPU image per handle. Logged to
+  /// stderr so a live run can count them.
+  static int _engineHandles = 0;
+
+  static void _logHandle(String event, CeyxDisplaySurface surface) {
+    stderr.writeln(
+      'ceyx display surface|ev=$event|texture=${surface._textureWidth}x'
+      '${surface._textureHeight}|handles=$_engineHandles|live=${_live.length}',
+    );
   }
 
   /// Unregisters the texture, then frees the native surface. The native
@@ -297,8 +346,8 @@ class CeyxDisplaySurface {
 
   @override
   String toString() =>
-      'CeyxDisplaySurface(texture $textureId, ${_width}x$_height, '
-      'disposed: $_disposed)';
+      'CeyxDisplaySurface(texture $textureId, ${_width}x$_height of '
+      '${_textureWidth}x$_textureHeight, disposed: $_disposed)';
 
   void _checkAlive() {
     if (_disposed) throw StateError('CeyxDisplaySurface used after dispose');
@@ -338,7 +387,17 @@ class CeyxDisplaySurfaceView extends StatelessWidget {
         child: SizedBox(
           width: surface.width.toDouble(),
           height: surface.height.toDouble(),
-          child: Texture(textureId: surface.textureId, filterQuality: filterQuality),
+          // The frame is the top-left part of a possibly larger backing image.
+          child: ClipRect(
+            child: OverflowBox(
+              alignment: Alignment.topLeft,
+              minWidth: surface.textureWidth.toDouble(),
+              maxWidth: surface.textureWidth.toDouble(),
+              minHeight: surface.textureHeight.toDouble(),
+              maxHeight: surface.textureHeight.toDouble(),
+              child: Texture(textureId: surface.textureId, filterQuality: filterQuality),
+            ),
+          ),
         ),
       ),
     );

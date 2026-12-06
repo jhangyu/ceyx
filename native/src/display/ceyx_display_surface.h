@@ -60,7 +60,9 @@ enum {
 // What a producer needs to write the surface with GPU commands on the ceyx
 // GPU device. `gpu_image` is an id<MTLTexture> (Metal) or a VkImage (Vulkan)
 // in VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, owned by this queue family until
-// present. Valid until the next present, resize or release.
+// present. Valid until the next present, resize or release. `width`/`height`
+// are the frame extent: the producer writes the top-left width x height of
+// the image, which may be larger.
 typedef struct {
   uint64_t gpu_image;
   int32_t width;
@@ -70,10 +72,11 @@ typedef struct {
 
 // What the platform plugin hands to the engine. `handle` is:
 //   macOS   CVPixelBufferRef (not retained for the caller)
-//   Windows shared NT HANDLE (owned by the surface; valid until resize/release)
+//   Windows shared NT HANDLE (owned by the surface; valid until a replacing resize or release)
 //   Linux   a NEW opaque file descriptor per call (the caller owns it)
-// `generation` changes whenever the backing memory changes (resize), so a
-// plugin can tell when to re-import. `device_uuid`/`driver_uuid` identify the
+// `width`/`height` are the backing image extent (not the frame extent).
+// `generation` changes whenever the backing memory changes (a resize that
+// does not fit), so a plugin can tell when to re-import. `device_uuid`/`driver_uuid` identify the
 // GPU the memory lives on (zero on macOS, where IOSurface is cross-device).
 typedef struct {
   uint64_t handle;
@@ -89,6 +92,11 @@ typedef struct {
 CEYX_FFI_EXPORT int32_t ceyx_display_surface_create(int32_t width,
                                                     int32_t height,
                                                     void **surface_out);
+// Sets the frame extent. When it fits the backing image, the image (and its
+// engine handle) stays and only the frame extent changes; otherwise the image
+// is replaced by one of exactly width x height (new handle, new generation).
+// So the engine opens one handle per replacement, not per frame: a caller
+// that reuses a surface for successive frames keeps one handle.
 CEYX_FFI_EXPORT int32_t ceyx_display_surface_resize(void *surface,
                                                     int32_t width,
                                                     int32_t height);

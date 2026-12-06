@@ -24,8 +24,9 @@ namespace ceyx {
 //     it is acquired for write here if it is not already, and stays acquired:
 //     the caller presents it.
 //   * `rgba_device_buffer` is uint8, 3 dimensions, interleaved: x (extent =
-//     surface width, stride 4), y (extent = surface height, stride width*4),
-//     c (extent 4, stride 1). Bytes are in the surface's pixel order
+//     surface frame width, stride 4), y (extent = surface frame height, stride
+//     width*4), c (extent 4, stride 1). It lands in the top-left of the
+//     backing image, which may be larger (ceyx_display_surface_resize). Bytes are in the surface's pixel order
 //     (CeyxDisplayWriteTarget.pixel_format).
 //   * The buffer's device side is current (not host-dirty), lives on the
 //     Halide GPU device interface (dng_halide_gpu_device_interface), and is a
@@ -51,8 +52,9 @@ int32_t backend_acquire_for_write(BackendSurface *surface,
 int32_t backend_present(BackendSurface *surface);
 int32_t backend_engine_handle(BackendSurface *surface,
                               CeyxDisplayEngineHandle *handle_out);
-// Copies the whole image from `rgba_device_buffer` (already checked against
-// the surface by the shared half) and leaves the image acquired for write.
+// Copies `rgba_device_buffer` (already checked against the surface frame by
+// the shared half) into the top-left of the image, at the buffer's extent,
+// and leaves the image acquired for write.
 int32_t backend_write_from_device_buffer(BackendSurface *surface,
                                          halide_buffer_t *rgba_device_buffer);
 // Imports a platform buffer handed over by the plugin as the surface image.

@@ -181,15 +181,14 @@ int32_t backend_write_from_device_buffer(BackendSurface *surface,
       static_cast<unsigned long>(halide_metal_get_crop_offset(nullptr, rgba_device_buffer));
   void *command_buffer = send<void *>(context.queue(), "commandBuffer");
   if (command_buffer == nullptr) return kCeyxDisplayGpuSubmissionFailed;
-  const unsigned long row_bytes = static_cast<unsigned long>(surface->width) * 4;
+  const auto width = static_cast<unsigned long>(rgba_device_buffer->dim[0].extent);
+  const auto height = static_cast<unsigned long>(rgba_device_buffer->dim[1].extent);
+  const unsigned long row_bytes = width * 4;
   void *encoder = send<void *>(command_buffer, "blitCommandEncoder");
   send<void>(encoder,
              "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:"
              "toTexture:destinationSlice:destinationLevel:destinationOrigin:",
-             source, source_offset, row_bytes,
-             row_bytes * static_cast<unsigned long>(surface->height),
-             MetalSize{static_cast<unsigned long>(surface->width),
-                       static_cast<unsigned long>(surface->height), 1},
+             source, source_offset, row_bytes, row_bytes * height, MetalSize{width, height, 1},
              surface->texture, 0UL, 0UL, MetalOrigin{0, 0, 0});
   send<void>(encoder, "endEncoding");
   send<void>(command_buffer, "commit");

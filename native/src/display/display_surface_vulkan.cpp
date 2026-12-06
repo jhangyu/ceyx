@@ -409,10 +409,10 @@ int32_t backend_write_from_device_buffer(BackendSurface *surface,
     device.functions->command_pipeline_barrier(
         command_buffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
-    VkBufferImageCopy image_copy{};  // bufferOffset 0, tightly packed rows
+    VkBufferImageCopy image_copy{};  // bufferOffset 0, tightly packed rows, image origin 0,0
     image_copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    image_copy.imageExtent = {static_cast<uint32_t>(surface->width),
-                              static_cast<uint32_t>(surface->height), 1};
+    image_copy.imageExtent = {static_cast<uint32_t>(rgba_device_buffer->dim[0].extent),
+                              static_cast<uint32_t>(rgba_device_buffer->dim[1].extent), 1};
     device.functions->command_copy_buffer_to_image(command_buffer, source, surface->image.image,
                                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                                    &image_copy);

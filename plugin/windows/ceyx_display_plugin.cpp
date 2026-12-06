@@ -111,7 +111,10 @@ class DisplayTexture {
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle,
             [this](size_t, size_t) { return Descriptor(); })) {}
 
-  // Platform thread: re-reads the shared handle (it changes on resize).
+  // Platform thread: re-reads the shared handle (it changes only when a
+  // resize replaces the backing image). The descriptor covers the whole
+  // backing image; Dart crops it to the frame (CeyxDisplaySurfaceView), the
+  // same on every platform.
   bool Refresh() {
     const EngineHandleFunction function = engine_handle_function();
     CeyxDisplayEngineHandle handle{};
