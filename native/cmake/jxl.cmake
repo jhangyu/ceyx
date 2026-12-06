@@ -66,22 +66,26 @@ if(CEYX_ENABLE_JXL)
         list(APPEND JXL_LIB_HINTS "${_jxl_hint}/lib")
     endforeach()
 
+    # NO_CMAKE_FIND_ROOT_PATH throughout: the NDK toolchain sets
+    # CMAKE_FIND_ROOT_PATH_MODE_LIBRARY/_INCLUDE=ONLY, which confines every
+    # find_* to the NDK sysroot even with HINTS + NO_DEFAULT_PATH (see
+    # cmake/heif.cmake's find_path comment). A no-op on every other platform.
     # NO_DEFAULT_PATH throughout: a system libjxl must never be picked up
     # silently, for the App-Sandbox reason cmake/heif.cmake:58-61 records.
     find_path(CEYX_JXL_INCLUDE_DIR NAMES jxl/encode.h
-              HINTS ${JXL_INCLUDE_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_JXL_LIBRARY         NAMES jxl         HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
+              HINTS ${JXL_INCLUDE_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_JXL_LIBRARY         NAMES jxl         HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
     # REQUIRED, not optional: libjxl.a leaves JxlGetDefaultCms undefined and
     # only libjxl_cms.a (built because this dist enables -DJPEGXL_ENABLE_SKCMS=ON)
     # defines it -- confirmed via `nm`: `U _JxlGetDefaultCms` in libjxl.a,
     # `T _JxlGetDefaultCms` only in libjxl_cms.a. Omitting this library link
     # would compile cleanly and fail only at final link time.
-    find_library(CEYX_JXL_CMS_LIBRARY     NAMES jxl_cms     HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_JXL_THREADS_LIBRARY NAMES jxl_threads HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_HWY_LIBRARY         NAMES hwy         HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_BROTLIDEC_LIBRARY   NAMES brotlidec   HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_BROTLIENC_LIBRARY   NAMES brotlienc   HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
-    find_library(CEYX_BROTLICOMMON_LIBRARY NAMES brotlicommon HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH)
+    find_library(CEYX_JXL_CMS_LIBRARY     NAMES jxl_cms     HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_JXL_THREADS_LIBRARY NAMES jxl_threads HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_HWY_LIBRARY         NAMES hwy         HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_BROTLIDEC_LIBRARY   NAMES brotlidec   HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_BROTLIENC_LIBRARY   NAMES brotlienc   HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_library(CEYX_BROTLICOMMON_LIBRARY NAMES brotlicommon HINTS ${JXL_LIB_HINTS} NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 
     if(CEYX_JXL_INCLUDE_DIR AND CEYX_JXL_LIBRARY AND CEYX_JXL_CMS_LIBRARY
        AND CEYX_JXL_THREADS_LIBRARY
