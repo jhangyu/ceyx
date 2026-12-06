@@ -28,8 +28,6 @@ jobs:
         include:
           - arch_tag: arm64-v8a
             dist: native/third_party/libjxl-dist-android-arm64-v8a
-          - arch_tag: x86_64
-            dist: native/third_party/libjxl-dist-android-x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v7

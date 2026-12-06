@@ -152,6 +152,9 @@ _DIST: dict = {
         "dist_prefix": "libjxl",
         "component": "libjxl",
         "rc_marker": "JXL_DIST_ANDROID_RC",
+        # JPEG XL is not in the Android codec set (CEYX_ENABLE_JXL=OFF on every
+        # ABI, nothing consumes this dist), so only the original ABI is produced.
+        "abis": ("arm64-v8a",),
         "job_name": "libjxl dist (android ${{ matrix.arch_tag }}, NDK, static, encode+decode)",
         "build_step_name": "Build the libjxl dist (Python carrier)",
         "timeout_minutes": 45,
@@ -782,12 +785,12 @@ _APT_STEP = """\
 """
 
 
-def _android_matrix_rows(dist_prefix: str) -> str:
-    """One `include:` row per Android ABI, in targets.py's arch_tags order."""
+def _android_matrix_rows(dist_prefix: str, abis) -> str:
+    """One `include:` row per Android ABI in `abis`."""
     return "".join(
         f"          - arch_tag: {arch}\n"
         f"            dist: native/third_party/{dist_prefix}-dist-android-{arch}\n"
-        for arch in targets.spec("android")["arch_tags"]
+        for arch in abis
     )
 
 
@@ -810,7 +813,9 @@ def render(name: str) -> str:
         ) from None
 
     dist = "${{ matrix.dist }}"
-    rows = _android_matrix_rows(d["dist_prefix"])
+    rows = _android_matrix_rows(
+        d["dist_prefix"], d.get("abis", targets.spec("android")["arch_tags"])
+    )
     apt = _APT_STEP if d["apt_step"] else ""
     ndk = targets.spec("android")["ndk_version"]
 
