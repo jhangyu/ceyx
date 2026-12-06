@@ -211,7 +211,6 @@ class Ctx:
     host_skips: list = field(default_factory=list)  # (item, class, evidence)
     inner_skips: list = field(default_factory=list)  # (where, name)
     jobrows: dict = field(default_factory=dict)  # (job, row) -> JobRow
-    adb_serial: Optional[str] = None  # phone group: the device to use (two attached phones never become a guess)
 
     def base_env(self) -> dict:
         return dict(self.env) if self.env else child_env()
@@ -975,15 +974,15 @@ def reprove(ctx: Ctx, item: str, rc: int, text: str, log: Path) -> object:
 # ---------------------------------------------------------------------------
 def test_targets(clone: Path) -> list:
     """Executables native/tests/gates.py assigns to a run_tests.py group built in
-    this host's build dir (the phone group builds its own Android targets)."""
+    this host's build dir."""
     ns: dict = {}
     exec(compile((clone / "native/tests/gates.py").read_text(encoding="utf-8"), "gates.py", "exec"), ns)
     return sorted(exe for exe, kind in ns["GATES"].items()
-                  if kind.startswith(f"runner:{TEST_RUNNER}#") and not kind.endswith("#phone"))
+                  if kind.startswith(f"runner:{TEST_RUNNER}#"))
 
 
 TEST_RUNNER = "native/tests/run_tests.py"
-TEST_GROUPS = ("host", "library", "gpu-decode", "memory", "phone", "dart-hermetic", "dart-dylib")
+TEST_GROUPS = ("host", "library", "gpu-decode", "memory", "dart-hermetic", "dart-dylib")
 NATIVE_BUILD_GROUPS = ("host", "library", "gpu-decode", "memory", "dart-dylib")  # need this host's native build
 TEST_SKIP_RC = 77  # run_tests.py: the group declared a skip
 
@@ -1018,14 +1017,12 @@ def t_group(name: str):
         python = requirements_python(ctx)
         if python is None:
             return 1
-        if name == "phone" and build_android_for_phone(ctx, python) != 0:
-            return 1
         runner = load_test_runner(ctx.clone)
         artifact_dir = ctx.clone / "native/scripts/tmp/prepush-tests" / name
         artifact_dir.mkdir(parents=True, exist_ok=True)
         group_ctx = runner.GroupContext(
             repo_root=ctx.clone, build_dir=ctx.clone / build_dir_for(ctx.host), artifact_dir=artifact_dir,
-            env=ctx.base_env(), python=python, adb_serial=ctx.adb_serial, emit=emit, judge=group_judge(ctx),
+            env=ctx.base_env(), python=python, emit=emit, judge=group_judge(ctx),
             dist_equivalence_args=dist_equivalence_argv(ctx) if name == "library" and ctx.host == MACOS_ARM64 else [])
         rc = runner.run_groups(group_ctx, [name])
         ctx.inner_skips += [(f"group-{name}", f"{where}: {what}") for where, what in group_ctx.inner_skips]
@@ -1110,25 +1107,6 @@ def requirements_python(ctx: Ctx) -> Optional[str]:
     return str(py)
 
 
-def build_android_for_phone(ctx: Ctx, python: str) -> int:
-    """The phone group consumes a prebuilt Android build and never builds it
-    itself; with an authorized device attached, build it here first. Without
-    one the group declares its own skip, so there is nothing to build for."""
-    spec = importlib.util.spec_from_file_location("android_device_gates", ctx.clone / "native/scripts/android_device_gates.py")
-    gates = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gates)
-    adb = shutil.which("adb") or ""
-    if not gates.authorized_serials(adb):
-        emit("PREPUSH_PHONE_BUILD: no authorized adb device, no Android build needed")
-        return 0
-    rc = ctx.run([python, "native/scripts/android_device_gates.py", "--build"])
-    if rc != 0:
-        emit(f"::error::Android build for the phone group failed rc={rc}")
-    return rc
-
-
-
-
 # The shell-built macOS HEIF dist (untracked, so absent from every clone) is the L2 baseline the
 # carrier-built dist is compared against; the outer run seeds it next to the clone.
 HEIF_BASELINE_SRC = Path("native/third_party/heif-dist")
@@ -1189,7 +1167,7 @@ def run_inner(args) -> int:
     if unknown:
         emit(f"::error::unknown step name(s) {unknown}; see --list")
         return 2
-    ctx = Ctx(clone=clone, host=host, adb_serial=args.adb_serial)
+    ctx = Ctx(clone=clone, host=host)
     results: list = []
     for item in args.bootstrap_result or []:
         name, _, rc = item.partition("=")
@@ -1545,8 +1523,6 @@ def run_outer(args) -> int:
         inner += ["--step", s]
     for s in args.skip_step or []:
         inner += ["--skip-step", s]
-    if args.adb_serial:
-        inner += ["--adb-serial", args.adb_serial]
     rc = stream(inner, cwd=clone)
     emit(f"PREPUSH_INNER_RC={rc}")
     if args.keep_scratch:
@@ -1588,8 +1564,6 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--skip-step", action="append",
                    help="skip this step (repeatable); counted as SKIP and marks the run partial=1")
     p.add_argument("--list", action="store_true", help="print the step roster and exit")
-    p.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
-                   help="phone test group: the adb device to use (required when more than one is attached)")
     p.add_argument("--log", default=None, help="also write the full output to this artifact file")
     p.add_argument("--scratch", default=None, help="empty directory for the fresh clone (default: a new temp dir)")
     p.add_argument("--keep-scratch", action="store_true", help="keep the scratch clone after the run")

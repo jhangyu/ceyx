@@ -1987,8 +1987,8 @@ def main() -> int:
 
     # --- Platform flags ---
     # One platform per run: the host matrix runs from the gpu-decode test
-    # group, the Android matrix from the phone group (run_tests.py), so the
-    # matrix never runs twice in one test run.
+    # group, the Android matrix from a one-off device run, so the
+    # matrix never runs twice in one run.
     if not args.android_test_decode:
         args.android_test_decode = _DEFAULT_ANDROID_TEST_DECODE
     android_enabled = args.platform == "android"

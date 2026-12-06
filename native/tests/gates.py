@@ -11,7 +11,6 @@ HOST = _RUNNER + "#host"
 LIBRARY = _RUNNER + "#library"
 GPU_DECODE = _RUNNER + "#gpu-decode"
 MEMORY = _RUNNER + "#memory"
-PHONE = _RUNNER + "#phone"
 
 GATES: dict[str, str] = {
     # host: no shared state, no GPU decode.
@@ -46,18 +45,17 @@ GATES: dict[str, str] = {
     "test_persistent_device_arena_shrink": MEMORY,
     "test_concurrent_raw_decode_wrapped": MEMORY,
     "test_concurrent_decode": MEMORY,
-    # phone: one adb staging per run.
-    "test_decode_android": PHONE,
-    "dng_ffi_harness_android": PHONE,
-    "test_device_handoff_android": PHONE,
-    "ceyx_kernel_tests_android": PHONE,
-    "test_stage4_oriented_android": PHONE,
-    "test_stage4_yuv420_output_android": PHONE,
-    "gpu_gate_device_driver_android": PHONE,
-    "test_idle_funnel_android": PHONE,
     # Built, never run, by CI.
     "orient_capability_probe": "ci-build:native/scripts/ci/orientation.py",
     # Run by hand, outside the test suite.
+    "test_decode_android": "manual:native/scripts/android_device_gates.py",
+    "dng_ffi_harness_android": "manual:native/scripts/android_device_gates.py",
+    "test_device_handoff_android": "manual:native/scripts/android_device_gates.py",
+    "ceyx_kernel_tests_android": "manual:native/scripts/android_device_gates.py",
+    "test_stage4_oriented_android": "manual:native/scripts/android_device_gates.py",
+    "test_stage4_yuv420_output_android": "manual:native/scripts/android_device_gates.py",
+    "gpu_gate_device_driver_android": "manual:native/scripts/android_device_gates.py",
+    "test_idle_funnel_android": "manual:native/scripts/android_device_gates.py",
     "dng_opcode_gpu_differ_android": "manual:native/tests/run_opcode_gpu_differ.py",
     "test_concurrent_decode_android": "manual:native/scripts/throughput_gate.py",
     "dng_sample_tool": "manual:native/tools/samples/make_phase24_samples.py",
