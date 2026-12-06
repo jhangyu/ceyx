@@ -402,8 +402,14 @@ pixel buffer.
 **Idle shrink and OS-level memory return.** The shared pool does not just sit at its
 fixed slot count forever: after a tunable period of continuous decode quiescence (5s in
 production), `shrinkToFloor` releases idle slots down to a configurable `idleFloor`
-(2 slots in production, versus 8 normally held). Demand regrows the pool for free
-through the normal `acquire` path when decoding resumes.
+(0 slots in production, out of at most 8). Quiescence means no native decode is in
+flight: no decode-pool job in any pool, no display-surface decode
+(`CeyxDisplaySurface.decodeFile`) and no warm-up (`warmupForSize`); the end of any of
+them starts the quiet window. Buffers still checked out by images do not block it: idle
+slots are freed while other slots are held, and only a waiting acquirer makes the shrink
+refuse. The exit-time GPU release is stricter and also waits for every checked-out
+buffer. Demand regrows the pool for free through the normal `acquire` path when decoding
+resumes.
 
 The native idle funnel (`ceyx_native_idle_shrink`) then returns the memory to the OS.
 It runs three steps in a fixed order: arena release, device-pool release, and page
