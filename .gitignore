@@ -89,6 +89,7 @@ native/third_party/heif-dist-*
 # INPUT because Android cannot be rebuilt casually on the dev machine --
 # same policy as heif-dist-windows).
 !native/third_party/heif-dist-android-arm64-v8a/
+!native/third_party/heif-dist-android-x86_64/
 # EXCEPTION: heif-dist-windows-arm64 IS committed (windows-arm64 leg,
 # contract armci-contract.md R-7) -- CI-built on windows-11-arm, same reviewed
 # pinned-INPUT policy as heif-dist-windows (which is tracked despite the
@@ -111,6 +112,7 @@ native/third_party/libwebp-dist-*
 # EXCEPTION: the Android dist IS committed (user ruling 2026-08-31),
 # same rationale as heif-dist-android-arm64-v8a above.
 !native/third_party/libwebp-dist-android-arm64-v8a/
+!native/third_party/libwebp-dist-android-x86_64/
 
 # Vendored static libjxl distribution (+ bundled highway, brotli; built by
 # the former libjxl fetch shell script). Same policy as the HEIF/libwebp dists
@@ -137,7 +139,9 @@ native/third_party/libjxl-dist-*
 # as the jniLibs ignore hole (task #9). Verified with `git check-ignore -v`
 # against a real built dist, not by reading the rules.
 !native/third_party/heif-dist-android-arm64-v8a/**
+!native/third_party/heif-dist-android-x86_64/**
 !native/third_party/libwebp-dist-android-arm64-v8a/**
+!native/third_party/libwebp-dist-android-x86_64/**
 !native/third_party/libjxl-dist-android-arm64-v8a/**
 
 # LLVM OpenMP runtime dists for macOS (committed on purpose, ~1 MB each, built by

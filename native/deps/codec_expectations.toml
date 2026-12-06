@@ -258,3 +258,32 @@ workflow = "android_build.yml"
 "WEBP" = { value = 0, reason = "no runnable instrument in CI: cross-compiled AArch64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
 "JXL" = { value = 0, reason = "no runnable instrument in CI: cross-compiled AArch64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
 "RAW" = { value = 0, reason = "no runnable instrument in CI: cross-compiled AArch64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+
+[android-x86_64]
+instrument = "none (accepted gap)"
+workflow = "android_build.yml"
+
+[android-x86_64.expect]
+"jpeg:encode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"jpeg:decode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"webp:encode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"webp:decode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"heic:encode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"heic:decode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"avif:encode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"avif:decode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"jxl:encode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"jxl:decode" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+
+# WI-5: android-x86_64 build capabilities. Honest zeros for the SAME
+# documented reason as the codec vector above (no runnable instrument in
+# CI); ICC additionally carries the OQ-N4 fact (ENABLE_LCMS forced OFF
+# everywhere, lcms2 unreachable dead code) since both are simultaneously
+# true here.
+[android-x86_64.capabilities]
+"ICC" = { value = 0, reason = "no runnable instrument in CI (compile-only ruling 2026-08-31); also OQ-N4 option Z: ENABLE_LCMS forced OFF on all platforms, lcms2 unreachable dead code", owner = "CI-T5" }
+"OPENMP" = { value = 0, reason = "ANDROID OR IOS -> OFF policy (native/cmake/tests.cmake), not a CI-instrument gap", owner = "N/A (deliberate, not a gap)" }
+"HEIF" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"WEBP" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"JXL" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
+"RAW" = { value = 0, reason = "no runnable instrument in CI: cross-compiled x86_64 artifact, no emulator (compile-only ruling 2026-08-31)", owner = "CI-T5" }
