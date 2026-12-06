@@ -101,9 +101,10 @@ from __future__ import annotations
 #                                               rows (windows-arm64 leg,
 #                                               2026-09-30, contract
 #                                               armci-contract.md R-6/R-7)
-#                          android "arm64-v8a"  heif_dist_android.yml:104,
-#                                               jxl_dist_android.yml:86,
-#                                               webp_dist_android.yml:87
+#                          android "arm64-v8a","x86_64"  the `arch_tag`
+#                                               matrix rows of android_build.yml
+#                                               and the three *_dist_android.yml
+#                                               (rendered from this tuple)
 #                          macos   "arm64","x86_64"  macos_build.yml:92,106
 #                                               (the `arch_tag` matrix values,
 #                                               in declaration order)
@@ -251,7 +252,7 @@ TARGETS: dict = {
         # verify_artifact.import_closure()'s eventual android support --
         # dt_needed.py resolves the identical NDK-relative path itself
         # rather than reading this key (impl-18, WI-22 ask). android's
-        # host is x86_64 but the .so is cross-compiled aarch64; every other
+        # host is x86_64 but the .so is cross-compiled (aarch64 or x86_64); every other
         # android tool key in this file (nm_tools, strings_tools) already
         # names the NDK's own binary for the same reason.
         "readelf_tools": ("llvm-readelf",),
@@ -263,8 +264,8 @@ TARGETS: dict = {
         "pe_machine_by_arch": None,
         "c_compiler": None,
         "probe_link_style": None,
-        "requires_arch": False,
-        "arch_tags": ("arm64-v8a",),
+        "requires_arch": True,
+        "arch_tags": ("arm64-v8a", "x86_64"),
         "arch_legs": None,
         "expected_companions": (),
         "declaration_platform": "android",

@@ -69,7 +69,9 @@ def min_runtime(platform: str, arch: str | None = None) -> int:
     if source == "binary":
         return _from_binary(platform, arch)
     if source == "declaration":
-        _reject_arch(platform, arch)
+        # The floor is a per-platform declaration (minSdk), identical for
+        # every ABI: the arch is required by the CLI contract but not read.
+        _require_arch(platform, arch)
         return _from_declaration(platform)
     raise ValueError(f"platform {platform!r} has unknown min_runtime_source {source!r}")
 

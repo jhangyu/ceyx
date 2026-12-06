@@ -19,9 +19,17 @@ concurrency:
 
 jobs:
   build-jxl-dist:
-    name: libjxl dist (android arm64-v8a, NDK, static, encode+decode)
+    name: libjxl dist (android ${{ matrix.arch_tag }}, NDK, static, encode+decode)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_tag: arm64-v8a
+            dist: native/third_party/libjxl-dist-android-arm64-v8a
+          - arch_tag: x86_64
+            dist: native/third_party/libjxl-dist-android-x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -48,19 +56,19 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
         run: |
-          python3 native/scripts/ci.py dist-build --component libjxl --platform android --arch arm64-v8a --android-ndk "${ANDROID_NDK_HOME}" --dist native/third_party/libjxl-dist-android-arm64-v8a --rc-marker JXL_DIST_ANDROID_RC
+          python3 native/scripts/ci.py dist-build --component libjxl --platform android --arch ${{ matrix.arch_tag }} --android-ndk "${ANDROID_NDK_HOME}" --dist ${{ matrix.dist }} --rc-marker JXL_DIST_ANDROID_RC
 
       - name: List the produced dist (complete)
         if: always()
         shell: bash
         working-directory: ${{ github.workspace }}
-        run: python3 native/scripts/ci.py dist-list --dist native/third_party/libjxl-dist-android-arm64-v8a
+        run: python3 native/scripts/ci.py dist-list --dist ${{ matrix.dist }}
 
       - name: Upload the dist
         uses: actions/upload-artifact@v7
         with:
-          name: libjxl-dist-android-arm64-v8a
-          path: ${{ github.workspace }}/native/third_party/libjxl-dist-android-arm64-v8a
+          name: libjxl-dist-android-${{ matrix.arch_tag }}
+          path: ${{ github.workspace }}/${{ matrix.dist }}
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true

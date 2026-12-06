@@ -28,9 +28,9 @@ jobs:
     #     preinstalled on the runner image) so the arm64-v8a / android-24
     #     target this build produces does not silently drift when GitHub
     #     bumps the default runner image's bundled NDK.
-    # Display name only; renders as "Android / arm64-v8a Vulkan". See
+    # Display name only; renders as "Android / <abi> Vulkan". See
     # linux_build.yml for why the platform word is not repeated here.
-    name: arm64-v8a Vulkan
+    name: ${{ matrix.arch_tag }} Vulkan
     # WI-14 step 14.5: pinned to ubuntu-26.04 for REPRODUCIBILITY ONLY -- this
     # is not a glibc-floor fix the way linux_build.yml's container is.
     # Android's shipped floor is `minSdk` (a Gradle DECLARATION, not a binary
@@ -39,6 +39,18 @@ jobs:
     # asymmetry with linux_build.yml by adding one.
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    # One leg per Android ABI, values from ci/targets.py arch_tags. Every step
+    # below is the same for every ABI: the ABI only selects the build and the
+    # artifact name. build_dir is Stage 2's directory name from
+    # build_native_watchdog.py ANDROID_ABI_LAYOUT.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch_tag: arm64-v8a
+            build_dir: android-arm64
+          - arch_tag: x86_64
+            build_dir: android-x86_64
     # `contents: write` was dropped in round 6 together with the release-attach
     # step it existed for. This leg now only reads the repo and uploads
     # artifacts; the publish job in build.yml holds the write scope.
@@ -160,6 +172,7 @@ jobs:
           set +e
           python3 native/scripts/build_native_watchdog.py \
             --platform android \
+            --android-abi ${{ matrix.arch_tag }} \
             --target dng_decoder_native \
             --android-ndk "${ANDROID_NDK_HOME}" \
             --cmake-arg=-DDNG_ENABLE_HEIF=ON \
@@ -217,7 +230,7 @@ jobs:
         # shell's `|| true` on both -- and globs non-recursively, matching
         # `find -maxdepth 1`.
         run: |
-          python3 native/scripts/ci.py stage --platform android --artifact-dir "${ARTIFACT_DIR}" --source-dir "${NATIVE_DIR}/build-android/android-arm64"
+          python3 native/scripts/ci.py stage --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --source-dir "${NATIVE_DIR}/build-android/${{ matrix.build_dir }}"
 
       - name: Fail if the required Android .so set is incomplete (A-T8-FIX atomic group)
         # Required today: the decoder and its HEIF companions
@@ -247,7 +260,7 @@ jobs:
         # check -- android's completeness check checks companions only,
         # never the decoder itself against a fixed list beyond existence.
         run: |
-          python3 native/scripts/ci.py assert-staged-group --platform android --artifact-dir "${ARTIFACT_DIR}"
+          python3 native/scripts/ci.py assert-staged-group --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}"
 
       # G6 fix (round-5 gap closure, task #9): this .so is a target-arm64 ELF
       # cross-compiled on an x86_64 host, so the NDK's own llvm-nm (not host
@@ -279,12 +292,12 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
         run: |
-          python3 native/scripts/ci.py assert-exports --platform android --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
+          python3 native/scripts/ci.py assert-exports --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
 
       - name: Assert fused-orientation kernel signals present in Android .so (Task 11 / G-E)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
-        run: python3 native/scripts/ci.py assert-orientation --platform android --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
+        run: python3 native/scripts/ci.py assert-orientation --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
 
       # A-T8-FIX, CORRECTED 2026-09-01: prove the decoder's libc++_shared.so
       # DT_NEEDED state actually MATCHES what cmake/heif.cmake's STATUS line
@@ -330,7 +343,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
         run: |
-          python3 native/scripts/ci.py dt-needed --platform android --artifact-dir "${ARTIFACT_DIR}" --runner-temp "${RUNNER_TEMP}" --ndk-home "${ANDROID_NDK_HOME}"
+          python3 native/scripts/ci.py dt-needed --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --runner-temp "${RUNNER_TEMP}" --ndk-home "${ANDROID_NDK_HOME}"
 
       # WI-38 (pyci python-ization campaign, follow-on to WI-34/f651550f):
       # collapsed from the old inline shell body (WI-4 step 4.4, S-B3) that
@@ -348,13 +361,13 @@ jobs:
       - name: Import-closure gate (S-B3)
         env:
           ANDROID_NDK_HOME: ${{ steps.setup_ndk.outputs.ndk-path }}
-        run: python3 native/scripts/ci.py import-closure --platform android --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
+        run: python3 native/scripts/ci.py import-closure --platform android --arch ${{ matrix.arch_tag }} --artifact-dir "${ARTIFACT_DIR}" --ndk-home "${ANDROID_NDK_HOME}"
 
       # WI-14 step 14.2 (S-F1): android's floor is a DECLARATION (minSdk),
       # not a binary property -- read from plugin/android/build.gradle, not
       # from the .so files this leg just built.
       - name: Measure and emit the minimum runtime floor (S-F1)
-        run: python3 native/scripts/ci.py min-runtime --platform android
+        run: python3 native/scripts/ci.py min-runtime --platform android --arch ${{ matrix.arch_tag }}
 
       # Round 6, Plan B: this artifact name is also the release asset stem —
       # the publish job in build.yml packages `<artifact name>.tar.gz`
@@ -380,7 +393,7 @@ jobs:
       - name: Upload native artifact
         uses: actions/upload-artifact@v7
         with:
-          name: dng_decoder_native-android-arm64-v8a
+          name: dng_decoder_native-android-${{ matrix.arch_tag }}
           path: ${{ github.workspace }}/artifacts/native
           if-no-files-found: error
           retention-days: 7

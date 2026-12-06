@@ -141,7 +141,7 @@ _DIST: dict = {
         "dist_prefix": "libwebp",
         "component": "libwebp",
         "rc_marker": "WEBP_DIST_ANDROID_RC",
-        "job_name": "libwebp dist (android arm64-v8a, NDK, static, encode+decode+mux)",
+        "job_name": "libwebp dist (android ${{ matrix.arch_tag }}, NDK, static, encode+decode+mux)",
         "build_step_name": "Build the libwebp dist (Python carrier)",
         "timeout_minutes": 45,
         "apt_step": False,
@@ -152,7 +152,7 @@ _DIST: dict = {
         "dist_prefix": "libjxl",
         "component": "libjxl",
         "rc_marker": "JXL_DIST_ANDROID_RC",
-        "job_name": "libjxl dist (android arm64-v8a, NDK, static, encode+decode)",
+        "job_name": "libjxl dist (android ${{ matrix.arch_tag }}, NDK, static, encode+decode)",
         "build_step_name": "Build the libjxl dist (Python carrier)",
         "timeout_minutes": 45,
         "apt_step": False,
@@ -163,7 +163,7 @@ _DIST: dict = {
         "dist_prefix": "heif",
         "component": "heif-stack",
         "rc_marker": "HEIF_DIST_ANDROID_RC",
-        "job_name": "libheif + libde265 + kvazaar + aom dist (android arm64-v8a, NDK, encode+decode)",
+        "job_name": "libheif + libde265 + kvazaar + aom dist (android ${{ matrix.arch_tag }}, NDK, encode+decode)",
         "build_step_name": "Build the HEIF dist (Python carrier)",
         "timeout_minutes": 90,
         "apt_step": True,
@@ -782,14 +782,13 @@ _APT_STEP = """\
 """
 
 
-def _android_arch() -> str:
-    """The Android arch tag, from the single source (targets.py).
-
-    Single-tag leg by construction: ``requires_arch`` is False for android
-    and ``targets._validate()`` refuses to let those two keys disagree, so
-    indexing [0] here cannot silently pick one of several.
-    """
-    return targets.spec("android")["arch_tags"][0]
+def _android_matrix_rows(dist_prefix: str) -> str:
+    """One `include:` row per Android ABI, in targets.py's arch_tags order."""
+    return "".join(
+        f"          - arch_tag: {arch}\n"
+        f"            dist: native/third_party/{dist_prefix}-dist-android-{arch}\n"
+        for arch in targets.spec("android")["arch_tags"]
+    )
 
 
 def render(name: str) -> str:
@@ -810,9 +809,8 @@ def render(name: str) -> str:
             f"unknown workflow {name!r}; rendered set: {', '.join(RENDERED)}"
         ) from None
 
-    arch = _android_arch()
-    dist = f"native/third_party/{d['dist_prefix']}-dist-android-{arch}"
-    artifact = f"{d['dist_prefix']}-dist-android-{arch}"
+    dist = "${{ matrix.dist }}"
+    rows = _android_matrix_rows(d["dist_prefix"])
     apt = _APT_STEP if d["apt_step"] else ""
     ndk = targets.spec("android")["ndk_version"]
 
@@ -841,7 +839,11 @@ jobs:
     name: {d['job_name']}
     runs-on: ubuntu-26.04
     timeout-minutes: {d['timeout_minutes']}
-    steps:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{rows}    steps:
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -867,7 +869,7 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{{{ steps.setup_ndk.outputs.ndk-path }}}}
         run: |
-          python3 native/scripts/ci.py dist-build --component {d['component']} --platform android --arch {arch} --android-ndk "${{ANDROID_NDK_HOME}}" --dist {dist} --rc-marker {d['rc_marker']}
+          python3 native/scripts/ci.py dist-build --component {d['component']} --platform android --arch ${{{{ matrix.arch_tag }}}} --android-ndk "${{ANDROID_NDK_HOME}}" --dist {dist} --rc-marker {d['rc_marker']}
 
       - name: List the produced dist (complete)
         if: always()
@@ -878,7 +880,7 @@ jobs:
       - name: Upload the dist
         uses: actions/upload-artifact@v7
         with:
-          name: {artifact}
+          name: {d['dist_prefix']}-dist-android-${{{{ matrix.arch_tag }}}}
           path: ${{{{ github.workspace }}}}/{dist}
           if-no-files-found: error
           retention-days: 7
