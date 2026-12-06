@@ -24,15 +24,15 @@ clone` at a tagged commit plus selective `git submodule update --init` for
 only the submodules the static core library links (brotli, highway,
 skcms), with the full submodule SHA set recorded below.
 
-- Tag: `v0.12.0`
-- Commit: `a7a9c787341cf703dede03c2009fa460cae5e5df`
+- Tag: `v0.13.0`
+- Commit: `5a7da83447212fe4900fc29ce97430b881caa67e`
 - Arch: `arm64-v8a` (Android ABI; `arch_map.toml [arm64-v8a]`,
-  `ANDROID_PLATFORM=android-24`, NDK r27c)
+  `ANDROID_PLATFORM=android-24`, NDK r30)
 
 ### Submodule pins (identical across every platform — the pin is the tag, not the toolchain)
 
 ```
- 028fb5a23661f123017c060daa546b55cf4bde29 third_party/brotli (028fb5a)
+ db24a98aed38a16de78cc05ca15cdd8dc2a0d92d third_party/brotli (db24a98)
  457c891775a7397bdb0376bb1031e6e027af1c48 third_party/highway (457c891)
  96d9171c94b937a1b5f0293de7309ac16311b722 third_party/skcms (96d9171)
 ```
@@ -84,7 +84,7 @@ time. Licence files for all four are vendored under
 `libjxl.a`, `libjxl_cms.a`, `libjxl_threads.a`, `libhwy.a`,
 `libbrotlicommon.a`, `libbrotlidec.a`, `libbrotlienc.a` — release-built with
 `CMAKE_BUILD_TYPE=Release`, cross-compiled for `arm64-v8a`/`android-24` with
-NDK r27c (`nttld/setup-ndk@v1` pin), matching
+NDK r30 (30.0.16248370), matching
 `native/CMakePresets.json`'s `android-vulkan` preset ABI/platform exactly
 (no drift between the dist and the consumer, `arch_map.toml [arm64-v8a]`).
 
@@ -137,7 +137,7 @@ the post-install step, in this order:
    each asserted to contain at least one file.
 6. **`.pins` stamp**, written LAST (only after 1–5 all succeed, so a
    partially-built dist never carries a stamp claiming it is current):
-   `libjxl=0.12.0:git:v0.12.0 arch=arm64-v8a abi=arm64-v8a ndk=27.2.12479018`.
+   `libjxl=0.13.0:git:v0.13.0 arch=arm64-v8a abi=arm64-v8a ndk=30.0.16248370`.
 
 No alignment/DT_NEEDED check applies here (unlike `heif-dist-android`'s
 shared `.so`s): these are static archives with no LOAD segments and no
@@ -159,7 +159,7 @@ recorded as such in the coverage matrix, not asserted here.
   `.github/workflows/jxl_dist_android.yml` invokes, run LOCALLY in a
   `linux/amd64` docker container (task PODMAN-SIM-ANDROID's gate
   infrastructure, `native/scripts/tmp/cisim/android/`) mirroring that
-  workflow's base image, apt packages, and pinned NDK r27c, per the
+  workflow's base image, apt packages, and pinned NDK, per the
   user-decreed AC8 method: build and validate locally FIRST, commit only
   after local validation passes. **This dist has NOT yet been produced by an
   actual GitHub Actions run of `jxl_dist_android.yml`** — that remains a
@@ -169,8 +169,8 @@ recorded as such in the coverage matrix, not asserted here.
   with the same explicitly-installed package set; see cisim's own
   DIVERGENCES notes for what a local docker run does not guarantee about a
   GitHub-hosted runner).
-- NDK: r27c (`27.2.12479018` per the `.pins` stamp), same revision
-  `nttld/setup-ndk@v1` would pin in CI.
+- NDK: r30 (`30.0.16248370` per the `.pins` stamp). The 2026-12 rebuild ran
+  the producer directly on macOS with this NDK (not in docker or CI).
 - Local build wall-clock: not separately measured (this was a manual
   iterative validation run, not a timed producer run); CI's
   `timeout-minutes: 45` budget for the actual workflow leg is unaffected by
