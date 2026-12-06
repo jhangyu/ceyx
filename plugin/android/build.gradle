@@ -25,13 +25,14 @@ android {
         minSdk = 29
     }
 
-    // ponytail: arm64 only — that is the only ABI the native build produces
-    // today (native/build-android/android-arm64). x86_64 emulators get no
-    // library and RAW decode will fail there. Add more ABIs when the upstream
-    // native build emits them.
+    // Shipped ABIs: arm64-v8a and x86_64. Each has its own src/main/jniLibs/<abi>/
+    // directory, filled from the matching native build output
+    // (native/build-android/android-arm64, native/build-android/android-x86_64)
+    // or the matching release asset. An ABI directory without its .so set
+    // gives no library on devices of that ABI.
     //
     // A-T8-FIX (2026-09-01, corrected same day): jniLibs.srcDirs packs every
-    // *.so it finds, not just the decoder — arm64-v8a/ now needs
+    // *.so it finds, not just the decoder — each <abi>/ directory needs
     // libdng_decoder_native.so, libheif.so, and libde265.so together (see
     // src/main/jniLibs/README-jnilibs.md; a fourth file, libc++_shared.so,
     // joins the set only if the native build is ever configured with

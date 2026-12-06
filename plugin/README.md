@@ -14,7 +14,7 @@ whole transitive package graph, so host apps get the bundling automatically.
 | Platform | Mechanism | Artifact |
 |---|---|---|
 | macOS | CocoaPods `vendored_libraries` | `macos/Libraries/libdng_decoder_native.dylib` → `<App>.app/Contents/Frameworks/` |
-| Android | Gradle `jniLibs` | `android/src/main/jniLibs/arm64-v8a/libdng_decoder_native.so` → APK `lib/arm64-v8a/` |
+| Android | Gradle `jniLibs` | `android/src/main/jniLibs/<abi>/{libdng_decoder_native,libheif,libde265}.so` (`<abi>` = `arm64-v8a`, `x86_64`) → APK `lib/<abi>/` |
 | Windows | CMake `<pkg>_bundled_libraries` (`windows/CMakeLists.txt`) | `windows/Libraries/{dng_decoder_native,heif,libde265}.dll` → next to `<App>.exe` |
 
 ## Display surface
@@ -69,8 +69,10 @@ committed prebuilts):
 ```bash
 cp native/build/libdng_decoder_native.dylib \
    plugin/macos/Libraries/
-cp native/build-android/android-arm64/libdng_decoder_native.so \
+cp native/build-android/android-arm64/*.so \
    plugin/android/src/main/jniLibs/arm64-v8a/
+cp native/build-android/android-x86_64/*.so \
+   plugin/android/src/main/jniLibs/x86_64/
 ```
 
 Windows and Linux libraries (`dng_decoder_native`, `heif`, `libde265`) are

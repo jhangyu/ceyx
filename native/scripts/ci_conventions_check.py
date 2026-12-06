@@ -270,11 +270,21 @@ def check_c8_ledger_sync(workflows_dir):
     return [f"C8: {d}" for d in disagreements]
 
 
-_CANONICAL_ANDROID_SO_PATH = "plugin/android/src/main/jniLibs/arm64-v8a/libdng_decoder_native.so"
+def _android_jnilibs_so_paths():
+    """One decoder .so path per shipped Android ABI, from the single ABI list
+    (ci/targets.py spec("android")["arch_tags"]) -- never retyped here."""
+    scripts_dir = str(REPO_ROOT / "native" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    from ci import targets
+    return [
+        f"plugin/android/src/main/jniLibs/{abi}/libdng_decoder_native.so"
+        for abi in targets.spec("android")["arch_tags"]
+    ]
 
 
 def check_c10_android_jnilibs_so_gitignored(workflows_dir, repo_root=None):
-    """git's actual ignore decision excludes the Android jniLibs .so.
+    """git's actual ignore decision excludes the Android jniLibs .so of every ABI.
 
     Ruling 2026-08-31, A-T12 option (a): the Android jniLibs .so is
     placed-at-build/fetch, never committed (same policy as
@@ -291,19 +301,26 @@ def check_c10_android_jnilibs_so_gitignored(workflows_dir, repo_root=None):
     """
     import subprocess
     root = pathlib.Path(repo_root) if repo_root is not None else REPO_ROOT
-    result = subprocess.run(
-        ["git", "check-ignore", "-q", _CANONICAL_ANDROID_SO_PATH],
-        cwd=root, capture_output=True, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if result.returncode != 0:
-        return [
-            f"C10: git check-ignore reports {_CANONICAL_ANDROID_SO_PATH!r} is NOT "
-            "ignored -- a competing negation (e.g. in a nested .gitignore) is "
-            "defeating the root .gitignore exclusion required by ruling 2026-08-31 "
-            "option (a), A-T12: the Android jniLibs .so must stay placed-at-build/fetch, "
-            "not committed"
-        ]
-    return []
+    violations = []
+    for so_path in _android_jnilibs_so_paths():
+        result = subprocess.run(
+            ["git", "check-ignore", "-q", so_path],
+            cwd=root, capture_output=True, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode == 1:
+            violations.append(
+                f"C10: git check-ignore reports {so_path!r} is NOT "
+                "ignored -- a competing negation (e.g. in a nested .gitignore) is "
+                "defeating the root .gitignore exclusion required by ruling 2026-08-31 "
+                "option (a), A-T12: the Android jniLibs .so must stay placed-at-build/fetch, "
+                "not committed"
+            )
+        elif result.returncode != 0:
+            violations.append(
+                f"C10: git check-ignore failed on {so_path!r} with rc={result.returncode} "
+                f"(expected 0 = ignored or 1 = not ignored): {result.stderr.decode(errors='replace').strip()}"
+            )
+    return violations
 
 
 # C11 patterns. Regex only: the pinned guards image has no PyYAML.

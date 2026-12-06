@@ -1,20 +1,20 @@
 # jniLibs — placed-at-build/fetch policy
 
 `libdng_decoder_native.so` and its runtime companions under each ABI
-directory (e.g. `arm64-v8a/`) are **not committed** to this repository
+directory (`arm64-v8a/`, `x86_64/`) are **not committed** to this repository
 (ruling 2026-08-31, option a, A-T12).
 
 ## The full .so set (A-T8-FIX, 2026-09-01; corrected same day)
 
-As of the HEIF Android leg going live, `arm64-v8a/` needs THREE files, not
-one — Gradle's `jniLibs.srcDirs` packs every `.so` it finds, but a partial
+As of the HEIF Android leg going live, each ABI directory needs THREE files,
+not one — Gradle's `jniLibs.srcDirs` packs every `.so` it finds, but a partial
 set fails to load at runtime with an error naming only the first missing
 dependency:
 
 - `libdng_decoder_native.so` — the decoder itself.
 - `libheif.so`, `libde265.so` — HEIC/AVIF decode route (dynamically linked,
   unversioned names on Android — see
-  `native/third_party/heif-dist-android-arm64-v8a/PROVENANCE.md`).
+  `native/third_party/heif-dist-android-<abi>/PROVENANCE.md`).
 
 **Correction, not a downgrade**: the original version of this doc claimed a
 FOURTH file, `libc++_shared.so`, was required "unconditionally" because
@@ -35,9 +35,10 @@ future build ever configures `ANDROID_STL=c++_shared` — `native/cmake/heif.cma
 `CMAKE_ANDROID_STL_TYPE`, not unconditionally.
 
 `native/cmake/heif.cmake`'s `ANDROID` branches stage the required files next
-to each other in the build output directory (`build-android/android-arm64/`)
-via `POST_BUILD` copy commands, so copying every `*.so` from that directory
-into `arm64-v8a/` picks up the complete set (three today, four if a future
+to each other in the build output directory of each ABI
+(`build-android/android-arm64/` for `arm64-v8a`, `build-android/android-x86_64/`
+for `x86_64`) via `POST_BUILD` copy commands, so copying every `*.so` from that
+directory into the matching ABI directory picks up the complete set (three today, four if a future
 build ever switches to `c++_shared`). `.github/workflows/android_build.yml`
 does the equivalent copy + a completeness assertion for the CI artifact, plus
 a bidirectional check that the decoder's real `DT_NEEDED` table matches
@@ -56,9 +57,10 @@ by a build or fetch step, never checked in.
 ## How the `.so` gets here
 
 - Local development: build the native target
-  (`native/scripts/build_native_watchdog.py --target dng_decoder_native`,
-  Android cross-compile variant) and copy the resulting `.so` into the
-  matching ABI directory under `jniLibs/`.
+  (`native/scripts/build_native_watchdog.py --platform android
+  --android-abi <arm64-v8a|x86_64> --target dng_decoder_native`) and copy every
+  `.so` from its Stage 2 output directory into the matching ABI directory
+  under `jniLibs/`.
 - Downstream consumers (e.g. Halcyon): fetch the pinned release artifact via
   their own build scripts, same pattern as the Windows `.dll` fetch.
 
