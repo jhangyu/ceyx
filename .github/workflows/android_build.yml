@@ -142,17 +142,12 @@ jobs:
         # configure log is captured + grepped below (positive assertion) to
         # prove HEIF was actually linked, not just requested.
         #
-        # -DCEYX_ENABLE_JXL=OFF remains UNCHANGED (contract-ci-completion-round.md
-        # AC7, per team-lead ruling 2026-09-01): unlike heif-dist-android,
-        # native/third_party/libjxl-dist-android-arm64-v8a has ONLY a
-        # PROVENANCE.md committed -- `git ls-files` on that directory returns
-        # exactly one path -- no lib/include archives were ever landed by a
-        # producer run, so there is no dist to link against yet. Flipping this
-        # flag ON today would not be a config mistake to fix in cmake, it
-        # would fail for the true and separate reason "artifact missing";
-        # escalated to the user as part of A-T8-FIX's report. The G1 assertion
-        # below (unchanged) still names an accurate fact about a real state
-        # and must not be touched until that separate ruling lands.
+        # -DCEYX_ENABLE_JXL=ON: cmake/jxl.cmake's ANDROID branch links the
+        # committed static native/third_party/libjxl-dist-android-<abi> dist
+        # (produced by jxl_dist_android.yml). The G1 assertion below greps the
+        # configure log for the success line, so a missing dist (a soft
+        # message(WARNING) degradation) fails the leg instead of shipping
+        # without JPEG XL.
         working-directory: ${{ github.workspace }}
         shell: bash
         env:
@@ -176,7 +171,7 @@ jobs:
             --target dng_decoder_native \
             --android-ndk "${ANDROID_NDK_HOME}" \
             --cmake-arg=-DDNG_ENABLE_HEIF=ON \
-            --cmake-arg=-DCEYX_ENABLE_JXL=OFF \
+            --cmake-arg=-DCEYX_ENABLE_JXL=ON \
             --idle-timeout-sec 180 2>&1 | tee android_build.log
           rc=$?
           set -e
@@ -198,11 +193,11 @@ jobs:
         run: |
           python3 native/scripts/ci.py assert-configure-log --log-path android_build.log --pattern "HEIF: libheif .* \+ libde265 .* \(dynamic\)" --label "HEIF enabled" --error "configure log does not show the expected 'HEIF: libheif ... + libde265 ... (dynamic)' line from cmake/heif.cmake; -DDNG_ENABLE_HEIF=ON above may not have taken effect, or the Android dist was not found."
 
-      - name: Assert JXL was explicitly disabled, not silently degraded (G1)
+      - name: Assert JXL was actually linked, not silently degraded (G1)
         # WI-19a: migrated to configure_log.py. Pattern's literal parens are
         # backslash-escaped for the same reason as the HEIF pattern above.
         run: |
-          python3 native/scripts/ci.py assert-configure-log --log-path android_build.log --pattern "JXL: disabled \(CEYX_ENABLE_JXL=OFF\)" --label "JXL explicit-OFF" --error "configure log does not show the expected 'JXL: disabled (CEYX_ENABLE_JXL=OFF)' line from cmake/jxl.cmake; the -DCEYX_ENABLE_JXL=OFF flag above may not have taken effect."
+          python3 native/scripts/ci.py assert-configure-log --log-path android_build.log --pattern "JXL: static " --label "JXL enabled" --error "configure log does not show the expected 'JXL: static ...' line from cmake/jxl.cmake; -DCEYX_ENABLE_JXL=ON above may not have taken effect, or the Android libjxl dist was not found."
 
       # WI-5 step 5.4 (S-E2): android-arm64-v8a has NO runnable capability
       # instrument in CI (ledger `instrument = "none (accepted gap)"`,
@@ -393,9 +388,8 @@ jobs:
       # CMAKE_ANDROID_STL_TYPE resolves to c++_shared, which today's build
       # path does not -- see heif.cmake's corrected comment and the
       # bidirectional STL assertion below for why this is not a fixed
-      # count), not a single file. JXL remains excluded
-      # (-DCEYX_ENABLE_JXL=OFF): no Android libjxl dist has actually been
-      # committed yet (see the build step's comment above).
+      # count), not a single file. libjxl is linked statically into the
+      # decoder, so it adds no .so to the set.
       - name: Upload native artifact
         uses: actions/upload-artifact@v7
         with:

@@ -314,7 +314,7 @@ def build(args):
     for target in TARGETS:
         argv = [sys.executable, str(ROOT / "native/scripts/build_native_watchdog.py"), "--platform", "android",
                 "--target", target, "--android-ndk", args.android_ndk,
-                "--cmake-arg=-DDNG_ENABLE_HEIF=OFF", "--cmake-arg=-DCEYX_ENABLE_JXL=OFF"]
+                "--cmake-arg=-DDNG_ENABLE_HEIF=OFF", "--cmake-arg=-DCEYX_ENABLE_JXL=ON"]
         if target != TARGETS[0]:
             argv.append("--skip-configure")
         rc = subprocess.run(argv, cwd=ROOT, creationflags=NO_WINDOW).returncode

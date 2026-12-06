@@ -12,7 +12,7 @@ route per invocation on the phone (each invocation stays under 40 s):
 Phone prerequisite (Android build of the driver):
   python3 native/scripts/build_native_watchdog.py --platform android \\
       --target test_concurrent_decode_android --cmake-arg=-DDNG_ENABLE_HEIF=OFF \\
-      --cmake-arg=-DCEYX_ENABLE_JXL=OFF
+      --cmake-arg=-DCEYX_ENABLE_JXL=ON
 
 Judging rules (fixed before any number was taken):
   1. one test_concurrent_decode process per route: one untimed prime decode,

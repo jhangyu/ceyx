@@ -128,6 +128,7 @@ native/third_party/libjxl-dist-*
 # EXCEPTION: the Android dist IS committed (user ruling 2026-08-31),
 # same rationale as the android exceptions above.
 !native/third_party/libjxl-dist-android-arm64-v8a/
+!native/third_party/libjxl-dist-android-x86_64/
 
 # The three directory exceptions above re-include the DIRECTORIES, but a
 # committed android dist's payload is static archives, and the blanket `*.a`
@@ -143,6 +144,7 @@ native/third_party/libjxl-dist-*
 !native/third_party/libwebp-dist-android-arm64-v8a/**
 !native/third_party/libwebp-dist-android-x86_64/**
 !native/third_party/libjxl-dist-android-arm64-v8a/**
+!native/third_party/libjxl-dist-android-x86_64/**
 
 # LLVM OpenMP runtime dists for macOS (committed on purpose, ~1 MB each, built by
 # `build_deps.py build libomp-stack`, see each dist's PROVENANCE.md). The blanket

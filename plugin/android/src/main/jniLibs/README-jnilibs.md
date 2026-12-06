@@ -44,9 +44,8 @@ does the equivalent copy + a completeness assertion for the CI artifact, plus
 a bidirectional check that the decoder's real `DT_NEEDED` table matches
 whichever STL branch the configure log says was taken.
 
-libjxl is NOT yet part of this set: no Android libjxl dist has been
-committed (only `native/third_party/libjxl-dist-android-arm64-v8a/PROVENANCE.md`
-exists), so `-DCEYX_ENABLE_JXL=OFF` on this platform today.
+libjxl adds no `.so` to this set: it is linked statically into the decoder
+from `native/third_party/libjxl-dist-android-<abi>` (`-DCEYX_ENABLE_JXL=ON`).
 
 A committed `.so` here inevitably goes stale relative to the actual release
 pin — there is no mechanism that keeps a tracked binary in sync with the
