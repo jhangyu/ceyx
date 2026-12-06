@@ -2,7 +2,7 @@
 """Every kept native test, run in groups that share one setup.
 
   python3 native/tests/run_tests.py [--group G ...] [--build-dir native/build]
-                                    [--adb-serial SERIAL] [--python PYTHON]
+                                    [--python PYTHON]
 
 Groups (default: every group). Each group prints its `[GROUP <name>] setup ...`
 line exactly once, then one `[CASE <group>:<case>]` line per case:
@@ -14,10 +14,6 @@ line exactly once, then one `[CASE <group>:<case>]` line per case:
                the GPU decode test binaries, serial on one GPU
   memory       one fresh process per case (the process is the measured object):
                reclaim tests, the GPU gates, colour identity
-  phone        the first authorized adb device (or --adb-serial), the prebuilt
-               Android build (android_device_gates.py; a missing or stale build
-               fails and names its build command), a push of only the files
-               that differ from the device's persistent staging directory
   dart-hermetic, dart-dylib
                the Ceyx plugin's Dart tests (flutter_groups.py)
   tooling      the build/CI tooling's Python tests (run_python_tests.py) and
@@ -27,7 +23,8 @@ The groups run in LANES, concurrently; the groups of one lane run in order:
   CPU lane    host, dart-hermetic, tooling
   GPU lane    library, gpu-decode, memory, dart-dylib (every process that
               decodes on this host's GPU, so no two of them share it)
-  phone lane  phone (the device is separate hardware)
+Android device checks are not part of this run: they are one-off runs of
+native/scripts/android_device_gates.py (user ruling 2026-12-06).
 The two Dart groups never run at the same time (one Flutter package).
 
 Before any group: every package of native/tests/requirements.txt must import in
@@ -134,10 +131,8 @@ SLOWEST_SHOWN = 10
 # Cases allowed over CASE_LIMIT_SECONDS: case -> (limit seconds, why one case).
 # Each is one process whose setup (GPU device, library, corpus load) is paid
 # once and shared by every check inside it; a full-resolution decode is one
-# check. Phone cases are named <case>/<mode>. Limits sit about 25% above the
-# times measured on an M3 Ultra after the 2026-10-24 test cleanup; phone limits
-# about 25% above the slower of a cold (empty Vulkan pipeline cache, right after
-# android_device_gates.py --clean-device) and a warm run on the vivo V2507A.
+# check. Limits sit about 25% above the times measured on an M3 Ultra after the
+# 2026-10-24 test cleanup.
 CASE_LIMITS = {
     "gpu-decode:ceyx_decode_tests": (26.0, "six decode test sources in one process: 5-7 corpus files each, "
                                            "one full-resolution decode per check"),
@@ -152,14 +147,6 @@ CASE_LIMITS = {
     "memory:colour-identity": (2.0, "two processes decoding the same files serially and in parallel"),
     "tooling:python-tests": (4.0, "one interpreter: ci selftest + ~270 pytest tests (slowest 0.23 s) + manifest"),
     "tooling:ci-guards": (4.0, "twelve repo-static guards over the whole tree in one process"),
-    "phone:matrix/default": (24.0, "the decode matrix on the device: 6 sub-cases, each a full decode + compare"),
-    "phone:idle-memory/default": (8.0, "one driver process measuring device memory after the corpus decodes"),
-    "phone:transfer-bytes/default": (11.0, "one driver process counting transfer bytes over the routes"),
-    "phone:stage4-oriented/default": (3.0, "one process: a downscaled Stage1-3 decode once, then 32 orientation checks"),
-    "phone:idle-funnel/default": (5.5, "one process: two real decodes; device wall time 3.4-4.3 s on both phones"),
-    "phone:kernels/default": (2.0, "one process: four kernel test sources on the device"),
-    "phone:stage4-yuv420/default": (55.0, "one process: 27 checks on one GPU device; a cold Vulkan pipeline "
-                                          "cache compiles every pipeline on the CPU (~44 s cold, ~24 s warm)"),
 }
 
 REQUIREMENTS = "native/tests/requirements.txt"
@@ -212,7 +199,6 @@ class GroupContext:
     artifact_dir: Path  # scratch for logs, dumps and reports
     env: dict
     python: str  # interpreter for Python children (needs native/tests/requirements.txt)
-    adb_serial: Optional[str] = None
     emit: Callable = field(default=lambda line: print(line, flush=True))
     judge: Callable = strict_judge
     inner_skips: list = field(default_factory=list)  # (where, name)
@@ -526,62 +512,6 @@ def memory_cases(ctx):
 
 
 # ---------------------------------------------------------------------------
-# phone (android_device_gates.py owns the device side)
-# ---------------------------------------------------------------------------
-PHONE_CASE_RE = re.compile(r"^CASE (\S+) mode=(\S+) RC=(-?\d+) seconds=([\d.]+) log=(\S+)$")
-PHONE_SETUP_PREFIX = "SETUP "
-
-
-def phone_group(ctx) -> tuple:
-    """android_device_gates.py as one child, its lines read as they arrive:
-    `SETUP <text>` is the group's setup line, each `CASE ...` line one case."""
-    argv = [ctx.python, SCRIPTS / "android_device_gates.py",
-            "--log-dir", os.path.relpath(ctx.artifact_dir / "phone", REPO)]
-    if ctx.adb_serial:
-        argv += ["--serial", ctx.adb_serial]
-    log = ctx.artifact_dir / "logs" / "phone.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    counts = [0, 0, 0]
-    setup_seen = False
-    with open(log, "w", encoding="utf-8") as sink:
-        proc = subprocess.Popen([str(a) for a in argv], cwd=REPO, env=ctx.env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace", creationflags=NO_WINDOW)
-        for line in proc.stdout:
-            sink.write(line)
-            sink.flush()
-            line = line.rstrip("\n")
-            if line.startswith(PHONE_SETUP_PREFIX) and not setup_seen:
-                setup_seen = True
-                ctx.emit(f"[GROUP phone] setup {line[len(PHONE_SETUP_PREFIX):]}")
-                continue
-            m = PHONE_CASE_RE.match(line)
-            if not m:
-                continue
-            case, mode, rc, seconds, case_log = m.groups()
-            item = f"phone:{case}/{mode}"
-            rc = int(rc)
-            status = ("SKIP" if rc == SKIP_RC else "PASS" if rc == 0
-                      else "PASS" if ctx.judge(item, rc, line, REPO / case_log) == 0 else "FAIL")
-            if status == "SKIP":
-                ctx.inner_skips.append((item, "declared skip"))
-            ctx.timings.append((item, float(seconds)))
-            record_check_times(ctx, item, (REPO / case_log).read_text(encoding="utf-8", errors="replace"))
-            ctx.emit(f"[CASE {item}] rc={rc} {float(seconds):.1f}s -> {status} log={REPO / case_log}")
-            counts[("PASS", "SKIP", "FAIL").index(status)] += 1
-        rc = proc.wait()
-    if not setup_seen:
-        ctx.emit(f"[GROUP phone] setup FAILED: no setup line from android_device_gates.py (rc={rc}, see {log})")
-        return 0, 0, 1
-    if rc == SKIP_RC and not any(counts):
-        ctx.inner_skips.append(("phone", "group declared a skip"))
-        return 0, 1, 0
-    if rc not in (0, SKIP_RC) and not counts[2]:
-        ctx.emit(f"[GROUP phone] FAIL rc={rc} with no failing case line (see {log})")
-        counts[2] += 1
-    return counts[0] + counts[2], counts[1], counts[2]
-
-
-# ---------------------------------------------------------------------------
 # dart (flutter_groups.py owns the Flutter side)
 # ---------------------------------------------------------------------------
 FLUTTER_LOCK = threading.Lock()  # one Flutter package: pub get / test of the two groups never overlap
@@ -616,13 +546,12 @@ GROUPS = (
     Group("library", setup_library, library_cases),
     Group("gpu-decode", setup_gpu_decode, gpu_decode_cases),
     Group("memory", setup_memory, memory_cases),
-    Group("phone", None, whole=phone_group),
     Group("dart-hermetic", None, whole=dart_group("run_dart_hermetic")),
     Group("dart-dylib", None, whole=dart_group("run_dart_dylib")),
     Group("tooling", setup_tooling, tooling_cases),
 )
 GROUP_NAMES = tuple(g.name for g in GROUPS)
-LANES = (("host", "dart-hermetic", "tooling"), ("library", "gpu-decode", "memory", "dart-dylib"), ("phone",))
+LANES = (("host", "dart-hermetic", "tooling"), ("library", "gpu-decode", "memory", "dart-dylib"))
 assert sorted(n for lane in LANES for n in lane) == sorted(GROUP_NAMES), "every group is in exactly one lane"
 
 
@@ -851,8 +780,6 @@ def add_arguments(ap):
     ap.add_argument("--build-dir", default="native/build", help="repo-relative")
     ap.add_argument("--artifact-dir", default="artifacts/run_tests",
                     help="repo-relative scratch (a linked worktree's artifacts/ is shared, see worktree_outputs.py)")
-    ap.add_argument("--adb-serial", default=os.environ.get("ADB_SERIAL"),
-                    help="phone group: the device to use (default: the first authorized one)")
     ap.add_argument("--python", default=sys.executable, help="interpreter for Python children")
     ap.add_argument("--dist-equivalence-args", nargs=argparse.REMAINDER, default=[],
                     help="library group: run_dist_equivalence.py arguments (prepush seeds the dists)")
@@ -873,7 +800,7 @@ def context(args, **overrides) -> GroupContext:
     sys.path.insert(0, str(SCRIPTS))
     import prepush
     return GroupContext(repo_root=REPO, build_dir=(REPO / args.build_dir).resolve(), artifact_dir=artifact_dir,
-                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES}, python=args.python, adb_serial=args.adb_serial,
+                        env={**os.environ, **prepush.CHILD_ENV_OVERRIDES}, python=args.python,
                         dist_equivalence_args=args.dist_equivalence_args, **overrides)
 
 

@@ -201,7 +201,7 @@ class TestRoster(unittest.TestCase):
     def test_build_targets_come_from_the_test_runner_groups(self):
         targets = prepush.test_targets(REPO)
         self.assertIn("test_decode", targets)
-        self.assertFalse([t for t in targets if t.endswith("_android")], "the phone group builds its own targets")
+        self.assertFalse([t for t in targets if t.endswith("_android")], "the Android targets are one-off device runs")
 
 
 class TestTestSteps(unittest.TestCase):

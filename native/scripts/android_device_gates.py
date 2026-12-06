@@ -352,7 +352,7 @@ def announce_setup(text):
 
 def main(argv=None, announce=announce_setup):
     """announce(text) is called exactly once, with the setup result (or why it did not happen);
-    run_tests.py reads the `SETUP <text>` line as the phone group's setup line."""
+    the `SETUP <text>` line is the run's setup line."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--serial", default=os.environ.get("ADB_SERIAL"))
     ap.add_argument("--adb", default=run_decode_matrix.shutil.which("adb") or "")
