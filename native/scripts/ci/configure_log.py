@@ -6,8 +6,8 @@ today assert a single build-log line is present, then print
 
   * android_build.yml:174-190 "Assert HEIF was actually linked, not
     silently degraded (A-T8-FIX)" -- pattern has a genuine `.*` wildcard.
-  * android_build.yml:192-203 "Assert JXL was explicitly disabled, not
-    silently degraded (G1)" -- literal substring, parens included.
+  * android_build.yml:192-203 "Assert JXL was actually linked, not
+    silently degraded (G1)" -- literal substring.
   * windows_build.yml:415-425 "Assert JXL was statically linked, not
     silently degraded (G1)" -- literal substring.
 
@@ -36,7 +36,7 @@ argument strings for the three real call sites (each proven by a red/green
 pair in test_configure_log.py) are:
 
     android HEIF:  HEIF: libheif .* \\+ libde265 .* \\(dynamic\\)
-    android JXL:   JXL: disabled \\(CEYX_ENABLE_JXL=OFF\\)
+    android JXL:   JXL: static 
     windows JXL:   JXL: static          (no metacharacters, no escaping needed)
 
 No pipefail trap here: every real call site runs `grep -q PATTERN FILE`

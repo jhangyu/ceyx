@@ -776,6 +776,7 @@ jobs:
           libjxl-dist-android-arm64-v8a
           libwebp-dist-android-arm64-v8a
           heif-dist-android-x86_64
+          libjxl-dist-android-x86_64
           libwebp-dist-android-x86_64
           "
           missing=""

@@ -37,6 +37,13 @@ if(CEYX_ENABLE_JXL)
             list(APPEND JXL_DIST_HINTS "${THIRD_PARTY_DIR}/libjxl-dist-${_jxl_arch}")
         endforeach()
         list(APPEND JXL_DIST_HINTS "${THIRD_PARTY_DIR}/libjxl-dist")
+    elseif(ANDROID)
+        # Arch-suffixed committed dist (native/third_party/libjxl-dist-android-
+        # ${ANDROID_ABI}), static like every other platform; the ONLY hint so a
+        # host-built dist can never be linked into an NDK build (same rule as
+        # the WIN32 branch below and cmake/heif.cmake's ANDROID branch).
+        # ANDROID must come before any UNIX test: the NDK toolchain sets both.
+        set(JXL_DIST_HINTS "${THIRD_PARTY_DIR}/libjxl-dist-android-${ANDROID_ABI}")
     elseif(WIN32)
         # Committed dist, for the same reason as heif-dist-windows:
         # no machine in this project can produce Windows binaries locally. It
